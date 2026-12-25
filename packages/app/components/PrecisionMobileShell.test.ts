@@ -121,6 +121,7 @@ describe("PrecisionMobileShell pinned main-line strip, focus filter, and phone b
       createElement(I18nProvider, {
         initialPreference: "zh-CN",
         children: createElement(PrecisionMobileShell, {
+          defaultImMode: "classic",
           viewportWidth: 390,
           viewportHeight: 844,
           threads: [pinnedThread, unreadThread, calmThread],
@@ -153,6 +154,7 @@ describe("PrecisionMobileShell pinned main-line strip, focus filter, and phone b
       createElement(I18nProvider, {
         initialPreference: "en-US",
         children: createElement(PrecisionMobileShell, {
+          defaultImMode: "classic",
           viewportWidth: 390,
           viewportHeight: 844,
           threads: [calmThread],
@@ -180,6 +182,7 @@ describe("PrecisionMobileShell pinned main-line strip, focus filter, and phone b
       createElement(I18nProvider, {
         initialPreference: "en-US",
         children: createElement(PrecisionMobileShell, {
+          defaultImMode: "classic",
           viewportWidth: 840,
           viewportHeight: 900,
           threads: [pinnedThread, unreadThread, calmThread],
@@ -215,6 +218,7 @@ describe("PrecisionMobileShell pinned main-line strip, focus filter, and phone b
       createElement(I18nProvider, {
         initialPreference: "zh-CN",
         children: createElement(PrecisionMobileShell, {
+          defaultImMode: "classic",
           viewportWidth: 840,
           viewportHeight: 900,
           threads: [pinnedThread, unreadThread, calmThread],

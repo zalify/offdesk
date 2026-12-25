@@ -43,6 +43,8 @@ export const HUB_PREF_KEYS: readonly string[] = [
   "offdesk:sidebar-hover-switch",
   "offdesk:bot-group-collapsed",
   "offdesk:bot-group-order",
+  "odk:im-inbox-custom-folders:v1",
+  "odk:im-inbox-collapsed:v1",
   "offdesk:terminal-always-dark",
   "offdesk.terminalViewMode.v1",
   "offdesk.files.pinned.",
@@ -67,6 +69,17 @@ export function isHubPrefKey(key: string): boolean {
   return HUB_PREF_KEYS.some((k) =>
     k.endsWith(".") || k.endsWith(":") ? key.startsWith(k) && key.length > k.length : key === k,
   );
+}
+
+/**
+ * How to combine the Hub's value with one an older version kept in this browser, for keys
+ * where dropping the browser's would lose the user's own work. Returns the merged value.
+ */
+type LegacyMerger = (hub: string, device: string) => string;
+const legacyMergers = new Map<string, LegacyMerger>();
+
+export function setHubPrefLegacyMerger(key: string, merge: LegacyMerger): void {
+  legacyMergers.set(key, merge);
 }
 
 type SettingsWriter = (patch: Record<string, string>) => Promise<unknown>;
@@ -224,8 +237,14 @@ export function hydrateHubPrefs(settings: Record<string, string> | null | undefi
   // Handed to the Hub below, and in use here meanwhile
   const carried = new Map<string, string>();
   for (const [key, value] of takeLegacyLocalValues()) {
-    if (fromHub.has(key) || unsent.has(key)) continue;
-    carried.set(key, value);
+    if (unsent.has(key)) continue;
+    const hubValue = fromHub.get(key);
+    if (hubValue === undefined) {
+      carried.set(key, value);
+      continue;
+    }
+    const merged = legacyMergers.get(key)?.(hubValue, value) ?? hubValue;
+    if (merged !== hubValue) carried.set(key, merged);
   }
 
   const before = new Map<string, string | null>();

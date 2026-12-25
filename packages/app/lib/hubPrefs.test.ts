@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import "./imInboxFolders";
 import {
   flushHubPrefs,
   hubPrefsStorage,
@@ -102,6 +103,33 @@ describe("hubPrefs", () => {
     hydrateHubPrefs({ "pref.offdesk:sidebar-thread-view": "project" });
     expect(hubPrefsStorage.getItem("offdesk:sidebar-thread-view")).toBe("project");
     expect(local.has("offdesk:sidebar-thread-view")).toBe(false);
+  });
+
+  it("a device's own message groups join the Hub's instead of being dropped", async () => {
+    const key = "odk:im-inbox-custom-folders:v1";
+    local.set(
+      key,
+      JSON.stringify({ folders: [{ id: "d1", name: "视频" }], assignments: { t2: "d1" } }),
+    );
+    const writer = vi.fn(async (_patch: Record<string, string>) => ({}));
+    setHubPrefsWriter(writer);
+    hydrateHubPrefs({
+      [`pref.${key}`]: JSON.stringify({
+        folders: [{ id: "h1", name: "Acme" }],
+        assignments: { t1: "h1" },
+      }),
+    });
+    const merged = {
+      folders: [
+        { id: "h1", name: "Acme" },
+        { id: "d1", name: "视频" },
+      ],
+      assignments: { t1: "h1", t2: "d1" },
+    };
+    expect(JSON.parse(hubPrefsStorage.getItem(key)!)).toEqual(merged);
+    expect(local.has(key)).toBe(false);
+    await vi.advanceTimersByTimeAsync(200);
+    expect(JSON.parse(writer.mock.calls[0]![0][`pref.${key}`]!)).toEqual(merged);
   });
 
   it("a write made here before the Hub answered is kept", () => {

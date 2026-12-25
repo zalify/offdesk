@@ -1330,7 +1330,7 @@ export function PrecisionDocsCanvasWorkspace({
   const editorPane = (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col bg-surface">
       {/* Clean single-row action bar */}
-      <div className="box-border flex h-11 shrink-0 items-center justify-between gap-2 border-b border-border-outline/80 bg-surface px-2.5 sm:px-3.5">
+      <div className="@container/docbar box-border flex h-11 shrink-0 items-center justify-between gap-2 border-b border-border-outline/80 bg-surface px-2.5 sm:px-3.5">
         <div className="flex min-w-0 items-center gap-1.5">
           {isMobileNavReader ? (
             <Button
@@ -1422,7 +1422,7 @@ export function PrecisionDocsCanvasWorkspace({
                 }
               }}
               title={isZh ? "从当前产出拆出一条任务" : "Spawn a task from this doc"}
-              className="hidden px-2 xl:inline-flex"
+              className="hidden px-2 @min-[780px]/docbar:inline-flex"
             >
               <CheckSquare size={12} />
               <span>{isZh ? "拆任务" : "Task"}</span>
@@ -1441,7 +1441,7 @@ export function PrecisionDocsCanvasWorkspace({
               {docComments.length > 0 ? (
                 <span className="font-mono text-[11px]">{docComments.length}</span>
               ) : (
-                <span className="hidden xl:inline">{isZh ? "评论" : "Comments"}</span>
+                <span className="hidden @min-[780px]/docbar:inline">{isZh ? "评论" : "Comments"}</span>
               )}
             </Button>
           ) : null}
@@ -1452,7 +1452,7 @@ export function PrecisionDocsCanvasWorkspace({
               size="xs"
               onClick={() => onReferenceDocInChat(titleDraft || selectedDoc.title)}
               title={isZh ? "在对话中引用此文档" : "Reference doc in chat"}
-              className="hidden px-2 xl:inline-flex"
+              className="hidden px-2 @min-[780px]/docbar:inline-flex"
             >
               <AtSign size={12} />
               <span>{isZh ? "引用" : "Cite"}</span>
@@ -1460,7 +1460,7 @@ export function PrecisionDocsCanvasWorkspace({
           ) : null}
 
           {!compact && selectedLocalDraft && dbState.available === true ? (
-            <span className="hidden xl:inline-flex">
+            <span className="hidden @min-[780px]/docbar:inline-flex">
               <EmbedTableButton
                 databases={dbState.databases}
                 defaultProject={selectedLocalDraft.project_group || defaultProject || "~"}
@@ -1474,7 +1474,7 @@ export function PrecisionDocsCanvasWorkspace({
           ) : null}
 
           {!compact && selectedLocalDraft ? (
-            <span className="hidden xl:inline-flex">
+            <span className="hidden @min-[780px]/docbar:inline-flex">
               <LazyShareButton
                 targetId={selectedLocalDraft.id}
                 compact={compact}
@@ -1485,7 +1485,7 @@ export function PrecisionDocsCanvasWorkspace({
               </LazyShareButton>
             </span>
           ) : !compact && selectedCloudDocSummary && cloudWorkspace ? (
-            <div className="hidden items-center gap-0.5 xl:inline-flex">
+            <div className="hidden items-center gap-0.5 @min-[780px]/docbar:inline-flex">
               <Button
                 type="button"
                 variant={selectedCloudDocSummary.publicToken ? "secondary" : "ghost"}
@@ -1539,7 +1539,7 @@ export function PrecisionDocsCanvasWorkspace({
           ) : null}
 
           {!compact && selectedLocalDraft ? (
-            <span className="hidden xl:inline-flex">
+            <span className="hidden @min-[780px]/docbar:inline-flex">
               <HistoryButton
                 draftId={selectedLocalDraft.id}
                 currentTitle={titleDraft}
@@ -1612,7 +1612,7 @@ export function PrecisionDocsCanvasWorkspace({
               size="xs"
               disabled={!isDirty || saving}
               onClick={() => void handleSave()}
-              className={cn(!isDirty && "hidden xl:inline-flex")}
+              className={cn(!isDirty && "hidden @min-[780px]/docbar:inline-flex")}
             >
               {saving ? (
                 <Loader2 size={12} className="animate-spin" />
@@ -1630,7 +1630,7 @@ export function PrecisionDocsCanvasWorkspace({
                 aria-label={isZh ? "更多操作" : "More actions"}
                 className={cn(
                   "inline-flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-md text-foreground-muted transition-colors hover:bg-surface-hover hover:text-foreground",
-                  !compact && "xl:hidden",
+                  !compact && "@min-[780px]/docbar:hidden",
                 )}
                 data-testid="artifacts-mobile-more-menu"
               >

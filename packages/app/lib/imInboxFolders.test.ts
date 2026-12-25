@@ -2,12 +2,10 @@ import { describe, expect, it } from "vitest";
 import type { LocalAgentTaskRecord } from "@offdesk/shared";
 import type { BotGroupSummary } from "@/lib/botGroupsApi";
 import { buildImInboxRows } from "@/lib/imInboxModel";
-import { ORG_OVERVIEW_SCOPE_ID, type UnifiedSpace } from "@/lib/unifiedSpaces";
 import type { PrecisionAgentMember } from "@/components/PrecisionDesktopShell.web";
 import {
   IM_INBOX_COLLAPSED_STORAGE_KEY,
   IM_INBOX_CUSTOM_FOLDERS_STORAGE_KEY,
-  IM_INBOX_VIEW_MODE_STORAGE_KEY,
   assignRowToImInboxFolder,
   buildImInboxSections,
   createImInboxCustomFolder,
@@ -15,12 +13,10 @@ import {
   isImInboxSectionCollapsed,
   loadImInboxCollapsedMap,
   loadImInboxCustomFolders,
-  loadImInboxViewMode,
+  mergeImInboxCustomFolders,
   renameImInboxCustomFolder,
   saveImInboxCollapsedMap,
   saveImInboxCustomFolders,
-  saveImInboxViewMode,
-  summarizeTeamGroup,
   toggleImInboxCollapsed,
   type StorageLike,
 } from "./imInboxFolders";
@@ -102,59 +98,22 @@ function makeGroup(
   };
 }
 
-const sampleSpaces: UnifiedSpace[] = [
-  {
-    id: "sp-growth",
-    name: "独立站增长",
-    kind: "local",
-    color: "#2563eb",
-    localSpaceId: "sp-growth",
-    cloudListId: null,
-    cloudListKey: null,
-    orgId: null,
-    orgName: null,
-    orgSlug: null,
-    openTaskCount: 3,
-    botGroupOrder: ["核心中台", "已上线运营"],
-  },
-  {
-    id: "sp-ops",
-    name: "基础运维",
-    kind: "cloud",
-    color: "#059669",
-    localSpaceId: "sp-ops-local",
-    cloudListId: "cloud-ops",
-    cloudListKey: "OPS",
-    orgId: "org-1",
-    orgName: "Offdesk",
-    orgSlug: "offdesk",
-    openTaskCount: 1,
-  },
-];
-
 describe("imInboxFolders persistence helpers", () => {
-  it("uses exact localStorage keys and defaults safely in SSR (no window/storage)", () => {
-    expect(IM_INBOX_VIEW_MODE_STORAGE_KEY).toBe("odk:im-inbox-view-mode:v1");
+  it("keeps its keys, and starts empty", () => {
     expect(IM_INBOX_COLLAPSED_STORAGE_KEY).toBe("odk:im-inbox-collapsed:v1");
     expect(IM_INBOX_CUSTOM_FOLDERS_STORAGE_KEY).toBe(
       "odk:im-inbox-custom-folders:v1",
     );
 
-    expect(loadImInboxViewMode(null)).toBe("stream");
-    expect(loadImInboxCollapsedMap(null)).toEqual({});
-    expect(loadImInboxCustomFolders(null)).toEqual({
+    expect(loadImInboxCollapsedMap(createMemoryStorage())).toEqual({});
+    expect(loadImInboxCustomFolders(createMemoryStorage())).toEqual({
       folders: [],
       assignments: {},
     });
   });
 
-  it("persists and reloads viewMode, collapsed map, and custom folders with corruption sanitization", () => {
+  it("persists and reloads the collapsed map and custom folders with corruption sanitization", () => {
     const store = createMemoryStorage();
-    expect(loadImInboxViewMode(store)).toBe("stream");
-
-    saveImInboxViewMode("grouped", store);
-    expect(loadImInboxViewMode(store)).toBe("grouped");
-
     const map1 = toggleImInboxCollapsed({}, "__pinned__");
     const map2 = toggleImInboxCollapsed(map1, "team:核心中台");
     saveImInboxCollapsedMap(map2, store);
@@ -305,198 +264,64 @@ describe("buildImInboxSections", () => {
     now: fixedNow,
   });
 
-  it("in stream mode splits into __pinned__, custom folders (including empty on filter=all), and __recent__", () => {
-    const customFolders = {
-      folders: [
-        { id: "vip", name: "重点客户" },
-        { id: "empty-f", name: "待整理" },
-      ],
-      assignments: {
-        "t-growth-1": "vip",
-        "t-pin": "vip", // pinned stays in __pinned__
-      },
-    };
-
-    const sections = buildImInboxSections({
-      rows,
-      viewMode: "stream",
-      customFolders,
-      unifiedSpaces: sampleSpaces,
-      activeSpaceId: ORG_OVERVIEW_SCOPE_ID,
-      filter: "all",
-      query: "",
-      isZh: true,
-    });
-
-    expect(sections.map((s) => s.id)).toEqual([
-      "__pinned__",
-      "custom:vip",
-      "custom:empty-f",
-      "__recent__",
+  const customFolders = {
+    folders: [
+      { id: "vip", name: "重点客户" },
+      { id: "empty-f", name: "待整理" },
+    ],
+    assignments: { "t-growth-1": "vip", "t-growth-2": "vip", "t-pin": "vip" },
+  };
+  const idsIn = (narrowed: boolean, from = rows) =>
+    buildImInboxSections({ rows: from, customFolders, narrowed, isZh: true }).map((s) => [
+      s.id,
+      s.rows.map((r) => r.id),
     ]);
-    expect(sections[0].rows.map((r) => r.id)).toEqual(["t-pin"]);
-    expect(sections[1].rows.map((r) => r.id)).toEqual(["t-growth-1"]);
-    expect(sections[1].approvalCount).toBe(1);
-    expect(sections[1].unreadCount).toBe(1);
-    expect(sections[1].overdueCount).toBe(1);
-    expect(sections[1].dueUrgentCount).toBe(1);
-    expect(sections[2].rows).toEqual([]);
-    expect(sections[3].rows.map((r) => r.id)).not.toContain("t-growth-1");
-    expect(sections[3].rows.map((r) => r.id)).not.toContain("t-pin");
 
-    // When filtering or searching, empty custom folders are hidden
-    const filteredSections = buildImInboxSections({
-      rows: rows.filter((r) => r.unread),
-      viewMode: "stream",
-      customFolders,
-      filter: "unread",
-      query: "",
-      isZh: true,
-    });
-    expect(filteredSections.map((s) => s.id)).toEqual([
-      "custom:vip",
+  it("puts each conversation in one place: waiting for the user, pinned, its group, or recent", () => {
+    expect(idsIn(false)).toEqual([
+      // Waiting for the user beats its group, and pinned beats its group
+      ["__approval__", ["t-growth-1"]],
+      ["__pinned__", ["t-pin"]],
+      ["custom:vip", ["t-growth-2"]],
+      ["custom:empty-f", []],
+      ["__recent__", expect.arrayContaining(["t-ops-1", "t-adhoc", "group:g-space", "group:g-global"])],
+    ]);
+  });
+
+  it("leaves empty groups out while searching or filtering", () => {
+    expect(idsIn(true, rows.filter((r) => r.unread)).map(([id]) => id)).toEqual([
+      "__approval__",
       "__recent__",
     ]);
   });
 
-  it("in grouped mode on All Spaces groups remaining rows by Space (with color), then 群聊, then 其他对话", () => {
-    const sections = buildImInboxSections({
-      rows,
-      viewMode: "grouped",
-      customFolders: {
-        folders: [{ id: "vip", name: "重点客户" }],
-        assignments: { "t-growth-1": "vip" },
-      },
-      unifiedSpaces: sampleSpaces,
-      activeSpaceId: ORG_OVERVIEW_SCOPE_ID,
-      isZh: true,
-    });
-
-    expect(sections.map((s) => s.id)).toEqual([
-      "__pinned__",
-      "custom:vip",
-      "space:sp-growth",
-      "space:sp-ops",
-      "groups",
-      "other",
-    ]);
-
-    const growthSec = sections.find((s) => s.id === "space:sp-growth")!;
-    expect(growthSec.title).toBe("独立站增长");
-    expect(growthSec.color).toBe("#2563eb");
-    // Contains t-growth-2 (sleeping, due soon) and group:g-space (online)
-    expect(growthSec.rows.map((r) => r.id).sort()).toEqual([
-      "group:g-space",
-      "t-growth-2",
-    ]);
-    expect(growthSec.onlineCount).toBe(1);
-    expect(growthSec.dueUrgentCount).toBe(1);
-    expect(growthSec.overdueCount).toBe(0);
-
-    const opsSec = sections.find((s) => s.id === "space:sp-ops")!;
-    expect(opsSec.title).toBe("基础运维");
-    expect(opsSec.color).toBe("#059669");
-    expect(opsSec.rows.map((r) => r.id)).toEqual(["t-ops-1"]);
-    expect(opsSec.unreadCount).toBe(1);
-    expect(opsSec.onlineCount).toBe(1);
-
-    const groupsSec = sections.find((s) => s.id === "groups")!;
-    expect(groupsSec.title).toBe("群聊");
-    expect(groupsSec.rows.map((r) => r.id)).toEqual(["group:g-global"]);
-
-    const otherSec = sections.find((s) => s.id === "other")!;
-    expect(otherSec.title).toBe("其他对话");
-    expect(otherSec.rows.map((r) => r.id)).toEqual(["t-adhoc"]);
-  });
-
-  it("in grouped mode inside a specific Space groups by agent.group respecting space.botGroupOrder, then 群聊, then 其他对话", () => {
-    const spaceRows = rows.filter(
-      (r) => r.spaceId === "sp-growth" || r.id === "t-adhoc",
-    );
-    const sections = buildImInboxSections({
-      rows: spaceRows,
-      viewMode: "grouped",
-      unifiedSpaces: sampleSpaces,
-      activeSpaceId: "sp-growth",
-      isZh: true,
-    });
-
-    expect(sections.map((s) => s.id)).toEqual([
-      "__pinned__",
-      "botgroup:核心中台",
-      "botgroup:已上线运营",
-      "groups",
-      "other",
-    ]);
-    expect(sections[1].rows.map((r) => r.id)).toEqual(["t-growth-2"]);
-    expect(sections[2].rows.map((r) => r.id)).toEqual(["t-growth-1"]);
-    expect(sections[3].rows.map((r) => r.id)).toEqual(["group:g-space"]);
-    expect(sections[4].rows.map((r) => r.id)).toEqual(["t-adhoc"]);
-  });
-
-  it("overrides collapsed state when search query is non-empty", () => {
-    const collapsedMap = {
-      __pinned__: true,
-      "space:sp-growth": true,
-    };
+  it("folds only the user's own groups, and opens them while searching", () => {
+    const collapsedMap = { "custom:vip": true, __pinned__: true };
+    const vip = { id: "custom:vip", kind: "custom" as const };
+    expect(isImInboxSectionCollapsed({ section: vip, collapsedMap })).toBe(true);
+    expect(isImInboxSectionCollapsed({ section: vip, collapsedMap, query: "   " })).toBe(true);
+    expect(isImInboxSectionCollapsed({ section: vip, collapsedMap, query: "总控" })).toBe(false);
     expect(
-      isImInboxSectionCollapsed({
-        sectionId: "__pinned__",
-        collapsedMap,
-        query: "",
-      }),
-    ).toBe(true);
-    expect(
-      isImInboxSectionCollapsed({
-        sectionId: "__pinned__",
-        collapsedMap,
-        query: "   ",
-      }),
-    ).toBe(true);
-    expect(
-      isImInboxSectionCollapsed({
-        sectionId: "__pinned__",
-        collapsedMap,
-        query: "总控",
-      }),
+      isImInboxSectionCollapsed({ section: { id: "__pinned__", kind: "pinned" }, collapsedMap }),
     ).toBe(false);
   });
 });
 
-describe("summarizeTeamGroup", () => {
-  it("computes online/total, unread, approval, and earliest urgent due rollup for Team drawers", () => {
-    const fixedNow = new Date(2026, 11, 25, 10, 0, 0);
-    const members: PrecisionAgentMember[] = [
-      makeAgent("a1", "研发 A", {
-        status: "working",
-        unread: true,
-        dueAt: "2026-12-27",
-        dueLabel: "发版",
-      }),
-      makeAgent("a2", "审批 B", {
-        status: "waiting",
-        waitingCount: 2,
-        unread: true,
-        dueAt: "2026-12-23",
-        dueLabel: "交期",
-      }),
-      makeAgent("a3", "休眠 C", {
-        status: "offline",
-        sleepState: "hibernated",
-        unread: false,
-      }),
-    ];
-
-    const summary = summarizeTeamGroup(members, true, fixedNow);
-    expect(summary).toEqual({
-      totalCount: 3,
-      onlineCount: 2,
-      unreadCount: 2,
-      approvalCount: 1,
-      overdueCount: 1,
-      soonCount: 1,
-      urgentDueText: "交期 逾期 2 天",
-      urgentDueSeverity: "overdue",
-    });
+describe("mergeImInboxCustomFolders", () => {
+  it("joins groups of the same name, keeps the rest, and lets the Hub decide where both placed a chat", () => {
+    const merged = mergeImInboxCustomFolders(
+      { folders: [{ id: "h1", name: "Acme" }], assignments: { a: "h1" } },
+      {
+        folders: [
+          { id: "d1", name: "Acme" },
+          { id: "h1", name: "视频" },
+        ],
+        assignments: { a: "h1", b: "d1", c: "h1" },
+      },
+    );
+    const video = merged.folders.find((f) => f.name === "视频")!;
+    expect(merged.folders.map((f) => f.name)).toEqual(["Acme", "视频"]);
+    expect(video.id).not.toBe("h1");
+    expect(merged.assignments).toEqual({ a: "h1", b: "h1", c: video.id });
   });
 });

@@ -23,7 +23,8 @@ import {
   filterImInboxRows,
   formatLastMessagePreview,
   humanizeImStatus,
-  resolveNextAttentionRow,
+  formatInboxTime,
+  nextAttentionRowAfter,
 } from "./imInboxModel";
 
 let refSeq = 1;
@@ -286,18 +287,16 @@ describe("buildImInboxRows", () => {
 
     // Deterministic order:
     // 1. Pinned in exact pinnedThreadIds order: t-pin-1, t-pin-2
-    // 2. needsApproval: t-approval
-    // 3. unread: t-unread
-    // 4. lastActivityMs desc (tie-break by id asc):
-    //    group:grp-1 (6000), t-tie-a (5000), t-tie-b (5000), a-no-tid (0), t-sleepy-hidden (0)
+    // 2. Latest first (tie-break by id asc); being unread doesn't move a row
+    //    group:grp-1 (6000), t-tie-a (5000), t-tie-b (5000), t-unread (2500), t-approval (2000), …
     expect(rows.map((r) => r.id)).toEqual([
       "t-pin-1",
       "t-pin-2",
-      "t-approval",
-      "t-unread",
       "group:grp-1",
       "t-tie-a",
       "t-tie-b",
+      "t-unread",
+      "t-approval",
       "a-no-tid",
       "t-sleepy-hidden",
     ]);
@@ -539,7 +538,7 @@ describe("filterImInboxRows & computeImInboxCounts", () => {
       filterImInboxRows({ rows, filter: "all", spaceId: "space-a" }).map(
         (r) => r.id,
       ),
-    ).toEqual(["t1", "t2", "group:g1"]);
+    ).toEqual(["t1", "group:g1", "t2"]);
 
     expect(
       filterImInboxRows({
@@ -550,16 +549,8 @@ describe("filterImInboxRows & computeImInboxCounts", () => {
     ).toHaveLength(4);
 
     expect(
-      filterImInboxRows({ rows, filter: "approval" }).map((r) => r.id),
-    ).toEqual(["t2"]);
-
-    expect(
       filterImInboxRows({ rows, filter: "unread" }).map((r) => r.id),
     ).toEqual(["t1", "t2"]);
-
-    expect(
-      filterImInboxRows({ rows, filter: "pinned" }).map((r) => r.id),
-    ).toEqual(["t1"]);
 
     // Query matching agent.name / subtitle
     expect(
@@ -584,8 +575,8 @@ describe("filterImInboxRows & computeImInboxCounts", () => {
   });
 });
 
-describe("resolveNextAttentionRow", () => {
-  it("prefers needsApproval over unread, excludes activeRowId, and returns null when none left", () => {
+describe("nextAttentionRowAfter", () => {
+  it("visits every row that waits for the user, in list order, then starts over", () => {
     const rows = buildImInboxRows({
       threads: [
         makeThread("t-pin-unread", { title: "Pinned Unread", updatedAt: 5_000 }),
@@ -610,18 +601,27 @@ describe("resolveNextAttentionRow", () => {
       isZh: true,
     });
 
-    // Even though t-pin-unread is first in sorted rows, needsApproval (t-approval) wins
-    expect(resolveNextAttentionRow(rows, "t-idle")?.id).toBe("t-approval");
-    expect(resolveNextAttentionRow(rows, null)?.id).toBe("t-approval");
+    // In the list's own order, round and round
+    const visited: (string | undefined)[] = [];
+    let row = nextAttentionRowAfter(rows, null);
+    for (let i = 0; i < 4; i += 1) {
+      visited.push(row?.id);
+      row = nextAttentionRowAfter(rows, row?.id ?? null);
+    }
+    expect(visited).toEqual(["t-pin-unread", "t-other-unread", "t-approval", "t-pin-unread"]);
+    expect(nextAttentionRowAfter(rows.filter((r) => r.id === "t-idle"), null)).toBeNull();
+  });
+});
 
-    // Excluding active approval row falls back to first unread row (t-pin-unread)
-    expect(resolveNextAttentionRow(rows, "t-approval")?.id).toBe(
-      "t-pin-unread",
-    );
-
-    // When only one attention row exists and it is active, returns null
-    const single = rows.filter((r) => r.id === "t-approval" || r.id === "t-idle");
-    expect(resolveNextAttentionRow(single, "t-approval")).toBeNull();
+describe("formatInboxTime", () => {
+  const now = new Date(2026, 11, 25, 15, 0).getTime();
+  const ago = (ms: number) => formatInboxTime(now - ms, now, true);
+  const HOUR = 3_600_000;
+  it("is a clock for today, then a day, a weekday and a date", () => {
+    expect([ago(5_000), ago(3 * 60_000), ago(2 * HOUR)]).toEqual(["刚刚", "3 分钟", "2 小时"]);
+    expect([ago(24 * HOUR), ago(48 * HOUR), ago(22 * 24 * HOUR)]).toEqual(["昨天", "周三", "12/3"]);
+    expect(formatInboxTime(new Date(2025, 11, 3).getTime(), now, false)).toBe("Dec 3, 2025");
+    expect(formatInboxTime(0, now, true)).toBe("");
   });
 });
 
@@ -846,7 +846,8 @@ describe("IM data hygiene (raw CLI/path titles & real latest message previews)",
     expect(userRow.lastActivityMs).toBe(10_000);
 
     const liveRow = rows.find((r) => r.id === "t-live")!;
-    expect(liveRow.preview).toBe("正在执行 vitest 单元测试");
+    // What it is doing, not the command line
+    expect(liveRow.preview).toBe("正在运行命令");
 
     const fallbackRow = rows.find((r) => r.id === "t-norole")!;
     expect(fallbackRow.preview).toBe("负责资料归档");

@@ -128,10 +128,8 @@ test('UI updates stage without reloading the active page', async ({ page }) => {
 });
 
 async function openSettings(page: Page) {
-  const mobileMenuBtn = page.getByTestId('precision-mobile-menu-btn');
-  if (await mobileMenuBtn.isVisible().catch(() => false)) {
-    await mobileMenuBtn.click();
-  }
+  // Settings opens from the avatar, on every screen
+  await page.getByTestId('precision-org-space-trigger').first().click();
   await page.getByTestId('precision-nav-settings').click();
   // On a phone Settings opens on its list: the update cards are under 这台设备
   const device = page.getByTestId('precision-settings-nav-device');

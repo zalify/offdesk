@@ -169,6 +169,7 @@ import {
   TabsList,
   TabsTab,
   UnstyledAction,
+  SearchInput,
 } from "@/components/odk-ui";
 import {
   ConversationAgentLogo,
@@ -186,12 +187,15 @@ import {
   WorkspaceLogoPicker,
   WorkspaceSquareLogo,
 } from "./PrecisionWorkspaceLogo.web";
+import { PrecisionAccountMenu } from "./PrecisionAccountMenu.web";
+import { PrecisionAgentList } from "./PrecisionAgentList.web";
+import { InboxSegments } from "./PrecisionInboxParts.web";
+import { MAIN_NAV_ITEMS, MainNavButton, isMainNavActive } from "./PrecisionMainNav.web";
 import {
   PrecisionMobileInbox,
   type MobileInboxRowActions,
 } from "./PrecisionMobileInbox.web";
 
-const MOBILE_IM_MODE_STORAGE_KEY = "odk:mobile-im-mode:v1";
 type MobileImMode = "inbox" | "classic";
 
 export interface PrecisionMobileShellProps {
@@ -214,7 +218,7 @@ export interface PrecisionMobileShellProps {
   botGroups?: readonly BotGroupSummary[];
   activeBotGroupId?: string | null;
   onSelectBotGroup?: (group: BotGroupSummary) => void;
-  /** Optional override for initial IM view mode ("inbox" | "classic"); defaults to "inbox" in browser and "classic" in SSR. */
+  /** "classic" is the view before the redesign; nothing in the app opens it any more. */
   defaultImMode?: MobileImMode;
   threadLiveActivityById?: ReadonlyMap<string, ThreadLiveActivity>;
   /** Temporary engine-switch links (child → parent) used to nest chats. */
@@ -261,6 +265,7 @@ export interface PrecisionMobileShellProps {
     onToggleStage: () => void;
     hideHeader?: boolean;
     leadingControl?: ReactNode;
+    hideBotSessionTabs?: boolean;
   }) => ReactNode;
   renderAgentDossier?: (ctx: {
     agent: PrecisionAgentMember;
@@ -389,37 +394,18 @@ export function PrecisionMobileShell({
   );
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [phoneSpaceSwitcherOpen, setPhoneSpaceSwitcherOpen] = useState(false);
-  const [mobileImMode, setMobileImMode] = useState<MobileImMode>(() => {
-    if (defaultImMode) return defaultImMode;
-    if (typeof window === "undefined") return "classic";
-    try {
-      const saved = window.localStorage.getItem(MOBILE_IM_MODE_STORAGE_KEY);
-      if (saved === "classic" || saved === "inbox") return saved;
-    } catch {
-      // Ignore storage errors in sandboxed WebViews
-    }
-    return "inbox";
-  });
+  const mobileImMode: MobileImMode = defaultImMode ?? "inbox";
   const [phoneInboxChatOpen, setPhoneInboxChatOpen] = useState(false);
-  const handleToggleMobileImMode = useCallback(() => {
-    setMobileImMode((prev) => {
-      const next: MobileImMode = prev === "inbox" ? "classic" : "inbox";
-      if (typeof window !== "undefined") {
-        try {
-          window.localStorage.setItem(MOBILE_IM_MODE_STORAGE_KEY, next);
-        } catch {
-          // Ignore storage errors in sandboxed WebViews
-        }
-      }
-      if (next === "inbox") {
-        setPhoneInboxChatOpen(false);
-        if (isFoldable && activeNav === "bots") {
-          setActiveNav("chat");
-        }
-      }
-      return next;
-    });
-  }, [activeNav, isFoldable, setActiveNav]);
+  // The search field over the message or agent list
+  const [listSearchOpen, setListSearchOpen] = useState(false);
+  const [agentQuery, setAgentQuery] = useState("");
+  const closeListSearch = useCallback(() => {
+    setListSearchOpen(false);
+    setAgentQuery("");
+  }, []);
+  /** An agent long-pressed in 智能体: what can be done with it. */
+  const [agentActionTarget, setAgentActionTarget] = useState<PrecisionAgentMember | null>(null);
+  const jumpToNextUnread = useOdkUiStore((s) => s.jumpToNextUnread);
   const [mobileAgentsFocusOnly, setMobileAgentsFocusOnly] = useState(false);
   const [phoneBotsSearchOpen, setPhoneBotsSearchOpen] = useState(false);
   useEffect(() => {
@@ -1112,6 +1098,11 @@ export function PrecisionMobileShell({
         setPhoneInboxChatOpen(false);
         return;
       }
+      if (nav === "chat" && activeNav === "chat" && mobileImMode === "inbox") {
+        jumpToNextUnread();
+        return;
+      }
+      closeListSearch();
       setActiveNav(nav);
       setPhoneInboxChatOpen(false);
       if (nav === "bots") {
@@ -1124,8 +1115,20 @@ export function PrecisionMobileShell({
         setAgentWorkspaceOpen(false);
       }
     },
-    [activeNav, phoneInboxChatOpen, setActiveNav],
+    [
+      activeNav,
+      closeListSearch,
+      jumpToNextUnread,
+      mobileImMode,
+      phoneInboxChatOpen,
+      setActiveNav,
+    ],
   );
+
+  const handleSelectListSegment = (next: "chat" | "bots") => {
+    if (next === activeNav) return;
+    handleSelectNav(next);
+  };
 
   const openThreadFromNav = (id: string) => {
     const matched = sortedThreads.find((r) => r.id === id || r.ref === id);
@@ -1196,6 +1199,12 @@ export function PrecisionMobileShell({
   useMobileBackHandler(
     showingPhoneInboxChat && !drawerOpen && !stageSheetOpen,
     () => setPhoneInboxChatOpen(false),
+  );
+
+  useMobileBackHandler(agentActionTarget !== null, () => setAgentActionTarget(null));
+  useMobileBackHandler(
+    listSearchOpen && agentActionTarget === null && !showingPhoneInboxChat && !botChatOpen,
+    closeListSearch,
   );
 
   // Foldable focus mode: pressing Android Back restores the left conversation/agent list
@@ -2754,6 +2763,225 @@ export function PrecisionMobileShell({
     </>
   );
 
+  // ── Shared by the phone and the foldable ──────────────────────────────────
+  const connection = relay
+    ? { machineName: relay.machineName, online: relay.mode !== "offline" }
+    : null;
+
+  const accountMenu = (
+    <PrecisionAccountMenu
+      variant={isFoldable ? "popover" : "sheet"}
+      orgName={orgName}
+      orgLogo={orgLogo}
+      unifiedSpaces={unifiedSpaces}
+      activeSpaceId={activeOfficeSpaceId}
+      onSelectSpace={handleSelectOfficeSpace}
+      onCreateSpace={onCreateSpace}
+      onEditOrg={
+        switcherCopy.orgHeading && (onRenameOrg || onUploadOrgLogo)
+          ? () => {
+              setOrgNameDraft(resolvedOrgName);
+              setEditOrgOpen(true);
+            }
+          : undefined
+      }
+      onEditSpace={onUploadSpaceLogo ? (space) => setEditingSpaceId(space.id) : undefined}
+      allAgents={agents}
+      connection={connection}
+      onOpenConnection={onRelayClick}
+      onOpenSettings={() => handleSelectNav("settings")}
+      open={phoneSpaceSwitcherOpen}
+      onOpenChange={setPhoneSpaceSwitcherOpen}
+      safeArea={!nativeSafeAreaHandled}
+    />
+  );
+
+  const listSegment: "chat" | "bots" = activeNav === "bots" ? "bots" : "chat";
+  const createFromList = listSegment === "bots" ? onNewAgent : onNewChat;
+  /** Avatar, 消息 | 智能体, search and +: one row over both lists. */
+  const listHeader = (
+    <div
+      data-testid="precision-list-header"
+      className="box-border flex h-[52px] w-full shrink-0 items-center gap-1.5 pr-2 pl-3"
+    >
+      {accountMenu}
+      <InboxSegments value={listSegment} onChange={handleSelectListSegment} />
+      <span className="flex-1" />
+      <IconButton
+        variant="ghost"
+        size="icon-lg"
+        active={listSearchOpen}
+        aria-pressed={listSearchOpen}
+        aria-label={isZh ? "搜索" : "Search"}
+        data-testid="precision-list-search-toggle"
+        onClick={() => (listSearchOpen ? closeListSearch() : setListSearchOpen(true))}
+      >
+        <Search size={19} strokeWidth={1.8} />
+      </IconButton>
+      {createFromList ? (
+        <IconButton
+          variant="ghost"
+          size="icon-lg"
+          aria-label={
+            listSegment === "bots"
+              ? isZh
+                ? "新建智能体"
+                : "New agent"
+              : isZh
+                ? "新对话"
+                : "New chat"
+          }
+          data-testid={
+            listSegment === "bots" ? "phone-bots-new-agent" : "phone-inbox-new-chat-btn"
+          }
+          onClick={() => {
+            createFromList();
+            if (listSegment === "chat" && !isFoldable) setPhoneInboxChatOpen(true);
+          }}
+        >
+          <Plus size={21} strokeWidth={1.8} />
+        </IconButton>
+      ) : null}
+    </div>
+  );
+
+  const openAgentFromList = (agent: PrecisionAgentMember) => {
+    setSelectedAgentId(agent.id);
+    const matched = resolveAgentPrimaryThread(agent, sortedThreads);
+    if (matched) onSelectThread(matched);
+    else if (!isFoldable && renderAgentWorkspace) {
+      setAgentWorkspaceOpen(true);
+      setBotChatOpen(false);
+      return;
+    } else onSelectAgent?.(agent);
+    setAgentWorkspaceOpen(false);
+    setBotChatOpen(!isFoldable);
+  };
+
+  const listBody =
+    listSegment === "bots" ? (
+      <>
+        {listSearchOpen ? (
+          <div className="shrink-0 px-3.5 pt-0.5 pb-2">
+            <SearchInput
+              value={agentQuery}
+              onChange={(e) => setAgentQuery(e.target.value)}
+              placeholder={isZh ? "搜索智能体" : "Search agents"}
+              aria-label={isZh ? "搜索智能体" : "Search agents"}
+              autoFocus
+              data-testid="precision-agent-list-search"
+            />
+          </div>
+        ) : null}
+        <PrecisionAgentList
+          density="touch"
+          agents={scopedAgents}
+          threadLiveActivityById={threadLiveActivityById}
+          selectedAgentId={isFoldable ? (activeAgent?.id ?? null) : null}
+          groupOrder={mobileBotGroupOrder}
+          query={agentQuery}
+          onSelectAgent={openAgentFromList}
+          onOpenActions={
+            onStartAgentThread || renderAgentWorkspace || renderAgentDossier
+              ? setAgentActionTarget
+              : undefined
+          }
+          onNewAgent={onNewAgent}
+        />
+      </>
+    ) : (
+      <PrecisionMobileInbox
+        threads={regularThreads}
+        agents={scopedAgents}
+        botGroups={scopedBotGroups}
+        pinnedThreadIds={pinnedThreadIds}
+        threadLiveActivityById={threadLiveActivityById}
+        activeThreadId={isFoldable ? (activeThread?.id ?? null) : null}
+        activeBotGroupId={isFoldable ? activeBotGroupId : null}
+        onSelectThread={handleSelectInboxThread}
+        onSelectAgent={handleSelectInboxAgent}
+        onSelectBotGroup={onSelectBotGroup ? handleSelectInboxBotGroup : undefined}
+        onOpenRowActions={openInboxRowActionSheet}
+        searchOpen={listSearchOpen}
+        connection={connection}
+        onOpenConnection={onRelayClick}
+        nowMs={nowMs}
+      />
+    );
+
+  const agentActionSheet = (
+    <Sheet
+      open={agentActionTarget !== null}
+      onOpenChange={(open) => {
+        if (!open) setAgentActionTarget(null);
+      }}
+    >
+      <SheetPopup
+        side="bottom"
+        showCloseButton={false}
+        data-testid="precision-agent-action-sheet"
+        aria-label={agentActionTarget?.name}
+        className={cn(
+          "flex w-full flex-col items-stretch rounded-t-3xl bg-background px-3 pt-2 pb-4",
+          !nativeSafeAreaHandled && "pb-[max(16px,env(safe-area-inset-bottom))]",
+        )}
+      >
+        <span aria-hidden="true" className="mx-auto mb-2 h-1 w-9 shrink-0 rounded-full bg-border" />
+        <p className="truncate px-2.5 pt-1 pb-2 text-base font-semibold text-foreground">
+          {agentActionTarget?.name}
+        </p>
+        {onStartAgentThread ? (
+          <UnstyledAction
+            data-testid="precision-agent-action-new-chat"
+            onClick={() => {
+              const target = agentActionTarget;
+              setAgentActionTarget(null);
+              if (target) void handleStartAgentSession(target);
+            }}
+            className="flex min-h-[46px] items-center gap-3.5 rounded-xl px-2.5 text-left text-[15px] text-foreground active:bg-accent"
+          >
+            <Plus size={18} strokeWidth={1.8} />
+            {isZh ? "新对话" : "New chat"}
+          </UnstyledAction>
+        ) : null}
+        {(isFoldable ? renderAgentDossier : renderAgentWorkspace) ? (
+          <UnstyledAction
+            data-testid="precision-agent-action-profile"
+            onClick={() => {
+              const target = agentActionTarget;
+              setAgentActionTarget(null);
+              if (!target) return;
+              if (isFoldable) {
+                openAgentFromList(target);
+                handleOpenStageTab("agent");
+              } else {
+                setSelectedAgentId(target.id);
+                setBotChatOpen(false);
+                setAgentWorkspaceOpen(true);
+              }
+            }}
+            className="flex min-h-[46px] items-center gap-3.5 rounded-xl px-2.5 text-left text-[15px] text-foreground active:bg-accent"
+          >
+            <SlidersHorizontal size={18} strokeWidth={1.8} />
+            {isZh ? "档案与记忆" : "Profile and memory"}
+          </UnstyledAction>
+        ) : null}
+      </SheetPopup>
+    </Sheet>
+  );
+
+  const mainNavButtons = (look: "dock" | "bar") =>
+    MAIN_NAV_ITEMS.map((item) => (
+      <MainNavButton
+        key={item.id}
+        item={item}
+        active={isMainNavActive(item.id, activeNav)}
+        badge={item.id === "chat" ? chatAttentionCount : 0}
+        onSelect={handleSelectNav}
+        look={look}
+      />
+    ));
+
   // ── Foldable unfolded layout (680px–1024px): Native Adaptive 2-Pane Architecture ──
   // First-principles foldable UX:
   // - Never shows 3 cramped columns and eliminates the 56px left rail + ☰ drawer.
@@ -3118,6 +3346,210 @@ export function PrecisionMobileShell({
       );
     };
 
+    const foldableDetailPanes = (
+      <>
+        {/* Right Detail Pane: Single-header Live Chat (full-width in Focus Mode, 50% in Stage Split) */}
+        <section
+          data-testid="foldable-detail-pane"
+          style={
+            showFoldableSplitStage
+              ? { width: foldableSplit.leftPaneWidth }
+              : undefined
+          }
+          className={cn(
+            "box-border flex min-h-0 flex-col overflow-hidden bg-background-secondary",
+            showFoldableSplitStage
+              ? "shrink-0 border-r border-border-outline"
+              : "min-w-0 flex-1",
+          )}
+        >
+          {/* Pinned main lines & unread attention strip when left Master pane is collapsed */}
+          {!showFoldableMasterPane && mobileImMode === "classic"
+            ? renderPinnedFocusStrip("detail")
+            : null}
+
+          {/* Compact thread pill switcher only when left list is hidden and current Agent has 2+ threads */}
+          {!showFoldableMasterPane && activeAgentThreads.length > 1 ? (
+            <div
+              data-testid="foldable-agent-thread-strip"
+              className="flex shrink-0 items-center gap-1.5 overflow-x-auto border-b border-border-outline/70 bg-surface/80 px-2.5 py-1.5"
+            >
+              {activeAgentThreads.map((rec) => {
+                const isActive = activeThread?.id === rec.id;
+                const label = cleanConversationTitle(
+                  rec.title,
+                  formatThreadDisplayRef(rec),
+                );
+                return (
+                  <ActionChip
+                    key={rec.id}
+                    active={isActive}
+                    onClick={() => {
+                      if (activeAgent) setSelectedAgentId(activeAgent.id);
+                      onSelectThread(rec);
+                    }}
+                    className="h-7 max-w-[180px] shrink-0 rounded-md px-2 text-xs"
+                  >
+                    <span className="truncate">{label}</span>
+                  </ActionChip>
+                );
+              })}
+            </div>
+          ) : null}
+
+          <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+            {renderChat?.({
+              activeThread,
+              activeStageTab: shownStageTab,
+              onSelectStageTab: handleOpenStageTab,
+              stageOpen: foldableStageOpen,
+              onToggleStage: () => setFoldableStageOpen((prev) => !prev),
+              leadingControl: foldableListToggleButton,
+              // The list on the left has every conversation of the agent
+              hideBotSessionTabs: mobileImMode === "inbox",
+            })}
+          </div>
+        </section>
+
+        {/* Right Half Stage Split (hinge-aligned 50/50; auto-yields left list) */}
+        {showFoldableSplitStage ? (
+          <section
+            className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-background-secondary"
+            aria-label="Live stage"
+            data-testid="precision-live-stage"
+          >
+            <div className="box-border flex h-12 shrink-0 items-center justify-between gap-1 bg-transparent px-3">
+              <Tabs
+                value={shownStageTab}
+                onValueChange={(val) =>
+                  setActiveStageTab(val as PrecisionStageTab)
+                }
+                className="min-w-0"
+              >
+                <TabsList size="sm" className="max-w-full overflow-x-auto">
+                  {stageTabs.map((tab) => (
+                    <TabsTab
+                      key={tab.id}
+                      value={tab.id}
+                      className="h-7 px-2.5 text-xs"
+                    >
+                      {tab.label}
+                    </TabsTab>
+                  ))}
+                </TabsList>
+              </Tabs>
+              <IconButton
+                variant="ghost"
+                size="icon-xs"
+                onClick={() => setFoldableStageOpen(false)}
+                aria-label={isZh ? "收起右侧面板" : "Collapse stage"}
+              >
+                <X size={14} strokeWidth={1.8} />
+              </IconButton>
+            </div>
+            <div className="-mx-px -mb-px flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-t-xl border-t border-border-outline bg-surface bg-clip-padding shadow-[0_-1px_2px_rgb(0_0_0/0.02)]">
+              {renderStageBody()}
+            </div>
+          </section>
+        ) : null}
+      </>
+    );
+    const foldablePage = (
+      <div
+        className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden"
+        data-testid={`precision-view-${activeNav}`}
+      >
+        {activeNav === "tasks"
+          ? renderMultiList?.({
+              activeThread,
+              onOpenThread: (id) => {
+                const matched = sortedThreads.find(
+                  (r) => r.id === id || r.ref === id,
+                );
+                if (matched) onSelectThread(matched);
+                setActiveNav("chat");
+              },
+            })
+          : activeNav === "docs"
+            ? renderTaskDoc?.({ mode: "doc", activeThread, surface: "nav" })
+            : activeNav === "files"
+              ? renderFiles?.({
+                  activeThread,
+                  surface: "nav",
+                  onOpenThread: openThreadFromNav,
+                })
+              : renderSettings?.({ onClose: () => setActiveNav("chat") })}
+      </div>
+    );
+
+    if (mobileImMode === "inbox") {
+      // The list and the pages it switches to stand on the left; the chat has the rest,
+      // down to the bottom edge
+      const leftWidth = "w-[clamp(300px,46%,420px)]";
+      const navBar = (
+        <nav
+          aria-label={isZh ? "主导航" : "Main navigation"}
+          data-testid="precision-foldable-dock"
+          className={cn(
+            "flex shrink-0 items-center px-1.5",
+            !nativeSafeAreaHandled && "pb-[env(safe-area-inset-bottom)]",
+          )}
+        >
+          {mainNavButtons("bar")}
+        </nav>
+      );
+      return (
+        <div
+          data-testid="precision-mobile-foldable"
+          data-active-nav={activeNav}
+          className={cn(
+            "box-border flex h-[100dvh] w-screen flex-col overflow-hidden bg-sidebar font-sans text-foreground",
+            !nativeSafeAreaHandled && "pt-[env(safe-area-inset-top)]",
+          )}
+        >
+          <main data-testid="precision-main-panel" className="flex min-h-0 min-w-0 flex-1 flex-col">
+            {foldableShowingConversation ? (
+              <div
+                className="flex min-h-0 min-w-0 flex-1 overflow-hidden"
+                data-testid="precision-chat-split"
+              >
+                {showFoldableMasterPane ? (
+                  <aside
+                    data-testid="foldable-master-pane"
+                    className={cn(
+                      "flex shrink-0 flex-col overflow-hidden border-r border-border bg-sidebar",
+                      leftWidth,
+                    )}
+                  >
+                    {listHeader}
+                    {listBody}
+                    {dockAccessory ? (
+                      <div className="flex shrink-0 justify-end px-3 pb-2">{dockAccessory}</div>
+                    ) : null}
+                    <div className="shrink-0 border-t border-border">{navBar}</div>
+                  </aside>
+                ) : null}
+                {foldableDetailPanes}
+              </div>
+            ) : (
+              <>
+                {foldablePage}
+                {!phoneDockHidden ? (
+                  <div className="flex shrink-0 items-center border-t border-border bg-sidebar">
+                    <div className={cn("shrink-0", leftWidth)}>{navBar}</div>
+                    <div className="flex min-w-0 flex-1 justify-end px-3">{dockAccessory}</div>
+                  </div>
+                ) : null}
+              </>
+            )}
+          </main>
+          {drawerOverlay}
+          {agentActionSheet}
+          {exitHintToast}
+        </div>
+      );
+    }
+
     const foldableNavItems: {
       id: PrecisionPrimaryView;
       label: string;
@@ -3352,37 +3784,6 @@ export function PrecisionMobileShell({
                       </PopoverPopup>
                     </Popover>
 
-                    <ActionChip
-                      active={mobileImMode === "inbox"}
-                      data-testid="mobile-im-mode-toggle"
-                      aria-label={
-                        mobileImMode === "inbox"
-                          ? isZh
-                            ? "切换到经典树"
-                            : "Switch to classic tree"
-                          : isZh
-                            ? "切换到消息流"
-                            : "Switch to inbox stream"
-                      }
-                      title={isZh ? "消息流 ⇄ 经典树" : "Inbox ⇄ Classic"}
-                      onClick={handleToggleMobileImMode}
-                      className="h-7 shrink-0 gap-1 rounded-lg px-2 text-[11px] font-medium"
-                    >
-                      {mobileImMode === "inbox" ? (
-                        <List size={12} strokeWidth={2} />
-                      ) : (
-                        <Inbox size={12} strokeWidth={2} />
-                      )}
-                      <span>
-                        {mobileImMode === "inbox"
-                          ? isZh
-                            ? "经典树"
-                            : "Classic"
-                          : isZh
-                            ? "消息流"
-                            : "Inbox"}
-                      </span>
-                    </ActionChip>
 
                     {foldableMasterMode === "bots" && onNewAgent ? (
                       <IconButton
@@ -3451,32 +3852,10 @@ export function PrecisionMobileShell({
                   </div>
 
                   {/* Pinned main lines & unread attention strip (shown in classic tree/list modes) */}
-                  {!(mobileImMode === "inbox" && foldableMasterMode === "chat")
-                    ? renderPinnedFocusStrip("master")
-                    : null}
+                  {renderPinnedFocusStrip("master")}
 
                   {/* Master List Body */}
-                  {mobileImMode === "inbox" && foldableMasterMode === "chat" ? (
-                    <PrecisionMobileInbox
-                      compact
-                      threads={regularThreads}
-                      agents={scopedAgents}
-                      botGroups={scopedBotGroups}
-                      unifiedSpaces={unifiedSpaces}
-                      activeSpaceId={activeOfficeSpaceId}
-                      pinnedThreadIds={pinnedThreadIds}
-                      threadLiveActivityById={threadLiveActivityById}
-                      activeThreadId={activeThread?.id ?? null}
-                      activeBotGroupId={activeBotGroupId}
-                      onSelectThread={handleSelectInboxThread}
-                      onSelectAgent={handleSelectInboxAgent}
-                      onSelectBotGroup={
-                        onSelectBotGroup ? handleSelectInboxBotGroup : undefined
-                      }
-                      onOpenRowActions={openInboxRowActionSheet}
-                      nowMs={nowMs}
-                    />
-                  ) : foldableMasterMode === "bots" ? (
+                  {foldableMasterMode === "bots" ? (
                     <div
                       className="flex min-h-0 flex-1 flex-col gap-0.5 overflow-x-hidden overflow-y-auto px-2 pb-2"
                       role="list"
@@ -3870,135 +4249,10 @@ export function PrecisionMobileShell({
                 </aside>
               ) : null}
 
-              {/* Right Detail Pane: Single-header Live Chat (full-width in Focus Mode, 50% in Stage Split) */}
-              <section
-                data-testid="foldable-detail-pane"
-                style={
-                  showFoldableSplitStage
-                    ? { width: foldableSplit.leftPaneWidth }
-                    : undefined
-                }
-                className={cn(
-                  "box-border flex min-h-0 flex-col overflow-hidden bg-background-secondary",
-                  showFoldableSplitStage
-                    ? "shrink-0 border-r border-border-outline"
-                    : "min-w-0 flex-1",
-                )}
-              >
-                {/* Pinned main lines & unread attention strip when left Master pane is collapsed */}
-                {!showFoldableMasterPane
-                  ? renderPinnedFocusStrip("detail")
-                  : null}
-
-                {/* Compact thread pill switcher only when left list is hidden and current Agent has 2+ threads */}
-                {!showFoldableMasterPane && activeAgentThreads.length > 1 ? (
-                  <div
-                    data-testid="foldable-agent-thread-strip"
-                    className="flex shrink-0 items-center gap-1.5 overflow-x-auto border-b border-border-outline/70 bg-surface/80 px-2.5 py-1.5"
-                  >
-                    {activeAgentThreads.map((rec) => {
-                      const isActive = activeThread?.id === rec.id;
-                      const label = cleanConversationTitle(
-                        rec.title,
-                        formatThreadDisplayRef(rec),
-                      );
-                      return (
-                        <ActionChip
-                          key={rec.id}
-                          active={isActive}
-                          onClick={() => {
-                            if (activeAgent) setSelectedAgentId(activeAgent.id);
-                            onSelectThread(rec);
-                          }}
-                          className="h-7 max-w-[180px] shrink-0 rounded-md px-2 text-xs"
-                        >
-                          <span className="truncate">{label}</span>
-                        </ActionChip>
-                      );
-                    })}
-                  </div>
-                ) : null}
-
-                <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
-                  {renderChat?.({
-                    activeThread,
-                    activeStageTab: shownStageTab,
-                    onSelectStageTab: handleOpenStageTab,
-                    stageOpen: foldableStageOpen,
-                    onToggleStage: () => setFoldableStageOpen((prev) => !prev),
-                    leadingControl: foldableListToggleButton,
-                  })}
-                </div>
-              </section>
-
-              {/* Right Half Stage Split (hinge-aligned 50/50; auto-yields left list) */}
-              {showFoldableSplitStage ? (
-                <section
-                  className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-background-secondary"
-                  aria-label="Live stage"
-                  data-testid="precision-live-stage"
-                >
-                  <div className="box-border flex h-12 shrink-0 items-center justify-between gap-1 bg-transparent px-3">
-                    <Tabs
-                      value={shownStageTab}
-                      onValueChange={(val) =>
-                        setActiveStageTab(val as PrecisionStageTab)
-                      }
-                      className="min-w-0"
-                    >
-                      <TabsList size="sm" className="max-w-full overflow-x-auto">
-                        {stageTabs.map((tab) => (
-                          <TabsTab
-                            key={tab.id}
-                            value={tab.id}
-                            className="h-7 px-2.5 text-xs"
-                          >
-                            {tab.label}
-                          </TabsTab>
-                        ))}
-                      </TabsList>
-                    </Tabs>
-                    <IconButton
-                      variant="ghost"
-                      size="icon-xs"
-                      onClick={() => setFoldableStageOpen(false)}
-                      aria-label={isZh ? "收起右侧面板" : "Collapse stage"}
-                    >
-                      <X size={14} strokeWidth={1.8} />
-                    </IconButton>
-                  </div>
-                  <div className="-mx-px -mb-px flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-t-xl border-t border-border-outline bg-surface bg-clip-padding shadow-[0_-1px_2px_rgb(0_0_0/0.02)]">
-                    {renderStageBody()}
-                  </div>
-                </section>
-              ) : null}
+              {foldableDetailPanes}
             </div>
           ) : (
-            <div
-              className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden"
-              data-testid={`precision-view-${activeNav}`}
-            >
-              {activeNav === "tasks"
-                ? renderMultiList?.({
-                    activeThread,
-                    onOpenThread: (id) => {
-                      const matched = sortedThreads.find(
-                        (r) => r.id === id || r.ref === id,
-                      );
-                      if (matched) onSelectThread(matched);
-                      setActiveNav("chat");
-                    },
-                  })
-                : activeNav === "docs"
-                  ? renderTaskDoc?.({ mode: "doc", activeThread, surface: "nav" })
-                  : activeNav === "files"
-                    ? renderFiles?.({
-                        activeThread,
-                        surface: "nav",
-                        onOpenThread: openThreadFromNav,
-                      })
-                    : renderSettings?.({ onClose: () => setActiveNav("chat") })}
-            </div>
+            foldablePage
           )}
         </main>
 
@@ -4104,6 +4358,14 @@ export function PrecisionMobileShell({
   // (mode/list switcher + actions, then search/controls), so omit the redundant
   // outer "☰ 任务 / 产出" top bar.
   // An Agent's page owns its header too (back button, name, profile actions).
+  // The message and agent lists, and a first run with nothing to list yet
+  const showingListHeader =
+    mobileImMode === "inbox" &&
+    (showingPhoneInbox || showingBotsRoster || (activeNav === "chat" && !hasPhoneInboxEntries));
+  /** A conversation opened from a list has the screen to itself, with a back button. */
+  const phoneChatFillsScreen =
+    mobileImMode === "inbox" &&
+    (showingPhoneInboxChat || showingBotsWorkspace || (activeNav === "bots" && botChatOpen));
   const hidePhoneTopBar =
     activeNav === "tasks" ||
     activeNav === "docs" ||
@@ -4133,8 +4395,15 @@ export function PrecisionMobileShell({
       style={phoneViewportStyle}
       className="relative flex h-[100dvh] w-screen flex-col overflow-hidden bg-surface font-sans text-foreground"
     >
+      {showingListHeader ? (
+        <header
+          className={cn("shrink-0", !nativeSafeAreaHandled && "pt-[env(safe-area-inset-top)]")}
+        >
+          {listHeader}
+        </header>
+      ) : null}
       {/* Safe-area top bar (hidden on Tasks where CloudMultiListView owns the top chrome) */}
-      {!hidePhoneTopBar ? (
+      {!hidePhoneTopBar && !showingListHeader ? (
       <header
         className={cn(
           "box-border flex shrink-0 items-center justify-between gap-2 border-b border-border-outline bg-background px-3 py-2",
@@ -4165,6 +4434,18 @@ export function PrecisionMobileShell({
             >
               <ChevronLeft size={19} strokeWidth={2} />
             </IconButton>
+          ) : mobileImMode === "inbox" && activeNav === "settings" ? (
+            <IconButton
+              variant="ghost"
+              size="icon-sm"
+              onClick={() => handleSelectNav("chat")}
+              aria-label={isZh ? "返回消息列表" : "Back to messages"}
+              data-testid="precision-mobile-settings-back-btn"
+            >
+              <ChevronLeft size={19} strokeWidth={2} />
+            </IconButton>
+          ) : mobileImMode === "inbox" && activeNav === "files" ? (
+            accountMenu
           ) : (
             <IconButton
               variant="ghost"
@@ -4176,122 +4457,6 @@ export function PrecisionMobileShell({
               <Menu size={18} strokeWidth={1.8} />
             </IconButton>
           )}
-          {showingPhoneInbox ? (
-            <Popover
-              open={phoneSpaceSwitcherOpen}
-              onOpenChange={setPhoneSpaceSwitcherOpen}
-            >
-              <PopoverTrigger
-                data-testid="phone-inbox-space-switcher-trigger"
-                className="flex min-w-0 cursor-pointer items-center gap-1.5 rounded-lg px-1.5 py-1 text-left transition-colors hover:bg-surface-hover"
-              >
-                <WorkspaceSquareLogo
-                  kind={activeSpaceObj ? "space" : "org"}
-                  name={activeSpaceObj ? activeSpaceObj.name : resolvedOrgName}
-                  logo={activeSpaceObj ? activeSpaceObj.logo : orgLogo}
-                  color={activeSpaceObj?.color}
-                  size="xs"
-                />
-                <span className="max-w-[140px] truncate text-sm font-semibold text-foreground">
-                  {activeSpaceObj ? activeSpaceObj.name : resolvedOrgName}
-                </span>
-                <ChevronDown
-                  size={13}
-                  strokeWidth={2}
-                  className={cn(
-                    "shrink-0 text-foreground-muted transition-transform duration-150",
-                    phoneSpaceSwitcherOpen && "rotate-180",
-                  )}
-                />
-              </PopoverTrigger>
-              <PopoverPopup
-                side="bottom"
-                align="start"
-                sideOffset={4}
-                className="w-[248px] flex-col rounded-xl p-0 [&_[data-slot=popover-viewport]]:p-1.5 [&_[data-slot=popover-viewport]]:[--viewport-inline-padding:0.375rem]"
-              >
-                <UnstyledAction
-                  onClick={() => {
-                    handleSelectOfficeSpace(ORG_OVERVIEW_SCOPE_ID);
-                    setPhoneSpaceSwitcherOpen(false);
-                  }}
-                  className={cn(
-                    "flex w-full items-center justify-between gap-2 rounded-lg px-2 py-2 text-left transition-colors",
-                    !activeSpaceObj
-                      ? "bg-brand/10 text-brand"
-                      : "text-foreground hover:bg-surface-hover",
-                  )}
-                >
-                  <span className="flex min-w-0 items-center gap-2">
-                    <WorkspaceSquareLogo
-                      kind="org"
-                      name={resolvedOrgName}
-                      logo={orgLogo}
-                      size="xs"
-                    />
-                    <span className="truncate text-[13px] font-semibold">
-                      {resolvedOrgName}
-                    </span>
-                  </span>
-                  <span className="shrink-0 rounded-full bg-foreground px-2 py-0.5 text-[10px] font-semibold text-background">
-                    {switcherCopy.overviewBadge}
-                  </span>
-                </UnstyledAction>
-                {unifiedSpaces.length > 0 ? (
-                  <>
-                    <Separator className="my-1" />
-                    <div className="px-2 py-1 text-[11px] font-medium text-foreground-muted">
-                      {switcherCopy.spacesHeading}
-                    </div>
-                    <div className="flex max-h-60 flex-col gap-0.5 overflow-y-auto">
-                      {unifiedSpaces.map((sp) => {
-                        const isSelected = activeOfficeSpaceId === sp.id;
-                        return (
-                          <UnstyledAction
-                            key={sp.id}
-                            onClick={() => {
-                              handleSelectOfficeSpace(sp.id);
-                              setPhoneSpaceSwitcherOpen(false);
-                            }}
-                            className={cn(
-                              "flex w-full items-center justify-between gap-2 rounded-lg px-2 py-2 text-left text-[13px] transition-colors",
-                              isSelected
-                                ? "bg-brand/10 font-medium text-brand"
-                                : "text-foreground hover:bg-surface-hover",
-                            )}
-                          >
-                            <span className="flex min-w-0 items-center gap-2">
-                              <WorkspaceSquareLogo
-                                kind="space"
-                                name={sp.name}
-                                logo={sp.logo}
-                                color={sp.color}
-                                size="xs"
-                              />
-                              <span className="truncate">{sp.name}</span>
-                            </span>
-                            <Badge
-                              variant={sp.kind === "local" ? "secondary" : "brand"}
-                              size="sm"
-                              className="shrink-0"
-                            >
-                              {sp.kind === "local"
-                                ? isZh
-                                  ? "本地"
-                                  : "Local"
-                                : isZh
-                                  ? "云端"
-                                  : "Cloud"}
-                            </Badge>
-                          </UnstyledAction>
-                        );
-                      })}
-                    </div>
-                  </>
-                ) : null}
-              </PopoverPopup>
-            </Popover>
-          ) : (
           <div className="flex min-w-0 items-center gap-2">
             {showingConversation && activeAgent ? (
               <AgentAvatarBadge agent={activeAgent} size="xs" />
@@ -4362,59 +4527,9 @@ export function PrecisionMobileShell({
               );
             })()}
           </div>
-          )}
         </div>
 
         <div className="flex shrink-0 items-center gap-1">
-          {activeNav === "chat" && (showingPhoneInbox || mobileImMode === "classic") ? (
-            <ActionChip
-              active={mobileImMode === "inbox"}
-              data-testid="mobile-im-mode-toggle"
-              aria-label={
-                mobileImMode === "inbox"
-                  ? isZh
-                    ? "切换到经典视图"
-                    : "Switch to classic view"
-                  : isZh
-                    ? "切换到消息流"
-                    : "Switch to IM inbox"
-              }
-              title={isZh ? "消息流 ⇄ 经典视图" : "Inbox ⇄ Classic"}
-              onClick={handleToggleMobileImMode}
-              className="h-7 shrink-0 gap-1 rounded-lg px-2 text-[11.5px] font-medium"
-            >
-              {mobileImMode === "inbox" ? (
-                <List size={13} strokeWidth={2} />
-              ) : (
-                <Inbox size={13} strokeWidth={2} />
-              )}
-              <span>
-                {mobileImMode === "inbox"
-                  ? isZh
-                    ? "经典视图"
-                    : "Classic"
-                  : isZh
-                    ? "消息流"
-                    : "Inbox"}
-              </span>
-            </ActionChip>
-          ) : null}
-          {showingPhoneInbox && onNewChat ? (
-            <IconButton
-              variant="primary"
-              size="icon-sm"
-              data-testid="phone-inbox-new-chat-btn"
-              aria-label={isZh ? "新对话" : "New chat"}
-              title={isZh ? "新对话" : "New chat"}
-              onClick={() => {
-                onNewChat();
-                setPhoneInboxChatOpen(true);
-              }}
-              className="h-7 w-7 rounded-lg"
-            >
-              <Plus size={15} strokeWidth={2.2} />
-            </IconButton>
-          ) : null}
           {showingBotsRoster ? (
             <>
               <IconButton
@@ -4537,7 +4652,7 @@ export function PrecisionMobileShell({
         className={cn(
           "flex min-h-0 flex-1 flex-col overflow-hidden",
           // Without the dock, the view keeps the home indicator clear itself
-          phoneDockHidden &&
+          (phoneDockHidden || phoneChatFillsScreen) &&
             !keyboardOpen &&
             !nativeSafeAreaHandled &&
             "pb-[env(safe-area-inset-bottom)]",
@@ -4560,6 +4675,8 @@ export function PrecisionMobileShell({
             },
             onEnterThreadMode: () => setBotChatOpen(true),
           })
+        ) : showingPhoneInbox || (showingBotsRoster && mobileImMode === "inbox") ? (
+          listBody
         ) : showingBotsRoster ? (
           <div
             className="flex min-h-0 flex-1 flex-col overflow-hidden bg-surface"
@@ -4632,25 +4749,6 @@ export function PrecisionMobileShell({
               onNewTask={onNewTask}
             />
           </div>
-        ) : showingPhoneInbox ? (
-          <PrecisionMobileInbox
-            threads={regularThreads}
-            agents={scopedAgents}
-            botGroups={scopedBotGroups}
-            unifiedSpaces={unifiedSpaces}
-            activeSpaceId={activeOfficeSpaceId}
-            pinnedThreadIds={pinnedThreadIds}
-            threadLiveActivityById={threadLiveActivityById}
-            activeThreadId={activeThread?.id ?? null}
-            activeBotGroupId={activeBotGroupId}
-            onSelectThread={handleSelectInboxThread}
-            onSelectAgent={handleSelectInboxAgent}
-            onSelectBotGroup={
-              onSelectBotGroup ? handleSelectInboxBotGroup : undefined
-            }
-            onOpenRowActions={openInboxRowActionSheet}
-            nowMs={nowMs}
-          />
         ) : showingConversation
           ? renderChat?.({
               activeThread,
@@ -4682,7 +4780,7 @@ export function PrecisionMobileShell({
       </main>
 
       {/* Floating 5-tab dock (hidden inside WeChat-style open inbox chat, doc canvas, or iOS keyboard) */}
-      {!phoneDockHidden && !keyboardOpen && !showingPhoneInboxChat ? (
+      {!phoneDockHidden && !keyboardOpen && !phoneChatFillsScreen ? (
         <nav
           ref={dockRef}
           aria-label="Mobile navigation"
@@ -4701,42 +4799,8 @@ export function PrecisionMobileShell({
               {dockAccessory}
             </div>
           ) : null}
-          <div className="pointer-events-auto mx-auto grid max-w-md grid-cols-5 gap-0.5 rounded-full border bg-popover/88 p-1 not-dark:bg-clip-padding shadow-lg/5 backdrop-blur-xl dark:bg-input/32">
-            {navItems.map(({ id, label, icon: Icon, attentionCount }) => {
-              const active = activeNav === id;
-              return (
-                <UnstyledAction
-                  key={id}
-                  data-testid={`precision-nav-${id}`}
-                  data-active={active ? "" : undefined}
-                  aria-current={active ? "page" : undefined}
-                  onClick={() => handleSelectNav(id)}
-                  className={cn(
-                    "relative flex h-12 min-w-0 flex-col items-center justify-center gap-1 rounded-full text-[11px] leading-none font-medium transition-colors",
-                    active
-                      ? "bg-accent text-foreground"
-                      : "text-muted-foreground hover:text-foreground",
-                  )}
-                >
-                  <span
-                    className={cn(
-                      "relative flex size-5 items-center justify-center",
-                      active && "text-primary",
-                    )}
-                  >
-                    <Icon size={19} strokeWidth={active ? 2 : 1.75} />
-                    {attentionCount && attentionCount > 0 ? (
-                      <span
-                        aria-hidden="true"
-                        data-testid={`precision-nav-${id}-attention`}
-                        className="absolute -top-0.5 -right-1 size-2 rounded-full bg-danger ring-2 ring-popover"
-                      />
-                    ) : null}
-                  </span>
-                  <span className="max-w-full truncate px-1">{label}</span>
-                </UnstyledAction>
-              );
-            })}
+          <div className="pointer-events-auto mx-auto grid max-w-md grid-cols-4 gap-0.5 rounded-full border bg-popover/88 p-1 not-dark:bg-clip-padding shadow-lg/5 backdrop-blur-xl dark:bg-input/32">
+            {mainNavButtons("dock")}
           </div>
         </nav>
       ) : null}
@@ -4788,6 +4852,7 @@ export function PrecisionMobileShell({
       </Sheet>
 
       {drawerOverlay}
+      {agentActionSheet}
       {exitHintToast}
     </div>
   );

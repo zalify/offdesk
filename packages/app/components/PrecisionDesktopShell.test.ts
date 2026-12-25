@@ -342,6 +342,7 @@ describe("PrecisionDesktopShell SSR rendering", () => {
       createElement(I18nProvider, {
         initialPreference: "en-US",
         children: createElement(PrecisionDesktopShell, {
+          defaultDesktopShellMode: "classic",
           taskRefStore: store,
           activeNav: "chat",
           activeStageTab: "files",
@@ -379,6 +380,7 @@ describe("PrecisionDesktopShell SSR rendering", () => {
       createElement(I18nProvider, {
         initialPreference: "en-US",
         children: createElement(PrecisionDesktopShell, {
+          defaultDesktopShellMode: "classic",
           taskRefStore: store,
           activeNav: "chat",
           renderChat: ({ activeThread }) =>
@@ -396,6 +398,7 @@ describe("PrecisionDesktopShell SSR rendering", () => {
         createElement(I18nProvider, {
           initialPreference: "en-US",
           children: createElement(PrecisionDesktopShell, {
+          defaultDesktopShellMode: "classic",
             threads: [],
             activeNav,
             renderMultiList: () => createElement("div", null, "slot-multilist"),
@@ -656,6 +659,7 @@ describe("Agent-owned thread title & owner badge visibility", () => {
       createElement(I18nProvider, {
         initialPreference: "zh-CN",
         children: createElement(PrecisionDesktopShell, {
+          defaultDesktopShellMode: "classic",
           threads: [thread],
           agents: [agent],
           threadLiveActivityById: liveActivity,
@@ -680,6 +684,7 @@ describe("Agent-owned thread title & owner badge visibility", () => {
       createElement(I18nProvider, {
         initialPreference: "zh-CN",
         children: createElement(PrecisionMobileShell, {
+          defaultImMode: "classic",
           viewportWidth: 390,
           viewportHeight: 844,
           threads: [thread],
@@ -707,6 +712,7 @@ describe("Agent-owned thread title & owner badge visibility", () => {
         createElement(I18nProvider, {
           initialPreference: "zh-CN",
           children: createElement(PrecisionDesktopShell, {
+          defaultDesktopShellMode: "classic",
             activeNav,
             artifactsMode,
             threads: [],
@@ -758,6 +764,7 @@ describe("Agent-owned thread title & owner badge visibility", () => {
       createElement(I18nProvider, {
         initialPreference: "zh-CN",
         children: createElement(PrecisionDesktopShell, {
+          defaultDesktopShellMode: "classic",
           activeNav: "tasks",
           threads: [],
           orgName: "Zalify",
@@ -789,6 +796,7 @@ describe("Agent-owned thread title & owner badge visibility", () => {
       createElement(I18nProvider, {
         initialPreference: "zh-CN",
         children: createElement(PrecisionDesktopShell, {
+          defaultDesktopShellMode: "classic",
           activeNav: "tasks",
           threads: [],
           orgName: "Zalify",
@@ -900,6 +908,7 @@ describe("resolveScopedActiveThread", () => {
       createElement(I18nProvider, {
         initialPreference: "en-US",
         children: createElement(PrecisionDesktopShell, {
+          defaultDesktopShellMode: "classic",
           taskRefStore: singleStore,
           activeNav: "bots",
           agents: [alexAgent],
@@ -941,6 +950,7 @@ describe("resolveScopedActiveThread", () => {
       createElement(I18nProvider, {
         initialPreference: "en-US",
         children: createElement(PrecisionDesktopShell, {
+          defaultDesktopShellMode: "classic",
           taskRefStore: multiStore,
           activeNav: "bots",
           agents: [alexMulti],
@@ -1001,6 +1011,7 @@ describe("resolveScopedActiveThread", () => {
       createElement(I18nProvider, {
         initialPreference: "zh-CN",
         children: createElement(PrecisionDesktopShell, {
+          defaultDesktopShellMode: "classic",
           taskRefStore: store,
           activeNav: "bots",
           activeThreadId: "term-alex-side",
@@ -1052,6 +1063,7 @@ describe("resolveScopedActiveThread", () => {
       createElement(I18nProvider, {
         initialPreference: "zh-CN",
         children: createElement(PrecisionDesktopShell, {
+          defaultDesktopShellMode: "classic",
           taskRefStore: store,
           activeNav: "bots",
           activeThreadId: "term-alex",
@@ -1105,6 +1117,7 @@ describe("resolveScopedActiveThread", () => {
       createElement(I18nProvider, {
         initialPreference: "zh-CN",
         children: createElement(PrecisionDesktopShell, {
+          defaultDesktopShellMode: "classic",
           taskRefStore: store,
           activeNav: "bots",
           activeThreadId: "term-alex",
@@ -1125,6 +1138,7 @@ describe("resolveScopedActiveThread", () => {
       createElement(I18nProvider, {
         initialPreference: "en-US",
         children: createElement(PrecisionDesktopShell, {
+          defaultDesktopShellMode: "classic",
           taskRefStore: store,
           activeNav: "bots",
           agents: [alexAgent],
@@ -1188,6 +1202,7 @@ describe("resolveScopedActiveThread", () => {
       createElement(I18nProvider, {
         initialPreference: "en-US",
         children: createElement(PrecisionDesktopShell, {
+          defaultDesktopShellMode: "classic",
           taskRefStore: store,
           activeNav: "chat",
           agents: [alexAgent],
@@ -1206,6 +1221,7 @@ describe("resolveScopedActiveThread", () => {
       createElement(I18nProvider, {
         initialPreference: "en-US",
         children: createElement(PrecisionDesktopShell, {
+          defaultDesktopShellMode: "classic",
           taskRefStore: store,
           activeNav: "chat",
           agents: [alexAgent],
@@ -1229,6 +1245,7 @@ describe("resolveScopedActiveThread", () => {
       createElement(I18nProvider, {
         initialPreference: "zh-CN",
         children: createElement(PrecisionDesktopShell, {
+          defaultDesktopShellMode: "classic",
           taskRefStore: store,
           activeNav: "chat",
           onSelectSpace: () => {},
@@ -1243,6 +1260,7 @@ describe("resolveScopedActiveThread", () => {
       createElement(I18nProvider, {
         initialPreference: "zh-CN",
         children: createElement(PrecisionDesktopShell, {
+          defaultDesktopShellMode: "classic",
           taskRefStore: store,
           activeNav: "chat",
           activeSpaceId: "sp-site",
@@ -1309,6 +1327,7 @@ describe("resolveScopedActiveThread", () => {
       createElement(I18nProvider, {
         initialPreference: "zh-CN",
         children: createElement(PrecisionDesktopShell, {
+          defaultDesktopShellMode: "classic",
           taskRefStore: store,
           activeNav: "chat",
           defaultStageOpen: true,
@@ -1380,6 +1399,7 @@ describe("resolveScopedActiveThread", () => {
       createElement(I18nProvider, {
         initialPreference: "zh-CN",
         children: createElement(PrecisionDesktopShell, {
+          defaultDesktopShellMode: "classic",
           taskRefStore: store,
           activeNav: "bots",
           activeSpaceId: "sp-site",
@@ -1487,6 +1507,7 @@ describe("resolveScopedActiveThread", () => {
       createElement(I18nProvider, {
         initialPreference: "zh-CN",
         children: createElement(PrecisionDesktopShell, {
+          defaultDesktopShellMode: "classic",
           taskRefStore: store,
           activeNav: "bots",
           activeThreadId: "term-main",
@@ -1517,6 +1538,7 @@ describe("resolveScopedActiveThread", () => {
       createElement(I18nProvider, {
         initialPreference: "en-US",
         children: createElement(PrecisionDesktopShell, {
+          defaultDesktopShellMode: "classic",
           taskRefStore: store,
           activeNav: "bots",
           activeThreadId: "term-main",
@@ -1537,6 +1559,7 @@ describe("resolveScopedActiveThread", () => {
       createElement(I18nProvider, {
         initialPreference: "en-US",
         children: createElement(PrecisionDesktopShell, {
+          defaultDesktopShellMode: "classic",
           taskRefStore: store,
           activeNav: "chat",
           activeThreadId: "term-main",

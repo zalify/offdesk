@@ -9,7 +9,7 @@ const MOVE_TOLERANCE_PX = 8;
  */
 export function useLongPress<T>(onLongPress: (target: T) => void) {
   const timerRef = useRef<number | null>(null);
-  const originRef = useRef<{ x: number; y: number } | null>(null);
+  const originRef = useRef<{ x: number; y: number; at: number } | null>(null);
   const firedRef = useRef(false);
 
   const clear = useCallback(() => {
@@ -27,7 +27,7 @@ export function useLongPress<T>(onLongPress: (target: T) => void) {
       clear();
       firedRef.current = false;
       if (e.pointerType === "mouse" && e.button !== 0) return;
-      originRef.current = { x: e.clientX, y: e.clientY };
+      originRef.current = { x: e.clientX, y: e.clientY, at: performance.now() };
       timerRef.current = window.setTimeout(() => {
         timerRef.current = null;
         firedRef.current = true;
@@ -44,7 +44,18 @@ export function useLongPress<T>(onLongPress: (target: T) => void) {
         clear();
       }
     },
-    onPointerUp: clear,
+    onPointerUp: () => {
+      // On a busy page the finger's lift can be handled before the timer that is already due
+      const due =
+        timerRef.current !== null &&
+        originRef.current !== null &&
+        performance.now() - originRef.current.at >= LONG_PRESS_MS;
+      clear();
+      if (due) {
+        firedRef.current = true;
+        onLongPress(target);
+      }
+    },
     onPointerCancel: clear,
     onContextMenu: (e: MouseEvent) => {
       e.preventDefault();

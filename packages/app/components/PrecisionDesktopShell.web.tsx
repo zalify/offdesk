@@ -21,6 +21,7 @@ import {
   PanelRightClose,
   Pin,
   Plus,
+  Search,
   Sparkles,
   Square,
   Terminal,
@@ -88,9 +89,9 @@ import {
 } from "./PrecisionPixelOffice.web";
 import { PrecisionSidebar } from "./PrecisionSidebar.web";
 import { AppTitleBar } from "./AppTitleBar.web";
+import { PrecisionAccountMenu } from "./PrecisionAccountMenu.web";
 import {
   PrecisionFeishuRail,
-  PrecisionFeishuSpaceDropdown,
   PrecisionFeishuStreamColumn,
 } from "./PrecisionFeishuRail.web";
 import type { ImInboxRow } from "@/lib/imInboxModel";
@@ -127,7 +128,6 @@ export const PRECISION_CHAT_COLUMN_WIDTH = 468;
 export const PRECISION_CHAT_COLUMN_MIN_WIDTH = 320;
 export const PRECISION_STAGE_MIN_WIDTH = 360;
 const CHAT_SPLIT_WIDTH_STORAGE_KEY = "odk:precision:chat-split-width";
-export const DESKTOP_SHELL_MODE_STORAGE_KEY = "odk:desktop-shell-mode:v1";
 
 export type PrecisionDesktopShellMode = "feishu" | "classic";
 export type PrecisionNavItemId = "chat" | "bots" | "tasks" | "docs" | "files";
@@ -516,7 +516,7 @@ export function resolveScopedActiveThread(
 export interface PrecisionDesktopShellProps {
   /** Synced Cloud tasks of every list, for the ⌘K / ⌘F search palette. */
   paletteTasks?: readonly CloudTaskItem[];
-  /** Desktop layout mode: 3-column Feishu shell vs Classic inset sidebar. */
+  /** "classic" is the view before the redesign; nothing in the app opens it any more. */
   defaultDesktopShellMode?: PrecisionDesktopShellMode;
   /** Controlled active nav item; omit for uncontrolled internal state. */
   activeNav?: PrecisionPrimaryView;
@@ -788,22 +788,7 @@ export function PrecisionDesktopShell({
   const { locale, t } = useI18n();
   const isZh = locale === "zh-CN";
 
-  const [desktopShellMode, setDesktopShellMode] =
-    useState<PrecisionDesktopShellMode>(() => {
-      if (defaultDesktopShellMode) return defaultDesktopShellMode;
-      if (typeof window !== "undefined") {
-        try {
-          const stored = window.localStorage.getItem(
-            DESKTOP_SHELL_MODE_STORAGE_KEY,
-          );
-          if (stored === "classic" || stored === "feishu") return stored;
-        } catch {
-          // Ignore storage errors in restricted WebViews
-        }
-        return "feishu";
-      }
-      return "classic";
-    });
+  const desktopShellMode = defaultDesktopShellMode ?? "feishu";
   const isFeishuMode = desktopShellMode === "feishu";
 
   const [stageOpen, setStageOpen] = useState<boolean>(() =>
@@ -1290,28 +1275,6 @@ export function PrecisionDesktopShell({
       sortedThreads,
     ],
   );
-
-  const handleToggleDesktopShellMode = useCallback(() => {
-    setDesktopShellMode((prev) => {
-      const next: PrecisionDesktopShellMode =
-        prev === "feishu" ? "classic" : "feishu";
-      if (typeof window !== "undefined") {
-        try {
-          window.localStorage.setItem(DESKTOP_SHELL_MODE_STORAGE_KEY, next);
-        } catch {
-          // Ignore storage errors in restricted WebViews
-        }
-      }
-      if (next === "feishu") {
-        setStageOpen(false);
-        setStageMaximized(false);
-        if (activeNav === "bots") {
-          setAgentViewMode("office");
-        }
-      }
-      return next;
-    });
-  }, [activeNav]);
 
   useEffect(() => {
     const onGlobalKeyDown = (e: KeyboardEvent) => {
@@ -1841,7 +1804,7 @@ export function PrecisionDesktopShell({
     }
   };
 
-  // The Mac window buttons are wider than the 56px rail, so the 3-column shell gives them
+  // The Mac window buttons are wider than the rail, so the 3-column shell gives them
   // a strip of their own. Classic mode's sidebar is wide enough to hold them.
   const macTitleBar = isMacTauri && isFeishuMode;
 
@@ -1851,6 +1814,28 @@ export function PrecisionDesktopShell({
   const noDragRegionStyle = tauriDesktop
     ? ({ WebkitAppRegion: "no-drag" } as React.CSSProperties)
     : undefined;
+
+  const connection = { machineName: relay.machineName, online: relay.mode !== "offline" };
+  const renderAccountMenu = (variant: "rail" | "named") => (
+    <PrecisionAccountMenu
+      variant={variant}
+      orgName={orgName}
+      orgLogo={orgLogo}
+      unifiedSpaces={unifiedSpaces}
+      activeSpaceId={activeOfficeSpaceId}
+      onSelectSpace={onSelectSpace ? handleSelectOfficeSpace : undefined}
+      onCreateSpace={onCreateSpace}
+      onOpenSpaceMembers={onOpenSpaceMembers}
+      allAgents={agents}
+      {...(variant === "rail"
+        ? {
+            connection,
+            onOpenConnection: onRelayClick,
+            onOpenSettings: () => handleSelectNav("settings"),
+          }
+        : {})}
+    />
+  );
 
   return (
     <div
@@ -1867,7 +1852,23 @@ export function PrecisionDesktopShell({
     >
       {macTitleBar ? (
         <div className="absolute inset-x-0 top-0">
-          <AppTitleBar isMobile={false} />
+          <AppTitleBar
+            isMobile={false}
+            center={
+              <UnstyledAction
+                onClick={handleTriggerCommandPalette}
+                data-testid="precision-cmdk-trigger"
+                style={noDragRegionStyle}
+                className="pointer-events-auto flex h-[26px] w-full max-w-[400px] items-center justify-center gap-2 rounded-lg bg-accent px-3 text-xs text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              >
+                <Search size={13} strokeWidth={1.8} className="shrink-0" />
+                <span className="truncate">
+                  {isZh ? "搜索对话、任务、文件" : "Search chats, tasks, files"}
+                </span>
+                <span className="shrink-0 text-[11px] opacity-80">⌘K</span>
+              </UnstyledAction>
+            }
+          />
         </div>
       ) : null}
       {isFeishuMode ? (
@@ -1877,25 +1878,20 @@ export function PrecisionDesktopShell({
             dragRegionStyle={dragRegionStyle}
             noDragRegionStyle={noDragRegionStyle}
             activeNav={activeNav}
-            onSelectNav={handleSelectNav}
+            onSelectNav={(nav) => {
+              if (nav === "chat" && activeNav === "chat") {
+                useOdkUiStore.getState().jumpToNextUnread();
+              } else {
+                handleSelectNav(nav);
+              }
+            }}
             unreadAttentionCount={feishuChatBadgeCount}
-            orgName={orgName}
-            orgLogo={orgLogo}
-            relayLabel={relayLabel}
-            relayDotVariant={relayDotVariant}
-            onRelayClick={onRelayClick}
-            onSwitchToClassic={handleToggleDesktopShellMode}
+            accountMenu={renderAccountMenu("rail")}
           />
           {activeNav === "chat" || activeNav === "bots" ? (
             <PrecisionFeishuStreamColumn
-              orgName={orgName}
-              orgLogo={orgLogo}
               unifiedSpaces={unifiedSpaces}
               activeSpaceId={activeOfficeSpaceId}
-              onSelectSpace={onSelectSpace ? handleSelectOfficeSpace : undefined}
-              onCreateSpace={onCreateSpace}
-              onOpenSpaceMembers={onOpenSpaceMembers}
-              allAgents={agents}
               scopedAgents={scopedAgents}
               threads={regularThreads}
               botGroups={botGroups}
@@ -1931,7 +1927,9 @@ export function PrecisionDesktopShell({
               onDeleteThread={handleDeleteThread}
               onHoverRow={handleFeishuHoverRow}
               onHoverLeave={() => feishuInboxHoverRef.current?.cancel()}
-              onTriggerCommandPalette={handleTriggerCommandPalette}
+              onTriggerCommandPalette={macTitleBar ? undefined : handleTriggerCommandPalette}
+              connection={connection}
+              onOpenConnection={onRelayClick}
               onNewChat={onNewChat}
               onNewTerminal={
                 onNewTerminal
@@ -1956,23 +1954,14 @@ export function PrecisionDesktopShell({
               aria-label={t("nav.tasks")}
             >
               <div
-                className="flex h-[46px] shrink-0 items-center justify-between gap-1.5 border-b border-border-outline/80 px-3"
+                className="flex h-[50px] shrink-0 items-center justify-between gap-1.5 px-3"
                 style={noDragRegionStyle}
               >
                 <div className="flex min-w-0 flex-1 items-center gap-1.5">
                   <h2 className="shrink-0 text-[14px] font-semibold tracking-tight text-foreground">
                     {t("nav.tasks")}
                   </h2>
-                  <PrecisionFeishuSpaceDropdown
-                    orgName={orgName}
-                    orgLogo={orgLogo}
-                    unifiedSpaces={unifiedSpaces}
-                    activeSpaceId={activeOfficeSpaceId}
-                    onSelectSpace={onSelectSpace ? handleSelectOfficeSpace : undefined}
-                    onCreateSpace={onCreateSpace}
-                    onOpenSpaceMembers={onOpenSpaceMembers}
-                    allAgents={agents}
-                  />
+                  {renderAccountMenu("named")}
                 </div>
                 {onNewTask ? (
                   <IconButton
@@ -2116,7 +2105,6 @@ export function PrecisionDesktopShell({
           onToggleTheme={onToggleTheme}
           accent={accent}
           onSelectAccent={onSelectAccent}
-          onSwitchToFeishu={handleToggleDesktopShellMode}
           footerNotice={sidebarNotice}
         />
       )}
@@ -2150,8 +2138,9 @@ export function PrecisionDesktopShell({
           const showTopSpaces =
             !isFeishuMode && Boolean(onSelectSpace && unifiedSpaces.length > 0);
           const showPinned = !isFeishuMode && pinnedEntries.length > 0;
+          // Tapping 消息 again does this in the 3-column shell
           const showAttentionJump =
-            attentionSummary.total > 0 && Boolean(nextAttention);
+            !isFeishuMode && attentionSummary.total > 0 && Boolean(nextAttention);
           if (
             !showTopSpaces &&
             !showPinned &&
