@@ -32,6 +32,7 @@ import {
   EmbedFilesDrawerContent,
   EmbedMemoryList,
   EmbedTopBar,
+  extractEmbedOutputClickFromElement,
   extractKitikNavigateFromElement,
   isGlobalEmbedMemory,
   isPeerSessionNewer,
@@ -935,5 +936,127 @@ describe("EmbedChatShell ODK-462 customer-scoped memory drawer defensive guard",
     expect(html).toContain('data-testid="embed-memory-item-mem-global-missing"');
     expect(html).not.toContain('data-testid="embed-memory-forget-mem-global-missing"');
     expect(html).not.toContain('aria-label="忘记 无作用域记忆"');
+  });
+});
+
+describe("EmbedChatShell ODK-485 outputs file:// & local path link interception", () => {
+  const sampleFiles: EmbedOutputFile[] = [
+    {
+      name: "BRB2000-01-Matcha-Latte-Set-核价图.png",
+      size: 184_320,
+      modifiedAt: 1000,
+      mime: "image/png",
+    },
+    {
+      name: "报价明细.pdf",
+      size: 64_000,
+      modifiedAt: 2000,
+      mime: "application/pdf",
+    },
+  ];
+
+  const makeResolver = (): EmbedOutputsImageResolver => ({
+    matchOutputName: (src) =>
+      resolveEmbedOutputName(src, sampleFiles, { sessionId: "sess_485" }),
+    getState: (outputName) => ({
+      outputName,
+      status: "loading",
+    }),
+    ensureLoaded: () => {},
+    onPreview: () => {},
+    onDownload: () => {},
+  });
+
+  it("rewrites outputs file:// and local path <a> links to safe #embed-output links without exposing host paths", () => {
+    const md = [
+      "已为你生成核价图与报价单：",
+      "",
+      "- 图片：[BRB2000-01-Matcha-Latte-Set-核价图.png](file:///home/chareice/Offdesk/shared/bot/customers/c1/outputs/BRB2000-01-Matcha-Latte-Set-核价图.png)",
+      "- 文档：[报价明细.pdf](./outputs/报价明细.pdf)",
+      "- 外链：[帮助文档](https://example.com/outputs/BRB2000-01-Matcha-Latte-Set-核价图.png)",
+    ].join("\n");
+
+    const html = renderToStaticMarkup(
+      createElement(AssistantMarkdownContent, {
+        text: md,
+        embedOutputsResolver: makeResolver(),
+      }),
+    );
+
+    expect(html).toContain('data-testid="embed-output-link"');
+    expect(html).toContain('href="#embed-output"');
+    expect(html).toContain(
+      'data-embed-output="BRB2000-01-Matcha-Latte-Set-核价图.png"',
+    );
+    expect(html).toContain('data-embed-output-action="preview"');
+    expect(html).toContain('data-embed-output="报价明细.pdf"');
+    expect(html).toContain('data-embed-output-action="download"');
+
+    // Host paths & file:// must never be exposed
+    expect(html).not.toContain("file://");
+    expect(html).not.toContain("/home/chareice");
+
+    // External https:// link remains untouched
+    expect(html).toContain(
+      `href="${encodeURI("https://example.com/outputs/BRB2000-01-Matcha-Latte-Set-核价图.png")}"`,
+    );
+    expect(html).toContain(">帮助文档</a>");
+  });
+
+  it("extracts preview, download, and retry click targets from intercepted output elements", () => {
+    const makeTarget = (attrs: Record<string, string>) =>
+      ({
+        closest: (selector: string) =>
+          selector === "[data-embed-output]"
+            ? { getAttribute: (name: string) => attrs[name] ?? null }
+            : null,
+      }) as unknown as EventTarget;
+
+    expect(
+      extractEmbedOutputClickFromElement(
+        makeTarget({
+          "data-embed-output": "BRB2000-01-Matcha-Latte-Set-核价图.png",
+          "data-embed-output-action": "preview",
+          "data-embed-label": "核价图",
+        }),
+      ),
+    ).toEqual({
+      action: "preview",
+      outputName: "BRB2000-01-Matcha-Latte-Set-核价图.png",
+      label: "核价图",
+    });
+
+    expect(
+      extractEmbedOutputClickFromElement(
+        makeTarget({
+          "data-embed-output": "报价明细.pdf",
+          "data-embed-output-action": "download",
+          "data-embed-label": "报价明细.pdf",
+        }),
+      ),
+    ).toEqual({
+      action: "download",
+      outputName: "报价明细.pdf",
+      label: "报价明细.pdf",
+    });
+
+    expect(
+      extractEmbedOutputClickFromElement(
+        makeTarget({
+          "data-embed-output": "broken.png",
+          "data-embed-output-state": "error",
+        }),
+      ),
+    ).toEqual({
+      action: "retry",
+      outputName: "broken.png",
+      label: "broken.png",
+    });
+
+    expect(
+      extractEmbedOutputClickFromElement({
+        closest: () => null,
+      } as unknown as EventTarget),
+    ).toBeNull();
   });
 });

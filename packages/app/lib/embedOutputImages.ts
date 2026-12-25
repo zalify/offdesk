@@ -63,11 +63,19 @@ export interface EmbedOutputsImageResolver {
 }
 
 const NON_OUTPUT_SCHEME_RE =
-  /^(?:data|blob|mailto|javascript|about|tel|odk(?:-item)?):/i;
+  /^(?:data|blob|mailto|javascript|about|tel|odk(?:-item)?|kitik):/i;
 const EMBED_API_OUTPUT_RE =
   /^(?:https?:\/\/[^/?#]+)?\/api\/embed\/sessions\/([^/?#]+)\/outputs\/([^?#]+)(?:[?#].*)?$/i;
 const EXTERNAL_HTTP_RE = /^(?:https?:)?\/\//i;
 const IMG_TAG_RE = /<img\b[^>]*>/gi;
+const EMBED_OUTPUT_IMAGE_EXT_RE = /\.(png|jpe?g|webp|gif|bmp|svg|avif)$/i;
+
+/**
+ * Return true when an embed output filename has a browser-previewable image extension.
+ */
+export function isEmbedOutputImageFilename(outputName: string): boolean {
+  return EMBED_OUTPUT_IMAGE_EXT_RE.test(outputName.trim());
+}
 
 function safeDecodeSegment(segment: string): string {
   try {
@@ -150,7 +158,11 @@ function matchAgainstOutputsFiles(
   }
 
   // Match suffix `/rel/path` (longest match wins) when full local path is given.
-  const normalizedFull = decodedPath.replace(/\\/g, "/");
+  const normalizedFull = decodedPath
+    .replace(/\\/g, "/")
+    .split("/")
+    .map((seg) => safeDecodeSegment(seg))
+    .join("/");
   let bestSuffix: string | null = null;
   for (const file of outputsFiles) {
     const cleanName = sanitizeRelativeOutputPath(file.name);
@@ -459,8 +471,107 @@ function decodeHtmlAttr(raw: string): string {
 }
 
 function readHtmlAttr(tag: string, name: string): string {
-  const match = new RegExp(`\\s${name}="([^"]*)"`, "i").exec(tag);
-  return match ? decodeHtmlAttr(match[1]) : "";
+  const match = new RegExp(`\\s${name}=(?:"([^"]*)"|'([^']*)')`, "i").exec(tag);
+  return match ? decodeHtmlAttr(match[1] ?? match[2] ?? "") : "";
+}
+
+const EMBED_OUTPUT_LINK_CLASS =
+  "odk-embed-output-link cursor-pointer underline decoration-brand/50 underline-offset-2 hover:decoration-brand";
+
+function isLocalOrFilePathText(raw: string): boolean {
+  const trimmed = raw.trim();
+  return (
+    /^file:\/\//i.test(trimmed) ||
+    trimmed.startsWith("/") ||
+    trimmed.startsWith("~/")
+  );
+}
+
+/**
+ * Find every unique embed output file name referenced by `<a>` links inside
+ * already-rendered HTML (outside `<pre>` blocks).
+ */
+export function extractEmbedOutputLinkNamesFromHtml(
+  html: string,
+  matchOutputName: (src: string) => string | null,
+): string[] {
+  if (!html || !html.includes("<a")) return [];
+  const names = new Set<string>();
+  const parts = html.split(/(<pre\b[\s\S]*?<\/pre>|<a\b[^>]*>[\s\S]*?<\/a>)/gi);
+  for (let i = 1; i < parts.length; i += 2) {
+    const part = parts[i];
+    if (!part.toLowerCase().startsWith("<a")) continue;
+    const openMatch = /^<a\b[^>]*>/i.exec(part);
+    if (!openMatch) continue;
+    const openTag = openMatch[0];
+    const href = readHtmlAttr(openTag, "href");
+    const dataFilePath = readHtmlAttr(openTag, "data-file-path");
+    const outputName =
+      (href ? matchOutputName(href) : null) ??
+      (dataFilePath ? matchOutputName(dataFilePath) : null);
+    if (outputName) names.add(outputName);
+  }
+  return [...names];
+}
+
+/**
+ * Rewrite `<a>` links in sanitized Markdown HTML that point to embed session
+ * outputs (`file://`, local host paths, `./outputs/...`, `/api/embed/sessions/...`,
+ * or bare filenames matching session `outputsFiles`):
+ * - Replaces `href` with safe `#embed-output` and strips raw host attributes so
+ *   hovering/clicking never exposes host paths or triggers browser `file://` blocking.
+ * - Image extensions receive `data-embed-output-action="preview"` (authenticated
+ *   blob Lightbox); non-image outputs receive `data-embed-output-action="download"`.
+ * - Leaves external `https://`, `kitik://`, and unrelated links untouched.
+ */
+export function replaceEmbedOutputLinksInHtml(
+  html: string,
+  matchOutputName: (src: string) => string | null,
+): string {
+  if (!html || !html.includes("<a")) return html;
+  const parts = html.split(/(<pre\b[\s\S]*?<\/pre>|<a\b[^>]*>[\s\S]*?<\/a>)/gi);
+  return parts
+    .map((part, idx) => {
+      if (idx % 2 === 0) return part;
+      if (!part.toLowerCase().startsWith("<a")) return part;
+
+      const m = /^(<a\b[^>]*>)([\s\S]*?)(<\/a>)$/i.exec(part);
+      if (!m) return part;
+      const openTag = m[1];
+      const inner = m[2];
+      const href = readHtmlAttr(openTag, "href");
+      const dataFilePath = readHtmlAttr(openTag, "data-file-path");
+      const outputName =
+        (href ? matchOutputName(href) : null) ??
+        (dataFilePath ? matchOutputName(dataFilePath) : null);
+      if (!outputName) return part;
+
+      const action = isEmbedOutputImageFilename(outputName)
+        ? "preview"
+        : "download";
+      const basename = outputName.split("/").pop() || outputName;
+      const visibleText = decodeHtmlAttr(inner.replace(/<[^>]+>/g, "")).trim();
+      const exposesHostPath =
+        Boolean(visibleText) &&
+        isLocalOrFilePathText(visibleText) &&
+        matchOutputName(visibleText) === outputName;
+
+      const label = exposesHostPath ? basename : visibleText || basename;
+      const safeInner = exposesHostPath ? escapeHtmlAttr(basename) : inner;
+      const safeTitle =
+        action === "preview" ? `预览 ${basename}` : `下载 ${basename}`;
+
+      return (
+        `<a href="#embed-output" ` +
+        `data-testid="embed-output-link" ` +
+        `data-embed-output="${escapeHtmlAttr(outputName)}" ` +
+        `data-embed-output-action="${action}" ` +
+        `data-embed-label="${escapeHtmlAttr(label)}" ` +
+        `title="${escapeHtmlAttr(safeTitle)}" ` +
+        `class="${EMBED_OUTPUT_LINK_CLASS}">${safeInner}</a>`
+      );
+    })
+    .join("");
 }
 
 /**
