@@ -71,7 +71,6 @@ import {
   setBotGroupCollapsedInJson,
 } from "@/lib/botSidebarGrouping";
 import { spaceSwitcherCopy, spaceTriggerCaption } from "@/lib/orgLayer";
-import type { TasksPageLayout } from "./PrecisionTaskListParts.web";
 import { cn } from "@/lib/cn";
 import { useOdkUiStore } from "@/lib/odkUiStore";
 import {
@@ -309,7 +308,7 @@ export interface PrecisionMobileShellProps {
   renderMultiList?: (ctx: {
     activeThread: LocalAgentTaskRecord | null;
     onOpenThread: (threadId: string) => void;
-    layout?: TasksPageLayout;
+    onNewTask?: () => void;
   }) => ReactNode;
   renderSettings?: (ctx: { onClose: () => void }) => ReactNode;
   /** Imperative one-shot request to switch the active mobile primary view (e.g., jumping to Tasks after creating a task). */
@@ -3379,32 +3378,27 @@ export function PrecisionMobileShell({
         {mainNavButtons("bar")}
       </nav>
     );
-    // Tasks and messages have a list of their own on the left, with the navigation under it
+    // These pages have a list of their own on the left, with the navigation under it
     const pageHasNav =
-      mobileImMode === "inbox" && (activeNav === "tasks" || activeNav === "docs");
-    const pageLayout = {
-      split: true,
-      density: "touch" as const,
-      headerLeading: accountMenu,
-      listClassName: leftWidth,
-      listFooter: pageHasNav ? (
-        <>
-          {dockAccessory ? (
-            <div className="flex shrink-0 justify-end px-3 pb-2">{dockAccessory}</div>
-          ) : null}
-          <div data-notice-avoid="" className="shrink-0 border-t border-border">
-            {navBar}
-          </div>
-        </>
-      ) : undefined,
-    };
+      mobileImMode === "inbox" &&
+      (activeNav === "tasks" || activeNav === "docs" || activeNav === "files");
+    const pageNavigation = pageHasNav ? (
+      <>
+        {dockAccessory ? (
+          <div className="flex shrink-0 justify-end px-3 pb-2">{dockAccessory}</div>
+        ) : null}
+        <div data-notice-avoid="" className="shrink-0 border-t border-border">
+          {navBar}
+        </div>
+      </>
+    ) : undefined;
     const foldablePage = (
       <PageFrameProvider
         frame={{
           density: "touch",
           split: true,
           account: accountMenu,
-          navigation: pageLayout.listFooter,
+          navigation: pageNavigation,
           listWidthClassName: leftWidth,
         }}
       >
@@ -3418,7 +3412,7 @@ export function PrecisionMobileShell({
           {activeNav === "tasks"
             ? renderMultiList?.({
                 activeThread,
-                layout: { ...pageLayout, onNewTask },
+                onNewTask,
                 onOpenThread: (id) => {
                   const matched = sortedThreads.find(
                     (r) => r.id === id || r.ref === id,
@@ -4660,43 +4654,30 @@ export function PrecisionMobileShell({
               onToggleStage: () => setStageSheetOpen(true),
               hideHeader: true,
             })
-          : activeNav === "tasks"
-            ? renderMultiList?.({
-                activeThread,
-                layout: {
-                  split: false,
-                  density: "touch",
-                  headerLeading: accountMenu,
-                  onNewTask,
-                },
-                onOpenThread: (id) => {
-                  const matched = sortedThreads.find((r) => r.id === id || r.ref === id);
-                  if (matched) onSelectThread(matched);
-                  setActiveNav("chat");
-                  setPhoneInboxChatOpen(true);
-                },
-              })
-            : activeNav === "docs"
-              ? (
-                  <PageFrameProvider
-                    frame={{ density: "touch", split: false, account: accountMenu }}
-                  >
-                    {renderTaskDoc?.({ mode: "doc", activeThread, surface: "nav" })}
-                  </PageFrameProvider>
-                )
-              : activeNav === "files"
-                ? (
-                    <PageFrameProvider
-                      frame={{ density: "touch", split: false, account: accountMenu }}
-                    >
-                      {renderFiles?.({
+          : activeNav === "tasks" || activeNav === "docs" || activeNav === "files"
+            ? (
+                <PageFrameProvider frame={{ density: "touch", split: false, account: accountMenu }}>
+                  {activeNav === "tasks"
+                    ? renderMultiList?.({
                         activeThread,
-                        surface: "stage",
-                        onOpenThread: openThreadFromNav,
-                      })}
-                    </PageFrameProvider>
-                  )
-                : renderSettings?.({ onClose: () => setActiveNav("chat") })}
+                        onNewTask,
+                        onOpenThread: (id) => {
+                          const matched = sortedThreads.find((r) => r.id === id || r.ref === id);
+                          if (matched) onSelectThread(matched);
+                          setActiveNav("chat");
+                          setPhoneInboxChatOpen(true);
+                        },
+                      })
+                    : activeNav === "docs"
+                      ? renderTaskDoc?.({ mode: "doc", activeThread, surface: "nav" })
+                      : renderFiles?.({
+                          activeThread,
+                          surface: "stage",
+                          onOpenThread: openThreadFromNav,
+                        })}
+                </PageFrameProvider>
+              )
+            : renderSettings?.({ onClose: () => setActiveNav("chat") })}
       </main>
 
       {/* Floating 5-tab dock (hidden inside WeChat-style open inbox chat, doc canvas, or iOS keyboard) */}

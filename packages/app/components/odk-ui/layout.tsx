@@ -382,17 +382,19 @@ type BarButtonProps = Omit<
 > & {
   /** What it does: read out, and shown on hover. */
   label: string;
+  /** Its keys, shown on hover: ⌘T */
+  shortcut?: string;
 };
 
 /** A button in a `ListHeader`; pass the icon alone, its size comes with the screen. */
-export function ListHeaderAction({ label, className, ...props }: BarButtonProps) {
+export function ListHeaderAction({ label, shortcut, className, ...props }: BarButtonProps) {
   const touch = usePageFrame().density === "touch";
   return (
     <IconButton
       variant="ghost"
       size={touch ? "icon-lg" : "icon-sm"}
       aria-label={label}
-      title={label}
+      title={shortcut ? `${label} (${shortcut})` : label}
       className={cn(
         "shrink-0 [&_svg]:stroke-[1.8]",
         touch ? "[&_svg]:size-5" : "[&_svg]:size-[17px]",
@@ -584,24 +586,39 @@ export function ListSectionHeading({
   );
 }
 
-/** One thing in a list: a picture, its name, and a second line about it. */
+/**
+ * One thing in a list: a picture or a control, its name, and a second line about it. Its text
+ * is as wide as the row; what is at the end of a line stays while the rest is cut off.
+ */
 export function ListRow({
   testId,
   icon,
+  control,
   title,
+  badge,
   meta,
+  metaEnd,
   trailing,
+  ended = false,
   active = false,
   onOpen,
 }: {
   testId?: string;
   /** An icon; it gets a tile of its own. */
   icon?: React.ReactNode;
+  /** In place of the icon, something with a press of its own: a `ListRowMenu`. */
+  control?: React.ReactNode;
   title: string;
+  /** Right after the name: what is being done to it now. */
+  badge?: React.ReactNode;
   /** Who and when, or what is happening. */
   meta?: React.ReactNode;
+  /** At the end of the second line: when it is due. */
+  metaEnd?: { label: string; hint?: string; tone?: "default" | "danger" };
   /** At the end of the row: a count, a state. */
   trailing?: React.ReactNode;
+  /** Nothing is left to do about it. */
+  ended?: boolean;
   /** It is the one shown beside the list; never marked where it opens over the list. */
   active?: boolean;
   onOpen: () => void;
@@ -614,18 +631,30 @@ export function ListRow({
       role="listitem"
       data-testid={testId}
       data-active={on ? "" : undefined}
-      className={cn("flex shrink-0", touch ? "mx-2" : "mx-1.5")}
+      className={cn(
+        "flex shrink-0 items-start transition-colors",
+        touch ? "mx-2 rounded-xl" : "mx-1.5 rounded-[10px]",
+        on ? "bg-brand/10" : "hover:bg-accent active:bg-accent",
+      )}
     >
+      {control ? (
+        <span className={cn("flex shrink-0 pt-[3px]", touch ? "pl-1" : "pl-0.5")}>{control}</span>
+      ) : null}
       <UnstyledAction
         onClick={onOpen}
         aria-current={on ? "true" : undefined}
         className={cn(
-          "flex min-w-0 flex-1 items-center text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
-          touch ? "gap-3 rounded-xl px-2.5 py-2.5" : "gap-2.5 rounded-[10px] px-2 py-[7px]",
-          on ? "bg-brand/10" : "hover:bg-accent active:bg-accent",
+          "flex min-w-0 flex-1 items-center rounded-[inherit] text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+          control
+            ? touch
+              ? "gap-3 py-[9px] pr-2.5 pl-1"
+              : "gap-2.5 py-2 pr-2 pl-0.5"
+            : touch
+              ? "gap-3 px-2.5 py-2.5"
+              : "gap-2.5 px-2 py-[7px]",
         )}
       >
-        {icon ? (
+        {icon && !control ? (
           <span
             aria-hidden="true"
             className={cn(
@@ -640,28 +669,86 @@ export function ListRow({
           </span>
         ) : null}
         <span className={cn("flex min-w-0 flex-1 flex-col", touch ? "gap-1" : "gap-[3px]")}>
-          <span
-            className={cn(
-              "truncate font-medium leading-tight text-foreground",
-              touch ? "text-[15px]" : "text-[13.5px]",
-            )}
-          >
-            {title}
-          </span>
-          {meta ? (
+          <span className="flex min-w-0 items-center gap-1.5">
             <span
               className={cn(
-                "truncate leading-tight text-muted-foreground",
+                "min-w-0 truncate font-medium leading-tight",
+                touch ? "text-[15px]" : "text-[13.5px]",
+                ended ? "text-muted-foreground line-through" : "text-foreground",
+              )}
+            >
+              {title}
+            </span>
+            {badge}
+          </span>
+          {meta || metaEnd ? (
+            <span
+              className={cn(
+                "flex min-w-0 items-center gap-2 leading-tight text-muted-foreground",
                 touch ? "text-[13px]" : "text-xs",
               )}
             >
-              {meta}
+              <span className="min-w-0 flex-1 truncate">{meta}</span>
+              {metaEnd ? (
+                <span
+                  title={metaEnd.hint}
+                  className={cn(
+                    "shrink-0 tabular-nums",
+                    metaEnd.tone === "danger" && "text-danger",
+                  )}
+                >
+                  {metaEnd.label}
+                </span>
+              ) : null}
             </span>
           ) : null}
         </span>
         {trailing}
       </UnstyledAction>
     </div>
+  );
+}
+
+/**
+ * The picture in front of a row as a menu of its own, for a `ListRow`'s `control`: the state of
+ * a task. Without choices it only shows the state.
+ */
+export function ListRowMenu({
+  label,
+  icon,
+  children,
+}: {
+  /** What it says: 状态：进行中. */
+  label: string;
+  icon: React.ReactNode;
+  children?: React.ReactNode;
+}) {
+  const touch = usePageFrame().density === "touch";
+  const look = cn(
+    "inline-flex shrink-0 items-center justify-center rounded-lg",
+    touch ? "size-9 [&_svg]:size-[18px]" : "size-7 [&_svg]:size-[15px]",
+  );
+  if (!children) {
+    return (
+      <span role="img" aria-label={label} title={label} className={look}>
+        {icon}
+      </span>
+    );
+  }
+  return (
+    <Menu>
+      <MenuTrigger
+        aria-label={label}
+        title={label}
+        className={cn(
+          look,
+          "cursor-pointer transition-colors hover:bg-foreground/5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+        )}
+      >
+        {icon}
+      </MenuTrigger>
+      <MenuPopup align="start">{children}</MenuPopup>
+    </Menu>
   );
 }
 
@@ -863,14 +950,14 @@ export function DetailBar({
 }
 
 /** A button in a `DetailBar`; pass the icon alone, its size comes with the screen. */
-export function DetailBarAction({ label, className, ...props }: BarButtonProps) {
+export function DetailBarAction({ label, shortcut, className, ...props }: BarButtonProps) {
   const touch = useDetailFrame().density === "touch";
   return (
     <IconButton
       variant="ghost"
       size={touch ? "icon-lg" : "icon-sm"}
       aria-label={label}
-      title={label}
+      title={shortcut ? `${label} (${shortcut})` : label}
       className={cn(
         "shrink-0 [&_svg]:stroke-[1.8]",
         touch ? "[&_svg]:size-[19px]" : "[&_svg]:size-4",

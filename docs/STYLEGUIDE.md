@@ -65,6 +65,7 @@ A page is built from the named parts in `odk-ui/layout.tsx`. The shell says how 
 | `FilterChips` | One row of kinds or states, one of them on |
 | `ListBody`, `ListSectionHeading` | The scrolling part; the line over a group, which folds it when it gets `onToggle` |
 | `ListRow` | One thing: `icon`, `title`, `meta` (who and when), `trailing` (a count, a state) |
+| `ListRowMenu` | The state in front of a `ListRow` as a menu of its own, in its `control` |
 | `ListLinks`, `ListLink` | A short, fixed set of places to go (the parts of a computer, its folders), each with how it is doing |
 | `ListEmpty` | In place of the rows: loading, nothing there yet, or what went wrong, and what to do |
 | `DetailBar` | The row over what is open. Back, expand and close come by themselves; the page gives the name (`DetailTitle`) or segments, `actions` and `menu` |
