@@ -101,7 +101,8 @@ Both `BotChatWorkspace.web.tsx` and `TerminalChatOverlay.web.tsx` are **siblings
 2. **Grouped Tool Run Summaries**: summarize settled runs semantically (e.g. `Read 3 files · Ran 2 commands` with separate `1 failed` count if any), not generic `5 steps`.
 3. **Progressive Disclosure**: keep each tool line to 1 calm row; click any step to inspect its command/output detail. Never dump raw `<pre>` output inline by default.
 4. **Quiet Live Activity Row**: while working, show a clean `Loader2` spinner + live current action + elapsed timer (`12s`) + expandable live thought/steps. Auto-collapse smoothly once the final Markdown reply arrives.
-5. **Duration-Matched Feedback**:
+5. **Messages From Other Agents Are Letters**: what another Agent asks, answers or hands over is a `ChatLetter` (`odk-ui`), on the left: its picture, its name (which opens its chat), what it wants in a word, then its words. Never the raw line the Hub typed (`[offdesk orch … ]`, `[Offdesk] @… `): `parseOffdeskSystemNotice` reads those, and the message list shows only the words. The user's own side is only what the user wrote.
+6. **Duration-Matched Feedback**:
    - `<100ms`: no spinner.
    - `100ms–1s`: disabled control only.
    - `1–3s`: spinner or label swap. A `React.lazy` pane uses `PaneLoading` (`odk-ui`) as its `Suspense` fallback: its spinner waits 1s. Size a `Spinner` with `className` (`size-4`).

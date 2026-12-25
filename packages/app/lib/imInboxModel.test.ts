@@ -790,6 +790,10 @@ describe("IM data hygiene (raw CLI/path titles & real latest message previews)",
         true,
       ),
     ).toBe("你：请把最新报价单发给客户");
+    // Another Agent's message isn't the user's own
+    expect(
+      formatLastMessagePreview("[offdesk orch 646635bd reply from orchestrator | thread 27645dce] 先别发布", "user"),
+    ).toBe("先别发布");
     expect(
       formatLastMessagePreview("Send latest quote", "user", false),
     ).toBe("You: Send latest quote");

@@ -5,7 +5,7 @@ import { ChevronRight } from "lucide-react";
 import { cn } from "@/lib/cn";
 import { useOdkUiStore, type OdkActionState } from "@/lib/odkUiStore";
 import { Button, type ButtonProps } from "./controls";
-import { Spinner } from "./surfaces";
+import { Badge, Spinner } from "./surfaces";
 
 export interface NavRowProps
   extends React.ButtonHTMLAttributes<HTMLButtonElement> {
@@ -249,6 +249,112 @@ export const ChatEventCard = React.forwardRef<
   />
 ));
 ChatEventCard.displayName = "OdkChatEventCard";
+
+const CHAT_LETTER_TONE = {
+  default: "text-foreground-muted",
+  info: "text-info-foreground",
+  success: "text-success",
+  attention: "text-amber-700 dark:text-amber-400",
+} as const;
+export type ChatLetterTone = keyof typeof CHAT_LETTER_TONE;
+
+/** Longer than this, a letter shows its beginning until it is opened. */
+const CHAT_LETTER_FOLD_CHARS = 360;
+
+/**
+ * ODK ChatLetter — a message in a chat from somebody else than the two who talk there: another
+ * Agent that asks, answers or hands something over. Who it is and what they want on one line,
+ * their words in a bubble under it, on the other side from the user's own.
+ */
+export function ChatLetter({
+  picture,
+  name,
+  onOpenSender,
+  openLabel,
+  purpose,
+  tone = "default",
+  reference,
+  length = 0,
+  isZh,
+  children,
+  "data-testid": testId,
+}: {
+  /** Who sent it, 20px. */
+  picture: React.ReactNode;
+  name: string;
+  /** Opens the chat it came from; without it the name is plain text. */
+  onOpenSender?: () => void;
+  openLabel?: string;
+  /** What it is for, in a word: 提问, 回复, 做完了. */
+  purpose: string;
+  tone?: ChatLetterTone;
+  /** The task it is about: ODK-12. */
+  reference?: string;
+  /** How many characters `children` holds; a long one is folded. */
+  length?: number;
+  isZh: boolean;
+  children: React.ReactNode;
+  "data-testid"?: string;
+}) {
+  const [open, setOpen] = React.useState(false);
+  const folds = length > CHAT_LETTER_FOLD_CHARS;
+  const who = (
+    <>
+      <span className="flex size-5 shrink-0 items-center justify-center overflow-hidden rounded-md bg-muted">
+        {picture}
+      </span>
+      <span className="min-w-0 truncate text-[13px] font-medium text-foreground">{name}</span>
+    </>
+  );
+  return (
+    <div
+      data-slot="odk-chat-letter"
+      data-testid={testId}
+      className="flex w-full max-w-[min(92%,600px)] min-w-0 flex-col items-start gap-1.5"
+    >
+      <div className="flex max-w-full min-w-0 items-center gap-2 text-xs">
+        {onOpenSender ? (
+          <UnstyledAction
+            title={openLabel}
+            aria-label={openLabel}
+            onClick={onOpenSender}
+            className="-mx-1 -my-0.5 flex min-w-0 items-center gap-1.5 rounded-md px-1 py-0.5 text-left hover:bg-accent pointer-coarse:-my-3 pointer-coarse:min-h-11"
+          >
+            {who}
+            <ChevronRight size={13} aria-hidden="true" className="shrink-0 text-foreground-muted" />
+          </UnstyledAction>
+        ) : (
+          <span className="flex min-w-0 items-center gap-1.5">{who}</span>
+        )}
+        <span className={cn("shrink-0", CHAT_LETTER_TONE[tone])}>{purpose}</span>
+        {reference ? (
+          <Badge variant="mono" size="sm" className="shrink-0">
+            {reference}
+          </Badge>
+        ) : null}
+      </div>
+      <div className="max-w-full min-w-0 rounded-[5px_16px_16px_16px] border border-border-outline bg-background px-3.5 py-2.5 text-sm leading-[1.55] text-foreground">
+        <div
+          className={cn(
+            "min-w-0",
+            folds && !open && "max-h-[8.6rem] overflow-hidden [mask-image:linear-gradient(black_65%,transparent)]",
+          )}
+        >
+          {children}
+        </div>
+        {folds ? (
+          <UnstyledAction
+            aria-expanded={open}
+            onClick={() => setOpen((v) => !v)}
+            className="mt-1 text-[13px] font-medium text-foreground-secondary hover:text-foreground pointer-coarse:-mb-2.5 pointer-coarse:min-h-11"
+          >
+            {open ? (isZh ? "收起" : "Show less") : isZh ? "展开全文" : "Show all"}
+          </UnstyledAction>
+        ) : null}
+      </div>
+    </div>
+  );
+}
 
 export interface ChatEventRowProps
   extends Omit<React.HTMLAttributes<HTMLSpanElement>, "title"> {

@@ -9,7 +9,26 @@ export interface OffdeskBatchItem {
   notice: OffdeskSystemNotice | null;
 }
 
+/** What another Agent of the same orchestration wants with its message. */
+export type OffdeskMailKind =
+  | "status"
+  | "question"
+  | "handoff"
+  | "reply"
+  | "worker_done"
+  | "escalation";
+
 export type OffdeskSystemNotice =
+  | {
+      /** Between Agents working together: `offdesk orchestrate send|ask|reply|worker-done`. */
+      kind: "mail";
+      mail: OffdeskMailKind;
+      from: string;
+      body: string;
+      /** The Hub typed only its beginning. */
+      truncated: boolean;
+      rawText: string;
+    }
   | {
       kind: "dossier";
       botName: string;
@@ -60,6 +79,28 @@ export type OffdeskSystemNotice =
     };
 
 const OFFDESK_PREFIX_RE = /^\[Offdesk\]\s*/i;
+
+/** The line the Hub types (`delivery_line` in `orchestration_mail_delivery.rs`). */
+const MAIL_RE =
+  /^\[offdesk orch [0-9a-f]+ (status|question|handoff|reply|worker_done|escalation) from ([^\]]+?) \| thread [0-9a-f]+\]\s*([\s\S]*)$/i;
+const MAIL_TRUNCATED_RE = /\s*… \(truncated; full text: offdesk orchestrate tree [0-9a-f]+\)\s*$/i;
+
+export function parseOrchestrationMail(
+  text: string,
+): Extract<OffdeskSystemNotice, { kind: "mail" }> | null {
+  const rawText = text.trim();
+  const match = MAIL_RE.exec(rawText);
+  if (!match) return null;
+  const body = match[3].replace(MAIL_TRUNCATED_RE, "").trim();
+  return {
+    kind: "mail",
+    mail: match[1].toLowerCase() as OffdeskMailKind,
+    from: match[2].trim(),
+    body,
+    truncated: MAIL_TRUNCATED_RE.test(match[3]),
+    rawText,
+  };
+}
 
 const DOSSIER_LINE_RE =
   /^你是\s*Bot\s*「([^」]+)」[。.]?\s*运行\s+offdesk\s+dossier\s+读取你的档案(?:[（(]v(\d+)[）)])?[。.]?$/;
@@ -302,7 +343,7 @@ function parseSingleOffdeskRest(
 }
 
 /**
- * Parse a Hub-injected `[Offdesk] ...` message into a structured `OffdeskSystemNotice`.
+ * Parse a Hub-injected `[Offdesk] ...` or `[offdesk orch ...]` message into a structured `OffdeskSystemNotice`.
  * Returns `null` for regular user messages or Bot ask-answer replies (which are handled
  * separately by `parseBotAskDeliveryMessage`).
  */
@@ -310,6 +351,8 @@ export function parseOffdeskSystemNotice(
   text: string,
 ): OffdeskSystemNotice | null {
   const trimmed = text.trim();
+  const mail = parseOrchestrationMail(trimmed);
+  if (mail) return mail;
   if (!trimmed || !OFFDESK_PREFIX_RE.test(trimmed)) {
     return null;
   }

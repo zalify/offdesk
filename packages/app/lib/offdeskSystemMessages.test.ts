@@ -2,6 +2,21 @@ import { describe, expect, it } from "vitest";
 import { parseOffdeskSystemNotice } from "./offdeskSystemMessages";
 
 describe("parseOffdeskSystemNotice", () => {
+  it("parses mail between Agents of an orchestration, without its ids", () => {
+    expect(
+      parseOffdeskSystemNotice(
+        "[offdesk orch 646635bd reply from orchestrator | thread 27645dce] 先别发布，等我确认。",
+      ),
+    ).toMatchObject({ kind: "mail", mail: "reply", from: "orchestrator", body: "先别发布，等我确认。", truncated: false });
+    expect(
+      parseOffdeskSystemNotice(
+        "[offdesk orch 646635bd worker_done from 5767d2c0 | thread 27645dce] done … (truncated; full text: offdesk orchestrate tree 646635bd)",
+      ),
+    ).toMatchObject({ kind: "mail", mail: "worker_done", from: "5767d2c0", body: "done", truncated: true });
+    // Someone writing about such a line isn't one
+    expect(parseOffdeskSystemNotice("为什么会有 [offdesk orch 646635bd reply from x | thread 27645dce]")).toBeNull();
+  });
+
   it("parses Bot dossier sync notices with version", () => {
     const parsed = parseOffdeskSystemNotice(
       "[Offdesk] 你是 Bot「Webmux」。运行 offdesk dossier 读取你的档案（v12）",

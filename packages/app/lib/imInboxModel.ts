@@ -9,6 +9,8 @@ import {
   systemLead,
   systemLineText,
 } from "@/lib/assistantModel";
+import { isFromPerson } from "@/lib/chatSenders";
+import { parseOrchestrationMail } from "@/lib/offdeskSystemMessages";
 import { stripOffdeskSystemTitlePrefix } from "@/lib/threadTitleAndRecap";
 import { ORG_OVERVIEW_SCOPE_ID } from "@/lib/unifiedSpaces";
 import {
@@ -97,6 +99,10 @@ export function formatLastMessagePreview(
   if (!lastText) return "";
   const trimmed = lastText.trim();
   if (!trimmed) return "";
+
+  // From another Agent, not from the user
+  const mail = parseOrchestrationMail(trimmed);
+  if (mail && !isFromPerson(mail.from)) return cleanSingleLine(plainPreview(mail.body));
 
   const isOwnerWrapper = stripOwnerPrefix(trimmed) !== null;
   const isSystemWrapper = !isOwnerWrapper && systemLineText(trimmed) !== null;

@@ -1,3 +1,4 @@
+import { parseOrchestrationMail } from "./offdeskSystemMessages";
 import type { LocalAgentTaskRecord } from "@offdesk/shared";
 import type {
   TerminalPlanStep,
@@ -73,6 +74,8 @@ function stripDelegationTail(text: string): string {
 
 function unwrapOffdeskEnvelopeLine(line: string): string {
   const trimmed = line.trim();
+  const mail = parseOrchestrationMail(trimmed);
+  if (mail) return mail.body;
   if (!/^\[Offdesk\]/i.test(trimmed)) return trimmed;
   const rest = trimmed.replace(/^\[Offdesk\]\s*/i, "").trim();
   if (!rest) return "";

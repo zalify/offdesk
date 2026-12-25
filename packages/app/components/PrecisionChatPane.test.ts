@@ -884,7 +884,7 @@ describe("PrecisionChatPane helpers", () => {
     );
   });
 
-  it("renders Offdesk system & Bot-mail notices as centered cards and hides Recall on them", () => {
+  it("renders Offdesk notices as cards, other Agents' messages as letters, and hides Recall on both", () => {
     const queryClient = new QueryClient({
       defaultOptions: { queries: { retry: false } },
     });
@@ -952,8 +952,10 @@ describe("PrecisionChatPane helpers", () => {
     );
 
     expect(html).toContain('data-notice-kind="dossier"');
-    expect(html).toContain('data-notice-kind="question"');
-    expect(html).toContain('data-notice-kind="handoff"');
+    // The question and the handoff: from whom, and none of the instructions to the Agent
+    expect(html.split('data-testid="precision-chat-letter"').length - 1).toBe(2);
+    expect(html).toContain("boss");
+    expect(html).not.toContain("offdesk reply");
     expect(html).toContain('data-notice-kind="remind"');
     expect(html).toContain('data-notice-kind="batch"');
     expect(html).toContain("v7");

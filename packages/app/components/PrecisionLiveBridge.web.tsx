@@ -266,6 +266,7 @@ import {
   isLocalHubUrl,
   PrecisionConnectionDialog,
 } from "./PrecisionConnectionDialog.web";
+import { ChatSendersContext } from "@/lib/chatSenders";
 import { PrecisionLiveChatHeader } from "./PrecisionLiveChatHeader.web";
 import { buildBotSessionTabs } from "./PrecisionBotSessionTabs.web";
 import { ChatSummaryPanel, type ChatOverview } from "./PrecisionChatSummary.web";
@@ -364,6 +365,7 @@ export interface PrecisionLiveBridgeProps {
 const DESKTOP_CHAT_PLACE: DetailPlace = { density: "dense" };
 const EMPTY_TRANSCRIPT_MESSAGES: readonly never[] = [];
 const EMPTY_FALLBACK_MESSAGES: readonly never[] = [];
+const EMPTY_RUNS: readonly never[] = [];
 const EMPTY_GRID_THREADS: readonly LocalAgentTaskRecord[] = [];
 const EMPTY_QUEUED_PROMPTS: readonly never[] = [];
 
@@ -3414,6 +3416,15 @@ export function PrecisionLiveBridge({
   );
 
   /** What the chat's title menu and its 摘要 tab list, on every end. */
+  const openChatById = useCallback(
+    (threadId: string) => {
+      const record = records.find((r) => r.id === threadId);
+      const owner = record ? chatAgentOf(record) : null;
+      if (owner) useOdkUiStore.getState().setSelectedAgentId(owner.id);
+      setActiveThreadId(threadId);
+    },
+    [chatAgentOf, records, setActiveThreadId],
+  );
   const chatOverviewOf = useCallback(
     (thread: LocalAgentTaskRecord): ChatOverview => {
       const agent = chatAgentOf(thread);
@@ -3443,12 +3454,7 @@ export function PrecisionLiveBridge({
         agents: agentMembers,
         spaceId: agent?.spaceId ?? effectiveMentionSpaceId,
         creatingChat: Boolean(agent) && creatingBotSessionId === agent?.id,
-        onOpenChat: (threadId) => {
-          const record = records.find((r) => r.id === threadId);
-          const owner = record ? chatAgentOf(record) : agent;
-          if (owner) useOdkUiStore.getState().setSelectedAgentId(owner.id);
-          setActiveThreadId(threadId);
-        },
+        onOpenChat: openChatById,
         onNewChat: agent ? () => void handleCreateBotSubSession(agent) : undefined,
         onArtifact: (request) => {
           // It opens beside the chat, so the terminal gives way to it
@@ -3699,248 +3705,264 @@ export function PrecisionLiveBridge({
               </div>
             ) : (
             <div className="flex min-h-0 flex-1 flex-col">
-              <PrecisionChatPane
-                onUnifiedViewerOpenChange={onUnifiedViewerOpenChange}
-                closeUnifiedViewerNonce={closeUnifiedViewerNonce}
-                activeThread={activeThread}
-                displayRef={
-                  activeAgent?.name ||
-                  displayRef ||
-                  (activeThread?.title
-                    ? activeThread.title
-                        .replace(/^[^\w\u4e00-\u9fa5]+/, "")
-                        .trim()
-                        .slice(0, 24)
-                    : "")
-                }
-                activeBotName={activeAgent?.name ?? null}
-                botSleepState={
-                  resolveThreadSleepState(hubBots, activeThread?.id) ??
-                  activeAgent?.sleepState ??
-                  null
-                }
-                transcriptMessages={transcriptMessages}
-                fallbackMessages={threadMessages}
-                isLoadingTranscript={isLoadingTranscript}
-                earlierMessages={
-                  activeThread ? earlierMessagesStatus(activeThread.id) : "none"
-                }
-                onLoadEarlierMessages={
-                  activeThread ? () => loadEarlierMessages(activeThread) : undefined
-                }
-                agentActivity={(() => {
-                  const base = resolveThreadAgentActivity(activeThread);
-                  const live = activeThread
-                    ? threadLiveActivityById.get(activeThread.id)
-                    : undefined;
-                  if (
-                    base.busy &&
-                    !base.waking &&
-                    !base.sending &&
-                    !base.stopping &&
-                    live?.summary
-                  ) {
-                    return { ...base, detail: live.summary };
+              <ChatSendersContext.Provider
+                value={{
+                  threadId: activeThread?.id ?? null,
+                  agentId: activeAgent?.id ?? null,
+                  parentId: activeThread
+                    ? (threadOrigins.get(activeThread.id)?.parentId ?? null)
+                    : null,
+                  threads: records,
+                  runs: hubSnapshot?.agent_runs ?? EMPTY_RUNS,
+                  agents: agentMembers,
+                  agentOf: chatAgentOf,
+                  titleOf: (thread) => cleanConversationTitle(thread.title, ""),
+                  onOpen: openChatById,
+                }}
+              >
+                <PrecisionChatPane
+                  onUnifiedViewerOpenChange={onUnifiedViewerOpenChange}
+                  closeUnifiedViewerNonce={closeUnifiedViewerNonce}
+                  activeThread={activeThread}
+                  displayRef={
+                    activeAgent?.name ||
+                    displayRef ||
+                    (activeThread?.title
+                      ? activeThread.title
+                          .replace(/^[^\w\u4e00-\u9fa5]+/, "")
+                          .trim()
+                          .slice(0, 24)
+                      : "")
                   }
-                  return base;
-                })()}
-                sessionUsage={
-                  activeThread ? (usageByThread[activeThread.id] ?? null) : null
-                }
-                queuedPrompts={(() => {
-                  if (!activeThread) return EMPTY_QUEUED_PROMPTS;
-                  const raw = queuedByThread[activeThread.id];
-                  if (!raw || raw.length === 0) return EMPTY_QUEUED_PROMPTS;
-                  const tail =
-                    transcriptMessages[transcriptMessages.length - 1];
-                  if (
-                    tail?.role === "user" &&
-                    tail.id.startsWith("optimistic-send-")
-                  ) {
-                    const tailTrim = tail.text.trim();
-                    const filtered = raw.filter(
-                      (item) => item.body.trim() !== tailTrim,
+                  activeBotName={activeAgent?.name ?? null}
+                  botSleepState={
+                    resolveThreadSleepState(hubBots, activeThread?.id) ??
+                    activeAgent?.sleepState ??
+                    null
+                  }
+                  transcriptMessages={transcriptMessages}
+                  fallbackMessages={threadMessages}
+                  isLoadingTranscript={isLoadingTranscript}
+                  earlierMessages={
+                    activeThread ? earlierMessagesStatus(activeThread.id) : "none"
+                  }
+                  onLoadEarlierMessages={
+                    activeThread ? () => loadEarlierMessages(activeThread) : undefined
+                  }
+                  agentActivity={(() => {
+                    const base = resolveThreadAgentActivity(activeThread);
+                    const live = activeThread
+                      ? threadLiveActivityById.get(activeThread.id)
+                      : undefined;
+                    if (
+                      base.busy &&
+                      !base.waking &&
+                      !base.sending &&
+                      !base.stopping &&
+                      live?.summary
+                    ) {
+                      return { ...base, detail: live.summary };
+                    }
+                    return base;
+                  })()}
+                  sessionUsage={
+                    activeThread ? (usageByThread[activeThread.id] ?? null) : null
+                  }
+                  queuedPrompts={(() => {
+                    if (!activeThread) return EMPTY_QUEUED_PROMPTS;
+                    const raw = queuedByThread[activeThread.id];
+                    if (!raw || raw.length === 0) return EMPTY_QUEUED_PROMPTS;
+                    const tail =
+                      transcriptMessages[transcriptMessages.length - 1];
+                    if (
+                      tail?.role === "user" &&
+                      tail.id.startsWith("optimistic-send-")
+                    ) {
+                      const tailTrim = tail.text.trim();
+                      const filtered = raw.filter(
+                        (item) => item.body.trim() !== tailTrim,
+                      );
+                      return filtered.length > 0
+                        ? filtered
+                        : EMPTY_QUEUED_PROMPTS;
+                    }
+                    return raw;
+                  })()}
+                  onSteerQueuedPrompt={(itemId, body) => {
+                    if (activeThread) steerQueuedItem(activeThread, itemId, body);
+                  }}
+                  onRemoveQueuedPrompt={(itemId) => {
+                    if (activeThread) removeQueuedItem(activeThread, itemId);
+                  }}
+                  onInterrupt={() => {
+                    if (activeThread) void interruptThread(activeThread);
+                  }}
+                  composerValue={
+                    composerDraftsByThread[activeThread?.id ?? "__new__"] ?? ""
+                  }
+                  onComposerChange={(next) =>
+                    setComposerValueForThread(activeThread?.id ?? "__new__", next)
+                  }
+                  onSend={(finalText) => handleSendMessage(activeThread, finalText)}
+                  onSwitchModel={(_modelId, command) =>
+                    handleRunControlCommand(activeThread, command)
+                  }
+                  onSwitchEffort={(_effortId, command) =>
+                    handleRunControlCommand(activeThread, command)
+                  }
+                  onRunSlashCommand={(command) =>
+                    handleRunControlCommand(activeThread, command)
+                  }
+                  onRetrySend={
+                    activeThread
+                      ? () => retryLastUnconfirmed(activeThread)
+                      : undefined
+                  }
+                  onRecallMessage={
+                    canRecallIn(activeThread)
+                      ? (message) =>
+                          void handleRecallMessage(activeThread, message)
+                      : undefined
+                  }
+                  recallingMessageId={
+                    activeThread
+                      ? (recallingMessageIdByThread[activeThread.id] ?? null)
+                      : null
+                  }
+                  answeredQuestions={answeredQuestions}
+                  answeredQuestionAt={answeredQuestionAt}
+                  questionErrorByMsgId={questionErrorByMsgId}
+                  onSubmitQuestions={(msgId, questions, answers) => {
+                    if (activeThread) {
+                      return submitQuestions(activeThread, msgId, questions, answers);
+                    }
+                  }}
+                  onNudgeQuestionConfirm={
+                    activeThread
+                      ? () => nudgeQuestionConfirm(activeThread)
+                      : undefined
+                  }
+                  onOpenFileLink={(filePath, targetMachineId) => {
+                    const resolvedMachineId =
+                      targetMachineId ||
+                      activeThread?.machineId ||
+                      primaryMachine?.id ||
+                      hubChat.hubStatus.machineId ||
+                      "";
+                    if (!resolvedMachineId) return;
+                    const isDir = filePath.endsWith("/");
+                    setFocusedFileTarget({
+                      machineId: resolvedMachineId,
+                      path: isDir ? filePath.replace(/\/+$/, "") || "/" : filePath,
+                      cwd: activeThread?.cwd,
+                      kind: isDir ? "dir" : "file",
+                      seq: Date.now(),
+                    });
+                    onSelectStageTab("files");
+                  }}
+                  onOpenWorkItem={(itemNumber) => {
+                    setFocusedWorkItemNumber(itemNumber);
+                    onSelectStageTab("task");
+                  }}
+                  hubDrafts={hubDrafts}
+                  relatedDrafts={relatedDraftsOf(activeThread, activeAgent)}
+                  onOpenDraft={(draft) => {
+                    useOdkUiStore.getState().focusDoc(draft.id);
+                  }}
+                  onDraftCreated={(created) => {
+                    setHubDrafts((prev) => [
+                      created,
+                      ...prev.filter((d) => d.id !== created.id),
+                    ]);
+                  }}
+                  onDraftUpdated={(updated) => {
+                    setHubDrafts((prev) =>
+                      prev.map((d) => (d.id === updated.id ? updated : d)),
                     );
-                    return filtered.length > 0
-                      ? filtered
-                      : EMPTY_QUEUED_PROMPTS;
+                  }}
+                  onDraftDeleted={(id) => {
+                    setHubDrafts((prev) => prev.filter((d) => d.id !== id));
+                  }}
+                  waitingRun={activeWaitingRun}
+                  answeringRequestId={answeringRequestId}
+                  answerRequestError={
+                    activeWaitingRun
+                      ? (answerRequestErrorByRun[activeWaitingRun.id] ?? null)
+                      : null
                   }
-                  return raw;
-                })()}
-                onSteerQueuedPrompt={(itemId, body) => {
-                  if (activeThread) steerQueuedItem(activeThread, itemId, body);
-                }}
-                onRemoveQueuedPrompt={(itemId) => {
-                  if (activeThread) removeQueuedItem(activeThread, itemId);
-                }}
-                onInterrupt={() => {
-                  if (activeThread) void interruptThread(activeThread);
-                }}
-                composerValue={
-                  composerDraftsByThread[activeThread?.id ?? "__new__"] ?? ""
-                }
-                onComposerChange={(next) =>
-                  setComposerValueForThread(activeThread?.id ?? "__new__", next)
-                }
-                onSend={(finalText) => handleSendMessage(activeThread, finalText)}
-                onSwitchModel={(_modelId, command) =>
-                  handleRunControlCommand(activeThread, command)
-                }
-                onSwitchEffort={(_effortId, command) =>
-                  handleRunControlCommand(activeThread, command)
-                }
-                onRunSlashCommand={(command) =>
-                  handleRunControlCommand(activeThread, command)
-                }
-                onRetrySend={
-                  activeThread
-                    ? () => retryLastUnconfirmed(activeThread)
-                    : undefined
-                }
-                onRecallMessage={
-                  canRecallIn(activeThread)
-                    ? (message) =>
-                        void handleRecallMessage(activeThread, message)
-                    : undefined
-                }
-                recallingMessageId={
-                  activeThread
-                    ? (recallingMessageIdByThread[activeThread.id] ?? null)
-                    : null
-                }
-                answeredQuestions={answeredQuestions}
-                answeredQuestionAt={answeredQuestionAt}
-                questionErrorByMsgId={questionErrorByMsgId}
-                onSubmitQuestions={(msgId, questions, answers) => {
-                  if (activeThread) {
-                    return submitQuestions(activeThread, msgId, questions, answers);
-                  }
-                }}
-                onNudgeQuestionConfirm={
-                  activeThread
-                    ? () => nudgeQuestionConfirm(activeThread)
-                    : undefined
-                }
-                onOpenFileLink={(filePath, targetMachineId) => {
-                  const resolvedMachineId =
-                    targetMachineId ||
-                    activeThread?.machineId ||
-                    primaryMachine?.id ||
-                    hubChat.hubStatus.machineId ||
-                    "";
-                  if (!resolvedMachineId) return;
-                  const isDir = filePath.endsWith("/");
-                  setFocusedFileTarget({
-                    machineId: resolvedMachineId,
-                    path: isDir ? filePath.replace(/\/+$/, "") || "/" : filePath,
-                    cwd: activeThread?.cwd,
-                    kind: isDir ? "dir" : "file",
-                    seq: Date.now(),
-                  });
-                  onSelectStageTab("files");
-                }}
-                onOpenWorkItem={(itemNumber) => {
-                  setFocusedWorkItemNumber(itemNumber);
-                  onSelectStageTab("task");
-                }}
-                hubDrafts={hubDrafts}
-                relatedDrafts={relatedDraftsOf(activeThread, activeAgent)}
-                onOpenDraft={(draft) => {
-                  useOdkUiStore.getState().focusDoc(draft.id);
-                }}
-                onDraftCreated={(created) => {
-                  setHubDrafts((prev) => [
-                    created,
-                    ...prev.filter((d) => d.id !== created.id),
-                  ]);
-                }}
-                onDraftUpdated={(updated) => {
-                  setHubDrafts((prev) =>
-                    prev.map((d) => (d.id === updated.id ? updated : d)),
-                  );
-                }}
-                onDraftDeleted={(id) => {
-                  setHubDrafts((prev) => prev.filter((d) => d.id !== id));
-                }}
-                waitingRun={activeWaitingRun}
-                answeringRequestId={answeringRequestId}
-                answerRequestError={
-                  activeWaitingRun
-                    ? (answerRequestErrorByRun[activeWaitingRun.id] ?? null)
-                    : null
-                }
-                onAnswerRunRequest={(run, answer) => {
-                  void handleAnswerRunRequest(run, answer);
-                }}
-                openBotAsks={filterOpenBotAsksForThread(
-                  hubBotAsks,
-                  activeThread?.id,
-                )}
-                answeringBotAskId={answeringBotAskId}
-                botAskError={botAskError}
-                onAnswerBotAsk={(ask, answer) => {
-                  void handleAnswerBotAsk(ask, answer);
-                }}
-                onSkipBotAsk={(ask) => {
-                  void handleSkipBotAsk(ask);
-                }}
-                onSkipAllBotAsks={(asks) => {
-                  void handleSkipAllBotAsks(asks);
-                }}
-                onManageMcp={(serverName) => {
-                  useOdkUiStore.getState().openMcpServers({
-                    machineId: activeThread?.machineId ?? null,
-                    serverName,
-                  });
-                }}
-                onOpenTerminal={() => {
-                  if (activeThread && !hideHeader && isDesktopFormFactor) {
-                    setThreadMainView(activeThread.id, "terminal");
-                    return;
-                  }
-                  onSelectStageTab("terminal");
-                }}
-                agents={agentMembers}
-                activeAgentId={activeAgent?.id ?? null}
-                currentSpaceId={
-                  activeAgent?.spaceId ?? effectiveMentionSpaceId
-                }
-                spaceNameById={spaceNameById}
-                onDispatchToAgent={(targetAgent, body) =>
-                  handleDispatchMentionToAgent(activeThread, targetAgent, body)
-                }
-                onOpenAgent={(targetAgent, opts) => {
-                  const ui = useOdkUiStore.getState();
-                  const prevThreadId = activeThread?.id ?? ui.activeThreadId;
-                  ui.setSelectedAgentId(targetAgent.id);
-                  selectAgent(targetAgent);
-                  const nextActiveId = useOdkUiStore.getState().activeThreadId;
-                  if (!nextActiveId) return;
-                  if (ui.commandGridMode === "stack") {
-                    const sourceIdx = prevThreadId
-                      ? ui.commandGridSlotIds.indexOf(prevThreadId)
-                      : -1;
-                    const nextStack = openInStack({
-                      slotIds: ui.commandGridSlotIds,
-                      focusedSlot: ui.commandGridFocusedSlot,
-                      threadId: nextActiveId,
-                      afterIndex: sourceIdx >= 0 ? sourceIdx : undefined,
+                  onAnswerRunRequest={(run, answer) => {
+                    void handleAnswerRunRequest(run, answer);
+                  }}
+                  openBotAsks={filterOpenBotAsksForThread(
+                    hubBotAsks,
+                    activeThread?.id,
+                  )}
+                  answeringBotAskId={answeringBotAskId}
+                  botAskError={botAskError}
+                  onAnswerBotAsk={(ask, answer) => {
+                    void handleAnswerBotAsk(ask, answer);
+                  }}
+                  onSkipBotAsk={(ask) => {
+                    void handleSkipBotAsk(ask);
+                  }}
+                  onSkipAllBotAsks={(asks) => {
+                    void handleSkipAllBotAsks(asks);
+                  }}
+                  onManageMcp={(serverName) => {
+                    useOdkUiStore.getState().openMcpServers({
+                      machineId: activeThread?.machineId ?? null,
+                      serverName,
                     });
-                    ui.setCommandGridState(nextStack);
-                  } else if (
-                    opts?.openBeside &&
-                    isDesktopFormFactor &&
-                    prevThreadId &&
-                    prevThreadId !== nextActiveId
-                  ) {
-                    ui.setCommandGridState({
-                      mode: "stack",
-                      slotIds: [prevThreadId, nextActiveId],
-                      focusedSlot: 1,
-                    });
+                  }}
+                  onOpenTerminal={() => {
+                    if (activeThread && !hideHeader && isDesktopFormFactor) {
+                      setThreadMainView(activeThread.id, "terminal");
+                      return;
+                    }
+                    onSelectStageTab("terminal");
+                  }}
+                  agents={agentMembers}
+                  activeAgentId={activeAgent?.id ?? null}
+                  currentSpaceId={
+                    activeAgent?.spaceId ?? effectiveMentionSpaceId
                   }
-                }}
-              />
+                  spaceNameById={spaceNameById}
+                  onDispatchToAgent={(targetAgent, body) =>
+                    handleDispatchMentionToAgent(activeThread, targetAgent, body)
+                  }
+                  onOpenAgent={(targetAgent, opts) => {
+                    const ui = useOdkUiStore.getState();
+                    const prevThreadId = activeThread?.id ?? ui.activeThreadId;
+                    ui.setSelectedAgentId(targetAgent.id);
+                    selectAgent(targetAgent);
+                    const nextActiveId = useOdkUiStore.getState().activeThreadId;
+                    if (!nextActiveId) return;
+                    if (ui.commandGridMode === "stack") {
+                      const sourceIdx = prevThreadId
+                        ? ui.commandGridSlotIds.indexOf(prevThreadId)
+                        : -1;
+                      const nextStack = openInStack({
+                        slotIds: ui.commandGridSlotIds,
+                        focusedSlot: ui.commandGridFocusedSlot,
+                        threadId: nextActiveId,
+                        afterIndex: sourceIdx >= 0 ? sourceIdx : undefined,
+                      });
+                      ui.setCommandGridState(nextStack);
+                    } else if (
+                      opts?.openBeside &&
+                      isDesktopFormFactor &&
+                      prevThreadId &&
+                      prevThreadId !== nextActiveId
+                    ) {
+                      ui.setCommandGridState({
+                        mode: "stack",
+                        slotIds: [prevThreadId, nextActiveId],
+                        focusedSlot: 1,
+                      });
+                    }
+                  }}
+                />
+              </ChatSendersContext.Provider>
             </div>
             )}
           </div>
@@ -4015,6 +4037,10 @@ export function PrecisionLiveBridge({
       openAdoptThread,
       primaryMachine,
       reloadAvailabilityFor,
+      openChatById,
+      threadOrigins,
+      records,
+      hubSnapshot?.agent_runs,
     ],
   );
 

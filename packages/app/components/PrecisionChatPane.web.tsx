@@ -8,10 +8,8 @@ import React, {
 } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import type { EarlierMessagesStatus } from "@/lib/usePrecisionTranscripts";
-import { isImeComposingEvent } from "@/lib/imeGuard";
 import {
   ArrowDown,
-  ArrowRightLeft,
   Bell,
   Check,
   Download,
@@ -19,9 +17,7 @@ import {
   Image as ImageIcon,
   Layers,
   Loader2,
-  Mail,
   Paperclip,
-  Reply,
   RotateCcw,
   Send,
   SquareTerminal,
@@ -40,6 +36,7 @@ import type {
   LocalAgentTaskRecord,
 } from "@offdesk/shared";
 import { pathBasename } from "@/lib/assistantAttach";
+import { PrecisionChatLetter, isLetter } from "./PrecisionChatLetter.web";
 import { parseMessageSenderPrefix } from "@/lib/chatSenderAttribution";
 import {
   createDraftDatabase,
@@ -147,7 +144,6 @@ import { tryOpenInAppCloudLink } from "@/lib/cloudDeepLinks";
 import { cn } from "@/lib/cn";
 import {
   parseBotAskDeliveryMessage,
-  type TerminalPlanStep,
   type TerminalTranscriptMessage,
   type TerminalTranscriptQuestion,
 } from "@/lib/terminalTranscriptApi";
@@ -163,7 +159,6 @@ import {
   Badge,
   Button,
   IconButton,
-  Input,
   Menu,
   MenuItem,
   MenuPopup,
@@ -742,6 +737,8 @@ function formatBatchItemSummary(
         badge: isZh ? `提醒 · ${n.title}` : `Reminder · ${n.title}`,
         text: n.body,
       };
+    case "mail":
+      return { badge: n.from, text: n.body };
     case "notice":
       return {
         badge: n.from ? `${n.from} · ${n.title}` : n.title,
@@ -776,6 +773,25 @@ const OffdeskSystemNoticeCard = React.memo(function OffdeskSystemNoticeCard({
   knownAgentRefs: readonly KnownAgentRef[];
   onProseClick: (e: React.MouseEvent<HTMLDivElement>) => void;
 }) {
+  if (isLetter(notice)) {
+    return (
+      <PrecisionChatLetter
+        letter={notice}
+        isZh={isZh}
+        time={timeStr}
+        timeTitle={timeTitle}
+        renderText={(text) => (
+          <MarkdownBubble
+            text={text}
+            knownDrafts={knownDraftRefs}
+            knownAgents={knownAgentRefs}
+            onClick={onProseClick}
+            className="!w-auto !leading-[1.55]"
+          />
+        )}
+      />
+    );
+  }
   if (notice.kind === "dossier") {
     return (
       <div
@@ -818,35 +834,6 @@ const OffdeskSystemNoticeCard = React.memo(function OffdeskSystemNoticeCard({
   let headerRef: string | undefined;
 
   switch (notice.kind) {
-    case "question":
-      icon = <Mail size={12} strokeWidth={1.8} className="shrink-0 text-brand" />;
-      badgeVariant = "brand";
-      headerLabel = isZh
-        ? `来自 ${notice.from} 的提问`
-        : `Question from ${notice.from}`;
-      headerRef = notice.messageId ? `#${notice.messageId}` : undefined;
-      break;
-    case "handoff":
-      icon = (
-        <ArrowRightLeft
-          size={12}
-          strokeWidth={1.8}
-          className="shrink-0 text-brand"
-        />
-      );
-      badgeVariant = "brand";
-      headerLabel = isZh
-        ? `${notice.from} 移交任务`
-        : `Handoff from ${notice.from}`;
-      headerRef = notice.itemRef;
-      break;
-    case "reply":
-      icon = <Reply size={12} strokeWidth={1.8} className="shrink-0 text-brand" />;
-      badgeVariant = "info";
-      headerLabel = isZh
-        ? `${notice.from} 的回复`
-        : `Reply from ${notice.from}`;
-      break;
     case "remind":
       icon = <Bell size={12} strokeWidth={1.8} className="shrink-0 text-foreground-secondary" />;
       badgeVariant = "secondary";
@@ -864,9 +851,7 @@ const OffdeskSystemNoticeCard = React.memo(function OffdeskSystemNoticeCard({
     case "notice":
       icon = <Bell size={12} strokeWidth={1.8} className="shrink-0 text-foreground-secondary" />;
       badgeVariant = "neutral";
-      headerLabel = notice.from
-        ? `${notice.from} · ${notice.title}`
-        : notice.title;
+      headerLabel = notice.title;
       headerRef = notice.itemRef;
       break;
   }
@@ -901,28 +886,7 @@ const OffdeskSystemNoticeCard = React.memo(function OffdeskSystemNoticeCard({
         </div>
 
         <div className="px-3 py-2 text-[13px] leading-[1.55] text-foreground">
-          {notice.kind === "handoff" ? (
-            <div className="flex flex-col gap-1.5">
-              <div className="font-medium text-foreground">{notice.title}</div>
-              {notice.doneMeans ? (
-                <div className="rounded-md bg-surface/80 px-2 py-1 text-xs text-foreground-muted">
-                  <span className="font-medium text-foreground-secondary">
-                    {isZh ? "验收标准：" : "Done means: "}
-                  </span>
-                  {notice.doneMeans}
-                </div>
-              ) : null}
-              {notice.body ? (
-                <MarkdownBubble
-                  text={notice.body}
-                  knownDrafts={knownDraftRefs}
-                  knownAgents={knownAgentRefs}
-                  onClick={onProseClick}
-                  className="!w-auto !text-[13px] !leading-[1.55]"
-                />
-              ) : null}
-            </div>
-          ) : notice.kind === "batch" ? (
+          {notice.kind === "batch" ? (
             <div className="flex flex-col divide-y divide-border-outline/60">
               {notice.items.map((item, idx) => {
                 const summary = formatBatchItemSummary(item, isZh);
@@ -1501,7 +1465,7 @@ export function PrecisionChatPane({
   onUnifiedViewerOpenChange,
   closeUnifiedViewerNonce,
 }: PrecisionChatPaneProps) {
-  const { locale, t } = useI18n();
+  const { locale } = useI18n();
   const isZh = locale === "zh-CN";
   const queryClient = useQueryClient();
 
