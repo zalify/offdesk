@@ -6,7 +6,7 @@ import React, {
   useRef,
   useState,
 } from "react";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQueryClient } from "@tanstack/react-query";
 import type { EarlierMessagesStatus } from "@/lib/usePrecisionTranscripts";
 import { isImeComposingEvent } from "@/lib/imeGuard";
 import {
@@ -35,7 +35,6 @@ import { pathBasename } from "@/lib/assistantAttach";
 import { parseMessageSenderPrefix } from "@/lib/chatSenderAttribution";
 import {
   createDraftDatabase,
-  listDraftDatabases,
   readFile,
   RemoteFileError,
   upsertDraft,
@@ -45,13 +44,11 @@ import {
 import {
   createOpenArtifact,
   getOpenArtifactTypeMeta,
-  listOpenArtifacts,
   type OpenArtifactInfo,
   type OpenArtifactType,
 } from "@/lib/openArtifactsApi";
 import {
   chatArtifactKey,
-  collectChatArtifacts,
   type ChatArtifactItem,
 } from "@/lib/chatArtifacts";
 import {
@@ -172,13 +169,12 @@ import {
   type ChatAgentActivity,
   type ChatQueuedPrompt,
 } from "./PrecisionChatComposer.web";
-import { deriveThreadRecap } from "@/lib/threadTitleAndRecap";
+import { useChatArtifacts } from "@/lib/useChatArtifacts";
 import {
   detectMcpDisconnectError,
   resolveApprovalPromptPreview,
 } from "@/lib/chatApprovalAndMcp";
 import type { PrecisionAgentMember } from "./PrecisionDesktopShell.web";
-import { PrecisionChatStepsPanel } from "./PrecisionChatStepsPanel.web";
 import { AiWaveLoader } from "./PrecisionThreadActivity.web";
 import { PrecisionConfirmCard } from "./PrecisionConfirmCard.web";
 import { PrecisionQuestionCard } from "./PrecisionQuestionCard.web";
@@ -236,27 +232,10 @@ function isPlanOnlyToolMessage(msg: TerminalTranscriptMessage): boolean {
 }
 
 /**
- * Extract the latest `update_steps` / `TodoWrite` plan snapshot for the active
- * conversation so it can be docked in the live Steps rail instead of repeated
- * inline in the chat transcript.
- */
-export function extractLatestPlanSteps(
-  messages: readonly TerminalTranscriptMessage[],
-): readonly TerminalPlanStep[] {
-  for (let i = messages.length - 1; i >= 0; i--) {
-    const plan = messages[i]?.plan;
-    if (plan && plan.length > 0) {
-      return plan;
-    }
-  }
-  return [];
-}
-
-/**
  * Group consecutive pure-tool calls (without plan or interactive questions)
  * into collapsible blocks so long Bash/Read chains stay calm and scannable.
  * Pure step/plan updates are omitted from the inline stream because they are
- * rendered live in `PrecisionChatStepsPanel`.
+ * listed in the chat's 摘要 tab.
  */
 export function groupTranscriptBlocks(
   messages: readonly TerminalTranscriptMessage[],
@@ -1332,8 +1311,6 @@ export interface PrecisionChatPaneProps {
   activeBotName?: string | null;
   /** Optional Bot hibernation lifecycle state when chatting with a pinned Bot. */
   botSleepState?: BotSleepState | null;
-  /** Hide the always-visible right-side steps/artifacts rail (e.g. Feishu IM shell mode). */
-  hideStepsRail?: boolean;
   transcriptMessages: readonly TerminalTranscriptMessage[];
   fallbackMessages: readonly HubChatMessage[];
   isLoadingTranscript: boolean;
@@ -1508,7 +1485,6 @@ export function PrecisionChatPane({
   spaceNameById,
   onDispatchToAgent,
   onOpenAgent,
-  hideStepsRail = false,
   onUnifiedViewerOpenChange,
   closeUnifiedViewerNonce,
 }: PrecisionChatPaneProps) {
@@ -1620,20 +1596,6 @@ export function PrecisionChatPane({
         ? { threadKey, id: blockFirstMessageId(visibleBlocks[0]) }
         : null;
   }, [threadKey, visibleBlocks]);
-  const latestPlanSteps = useMemo(
-    () => extractLatestPlanSteps(transcriptMessages),
-    [transcriptMessages],
-  );
-  const threadRecap = useMemo(
-    () =>
-      deriveThreadRecap(
-        transcriptMessages,
-        fallbackMessages,
-        latestPlanSteps,
-        isZh,
-      ),
-    [fallbackMessages, isZh, latestPlanSteps, transcriptMessages],
-  );
   const knownDraftRefs = useMemo<readonly KnownDraftRef[]>(
     () =>
       hubDrafts
@@ -1655,74 +1617,21 @@ export function PrecisionChatPane({
   const onOpenAgentRef = useRef(onOpenAgent);
   onOpenAgentRef.current = onOpenAgent;
 
-  const openArtifactsQuery = useQuery<OpenArtifactInfo[]>({
-    queryKey: ["odk", "open-artifacts"],
-    queryFn: () => listOpenArtifacts(),
-    enabled: Boolean(activeThread?.id),
-    staleTime: 30_000,
-    refetchOnWindowFocus: false,
+  const {
+    artifacts: unifiedArtifacts,
+    openArtifactsQuery,
+    databasesQuery,
+  } = useChatArtifacts({
+    threadId: activeThread?.id,
+    agentId: activeAgentId,
+    agents,
+    spaceId: currentSpaceId,
+    hubDrafts,
+    relatedDrafts,
+    transcriptMessages,
+    fallbackMessages,
+    isZh,
   });
-  const databasesQuery = useQuery<DraftDatabase[]>({
-    queryKey: ["odk", "draft-databases"],
-    queryFn: async () => (await listDraftDatabases()) ?? [],
-    enabled: Boolean(activeThread?.id),
-    staleTime: 60_000,
-    refetchOnWindowFocus: false,
-  });
-
-  const activeAgentSessionIds = useMemo(() => {
-    if (!activeAgentId) return [];
-    const owner = agents.find((a) => a.id === activeAgentId);
-    if (!owner) return [];
-    const ids = new Set<string>();
-    if (owner.terminalId) ids.add(owner.terminalId);
-    for (const sid of owner.sessionIds ?? []) {
-      if (sid) ids.add(sid);
-    }
-    return Array.from(ids);
-  }, [activeAgentId, agents]);
-
-  const transcriptTexts = useMemo(
-    () => [
-      ...transcriptMessages.map((m) => m.text ?? ""),
-      ...fallbackMessages.map((m) => m.text ?? ""),
-    ],
-    [fallbackMessages, transcriptMessages],
-  );
-
-  const unifiedArtifacts = useMemo(
-    () =>
-      collectChatArtifacts({
-        hubDrafts,
-        relatedDrafts,
-        openArtifacts: openArtifactsQuery.data ?? [],
-        databases: databasesQuery.data ?? [],
-        activeThreadId: activeThread?.id,
-        activeAgentId,
-        agentSessionIds: activeAgentSessionIds,
-        currentSpaceId,
-        transcriptTexts,
-        isZh,
-      }),
-    [
-      activeAgentId,
-      activeAgentSessionIds,
-      activeThread?.id,
-      currentSpaceId,
-      databasesQuery.data,
-      hubDrafts,
-      isZh,
-      openArtifactsQuery.data,
-      relatedDrafts,
-      transcriptTexts,
-    ],
-  );
-
-  const showStepsOrRecap =
-    latestPlanSteps.length > 0 ||
-    Boolean(threadRecap) ||
-    unifiedArtifacts.length > 0 ||
-    Boolean(activeThread?.id);
 
   const [viewerState, setViewerState] = useState<UnifiedViewerTabsState>(
     EMPTY_UNIFIED_VIEWER_STATE,
@@ -1934,7 +1843,7 @@ export function PrecisionChatPane({
       ? currentSpaceId
       : null;
 
-  const openChatArtifact = useCallback((item: ChatArtifactItem) => {
+  const openChatArtifact = useCallback((item: Pick<ChatArtifactItem, "kind" | "id" | "title">) => {
     if (item.kind === "open-artifact") {
       setViewerState((prev) =>
         openUnifiedViewerTab(prev, {
@@ -2070,6 +1979,25 @@ export function PrecisionChatPane({
       setCreatingArtifact(false);
     }
   }, [activeThread?.id, creatingArtifact, isZh, queryClient, scopedSpaceIdForCreate]);
+
+  // Asked for from the chat's title or its 摘要 tab
+  const artifactRequest = useOdkUiStore((s) => s.chatArtifactRequest);
+  useEffect(() => {
+    if (!artifactRequest || artifactRequest.threadId !== activeThread?.id) return;
+    useOdkUiStore.getState().setChatArtifactRequest(null);
+    const { open, create } = artifactRequest;
+    if (open) openChatArtifact(open);
+    else if (create === "doc") void handleCreateDoc();
+    else if (create === "database") void handleCreateDatabase();
+    else if (create) void handleCreateOpenArtifact(create);
+  }, [
+    activeThread?.id,
+    artifactRequest,
+    handleCreateDatabase,
+    handleCreateDoc,
+    handleCreateOpenArtifact,
+    openChatArtifact,
+  ]);
 
   const artifactSwitcherSlot =
     unifiedArtifacts.length > 1 ? (
@@ -2694,24 +2622,6 @@ export function PrecisionChatPane({
           anySplitArtifactOpen && "@max-[640px]:invisible",
         )}
       >
-        {showStepsOrRecap ? (
-          <PrecisionChatStepsPanel
-            steps={latestPlanSteps}
-            recap={threadRecap}
-            artifacts={unifiedArtifacts}
-            activeArtifactKey={activeArtifactKey}
-            onOpenArtifact={openChatArtifact}
-            onCreateDoc={activeThread?.id ? () => void handleCreateDoc() : undefined}
-            onCreateOpenArtifact={
-              activeThread?.id ? (type) => void handleCreateOpenArtifact(type) : undefined
-            }
-            onCreateDatabase={activeThread?.id ? () => void handleCreateDatabase() : undefined}
-            creatingArtifact={creatingArtifact}
-            isZh={isZh}
-            variant="bar"
-          />
-        ) : null}
-
         {/* Scrollable conversation stream */}
         <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
         <div
@@ -3289,28 +3199,6 @@ export function PrecisionChatPane({
         </div>
       ) : null}
 
-      {showStepsOrRecap &&
-      !anySplitArtifactOpen &&
-      (!hideStepsRail ||
-        latestPlanSteps.length > 0 ||
-        unifiedArtifacts.length > 0 ||
-        Boolean(threadRecap)) ? (
-        <PrecisionChatStepsPanel
-          steps={latestPlanSteps}
-          recap={threadRecap}
-          artifacts={unifiedArtifacts}
-          activeArtifactKey={activeArtifactKey}
-          onOpenArtifact={openChatArtifact}
-          onCreateDoc={activeThread?.id ? () => void handleCreateDoc() : undefined}
-          onCreateOpenArtifact={
-            activeThread?.id ? (type) => void handleCreateOpenArtifact(type) : undefined
-          }
-          onCreateDatabase={activeThread?.id ? () => void handleCreateDatabase() : undefined}
-          creatingArtifact={creatingArtifact}
-          isZh={isZh}
-          variant="rail"
-        />
-      ) : null}
       {sentPreview ? (
         <React.Suspense fallback={null}>
           <TaskAttachmentPreviewDialog

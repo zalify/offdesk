@@ -127,12 +127,15 @@ export const PRECISION_SIDEBAR_WIDTH = 236;
 export const PRECISION_CHAT_COLUMN_WIDTH = 468;
 export const PRECISION_CHAT_COLUMN_MIN_WIDTH = 320;
 export const PRECISION_STAGE_MIN_WIDTH = 360;
+/** Narrower windows have no room for two conversations beside the list. */
+const SIDE_BY_SIDE_MIN_WIDTH = 1280;
 const CHAT_SPLIT_WIDTH_STORAGE_KEY = "odk:precision:chat-split-width";
 
 export type PrecisionDesktopShellMode = "feishu" | "classic";
 export type PrecisionNavItemId = "chat" | "bots" | "tasks" | "docs" | "files";
 export type PrecisionPrimaryView = PrecisionNavItemId | "settings";
 export type PrecisionStageTab =
+  | "summary"
   | "agent"
   | "canvas"
   | "doc"
@@ -238,12 +241,9 @@ export const PRECISION_STAGE_TABS: readonly {
 ] as const;
 
 /**
- * Right-side Workspace Inspector tabs:
- * Desktop uses the left chat header's `[Chat | Terminal]` switch as the single
- * Terminal entry, so the right Stage stays focused on the Agent's deliverables
- * and context: Artifacts (`doc`), Files (`files`), Tasks (`task`), and Profile
- * (`agent` when an AI member is active). Mobile/foldable passes
- * `hideTerminal = false` so Terminal stays reachable in its bottom sheet.
+ * The side panel's tabs: the conversation's summary first, then its outputs, files, open
+ * tasks (only when there are any) and the agent's profile. On desktop the chat header
+ * switches to the terminal, so only phone and foldable (`hideTerminal = false`) list it.
  */
 export function effectiveStageTab(
   tab: PrecisionStageTab,
@@ -258,14 +258,33 @@ export function effectiveStageTab(
 
 /** Tabs listed in the stage's tab bar, in order. */
 export function visibleStageTabs(
-  _shown: PrecisionStageTab,
+  shown: PrecisionStageTab,
   hasProfile: boolean,
   hideTerminal = true,
+  taskCount = 0,
 ): PrecisionStageTab[] {
-  const tabs: PrecisionStageTab[] = ["doc", "files", "task"];
+  const tabs: PrecisionStageTab[] = ["summary", "doc", "files"];
+  if (taskCount > 0 || shown === "task") tabs.push("task");
   if (hasProfile) tabs.push("agent");
   if (!hideTerminal) tabs.push("terminal");
   return tabs;
+}
+
+export function stageTabLabel(tab: PrecisionStageTab, isZh: boolean): string {
+  switch (tab) {
+    case "summary":
+      return isZh ? "摘要" : "Summary";
+    case "files":
+      return isZh ? "文件" : "Files";
+    case "task":
+      return isZh ? "任务" : "Tasks";
+    case "agent":
+      return isZh ? "档案" : "Profile";
+    case "terminal":
+      return isZh ? "终端" : "Terminal";
+    default:
+      return isZh ? "产出" : "Outputs";
+  }
 }
 
 export function createPrecisionShellState(
@@ -273,7 +292,7 @@ export function createPrecisionShellState(
 ): PrecisionDesktopShellState {
   return {
     activeNav: initial?.activeNav ?? "chat",
-    activeStageTab: initial?.activeStageTab ?? "doc",
+    activeStageTab: initial?.activeStageTab ?? "summary",
     activeThreadId: initial?.activeThreadId ?? null,
   };
 }
@@ -665,11 +684,14 @@ export interface PrecisionDesktopShellProps {
     stageOpen: boolean;
     onToggleStage: () => void;
     hideHeader?: boolean;
-    hideBotSessionTabs?: boolean;
-    leadingControl?: ReactNode;
+    /** Expands the chat over the list; given by the foldable shell. */
+    expandControl?: ReactNode;
+    onOpenSideBySide?: () => void;
     onUnifiedViewerOpenChange?: (open: boolean) => void;
     closeUnifiedViewerNonce?: number;
   }) => ReactNode;
+  /** The side panel's 摘要 tab. */
+  renderChatSummary?: (ctx: { activeThread: LocalAgentTaskRecord }) => ReactNode;
   renderCanvas?: (ctx: { activeThread: LocalAgentTaskRecord | null }) => ReactNode;
   renderTaskDoc?: (ctx: {
     mode: "doc" | "task";
@@ -709,7 +731,7 @@ export function PrecisionDesktopShell({
   onSelectNav,
   focusNavRequest,
   activeStageTab: controlledStageTab,
-  defaultStageTab = "doc",
+  defaultStageTab = "summary",
   onSelectStageTab,
   defaultStageOpen = false,
   activeThreadId: controlledThreadId,
@@ -776,6 +798,7 @@ export function PrecisionDesktopShell({
   onOpenCommandPalette,
   paletteTasks,
   renderChat,
+  renderChatSummary,
   renderCanvas,
   renderTaskDoc,
   renderFiles,
@@ -1763,6 +1786,14 @@ export function PrecisionDesktopShell({
 
   const renderStageContent = () => {
     switch (shownStageTab) {
+      case "summary":
+        return activeThread && renderChatSummary ? (
+          renderChatSummary({ activeThread })
+        ) : (
+          <div className={SLOT_EMPTY_CLASS}>
+            {isZh ? "打开一个对话，这里会显示它做到哪了" : "Open a chat to see where it stands"}
+          </div>
+        );
       case "agent":
         return activeAgent && renderAgentDossier ? (
           renderAgentDossier({ agent: activeAgent, activeThread })
@@ -2134,7 +2165,9 @@ export function PrecisionDesktopShell({
             splitMode &&
             Boolean(renderChat) &&
             !isAgentOfficeOrWorkspace &&
-            !isFeishuGroupChatOpen;
+            !isFeishuGroupChatOpen &&
+            // The 3-column shell starts it from the chat's ⋯ menu
+            (!isFeishuMode || commandGridMode === "stack");
           const showTopSpaces =
             !isFeishuMode && Boolean(onSelectSpace && unifiedSpaces.length > 0);
           const showPinned = !isFeishuMode && pinnedEntries.length > 0;
@@ -2902,7 +2935,12 @@ export function PrecisionDesktopShell({
                   onSelectStageTab: handleSelectStageTab,
                   stageOpen,
                   onToggleStage: handleToggleStage,
-                  hideBotSessionTabs: isFeishuMode,
+                  onOpenSideBySide:
+                    isFeishuMode &&
+                    typeof window !== "undefined" &&
+                    window.innerWidth >= SIDE_BY_SIDE_MIN_WIDTH
+                      ? handleToggleStackMode
+                      : undefined,
                   onUnifiedViewerOpenChange: handleUnifiedViewerOpenChange,
                   closeUnifiedViewerNonce,
                 })
@@ -2961,7 +2999,7 @@ export function PrecisionDesktopShell({
                 data-testid="precision-live-stage"
               >
                 <div
-                  className="box-border flex h-12 shrink-0 items-center justify-between gap-3 bg-transparent px-4"
+                  className="box-border flex h-[52px] shrink-0 items-center justify-between gap-3 border-b border-border-outline bg-surface pr-3 pl-4"
                   style={dragRegionStyle}
                   data-tauri-drag-region={tauriDesktop ? true : undefined}
                 >
@@ -2986,40 +3024,9 @@ export function PrecisionDesktopShell({
                           shownStageTab,
                           hasStageProfile,
                           hideStageTerminal,
+                          tabCounts?.task,
                         ).map((id) => {
-                          const count = tabCounts?.[id] ?? 0;
-                          const label =
-                            id === "doc"
-                              ? isZh
-                                ? "产物"
-                                : "Artifacts"
-                              : id === "files"
-                                ? isZh
-                                  ? "文件"
-                                  : "Files"
-                                : id === "task"
-                                  ? isZh
-                                    ? "任务"
-                                    : "Tasks"
-                                  : id === "agent"
-                                    ? isZh
-                                      ? "档案"
-                                      : "Profile"
-                                    : isZh
-                                      ? "终端"
-                                      : "Terminal";
-                          const icon =
-                            id === "doc" ? (
-                              <Sparkles size={13} strokeWidth={1.8} />
-                            ) : id === "files" ? (
-                              <FolderOpen size={13} strokeWidth={1.8} />
-                            ) : id === "task" ? (
-                              <CheckSquare size={13} strokeWidth={1.8} />
-                            ) : id === "agent" ? (
-                              <UserRound size={13} strokeWidth={1.8} />
-                            ) : (
-                              <Terminal size={13} strokeWidth={1.8} />
-                            );
+                          const count = id === "task" ? (tabCounts?.task ?? 0) : 0;
                           return (
                             <TabsTab
                               key={id}
@@ -3028,8 +3035,7 @@ export function PrecisionDesktopShell({
                               data-testid={`precision-stage-tab-${id}`}
                               className="h-7 gap-1.5 px-2.5 text-[12.5px]"
                             >
-                              {icon}
-                              <span>{label}</span>
+                              <span>{stageTabLabel(id, isZh)}</span>
                               {count > 0 ? (
                                 <span
                                   data-testid={`precision-stage-tab-count-${id}`}
@@ -3045,20 +3051,12 @@ export function PrecisionDesktopShell({
                     </TabsList>
                   </Tabs>
                   <div
-                    className="inline-flex min-w-0 items-center gap-2"
+                    className="inline-flex shrink-0 items-center gap-1"
                     style={{ WebkitAppRegion: "no-drag" } as React.CSSProperties}
                   >
-                    {activeThread ? (
-                      <span
-                        className="truncate font-mono text-xs text-foreground-muted"
-                        data-testid="precision-stage-thread-ref"
-                      >
-                        {formatThreadDisplayRef(activeThread)}
-                      </span>
-                    ) : null}
                     <IconButton
                       variant="ghost"
-                      size="icon-xs"
+                      size="icon-sm"
                       onClick={() => setStageMaximized((prev) => !prev)}
                       aria-label={
                         stageMaximized
@@ -3088,19 +3086,19 @@ export function PrecisionDesktopShell({
                     </IconButton>
                     <IconButton
                       variant="ghost"
-                      size="icon-xs"
+                      size="icon-sm"
                       onClick={handleToggleStage}
-                      aria-label="Collapse stage"
-                      title="Collapse stage"
+                      aria-label={isZh ? "收起侧面板" : "Close side panel"}
+                      title={isZh ? "收起侧面板" : "Close side panel"}
                       data-testid="precision-stage-collapse"
                     >
-                      <PanelRightClose size={15} strokeWidth={1.75} />
+                      <X size={17} strokeWidth={1.8} />
                     </IconButton>
                   </div>
                 </div>
 
                 <div
-                  className="-mx-px -mb-px flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-t-xl border-t border-border-outline bg-surface bg-clip-padding shadow-[0_-1px_2px_rgb(0_0_0/0.02)]"
+                  className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-surface"
                   role="tabpanel"
                   data-testid={`precision-stage-panel-${shownStageTab}`}
                 >

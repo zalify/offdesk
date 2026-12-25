@@ -198,7 +198,6 @@ describe("PrecisionDesktopShell Feishu 3-column mode", () => {
       updatedAt: 4_000,
     });
 
-    let receivedHideBotSessionTabs: boolean | undefined;
     let receivedStageOpen: boolean | undefined;
 
     const html = renderToStaticMarkup(
@@ -214,9 +213,8 @@ describe("PrecisionDesktopShell Feishu 3-column mode", () => {
           agents: [sampleAgent, waitingAgent],
           unifiedSpaces: sampleSpaces,
           onSelectSpace: () => {},
-          renderChat: ({ activeThread, stageOpen, hideBotSessionTabs }) => {
+          renderChat: ({ activeThread, stageOpen }) => {
             receivedStageOpen = stageOpen;
-            receivedHideBotSessionTabs = hideBotSessionTabs;
             return createElement(
               "div",
               { "data-slot": "chat" },
@@ -241,7 +239,6 @@ describe("PrecisionDesktopShell Feishu 3-column mode", () => {
     expect(html).not.toContain('data-testid="precision-live-stage"');
     expect(html).toContain("odk-shell-chat--expanded");
     // Sub-session tab strip is hidden in Feishu mode to keep a single clean header
-    expect(receivedHideBotSessionTabs).toBe(true);
     // Redundant breadcrumb bar is not rendered
     expect(html).not.toContain('data-testid="agent-thread-breadcrumb"');
   });

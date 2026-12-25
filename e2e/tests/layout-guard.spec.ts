@@ -386,6 +386,15 @@ async function setupLongChat(page: Page) {
 }
 
 
+/** Opens one of the conversation's outputs from the menu behind its title. */
+async function openOutput(page: Page, title: string) {
+  const menu = page.locator('[data-testid="precision-chat-title-menu"]');
+  if (!(await menu.isVisible())) {
+    await page.locator('[data-testid="precision-chat-title"]').first().click({ timeout: 1000 });
+  }
+  await menu.getByRole("button").filter({ hasText: title }).last().click({ timeout: 1000 });
+}
+
 const distanceFromBottom = (page: Page) =>
   page.evaluate((sel) => {
     const el = document.querySelector<HTMLElement>(sel)!;
@@ -984,9 +993,9 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
     const moreBtn = page.locator('[data-testid="precision-mobile-header-more-menu"]');
     const terminalItem = page.locator('[data-testid="precision-mobile-header-terminal-item"]');
     const profileItem = page.locator('[data-testid="precision-mobile-header-profile-item"]');
-    // The title is one too when conversations came from this one; it isn't an action
+    // The title is one too: it opens what the conversation has, it isn't an action
     const headerButtons = page.locator(
-      '[data-testid="precision-mobile-phone"] > header button:not([data-testid="precision-derived-threads-chip"])',
+      '[data-testid="precision-mobile-phone"] > header button:not([data-testid="precision-chat-title"])',
     );
 
     // Only back on the left and ⋯ on the right
@@ -1036,7 +1045,7 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
   });
 
   for (const width of [360, 390]) {
-    test(`Phone chat lists derived conversations from its title, with no extra row, at ${width}px`, async ({ browser }) => {
+    test(`Phone chat has one title row that opens everything about it, at ${width}px`, async ({ browser }) => {
       const context = await browser.newContext({
         viewport: { width, height: 844 },
         hasTouch: true,
@@ -1045,42 +1054,70 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
       });
       const page = await context.newPage();
       await setupApiMocks(page);
+      await hideFeedbackHint(page);
       await page.goto(`${baseUrl}/?token=layout-guard`, { waitUntil: "networkidle" });
-      const shot = async (name: string) => {
+      const audit = async (name: string) => {
+        await page.waitForTimeout(300);
         if (process.env.LAYOUT_SHOTS) {
-          await page.screenshot({ path: path.join(process.env.LAYOUT_SHOTS, `${name}-${width}.png`) });
+          await page.screenshot({ path: path.join(process.env.LAYOUT_SHOTS, `phone-title-${name}-${width}.png`) });
         }
+        expect(await auditLayout(page, `phone/title-${name}`)).toEqual([]);
       };
       const header = page.locator('[data-testid="precision-mobile-phone"] > header');
-      const title = header.locator('[data-testid="precision-derived-threads-chip"]');
-      const originBar = page.locator('[data-testid="precision-thread-origin-bar"]');
+      const title = header.locator('[data-testid="precision-chat-title"]');
+      const menu = page.locator('[data-testid="precision-chat-title-menu"]');
 
-      // The Agent's own chat: four came from it, and it came from nowhere, so no second row
+      // The Agent's own chat, right under the header: no bar between them
       await page.locator('[data-testid="precision-seg-bots"]').click();
       await page.getByText("ODK开发", { exact: true }).first().click();
-      await expect(title).toContainText("派生 4");
-      await expect(originBar).toHaveCount(0);
-      expect((await title.boundingBox())!.height).toBeGreaterThanOrEqual(36);
-      expect(await auditLayout(page, "phone/derived-title")).toEqual([]);
-      await shot("phone-derived-title");
+      await expect(title).toContainText("ODK开发");
+      const headerBox = (await header.boundingBox())!;
+      const chatBox = (await page.locator('[data-testid="precision-live-chat"]').boundingBox())!;
+      expect(headerBox.height).toBeLessThanOrEqual(60);
+      expect(chatBox.y).toBe(headerBox.y + headerBox.height);
+      expect((await title.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+      await audit("closed");
 
       await title.tap();
-      const list = page.locator('[data-testid="precision-derived-threads-list"]');
-      await expect(list).toBeVisible();
-      await page.waitForTimeout(300);
-      expect(await auditLayout(page, "phone/derived-list")).toEqual([]);
-      await shot("phone-derived-list");
+      await expect(menu).toContainText("ODK开发 的对话");
+      await expect(menu.locator('[aria-current="true"]')).toHaveText("主对话");
+      await expect(menu).toContainText("从这个对话派生的");
+      // Laid-out height: the menu may still be scaling in
+      for (const row of await menu.getByRole("button").all()) {
+        expect(await row.evaluate((el) => (el as HTMLElement).offsetHeight)).toBeGreaterThanOrEqual(40);
+      }
+      await audit("menu");
 
-      // A subtask that has its own side chat: the bar only says where it came from
-      await list.getByText("手机统一路由器（A）").tap();
-      await expect(list).toHaveCount(0);
+      // A subtask that has its own side chat says where it came from
+      await menu.getByText("手机统一路由器（A）").tap();
+      await expect(menu).toHaveCount(0);
       await expect(title).toContainText("手机统一路由器（A）");
-      await expect(title).toContainText("派生 1");
-      await expect(originBar).toContainText("来自");
-      expect(await auditLayout(page, "phone/derived-both")).toEqual([]);
-      await shot("phone-derived-both");
-      await page.locator('[data-testid="precision-thread-origin-open-parent"]').tap();
-      await expect(title).toContainText("派生 4");
+      await title.tap();
+      await expect(menu).toContainText("来自 ODK重构");
+      await expect(menu).toContainText("路由器单测补充");
+      await audit("menu-subtask");
+
+      // Rename in place: the field has the focus and keeps it
+      await menu.locator('[data-testid="precision-header-rename-btn"]').tap();
+      const field = page.locator('[data-testid="precision-header-rename-input"]');
+      await expect(field).toBeFocused();
+      await page.waitForTimeout(300);
+      await expect(field).toBeFocused();
+      await audit("rename");
+      await page.keyboard.press("Escape");
+      await expect(field).toHaveCount(0);
+
+      await title.tap();
+      await menu.locator('[data-testid="precision-thread-origin-open-parent"]').tap();
+      await expect(title).toContainText("ODK重构");
+
+      // 做到哪了 opens the panel on its summary
+      await title.tap();
+      await menu.locator('[data-testid="precision-chat-title-summary"]').tap();
+      const sheet = page.locator('[data-testid="precision-mobile-stage-sheet"]');
+      await expect(sheet.locator('[role="tab"][aria-selected="true"]')).toHaveText("摘要");
+      await expect(sheet.locator('[data-testid="precision-chat-summary"]')).toBeVisible();
+      await audit("summary");
       await context.close();
     });
   }
@@ -1562,9 +1599,7 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
 
       const stage = page.locator('[data-testid="draft-artifact-stage"]');
       const openFromChat = async (title: string) => {
-        const bar = page.locator('[data-testid="precision-chat-steps-bar"]');
-        if ((await bar.getByRole("button").count()) < 2) await bar.getByRole("button").first().click();
-        await bar.getByRole("button").filter({ hasText: title }).last().click();
+        await openOutput(page, title);
         await expect(stage).toBeVisible();
         await page.waitForTimeout(400);
       };
@@ -1706,14 +1741,7 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
       // from the list
       await expect(async () => {
         if (!(await stage.isVisible())) {
-          const rail = page.locator('[data-testid="precision-chat-steps-rail"]');
-          const bar = page.locator('[data-testid="precision-chat-steps-bar"]');
-          const list = (await rail.isVisible()) ? rail : bar;
-          const item = list.getByRole("button").filter({ hasText: "极力飞商务中心" });
-          if ((await list.getByRole("button").count()) < 2) {
-            await list.getByRole("button").first().click({ timeout: 1000 });
-          }
-          await item.last().click({ timeout: 1000 });
+          await openOutput(page, "极力飞商务中心");
         }
         await expect(stage).toBeVisible({ timeout: 1000 });
       }).toPass({ timeout: 20_000 });
@@ -1760,10 +1788,10 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
     });
   }
 
-  for (const { name, width, height, touch, list } of [
-    { name: "phone", width: 390, height: 844, touch: true, list: "precision-chat-steps-bar-body" },
-    { name: "foldable", width: 768, height: 960, touch: true, list: "precision-chat-steps-bar-body" },
-    { name: "desktop", width: 1440, height: 900, touch: false, list: "precision-chat-steps-rail-body" },
+  for (const { name, width, height, touch } of [
+    { name: "phone", width: 390, height: 844, touch: true },
+    { name: "foldable", width: 768, height: 960, touch: true },
+    { name: "desktop", width: 1440, height: 900, touch: false },
   ]) {
     test(`A long artifact list scrolls to its last item on ${name}`, async ({ browser }) => {
       const context = await browser.newContext({
@@ -1798,14 +1826,13 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
         await term11Row.click();
       }
 
-      const body = page.locator(`[data-testid="${list}"]`);
-      // Beside the chat where there is room, else behind a bar above the composer
-      const bar = page.locator('[data-testid="precision-chat-steps-bar"]').getByRole("button").first();
-      await expect(body.or(bar).first()).toBeVisible();
-      if (!(await body.isVisible())) await bar.click();
+      // Title › 查看全部 opens the panel's summary, which has them all
+      await page.locator('[data-testid="precision-chat-title"]').click();
+      await page.locator('[data-testid="precision-chat-title-all-artifacts"]').click();
+      const body = page.locator('[data-testid="precision-chat-summary"]');
       await expect(body).toBeVisible();
-      // The first few show with a button for the rest
-      await body.getByRole("button", { name: /展开全部|查看全部|显示全部|更多|Show|more/i }).last().click();
+      await page.waitForTimeout(400);
+      await body.locator('[data-testid="precision-chat-artifacts-show-all"]').click();
       await page.waitForTimeout(200);
 
       const composer = page.locator('[data-testid="precision-chat-composer"]').first();
@@ -1877,30 +1904,27 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
     const allFindings: LayoutFinding[] = [];
     allFindings.push(...(await auditLayout(page, "foldable/chat-initial")));
 
-    // A parent with derived conversations and an agent: the header is icon-only so the
-    // title keeps its room (derived count, terminal, ⋯, panel)
-    const openParent = page.locator('[data-testid="precision-thread-origin-open-parent"]').first();
-    if (await openParent.isVisible().catch(() => false)) {
-      await openParent.click();
+    // Beside the list the header is the title, 展开 and ⋯, so the title keeps its room
+    await page.locator('[data-testid="mobile-im-row-term-2"] button').click();
+    const chatTitle = page.locator('[data-testid="precision-chat-title"]');
+    await expect(chatTitle).toContainText("ODK重构");
+    const headerText = page.locator('[data-testid="precision-header-thread-title"]').first();
+    expect(await headerText.evaluate((el) => el.scrollWidth > el.clientWidth + 1)).toBe(false);
+    for (const [open, label] of [
+      [chatTitle, "chat-title-menu"],
+      [page.locator('[data-testid="precision-header-more-menu"]'), "chat-header-menu"],
+    ] as const) {
+      await open.click();
       await page.waitForTimeout(300);
-      await expect(page.locator('[data-testid="precision-derived-threads-chip"]').first()).toBeVisible();
-      const titleCut = await page
-        .locator('[data-testid="precision-header-thread-title"]')
-        .first()
-        .evaluate((el) => el.scrollWidth > el.clientWidth + 1);
-      expect(titleCut).toBe(false);
-      allFindings.push(...(await auditLayout(page, "foldable/derived-parent-header")));
+      await expect(
+        page.locator('[data-testid="precision-chat-title-menu"], [data-testid="precision-chat-menu-toggle-pin"]'),
+      ).toBeVisible();
+      allFindings.push(...(await auditLayout(page, `foldable/${label}`)));
       if (process.env.LAYOUT_SHOTS) {
-        await page.screenshot({ path: path.join(process.env.LAYOUT_SHOTS, "foldable-derived-parent-header.png") });
-      }
-      await page.locator('[data-testid="precision-header-more-menu"]').click();
-      await expect(page.locator('[data-testid="precision-header-pin-item"]')).toBeVisible();
-      allFindings.push(...(await auditLayout(page, "foldable/chat-header-menu")));
-      if (process.env.LAYOUT_SHOTS) {
-        await page.screenshot({ path: path.join(process.env.LAYOUT_SHOTS, "off221-foldable-menu.png") });
+        await page.screenshot({ path: path.join(process.env.LAYOUT_SHOTS, `foldable-${label}.png`) });
       }
       await page.keyboard.press("Escape");
-      await page.waitForTimeout(200);
+      await page.waitForTimeout(250);
     }
 
     await page.locator('[data-testid="precision-org-space-trigger"]').click();
@@ -2012,7 +2036,8 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
     await expect(masterPane).toBeVisible();
 
     // 4. Opening Stage auto-yields left master pane -> clean 50/50 hinge split; closing restores list
-    await page.locator('[data-testid="precision-stage-expand"]').first().click();
+    await page.locator('[data-testid="precision-header-more-menu"]').click();
+    await page.locator('[data-testid="precision-stage-expand"]').click();
     await expect(stagePane).toBeVisible();
     await expect(masterPane).toBeHidden();
     expect(await auditLayout(page, "foldable-redesign/stage-split")).toEqual([]);
@@ -2137,20 +2162,22 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
     await page.keyboard.press("Escape");
     await expect(palette).toHaveCount(0);
 
-    // A subtask: the bar over its chat says where it came from
+    // A subtask: its title's menu says where it came from, and nothing sits between it and the chat
+    const chatTitle = page.locator('[data-testid="precision-chat-title"]');
+    const titleMenu = page.locator('[data-testid="precision-chat-title-menu"]');
     await page.locator('[data-testid="desktop-im-row-term-12"] button').first().click();
     await page.waitForTimeout(300);
-    await expect(page.locator('[data-testid="precision-thread-origin-bar"]').first()).toBeVisible();
     allFindings.push(...(await auditLayout(page, "desktop/derived-chat")));
     await shot("desktop-derived-chat");
-    // Back to the conversation it came from: its 派生 N lists everything that came from it
-    await page.locator('[data-testid="precision-thread-origin-open-parent"]').first().click();
+    await chatTitle.click();
+    await titleMenu.locator('[data-testid="precision-thread-origin-open-parent"]').click();
+    // Back in the conversation it came from, the menu lists everything that came from it
+    await expect(chatTitle).toContainText("ODK重构");
+    await chatTitle.click();
+    await expect(titleMenu.locator('[data-testid="precision-derived-threads-list"]')).toBeVisible();
     await page.waitForTimeout(300);
-    await page.locator('[data-testid="precision-derived-threads-chip"]').first().click();
-    await page.waitForTimeout(300);
-    await expect(page.locator('[data-testid="precision-derived-threads-list"]').first()).toBeVisible();
-    allFindings.push(...(await auditLayout(page, "desktop/derived-popover")));
-    await shot("desktop-derived-popover");
+    allFindings.push(...(await auditLayout(page, "desktop/title-menu")));
+    await shot("desktop-title-menu");
     await page.keyboard.press("Escape");
     await page.waitForTimeout(200);
     // The rest of the conversation's actions are in the header's ⋯ menu
@@ -2161,13 +2188,12 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
     await page.keyboard.press("Escape");
     await page.waitForTimeout(200);
 
-    // Desktop stage exposes the persistent Workspace tabs (Artifacts, Files, Tasks, Profile)
-    // and hides the duplicate Terminal tab (Terminal lives in the left chat header switch).
+    // The side panel opens on the summary; the terminal is in the header's switch, not a tab
     await page.locator('[data-testid="precision-stage-expand"]').first().click();
     await page.waitForTimeout(300);
     await expect(page.locator('[data-testid="precision-live-stage"]')).toBeVisible();
-    await expect(page.locator('[data-testid="precision-stage-panel-doc"]')).toBeVisible();
-    for (const visible of ["doc", "files", "task", "agent"]) {
+    await expect(page.locator('[data-testid="precision-stage-panel-summary"]')).toBeVisible();
+    for (const visible of ["summary", "doc", "files", "agent"]) {
       await expect(page.locator(`[data-testid="precision-stage-tab-${visible}"]`)).toBeVisible();
     }
     await expect(page.locator('[data-testid="precision-stage-tab-terminal"]')).toHaveCount(0);
@@ -2830,10 +2856,7 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
       const stage = page.locator('[data-testid="draft-artifact-stage"]');
       await expect(async () => {
         if (!(await stage.isVisible())) {
-          const rail = page.locator('[data-testid="precision-chat-steps-rail"]');
-          const list = (await rail.isVisible()) ? rail : page.locator('[data-testid="precision-chat-steps-bar"]');
-          if ((await list.getByRole("button").count()) < 2) await list.getByRole("button").first().click({ timeout: 1000 });
-          await list.getByRole("button").filter({ hasText: "Acme" }).last().click({ timeout: 1000 });
+          await openOutput(page, "Acme");
         }
         await expect(stage).toBeVisible({ timeout: 1000 });
       }).toPass({ timeout: 20_000 });

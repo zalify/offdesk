@@ -900,30 +900,4 @@ describe("IM data hygiene (raw CLI/path titles & real latest message previews)",
       lastAt: 6_000,
     });
   });
-
-  it("renders activeAgent.name instead of raw CLI command in PrecisionLiveChatHeader", () => {
-    const html = renderToStaticMarkup(
-      createElement(I18nProvider, {
-        initialPreference: "zh-CN",
-        children: createElement(PrecisionLiveChatHeader, {
-          activeThread: makeThread("t-header-cli", {
-            title: "agy --conversation 4 ~/p/webmux",
-          }),
-          activeAgent: makeAgent("a-header-cli", "webmux 开发", {
-            terminalId: "t-header-cli",
-            role: "全栈开发",
-          }),
-          displayRef: "ODK-42",
-          dotVariant: "idle",
-          stageOpen: false,
-          hideHeader: false,
-          onSelectStageTab: () => {},
-          onToggleStage: () => {},
-        }),
-      }),
-    );
-
-    expect(html).toContain(">webmux 开发<");
-    expect(html).not.toContain("agy --conversation");
-  });
 });

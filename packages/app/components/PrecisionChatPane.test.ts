@@ -1,6 +1,7 @@
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { extractLatestPlanSteps } from "@/lib/planSteps";
 import { describe, expect, it } from "vitest";
 import {
   extractClickableFilePath,
@@ -16,7 +17,6 @@ import {
   composeMessageWithAttachments,
   computeVisibleMessageWindow,
   extractAllAttachments,
-  extractLatestPlanSteps,
   formatAttachmentSize,
   groupTranscriptBlocks,
   hasOpenTranscriptQuestion,

@@ -29,6 +29,7 @@ import type {
   PrecisionDesktopShellProps,
   PrecisionRelayStatus,
 } from "./PrecisionDesktopShell.web";
+import type { PrecisionMobileShellProps } from "./PrecisionMobileShell.web";
 import type { DraftInfo, TodoInfo } from "@/lib/api";
 import type { BotRuntimeEngine } from "./PrecisionAgentDialogs.web";
 import {
@@ -373,6 +374,10 @@ export interface PrecisionWorkbenchProps {
   onOpenTaskChat?: (task: CloudTaskItem) => void;
   /** Optional chat column renderer for the split workspace. */
   renderChat?: PrecisionDesktopShellProps["renderChat"];
+  /** The open conversation's title for the phone's top bar. */
+  renderChatTitle?: PrecisionMobileShellProps["renderChatTitle"];
+  /** The side panel's 摘要 tab. */
+  renderChatSummary?: PrecisionDesktopShellProps["renderChatSummary"];
   /** Optional live terminal renderer for the secondary `Terminal` tab. */
   renderTerminal?: PrecisionDesktopShellProps["renderTerminal"];
   /** Optional command palette trigger (`⌘K`). */
@@ -515,6 +520,8 @@ export function PrecisionWorkbench({
   onMoveToCloud,
   onOpenTaskChat,
   renderChat,
+  renderChatTitle,
+  renderChatSummary,
   renderTerminal,
   onOpenCommandPalette,
   cloudWorkspace,
@@ -773,6 +780,7 @@ export function PrecisionWorkbench({
 
   const sharedSlots = {
     renderChat,
+    renderChatSummary,
     renderAgentDossier: wrapLazySlot(({
       agent,
       activeThread,
@@ -1714,6 +1722,7 @@ export function PrecisionWorkbench({
           onRelayClick={onRelayClick}
           focusNavRequest={focusNavRequest}
           {...sharedSlots}
+          renderChatTitle={renderChatTitle}
         />
         {dossierEditDialog}
         {feedbackDialog}

@@ -18,11 +18,6 @@ export interface ChatMenuItemsProps {
   onBranchThread?: (record: LocalAgentTaskRecord) => void;
 }
 
-/** True when `ChatMenuItems` has at least one item for this conversation. */
-export function hasChatMenuItems(_props: Omit<ChatMenuItemsProps, "isZh">): boolean {
-  return true;
-}
-
 /** The conversation actions in the chat header's ⋯ menu, on phone, foldable and desktop. */
 export function ChatMenuItems({
   thread,
@@ -54,8 +49,8 @@ export function ChatMenuItems({
               ? "取消置顶"
               : "Unpin"
             : isZh
-              ? "置顶主线"
-              : "Pin main line"}
+              ? "置顶"
+              : "Pin"}
         </span>
       </MenuItem>
       {onSwitchThreadRuntime ? (

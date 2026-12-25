@@ -1,5 +1,7 @@
 import { create } from "zustand";
 import type { AgentBrowserView, LocalAgentTaskRecord } from "@offdesk/shared";
+import type { ChatArtifactItem } from "@/lib/chatArtifacts";
+import type { OpenArtifactType } from "@/lib/openArtifactsApi";
 import type { AdoptAgentDialogState } from "@/components/PrecisionAdoptAgentDialog.web";
 import type { SettingsSection } from "@/lib/settingsSections";
 import { ORG_OVERVIEW_SCOPE_ID } from "@/lib/unifiedSpaces";
@@ -149,7 +151,15 @@ export type OdkPrimaryNav =
   | "files"
   | "settings";
 
+/** An output to open beside a conversation, or a new one to make there. */
+export interface ChatArtifactRequest {
+  threadId: string;
+  open?: Pick<ChatArtifactItem, "kind" | "id" | "title">;
+  create?: "doc" | "database" | OpenArtifactType;
+}
+
 export type OdkStageTab =
+  | "summary"
   | "agent"
   | "canvas"
   | "doc"
@@ -220,6 +230,9 @@ export interface OdkUiState {
   /** Bumped by tapping 消息 while its list shows: the list scrolls to the next unread row. */
   inboxJumpSeq: number;
   jumpToNextUnread: () => void;
+  /** Asked for from the chat's title or its 摘要 tab; the conversation's chat does it and clears it. */
+  chatArtifactRequest: ChatArtifactRequest | null;
+  setChatArtifactRequest: (request: ChatArtifactRequest | null) => void;
   /** The live browser viewport picked on this device; null follows the screen (phone page on a phone). */
   agentBrowserView: AgentBrowserView | null;
   setAgentBrowserView: (view: AgentBrowserView) => void;
@@ -334,7 +347,7 @@ function createInitialDataState() {
   const initialGrid = readPersistedCommandGrid();
   return {
     activeNav: "chat" as OdkPrimaryNav,
-    activeStageTab: "doc" as OdkStageTab,
+    activeStageTab: "summary" as OdkStageTab,
     stageOpen: false,
     stageMaximized: false,
     selectedAgentId: null as string | null,
@@ -349,6 +362,7 @@ function createInitialDataState() {
     phoneDockHiders: 0,
     foldableArtifactSplitCount: 0,
     inboxJumpSeq: 0,
+    chatArtifactRequest: null as ChatArtifactRequest | null,
     agentBrowserView: null as AgentBrowserView | null,
     // The Hub's `org.name`, loaded once it is connected
     customOrgName: null,
@@ -415,6 +429,7 @@ export const useOdkUiStore = create<OdkUiState>((set, get) => ({
       return { actionStates: next };
     }),
 
+  setChatArtifactRequest: (request) => set({ chatArtifactRequest: request }),
   jumpToNextUnread: () => set((state) => ({ inboxJumpSeq: state.inboxJumpSeq + 1 })),
 
   setActiveNav: (nav) =>
@@ -708,7 +723,7 @@ export const useOdkUiStore = create<OdkUiState>((set, get) => ({
   resetUiStore: () =>
     set({
       activeNav: "chat",
-      activeStageTab: "doc",
+      activeStageTab: "summary",
       stageOpen: false,
       stageMaximized: false,
       selectedAgentId: null,
@@ -728,6 +743,7 @@ export const useOdkUiStore = create<OdkUiState>((set, get) => ({
       focusedTaskTarget: null,
       focusedDocTarget: null,
       focusedDossierTab: null,
+      chatArtifactRequest: null,
       focusedWorkItemNumber: null,
       composerDraftsByThread: {},
       actionStates: {},
