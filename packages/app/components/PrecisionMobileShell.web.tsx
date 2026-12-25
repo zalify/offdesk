@@ -37,6 +37,10 @@ import {
   UserPlus,
   X,
   CornerLeftUp,
+  Check,
+  FolderInput,
+  FolderMinus,
+  FolderPlus,
 } from "lucide-react";
 import type { ChatReloadAvailability } from "@/lib/chatReload";
 import type { LocalAgentTaskRecord, SpaceInfo } from "@offdesk/shared";
@@ -101,6 +105,7 @@ import { useVisualViewport } from "@/lib/hooks";
 import { useI18n } from "@/lib/i18n";
 import { useUiUpdateAction } from "@/lib/useUiUpdateAction";
 import { useDockInset } from "@/lib/useDockInset";
+import { useLongPress } from "@/lib/useLongPress";
 import { usePhoneKeyboardOpen } from "@/lib/usePhoneKeyboardOpen";
 import { isIosWebKit } from "@/lib/iosFocusZoom";
 import { isTauriMobile } from "@/lib/platform";
@@ -181,7 +186,10 @@ import {
   WorkspaceLogoPicker,
   WorkspaceSquareLogo,
 } from "./PrecisionWorkspaceLogo.web";
-import { PrecisionMobileInbox } from "./PrecisionMobileInbox.web";
+import {
+  PrecisionMobileInbox,
+  type MobileInboxRowActions,
+} from "./PrecisionMobileInbox.web";
 
 const MOBILE_IM_MODE_STORAGE_KEY = "odk:mobile-im-mode:v1";
 type MobileImMode = "inbox" | "classic";
@@ -448,48 +456,26 @@ export function PrecisionMobileShell({
     useState<LocalAgentTaskRecord | null>(null);
   const [deleteConfirmThread, setDeleteConfirmThread] =
     useState<LocalAgentTaskRecord | null>(null);
-  const longPressTimerRef = useRef<number | null>(null);
-  const longPressOriginRef = useRef<{ x: number; y: number } | null>(null);
-  const longPressFiredRef = useRef(false);
-
-  const clearLongPress = useCallback(() => {
-    if (longPressTimerRef.current !== null) {
-      window.clearTimeout(longPressTimerRef.current);
-      longPressTimerRef.current = null;
-    }
-    longPressOriginRef.current = null;
+  /** Set along with the target when an inbox row was long-pressed */
+  const [inboxRowActions, setInboxRowActions] =
+    useState<MobileInboxRowActions | null>(null);
+  const [pickingFolder, setPickingFolder] = useState(false);
+  const threadActionsOpen = threadActionTarget !== null || inboxRowActions !== null;
+  const openThreadActionSheet = useCallback((rec: LocalAgentTaskRecord) => {
+    setPickingFolder(false);
+    setInboxRowActions(null);
+    setThreadActionTarget(rec);
   }, []);
-
-  useEffect(() => clearLongPress, [clearLongPress]);
-
-  const startThreadLongPress = useCallback(
-    (rec: LocalAgentTaskRecord, e: React.PointerEvent) => {
-      if (e.pointerType === "mouse" && e.button !== 0) return;
-      clearLongPress();
-      longPressFiredRef.current = false;
-      longPressOriginRef.current = { x: e.clientX, y: e.clientY };
-      longPressTimerRef.current = window.setTimeout(() => {
-        longPressTimerRef.current = null;
-        longPressFiredRef.current = true;
-        setThreadActionTarget(rec);
-      }, 480);
-    },
-    [clearLongPress],
-  );
-
-  const moveThreadLongPress = useCallback(
-    (e: React.PointerEvent) => {
-      const origin = longPressOriginRef.current;
-      if (!origin) return;
-      if (
-        Math.abs(e.clientX - origin.x) > 8 ||
-        Math.abs(e.clientY - origin.y) > 8
-      ) {
-        clearLongPress();
-      }
-    },
-    [clearLongPress],
-  );
+  const openInboxRowActionSheet = useCallback((actions: MobileInboxRowActions) => {
+    setPickingFolder(false);
+    setInboxRowActions(actions);
+    setThreadActionTarget(actions.thread);
+  }, []);
+  const closeThreadActionSheet = useCallback(() => {
+    setThreadActionTarget(null);
+    setInboxRowActions(null);
+  }, []);
+  const bindThreadPress = useLongPress(openThreadActionSheet);
   const [stageSheetOpen, setStageSheetOpen] = useState(false);
 
   useEffect(() => {
@@ -919,10 +905,6 @@ export function PrecisionMobileShell({
   );
 
   const openThreadFromList = (rec: LocalAgentTaskRecord) => {
-    if (longPressFiredRef.current) {
-      longPressFiredRef.current = false;
-      return;
-    }
     onSelectThread(rec);
     setActiveNav("chat");
     setPhoneInboxChatOpen(true);
@@ -930,8 +912,7 @@ export function PrecisionMobileShell({
   };
   const openThreadActions = (rec: LocalAgentTaskRecord, e: React.MouseEvent) => {
     e.preventDefault();
-    clearLongPress();
-    setThreadActionTarget(rec);
+    openThreadActionSheet(rec);
   };
 
   // Every conversation is a top-level row; a derived one says where it came from above its title
@@ -989,12 +970,7 @@ export function PrecisionMobileShell({
               </span>
             ) : undefined
           }
-          onPointerDown={(e) => startThreadLongPress(rec, e)}
-          onPointerMove={moveThreadLongPress}
-          onPointerUp={clearLongPress}
-          onPointerCancel={clearLongPress}
-          onContextMenu={(e) => openThreadActions(rec, e)}
-          onClick={() => openThreadFromList(rec)}
+          {...bindThreadPress(rec, () => openThreadFromList(rec))}
           className={cn(
             "w-full min-w-0 text-[13px]",
             rowClassName,
@@ -1188,7 +1164,7 @@ export function PrecisionMobileShell({
       ? "edit_space"
       : deleteConfirmThread !== null
         ? "delete_confirm"
-        : threadActionTarget !== null
+        : threadActionsOpen
           ? "thread_action"
           : drawerSpaceSwitcherOpen || phoneSpaceSwitcherOpen
             ? "drawer_space_switcher"
@@ -1206,7 +1182,7 @@ export function PrecisionMobileShell({
         setDeleteConfirmThread(null);
         break;
       case "thread_action":
-        setThreadActionTarget(null);
+        closeThreadActionSheet();
         break;
       case "drawer_space_switcher":
         setDrawerSpaceSwitcherOpen(false);
@@ -2351,11 +2327,11 @@ export function PrecisionMobileShell({
       </SheetPopup>
     </Sheet>
 
-    {/* Long-press / context action sheet for mobile sidebar threads (prevents accidental delete) */}
+    {/* Long-press / context action sheet for inbox rows and sidebar threads (prevents accidental delete) */}
     <Sheet
-      open={Boolean(threadActionTarget)}
+      open={threadActionsOpen}
       onOpenChange={(nextOpen) => {
-        if (!nextOpen) setThreadActionTarget(null);
+        if (!nextOpen) closeThreadActionSheet();
       }}
     >
       <SheetPopup
@@ -2368,9 +2344,16 @@ export function PrecisionMobileShell({
             "pb-[max(16px,env(safe-area-inset-bottom))]",
         )}
       >
-        {threadActionTarget ? (() => {
-          const targetOwner = agentByTerminalId.get(threadActionTarget.id) ?? null;
-          const targetTitle = cleanConversationTitle(threadActionTarget.title);
+        {threadActionsOpen ? (() => {
+          const targetOwner = threadActionTarget
+            ? (agentByTerminalId.get(threadActionTarget.id) ?? null)
+            : null;
+          const targetTitle = threadActionTarget
+            ? cleanConversationTitle(threadActionTarget.title)
+            : inboxRowActions?.title;
+          const pinId = threadActionTarget?.id ?? inboxRowActions?.pinId ?? null;
+          const folders = inboxRowActions?.folders ?? null;
+          const folderName = folders?.items.find((f) => f.id === folders.assignedId)?.name;
           return (
             <>
               <div className="flex items-center justify-between gap-2 pb-1">
@@ -2378,44 +2361,125 @@ export function PrecisionMobileShell({
                   <div className="truncate text-sm font-semibold text-foreground">
                     {targetTitle}
                   </div>
-                  <div className="truncate font-mono text-[11px] text-foreground-muted">
-                    {threadActionTarget.ref}
-                  </div>
+                  {threadActionTarget ? (
+                    <div className="truncate font-mono text-[11px] text-foreground-muted">
+                      {threadActionTarget.ref}
+                    </div>
+                  ) : null}
                 </div>
                 <IconButton
                   variant="ghost"
                   size="icon-xs"
-                  onClick={() => setThreadActionTarget(null)}
+                  onClick={closeThreadActionSheet}
                   aria-label={isZh ? "关闭" : "Close"}
                 >
                   <X size={15} />
                 </IconButton>
               </div>
 
-              <div className="flex flex-col gap-1.5">
+              {pickingFolder && folders ? (
+              <div
+                className="flex max-h-[60dvh] flex-col gap-1.5 overflow-y-auto"
+                data-testid="precision-mobile-sheet-folders"
+              >
+                {folders.items.map((folder) => (
+                  <Button
+                    key={folder.id}
+                    variant="outline"
+                    size="sm"
+                    aria-pressed={folder.id === folders.assignedId}
+                    className="h-10 w-full shrink-0 justify-start gap-2.5"
+                    onClick={() => {
+                      closeThreadActionSheet();
+                      folders.assign(folder.id);
+                    }}
+                  >
+                    <Folder size={15} strokeWidth={1.8} />
+                    <span className="min-w-0 flex-1 truncate text-left">{folder.name}</span>
+                    {folder.id === folders.assignedId ? (
+                      <Check size={15} className="shrink-0 text-brand" />
+                    ) : null}
+                  </Button>
+                ))}
+                {folders.assignedId ? (
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    className="h-10 w-full shrink-0 justify-start gap-2.5"
+                    onClick={() => {
+                      closeThreadActionSheet();
+                      folders.assign(null);
+                    }}
+                  >
+                    <FolderMinus size={15} strokeWidth={1.8} />
+                    <span>{isZh ? "移出当前分组" : "Remove from folder"}</span>
+                  </Button>
+                ) : null}
                 <Button
                   variant="outline"
                   size="sm"
-                  data-testid="precision-mobile-sheet-pin-thread-btn"
-                  className="h-10 w-full justify-start gap-2.5"
+                  className="h-10 w-full shrink-0 justify-start gap-2.5"
                   onClick={() => {
-                    const target = threadActionTarget;
-                    setThreadActionTarget(null);
-                    togglePinThread(target.id);
+                    closeThreadActionSheet();
+                    folders.createAndAssign();
                   }}
                 >
-                  <Pin size={15} strokeWidth={1.8} />
-                  <span>
-                    {pinnedThreadSet.has(threadActionTarget.id)
-                      ? isZh
-                        ? "取消置顶主线"
-                        : "Unpin thread"
-                      : isZh
-                        ? "置顶主线"
-                        : "Pin thread"}
-                  </span>
+                  <FolderPlus size={15} strokeWidth={1.8} />
+                  <span>{isZh ? "新建分组并移入…" : "New folder & move…"}</span>
                 </Button>
-                {onBranchThread && canBranch(threadActionTarget) ? (
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  className="h-10 w-full shrink-0"
+                  onClick={() => setPickingFolder(false)}
+                >
+                  {isZh ? "返回" : "Back"}
+                </Button>
+              </div>
+              ) : (
+              <div className="flex flex-col gap-1.5">
+                {pinId ? (
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    data-testid="precision-mobile-sheet-pin-thread-btn"
+                    className="h-10 w-full justify-start gap-2.5"
+                    onClick={() => {
+                      closeThreadActionSheet();
+                      togglePinThread(pinId);
+                    }}
+                  >
+                    <Pin size={15} strokeWidth={1.8} />
+                    <span>
+                      {pinnedThreadSet.has(pinId)
+                        ? isZh
+                          ? "取消置顶"
+                          : "Unpin"
+                        : isZh
+                          ? "置顶"
+                          : "Pin"}
+                    </span>
+                  </Button>
+                ) : null}
+                {folders ? (
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    data-testid="precision-mobile-sheet-folder-btn"
+                    className="h-10 w-full justify-start gap-2.5"
+                    onClick={() => setPickingFolder(true)}
+                  >
+                    <FolderInput size={15} strokeWidth={1.8} />
+                    <span className="flex-1 text-left">{isZh ? "移入分组" : "Move to folder"}</span>
+                    {folderName ? (
+                      <span className="min-w-0 truncate text-foreground-muted">
+                        {folderName}
+                      </span>
+                    ) : null}
+                    <ChevronRight size={14} className="shrink-0 text-foreground-muted" />
+                  </Button>
+                ) : null}
+                {threadActionTarget && onBranchThread && canBranch(threadActionTarget) ? (
                   <Button
                     variant="outline"
                     size="sm"
@@ -2423,7 +2487,7 @@ export function PrecisionMobileShell({
                     className="h-10 w-full justify-start gap-2.5"
                     onClick={() => {
                       const target = threadActionTarget;
-                      setThreadActionTarget(null);
+                      closeThreadActionSheet();
                       setDrawerOpen(false);
                       onBranchThread(target);
                     }}
@@ -2433,7 +2497,7 @@ export function PrecisionMobileShell({
                   </Button>
                 ) : null}
 
-                {onUnnestThread && threadForks?.has(threadActionTarget.id) && !threadForks.get(threadActionTarget.id)?.fromRun ? (
+                {threadActionTarget && onUnnestThread && threadForks?.has(threadActionTarget.id) && !threadForks.get(threadActionTarget.id)?.fromRun ? (
                   <Button
                     variant="outline"
                     size="sm"
@@ -2441,7 +2505,7 @@ export function PrecisionMobileShell({
                     className="h-10 w-full justify-start gap-2.5"
                     onClick={() => {
                       const target = threadActionTarget;
-                      setThreadActionTarget(null);
+                      closeThreadActionSheet();
                       onUnnestThread(target);
                     }}
                   >
@@ -2450,7 +2514,7 @@ export function PrecisionMobileShell({
                   </Button>
                 ) : null}
 
-                {!targetOwner && onAdoptThread ? (
+                {threadActionTarget && !targetOwner && onAdoptThread ? (
                   <Button
                     variant="outline"
                     size="sm"
@@ -2458,7 +2522,7 @@ export function PrecisionMobileShell({
                     className="h-10 w-full justify-start gap-2.5"
                     onClick={() => {
                       const target = threadActionTarget;
-                      setThreadActionTarget(null);
+                      closeThreadActionSheet();
                       setDrawerOpen(false);
                       onAdoptThread(target);
                     }}
@@ -2468,14 +2532,14 @@ export function PrecisionMobileShell({
                   </Button>
                 ) : null}
 
-                {!targetOwner && onHandoffThread ? (
+                {threadActionTarget && !targetOwner && onHandoffThread ? (
                   <Button
                     variant="outline"
                     size="sm"
                     className="h-10 w-full justify-start gap-2.5"
                     onClick={() => {
                       const target = threadActionTarget;
-                      setThreadActionTarget(null);
+                      closeThreadActionSheet();
                       setDrawerOpen(false);
                       onHandoffThread(target);
                     }}
@@ -2485,7 +2549,7 @@ export function PrecisionMobileShell({
                   </Button>
                 ) : null}
 
-                {onDeleteThread ? (
+                {threadActionTarget && onDeleteThread ? (
                   <Button
                     variant="outline"
                     size="sm"
@@ -2493,7 +2557,7 @@ export function PrecisionMobileShell({
                     className="h-10 w-full justify-start gap-2.5 border-danger/30 text-danger hover:bg-danger/10"
                     onClick={() => {
                       const target = threadActionTarget;
-                      setThreadActionTarget(null);
+                      closeThreadActionSheet();
                       setDeleteConfirmThread(target);
                     }}
                   >
@@ -2508,11 +2572,12 @@ export function PrecisionMobileShell({
                   variant="ghost"
                   size="sm"
                   className="h-10 w-full"
-                  onClick={() => setThreadActionTarget(null)}
+                  onClick={closeThreadActionSheet}
                 >
                   {isZh ? "取消" : "Cancel"}
                 </Button>
               </div>
+              )}
             </>
           );
         })() : null}
@@ -2997,15 +3062,10 @@ export function PrecisionMobileShell({
                   <UnstyledAction
                     key={rec.id}
                     data-testid={`foldable-agent-subthread-${rec.id}`}
-                    onPointerDown={(e) => startThreadLongPress(rec, e)}
-                    onPointerMove={moveThreadLongPress}
-                    onPointerUp={clearLongPress}
-                    onPointerCancel={clearLongPress}
-                    onContextMenu={(e) => openThreadActions(rec, e)}
-                    onClick={() => {
+                    {...bindThreadPress(rec, () => {
                       setSelectedAgentId(agent.id);
                       onSelectThread(rec);
-                    }}
+                    })}
                     className={cn(
                       "flex min-h-[34px] w-full items-center justify-between gap-1.5 rounded-lg px-2 py-1 text-left text-xs transition-colors",
                       isRecActive
@@ -3413,7 +3473,7 @@ export function PrecisionMobileShell({
                       onSelectBotGroup={
                         onSelectBotGroup ? handleSelectInboxBotGroup : undefined
                       }
-                      onTogglePinThread={togglePinThread}
+                      onOpenRowActions={openInboxRowActionSheet}
                       nowMs={nowMs}
                     />
                   ) : foldableMasterMode === "bots" ? (
@@ -4588,7 +4648,7 @@ export function PrecisionMobileShell({
             onSelectBotGroup={
               onSelectBotGroup ? handleSelectInboxBotGroup : undefined
             }
-            onTogglePinThread={togglePinThread}
+            onOpenRowActions={openInboxRowActionSheet}
             nowMs={nowMs}
           />
         ) : showingConversation

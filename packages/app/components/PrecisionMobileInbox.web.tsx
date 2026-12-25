@@ -1,19 +1,15 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import {
-  Check,
   CheckCircle2,
   ChevronDown,
   ChevronRight,
   Folder,
-  FolderInput,
-  FolderMinus,
   FolderPlus,
   FolderTree,
   List,
   MessageSquare,
   Pencil,
   Pin,
-  PinOff,
   Search,
   Trash2,
   Users,
@@ -57,6 +53,7 @@ import {
 } from "@/lib/imInboxFolders";
 import { formatThreadActivityAge } from "@/lib/precisionThreadGrouping";
 import { cn } from "@/lib/cn";
+import { useLongPress } from "@/lib/useLongPress";
 import { useI18n } from "@/lib/i18n";
 import {
   ActionChip,
@@ -68,11 +65,6 @@ import {
   DialogTitle,
   IconButton,
   Input,
-  Menu,
-  MenuItem,
-  MenuPopup,
-  MenuSeparator,
-  MenuTrigger,
   UnstyledAction,
 } from "@/components/odk-ui";
 import { AgentPortrait } from "./AgentPortrait.web";
@@ -81,6 +73,22 @@ import {
   resolveConversationAgent,
 } from "./PrecisionAgentIcon.web";
 import type { PrecisionAgentMember } from "./PrecisionDesktopShell.web";
+
+/** What the action sheet needs to know about a long-pressed inbox row. */
+export interface MobileInboxRowActions {
+  title: string;
+  /** Missing for groups, and for agents that have no conversation yet */
+  thread: LocalAgentTaskRecord | null;
+  /** What pinning the row pins; null for groups */
+  pinId: string | null;
+  folders: {
+    items: ImInboxCustomFoldersState["folders"];
+    assignedId: string | null;
+    assign: (folderId: string | null) => void;
+    /** Asks for a name, then moves the row into the new folder */
+    createAndAssign: () => void;
+  };
+}
 
 export interface PrecisionMobileInboxProps {
   threads: readonly LocalAgentTaskRecord[];
@@ -98,7 +106,8 @@ export interface PrecisionMobileInboxProps {
   onSelectThread?: (record: LocalAgentTaskRecord) => void;
   onSelectAgent?: (agent: PrecisionAgentMember) => void;
   onSelectBotGroup?: (group: BotGroupSummary) => void;
-  onTogglePinThread?: (threadId: string) => void;
+  /** A row was long-pressed (or right-clicked): show what can be done with it. */
+  onOpenRowActions?: (actions: MobileInboxRowActions) => void;
   /** Initial active filter (useful for deep links & tests). */
   initialFilter?: ImInboxFilter;
   /** Initial search query (useful for deep links & tests). */
@@ -201,7 +210,7 @@ export function PrecisionMobileInbox({
   onSelectThread,
   onSelectAgent,
   onSelectBotGroup,
-  onTogglePinThread,
+  onOpenRowActions,
   initialFilter = "all",
   initialQuery = "",
   defaultViewMode,
@@ -223,9 +232,6 @@ export function PrecisionMobileInbox({
   );
   const [customFolders, setCustomFolders] = useState<ImInboxCustomFoldersState>(
     () => defaultCustomFolders ?? loadImInboxCustomFolders(),
-  );
-  const [openFolderMenuRowId, setOpenFolderMenuRowId] = useState<string | null>(
-    null,
   );
   const [folderDialog, setFolderDialog] = useState<FolderDialogState>(null);
   const [folderNameDraft, setFolderNameDraft] = useState("");
@@ -296,7 +302,6 @@ export function PrecisionMobileInbox({
   );
 
   const openCreateFolderDialog = useCallback((assignRowId: string | null) => {
-    setOpenFolderMenuRowId(null);
     setFolderNameDraft("");
     setFolderDialog({ type: "create", assignRowId });
   }, []);
@@ -318,7 +323,6 @@ export function PrecisionMobileInbox({
 
   const handleAssignRowToFolder = useCallback(
     (rowId: string, folderId: string | null) => {
-      setOpenFolderMenuRowId(null);
       updateCustomFolders((prev) =>
         assignRowToImInboxFolder(prev, rowId, folderId),
       );
@@ -455,6 +459,23 @@ export function PrecisionMobileInbox({
     }
   };
 
+  const bindRowPress = useLongPress<ImInboxRow>((row) =>
+    onOpenRowActions?.({
+      title: row.title,
+      thread: row.thread ?? null,
+      pinId:
+        row.kind === "thread"
+          ? (row.thread?.id ?? row.agent?.terminalId ?? null)
+          : null,
+      folders: {
+        items: customFolders.folders,
+        assignedId: customFolders.assignments[row.id] ?? null,
+        assign: (folderId) => handleAssignRowToFolder(row.id, folderId),
+        createAndAssign: () => openCreateFolderDialog(row.id),
+      },
+    }),
+  );
+
   const renderRow = (row: ImInboxRow) => {
     const isActive =
       row.kind === "group"
@@ -473,11 +494,6 @@ export function PrecisionMobileInbox({
       row.unreadCount > 99
         ? "99+"
         : String(Math.max(1, row.unreadCount));
-    const pinTargetId = row.thread?.id ?? row.agent?.terminalId ?? null;
-    const canPin =
-      row.kind === "thread" && Boolean(onTogglePinThread && pinTargetId);
-    const assignedFolderId = customFolders.assignments[row.id] ?? null;
-    const folderMenuOpen = openFolderMenuRowId === row.id;
     const agentBrand = row.agent
       ? resolveConversationAgent({
           agentKind: row.agent.engine ?? row.thread?.agentKind,
@@ -501,7 +517,7 @@ export function PrecisionMobileInbox({
         )}
       >
         <UnstyledAction
-          onClick={() => handleSelectRow(row)}
+          {...bindRowPress(row, () => handleSelectRow(row))}
           className="flex min-w-0 flex-1 items-center gap-2.5 text-left"
         >
           {/* Avatar + Live Status Dot */}
@@ -627,112 +643,6 @@ export function PrecisionMobileInbox({
           </span>
         </UnstyledAction>
 
-        {/* Move to QQ folder menu */}
-        <Menu
-          open={folderMenuOpen}
-          onOpenChange={(open) => setOpenFolderMenuRowId(open ? row.id : null)}
-        >
-          <MenuTrigger
-            render={
-              <IconButton
-                variant="ghost"
-                size="icon-xs"
-                data-testid={`mobile-im-folder-menu-${row.id}`}
-                aria-label={isZh ? "移入分组" : "Move to folder"}
-                title={isZh ? "移入分组" : "Move to folder"}
-                onClick={(e) => e.stopPropagation()}
-                className={cn(
-                  "size-7 shrink-0 rounded-lg",
-                  assignedFolderId
-                    ? "text-brand hover:bg-brand/10"
-                    : "text-foreground-muted/70 hover:text-foreground",
-                )}
-              />
-            }
-          >
-            <FolderInput size={13} strokeWidth={1.9} />
-          </MenuTrigger>
-          <MenuPopup
-            side="bottom"
-            align="end"
-            sideOffset={4}
-            className="w-44"
-          >
-            {customFolders.folders.map((folder) => {
-              const isAssigned = assignedFolderId === folder.id;
-              return (
-                <MenuItem
-                  key={folder.id}
-                  onClick={() => handleAssignRowToFolder(row.id, folder.id)}
-                >
-                  <Folder size={12} className="text-brand/80" />
-                  <span className="min-w-0 flex-1 truncate">
-                    {folder.name}
-                  </span>
-                  {isAssigned ? (
-                    <Check size={12} className="shrink-0 text-brand" />
-                  ) : null}
-                </MenuItem>
-              );
-            })}
-            {assignedFolderId ? (
-              <MenuItem onClick={() => handleAssignRowToFolder(row.id, null)}>
-                <FolderMinus size={12} className="text-foreground-muted" />
-                <span>{isZh ? "移出当前分组" : "Remove from folder"}</span>
-              </MenuItem>
-            ) : null}
-            {customFolders.folders.length > 0 || assignedFolderId ? (
-              <MenuSeparator />
-            ) : null}
-            <MenuItem onClick={() => openCreateFolderDialog(row.id)}>
-              <FolderPlus size={12} />
-              <span>{isZh ? "新建分组并移入…" : "New folder & move…"}</span>
-            </MenuItem>
-          </MenuPopup>
-        </Menu>
-
-        {/* Quick Pin / Unpin action */}
-        {canPin && pinTargetId ? (
-          <IconButton
-            variant="ghost"
-            size="icon-xs"
-            data-testid={`mobile-im-pin-btn-${row.id}`}
-            aria-label={
-              row.pinned
-                ? isZh
-                  ? `取消置顶 ${row.title}`
-                  : `Unpin ${row.title}`
-                : isZh
-                  ? `置顶 ${row.title}`
-                  : `Pin ${row.title}`
-            }
-            title={
-              row.pinned
-                ? isZh
-                  ? "取消置顶"
-                  : "Unpin"
-                : isZh
-                  ? "置顶主线"
-                  : "Pin"
-            }
-            onClick={(e) => {
-              e.stopPropagation();
-              onTogglePinThread?.(pinTargetId);
-            }}
-            className={cn(
-              "size-7 shrink-0 rounded-lg",
-              row.pinned
-                ? "text-brand hover:bg-brand/10"
-                : "text-foreground-muted/70 hover:text-foreground",
-            )}
-          >
-            {row.pinned ? (
-              <PinOff size={13} strokeWidth={1.9} />
-            ) : (
-              <Pin size={13} strokeWidth={1.9} />
-            )}
-          </IconButton>
-        ) : null}
       </div>
     );
   };
@@ -894,8 +804,8 @@ export function PrecisionMobileInbox({
           ) : (
             <div className="border-b border-border-outline/50 bg-surface px-4 py-2 text-[11.5px] text-foreground-muted">
               {isZh
-                ? "暂无对话，点击消息右侧按钮可移入分组"
-                : "Empty — move chats here from row menu"}
+                ? "暂无对话，长按对话可移入分组"
+                : "Empty. Touch and hold a chat to move it here"}
             </div>
           )
         ) : null}
@@ -1088,8 +998,8 @@ export function PrecisionMobileInbox({
                         : "All messages have been read."
                       : filter === "pinned"
                         ? isZh
-                          ? "还没有置顶主线，点击消息右侧图钉即可置顶。"
-                          : "No pinned threads yet."
+                          ? "还没有置顶的对话，长按对话即可置顶。"
+                          : "No pinned chats yet. Touch and hold a chat to pin it."
                         : isZh
                           ? "暂无对话，点击右上角 + 发起新消息。"
                           : "No conversations yet."}
