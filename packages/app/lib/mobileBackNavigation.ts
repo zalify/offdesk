@@ -9,8 +9,6 @@ const GUARD_STATE_KEY = "__odkMobileBackGuard";
 export type MobileShellModalKind =
   | "edit_org"
   | "edit_space"
-  | "delete_confirm"
-  | "thread_action"
   | "space_switcher";
 
 export interface MobileBackSnapshot {
@@ -161,7 +159,6 @@ export function useMobileBackHandler(active: boolean, onBack: () => void): void 
 
 const SHELL_MANAGED_OVERLAY_TESTIDS = new Set([
   "precision-mobile-stage-sheet",
-  "precision-mobile-thread-actions-sheet",
 ]);
 
 /**

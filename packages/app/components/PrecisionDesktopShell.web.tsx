@@ -10,11 +10,16 @@ import React, {
 } from "react";
 import { useQuery } from "@tanstack/react-query";
 import {
+  CheckSquare,
   Columns2,
   Maximize2,
+  MessageSquarePlus,
   Minimize2,
   Search,
+  Sparkles,
   Square,
+  SquareTerminal,
+  Users,
   X,
 } from "lucide-react";
 import type {
@@ -79,8 +84,13 @@ import {
 } from "./PrecisionWorkspaceEditDialogs.web";
 import {
   PrecisionFeishuRail,
-  PrecisionFeishuStreamColumn,
 } from "./PrecisionFeishuRail.web";
+import {
+  PrecisionMessageColumn,
+  useMessageSearch,
+  type CreateChoice,
+  type MessageSegment,
+} from "./PrecisionMessageColumn.web";
 import type { ImInboxRow } from "@/lib/imInboxModel";
 import { PrecisionAgentRoster } from "./PrecisionAgentRoster.web";
 import {
@@ -90,6 +100,7 @@ import {
 import { listBotGroups, type BotGroupSummary } from "@/lib/botGroupsApi";
 import { odkQueryClient, odkQueryKeys } from "@/lib/queryClient";
 import {
+  ListPane,
   IconButton,
   PaneLoading,
   Tabs,
@@ -511,6 +522,12 @@ export interface PrecisionDesktopShellProps {
   onMarkAllAgentsRead?: (agentIds: readonly string[]) => void;
   /** Called when the user promotes a regular conversation into an AI Member. */
   onAdoptThread?: (record: LocalAgentTaskRecord) => void;
+  /** 新建分身 of a chat that has no agent. */
+  onBranchThread?: (record: LocalAgentTaskRecord) => void;
+  /** 转为主对话, for a side chat. */
+  onUnnestThread?: (record: LocalAgentTaskRecord) => void;
+  /** Saves the order of a space's agent groups. */
+  onUpdateBotGroupOrder?: (spaceId: string, order: string[]) => Promise<void>;
   onHandoffThread?: (record: LocalAgentTaskRecord) => void;
   /** Called when the user archives an AI Member from its context menu. */
   onArchiveAgent?: (
@@ -524,7 +541,6 @@ export interface PrecisionDesktopShellProps {
   ) => void;
   /** Archived Bots shown in the Team recycle bin. */
   archivedAgents?: readonly PrecisionAgentMember[];
-  archivedAgentsLoading?: boolean;
   onLoadArchivedAgents?: () => Promise<void> | void;
   onRestoreAgent?: (agentId: string) => Promise<unknown> | void;
   /** Render-prop for the AI Member dossier (Soul / Rules / Memory) stage. */
@@ -654,11 +670,13 @@ export function PrecisionDesktopShell({
   onSelectAgent,
   onMarkAllAgentsRead,
   onAdoptThread,
+  onBranchThread,
+  onUnnestThread,
+  onUpdateBotGroupOrder,
   onHandoffThread,
   onArchiveAgent,
   onForkThreadToBot,
   archivedAgents,
-  archivedAgentsLoading,
   onLoadArchivedAgents,
   onRestoreAgent,
   renderAgentDossier,
@@ -861,6 +879,16 @@ export function PrecisionDesktopShell({
     () => sortActiveThreads(providedThreads ?? storeSnapshot),
     [providedThreads, storeSnapshot],
   );
+
+  const [messageSegment, setMessageSegment] = useState<MessageSegment>("chat");
+  const messageSearch = useMessageSearch();
+  // 消息 was tapped again: its list is what should show
+  const jumpSeq = useOdkUiStore((state) => state.inboxJumpSeq);
+  const [seenJumpSeq, setSeenJumpSeq] = useState(jumpSeq);
+  if (seenJumpSeq !== jumpSeq) {
+    setSeenJumpSeq(jumpSeq);
+    setMessageSegment("chat");
+  }
 
   const feishuInboxHoverRef = useRef<HoverDwellController | null>(null);
   if (!feishuInboxHoverRef.current) {
@@ -1492,6 +1520,75 @@ export function PrecisionDesktopShell({
     }
   };
 
+  // ── The list beside the chat ──────────────────────────────────────────────
+  const startAgentThread = onStartAgentThread
+    ? async (agent: PrecisionAgentMember) => {
+        setSelectedAgentId(agent.id);
+        const created = await onStartAgentThread(agent);
+        if (created) handleSelectThread(created);
+      }
+    : undefined;
+  const openBotGroupId = agentViewMode === "group" ? selectedBotGroupId : null;
+  const showingChatFromList = activeNav === "chat" && !openBotGroupId;
+  const activeSpace = unifiedSpaces.find((space) =>
+    [space.id, space.localSpaceId, space.cloudListId].includes(activeOfficeSpaceId),
+  );
+  const createChoices: CreateChoice[] = [
+    ...(onNewChat
+      ? [
+          {
+            id: "chat",
+            icon: <MessageSquarePlus />,
+            label: isZh ? "新对话" : "New chat",
+            shortcut: "⌘N",
+            onSelect: onNewChat,
+          },
+        ]
+      : []),
+    {
+      id: "group",
+      icon: <Users />,
+      label: isZh ? "新建群聊" : "New group chat",
+      onSelect: () => setCreateBotGroupOpen(true),
+    },
+    ...(onNewAgent
+      ? [
+          {
+            id: "agent",
+            icon: <Sparkles />,
+            label: isZh ? "新建智能体" : "New agent",
+            onSelect: onNewAgent,
+          },
+        ]
+      : []),
+    ...(onNewTerminal
+      ? [
+          {
+            id: "terminal",
+            icon: <SquareTerminal />,
+            label: isZh ? "新建终端" : "New terminal",
+            apart: true,
+            onSelect: () => {
+              if (activeNav !== "chat") handleSelectNav("chat");
+              onNewTerminal();
+            },
+          },
+        ]
+      : []),
+    ...(onNewTask
+      ? [
+          {
+            id: "task",
+            icon: <CheckSquare />,
+            label: isZh ? "新建任务" : "New task",
+            shortcut: "⌘T",
+            apart: !onNewTerminal,
+            onSelect: onNewTask,
+          },
+        ]
+      : []),
+  ];
+
   // The Mac window buttons are wider than the rail, so they get a strip of their own
   const macTitleBar = isMacTauri;
 
@@ -1587,6 +1684,7 @@ export function PrecisionDesktopShell({
           if (nav === "chat" && activeNav === "chat") {
             useOdkUiStore.getState().jumpToNextUnread();
           } else {
+            if (nav === "chat") setMessageSegment("chat");
             handleSelectNav(nav);
           }
         }}
@@ -1594,69 +1692,69 @@ export function PrecisionDesktopShell({
         accountMenu={accountMenu}
       />
       {activeNav === "chat" || activeNav === "bots" ? (
-        <PrecisionFeishuStreamColumn
-          unifiedSpaces={unifiedSpaces}
-          activeSpaceId={activeOfficeSpaceId}
-          scopedAgents={scopedAgents}
-          threads={regularThreads}
-          botGroups={botGroups}
-          pinnedThreadIds={pinnedThreadIds}
-          onTogglePinThread={(threadId) => togglePinThread(threadId)}
-          threadLiveActivityById={threadLiveActivityById}
-          activeThreadId={activeThread?.id ?? null}
-          activeBotGroupId={
-            agentViewMode === "group" ? selectedBotGroupId : null
-          }
-          selectedAgentId={selectedAgentId}
-          onSelectThread={handleSelectThread}
-          onSelectAgent={handleFeishuSelectAgent}
-          onSelectAgentThread={handleFeishuSelectAgentThread}
-          onStartAgentThread={
-            onStartAgentThread
-              ? async (agent) => {
-                  setSelectedAgentId(agent.id);
-                  const created = await onStartAgentThread(agent);
-                  if (created) {
-                    handleSelectThread(created);
-                  }
-                }
-              : undefined
-          }
-          onSelectBotGroup={handleFeishuSelectBotGroup}
-          onOpenAgentProfile={handleOpenAgentProfile}
-          onArchiveAgent={onArchiveAgent}
-          onForkThreadToBot={onForkThreadToBot}
-          archivedAgents={archivedAgents}
-          archivedAgentsLoading={archivedAgentsLoading}
-          onLoadArchivedAgents={onLoadArchivedAgents}
-          onRestoreAgent={onRestoreAgent}
-          onSetAgentGroup={onSetAgentGroup}
-          onRenameThread={onRenameThread}
-          onHandoffThread={onHandoffThread}
-          onAdoptThread={onAdoptThread}
-          onDeleteThread={handleDeleteThread}
-          onHoverRow={handleFeishuHoverRow}
-          onHoverLeave={() => feishuInboxHoverRef.current?.cancel()}
-          onTriggerCommandPalette={macTitleBar ? undefined : handleTriggerCommandPalette}
-          connection={connection}
-          onOpenConnection={onRelayClick}
-          onNewChat={onNewChat}
-          onNewTerminal={
-            onNewTerminal
-              ? () => {
-                  if (activeNav !== "chat") handleSelectNav("chat");
-                  onNewTerminal();
-                }
-              : undefined
-          }
-          onNewBotGroup={() => setCreateBotGroupOpen(true)}
-          onNewAgent={onNewAgent}
-          onNewTask={onNewTask}
-          isManageTeamOpen={activeNav === "bots"}
-          onOpenManageTeam={() => handleSelectNav("bots")}
-          footerNotice={sidebarNotice}
-          noDragRegionStyle={noDragRegionStyle}
-        />
+        <ListPane testId="precision-message-column" label={isZh ? "消息列表" : "Messages"}>
+          <PrecisionMessageColumn
+            segment={messageSegment}
+            onSegmentChange={setMessageSegment}
+            search={messageSearch}
+            searchesEverything
+            // The Mac's title bar has the search
+            onOpenCommandPalette={macTitleBar ? undefined : handleTriggerCommandPalette}
+            create={createChoices}
+            messages={{
+              threads: regularThreads,
+              agents: scopedAgents,
+              botGroups,
+              pinnedThreadIds,
+              threadForks,
+              threadLiveActivityById,
+              activeThreadId: showingChatFromList ? (activeThread?.id ?? null) : null,
+              activeBotGroupId: activeNav === "chat" ? openBotGroupId : null,
+              selectedAgentId: showingChatFromList ? selectedAgentId : null,
+              onSelectThread: (record, agent) =>
+                agent ? handleFeishuSelectAgentThread(agent, record) : handleSelectThread(record),
+              onSelectAgent: handleFeishuSelectAgent,
+              onSelectBotGroup: handleFeishuSelectBotGroup,
+              onHoverRow: handleFeishuHoverRow,
+              onHoverLeave: () => feishuInboxHoverRef.current?.cancel(),
+              connection,
+              onOpenConnection: onRelayClick,
+              onTogglePinThread: togglePinThread,
+              onRenameThread,
+              onStartAgentThread: startAgentThread,
+              onBranchThread,
+              onOpenAgentProfile: handleOpenAgentProfile,
+              onUnnestThread,
+              onForkThreadToBot,
+              onAdoptThread,
+              onHandoffThread,
+              onDeleteThread: handleDeleteThread,
+            }}
+            agents={{
+              agents: scopedAgents,
+              archivedAgents,
+              threadLiveActivityById,
+              selectedAgentId: activeNav === "bots" ? null : selectedAgentId,
+              groupOrder: activeSpace?.botGroupOrder,
+              onSelectAgent: handleFeishuSelectAgent,
+              onNewAgent,
+              manage: { active: activeNav === "bots", onOpen: () => handleSelectNav("bots") },
+              onStartAgentThread: startAgentThread,
+              onOpenAgentProfile: handleOpenAgentProfile,
+              onSetAgentGroup,
+              onReorderGroups:
+                activeSpace?.localSpaceId && onUpdateBotGroupOrder
+                  ? (order) => onUpdateBotGroupOrder(activeSpace.id, order)
+                  : undefined,
+              onArchiveAgent,
+              onLoadArchivedAgents,
+              onRestoreAgent,
+            }}
+          />
+          {sidebarNotice ? (
+            <div className="shrink-0 px-2.5 pt-1 pb-2 empty:hidden">{sidebarNotice}</div>
+          ) : null}
+        </ListPane>
       ) : null}
 
       {/* What is open, edge to edge beside the list */}

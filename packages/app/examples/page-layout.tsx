@@ -5,8 +5,12 @@
 import "../global.css";
 import { useState } from "react";
 import { createRoot } from "react-dom/client";
-import { FileText, Folder, MessageSquare, Plus, Table2, Trash2 } from "lucide-react";
+import { Bot, FileText, Folder, FolderInput, MessageSquare, Pencil, Plus, Table2, Trash2 } from "lucide-react";
 import {
+  ActionsDivider,
+  ActionsGroup,
+  ActionsItem,
+  ActionsMenu,
   ConfirmDeleteDialog,
   DetailBar,
   DetailBarAction,
@@ -15,7 +19,9 @@ import {
   DetailBody,
   DetailTitle,
   FilterChips,
+  ListAvatar,
   ListBody,
+  ListCount,
   ListDetailPage,
   ListEmpty,
   ListHeader,
@@ -23,7 +29,9 @@ import {
   ListLink,
   ListLinks,
   ListRow,
+  ListSection,
   ListSectionHeading,
+  ListState,
   ListTitleMenu,
   MenuItem,
   MenuRadioGroup,
@@ -31,6 +39,7 @@ import {
   PageFrameProvider,
   SegmentedControl,
   SegmentedControlItem,
+  type ActionsAt,
   type PageFrame,
 } from "@/components/odk-ui";
 import { I18nProvider } from "@/lib/i18n";
@@ -90,6 +99,8 @@ function ExamplePage() {
   const [folded, setFolded] = useState(false);
   const [place, setPlace] = useState("示例");
   const [deleting, setDeleting] = useState(false);
+  const [actionsAt, setActionsAt] = useState<ActionsAt | null>(null);
+  const [group, setGroup] = useState("本周");
   const open = items.find((item) => item.id === openId) ?? null;
   const shown = items.filter(
     (item) => (kind === "all" || item.kind === kind) && item.title.includes(query),
@@ -144,12 +155,65 @@ function ExamplePage() {
                 onOpen={() => setOpenId(item.id)}
               />
             ))}
-            <ListSectionHeading
+            <ListSection
               label="能收起的分组"
+              named
               count={2}
+              unread={3}
               collapsed={folded}
               onToggle={() => setFolded((prev) => !prev)}
-            />
+            >
+              <ListRow
+                picture={
+                  <ListAvatar working plain>
+                    <Bot />
+                  </ListAvatar>
+                }
+                title="长按或右键看操作"
+                time="刚刚"
+                meta="正在写周报"
+                metaTone="live"
+                metaEnd={<ListCount count={3} label="3 条未读" />}
+                onOpen={() => {}}
+                onOpenActions={setActionsAt}
+              />
+              <ListRow
+                picture={
+                  <ListAvatar plain>
+                    <Bot />
+                  </ListAvatar>
+                }
+                title="右边写状态"
+                meta="项目经理"
+                trailing={<ListState>空闲</ListState>}
+                onOpen={() => {}}
+              />
+            </ListSection>
+            <ActionsMenu
+              at={actionsAt}
+              onClose={() => setActionsAt(null)}
+              title="长按或右键看操作"
+            >
+              <ActionsItem icon={<Pencil />} onSelect={() => {}}>
+                重命名
+              </ActionsItem>
+              <ActionsGroup icon={<FolderInput />} label="移入分组" value={group}>
+                {["本周", "以后"].map((name) => (
+                  <ActionsItem
+                    key={name}
+                    icon={<Folder />}
+                    checked={name === group}
+                    onSelect={() => setGroup(name)}
+                  >
+                    {name}
+                  </ActionsItem>
+                ))}
+              </ActionsGroup>
+              <ActionsDivider />
+              <ActionsItem icon={<Trash2 />} destructive onSelect={() => {}}>
+                删除
+              </ActionsItem>
+            </ActionsMenu>
             <ListSectionHeading label="固定入口" />
             <ListLinks label="固定入口">
               <ListLink icon={<Folder />} title="文件" onOpen={() => {}} />

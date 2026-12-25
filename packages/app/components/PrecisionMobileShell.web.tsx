@@ -2,28 +2,18 @@ import { useHubPref } from "@/lib/useHubPref";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   ChevronLeft,
-  ChevronRight,
-  CopyPlus,
-  Folder,
   GitFork,
   MoreHorizontal,
   Maximize2,
   Minimize2,
   Terminal,
-  Pin,
-  PinOff,
-  Plus,
-  Search,
   SlidersHorizontal,
   Trash2,
   UserCheck,
   UserPlus,
   X,
-  CornerLeftUp,
-  Check,
-  FolderInput,
-  FolderMinus,
-  FolderPlus,
+  MessageSquarePlus,
+  Sparkles,
 } from "lucide-react";
 import type { ChatReloadAvailability } from "@/lib/chatReload";
 import type { LocalAgentTaskRecord, SpaceInfo } from "@offdesk/shared";
@@ -51,7 +41,6 @@ import {
 } from "@/lib/pinnedUnreadFocus";
 import type { ThreadLiveActivity } from "@/lib/threadLiveActivity";
 import {
-  canBranch,
   canUnnest,
   type ThreadForkMap,
 } from "@/lib/threadForks";
@@ -74,7 +63,6 @@ import {
   resolveThreadAgent,
 } from "@/lib/precisionThreadGrouping";
 import {
-  formatThreadDisplayRef,
   sortActiveThreads,
   type PrecisionAgentMember,
   type PrecisionPrimaryView,
@@ -85,14 +73,8 @@ import {
   visibleStageTabs,
 } from "./PrecisionDesktopShell.web";
 import {
-  ActionSheet,
-  ActionSheetItem,
-  Button,
-  Dialog,
-  DialogBody,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
+  ListPane,
+  type PageFrame,
   IconButton,
   Menu as DropdownMenu,
   MenuItem,
@@ -104,12 +86,8 @@ import {
   Tabs,
   TabsList,
   TabsTab,
-  SearchInput,
   PageFrameProvider,
 } from "@/components/odk-ui";
-import {
-  cleanConversationTitle,
-} from "./PrecisionAgentIcon.web";
 import {
   collectAgentThreads,
   resolveAgentPrimaryThread,
@@ -122,13 +100,13 @@ import {
   PrecisionWorkspaceEditDialogs,
   type WorkspaceEditTarget,
 } from "./PrecisionWorkspaceEditDialogs.web";
-import { PrecisionAgentList } from "./PrecisionAgentList.web";
-import { InboxSegments } from "./PrecisionInboxParts.web";
 import { MAIN_NAV_ITEMS, MainNavButton, isMainNavActive } from "./PrecisionMainNav.web";
 import {
-  PrecisionMobileInbox,
-  type MobileInboxRowActions,
-} from "./PrecisionMobileInbox.web";
+  PrecisionMessageColumn,
+  useMessageSearch,
+  type CreateChoice,
+} from "./PrecisionMessageColumn.web";
+import { PrecisionDeleteChatDialog, type DeleteChatTarget } from "./PrecisionDeleteChatDialog.web";
 
 export interface PrecisionMobileShellProps {
   /** On top of the phone's dock (a row of its own) or in the foldable's side rail; it takes up room, so it covers nothing. */
@@ -168,6 +146,17 @@ export interface PrecisionMobileShellProps {
   cloudSignedIn?: boolean;
   onSelectAgent?: (agent: PrecisionAgentMember) => void;
   onAdoptThread?: (record: LocalAgentTaskRecord) => void;
+  onRenameThread?: (record: LocalAgentTaskRecord, nextTitle: string) => void;
+  onSetAgentGroup?: (agentId: string, group: string | null) => Promise<void>;
+  /** Saves the order of a space's agent groups. */
+  onUpdateBotGroupOrder?: (spaceId: string, order: string[]) => Promise<void>;
+  onArchiveAgent?: (
+    agent: PrecisionAgentMember,
+    options?: { force?: boolean },
+  ) => Promise<unknown> | void;
+  archivedAgents?: readonly PrecisionAgentMember[];
+  onLoadArchivedAgents?: () => Promise<void> | void;
+  onRestoreAgent?: (agentId: string) => Promise<unknown> | void;
   /** Fork a Bot's clone session into a brand-new independent Agent (Bot). */
   onForkThreadToBot?: (
     record: LocalAgentTaskRecord,
@@ -269,6 +258,13 @@ export function PrecisionMobileShell({
   cloudSignedIn = false,
   onSelectAgent,
   onAdoptThread,
+  onRenameThread,
+  onSetAgentGroup,
+  onUpdateBotGroupOrder,
+  onArchiveAgent,
+  archivedAgents,
+  onLoadArchivedAgents,
+  onRestoreAgent,
   onForkThreadToBot,
   onBranchThread,
   onUnnestThread,
@@ -308,21 +304,10 @@ export function PrecisionMobileShell({
   const setSelectedAgentId = useOdkUiStore((s) => s.setSelectedAgentId);
   const pinnedThreadIds = useOdkUiStore((s) => s.pinnedThreadIds);
   const togglePinThread = useOdkUiStore((s) => s.togglePinThread);
-  const pinnedThreadSet = useMemo(
-    () => new Set(pinnedThreadIds),
-    [pinnedThreadIds],
-  );
   const [phoneSpaceSwitcherOpen, setPhoneSpaceSwitcherOpen] = useState(false);
   const [phoneInboxChatOpen, setPhoneInboxChatOpen] = useState(false);
-  // The search field over the message or agent list
-  const [listSearchOpen, setListSearchOpen] = useState(false);
-  const [agentQuery, setAgentQuery] = useState("");
-  const closeListSearch = useCallback(() => {
-    setListSearchOpen(false);
-    setAgentQuery("");
-  }, []);
-  /** An agent long-pressed in 智能体: what can be done with it. */
-  const [agentActionTarget, setAgentActionTarget] = useState<PrecisionAgentMember | null>(null);
+  // What is typed over the message and agent lists
+  const messageSearch = useMessageSearch();
   const jumpToNextUnread = useOdkUiStore((s) => s.jumpToNextUnread);
   // Foldable focus-mode collapse state: false = [Left List | Right Chat], true = full-width Chat
   const [foldableListCollapsed, setFoldableListCollapsed] = useState(false);
@@ -338,29 +323,13 @@ export function PrecisionMobileShell({
       if (created) {
         onSelectThread(created);
         setAgentWorkspaceOpen(false);
-        setBotChatOpen(true);
+        if (activeNav === "chat") setPhoneInboxChatOpen(true);
+        else setBotChatOpen(true);
       }
     },
-    [onSelectThread, onStartAgentThread, setSelectedAgentId],
+    [activeNav, onSelectThread, onStartAgentThread, setSelectedAgentId],
   );
-  const [threadActionTarget, setThreadActionTarget] =
-    useState<LocalAgentTaskRecord | null>(null);
-  const [deleteConfirmThread, setDeleteConfirmThread] =
-    useState<LocalAgentTaskRecord | null>(null);
-  /** Set along with the target when an inbox row was long-pressed */
-  const [inboxRowActions, setInboxRowActions] =
-    useState<MobileInboxRowActions | null>(null);
-  const [pickingFolder, setPickingFolder] = useState(false);
-  const threadActionsOpen = threadActionTarget !== null || inboxRowActions !== null;
-  const openInboxRowActionSheet = useCallback((actions: MobileInboxRowActions) => {
-    setPickingFolder(false);
-    setInboxRowActions(actions);
-    setThreadActionTarget(actions.thread);
-  }, []);
-  const closeThreadActionSheet = useCallback(() => {
-    setThreadActionTarget(null);
-    setInboxRowActions(null);
-  }, []);
+  const [deletingChat, setDeletingChat] = useState<DeleteChatTarget | null>(null);
   const [stageSheetOpen, setStageSheetOpen] = useState(false);
 
   useEffect(() => {
@@ -529,14 +498,6 @@ export function PrecisionMobileShell({
     }
     return resolved;
   }, [activeNav, activeThreadId, botChatOpen, selectedAgentRecord, sortedThreads]);
-  const threadActionOwner = threadActionTarget
-    ? (agentByTerminalId.get(threadActionTarget.id) ?? null)
-    : null;
-  const threadActionPinId = threadActionTarget?.id ?? inboxRowActions?.pinId ?? null;
-  const threadActionFolders = inboxRowActions?.folders ?? null;
-  const threadActionFolderName = threadActionFolders?.items.find(
-    (f) => f.id === threadActionFolders.assignedId,
-  )?.name;
 
   const attentionSummary = useMemo(
     () =>
@@ -548,10 +509,6 @@ export function PrecisionMobileShell({
       }),
     [pinnedEntries, scopedAgents, regularThreads, threadLiveActivityById],
   );
-
-  // A derived conversation names the one it came from, even when that one isn't listed here
-  // Done side chats and subtasks drop out of the list, unless one is the one open; a
-  // subtask that just finished stays a while, and the 已收起 row brings them all back
 
   const handleSelectInboxThread = useCallback(
     (rec: LocalAgentTaskRecord) => {
@@ -590,8 +547,6 @@ export function PrecisionMobileShell({
     },
     [onSelectBotGroup],
   );
-
-  // Every conversation is a top-level row; a derived one says where it came from above its title
 
   const activeAgent = useMemo(
     () =>
@@ -690,6 +645,7 @@ export function PrecisionMobileShell({
     (id) => ({ id, label: stageTabLabel(id, isZh) }),
   );
 
+  const clearSearch = messageSearch.clear;
   const handleSelectNav = useCallback(
     (nav: PrecisionPrimaryView) => {
       if (nav === "chat" && activeNav === "chat" && phoneInboxChatOpen) {
@@ -700,7 +656,7 @@ export function PrecisionMobileShell({
         jumpToNextUnread();
         return;
       }
-      closeListSearch();
+      clearSearch();
       setActiveNav(nav);
       setPhoneInboxChatOpen(false);
       if (nav === "bots") {
@@ -713,7 +669,7 @@ export function PrecisionMobileShell({
         setAgentWorkspaceOpen(false);
       }
     },
-    [activeNav, closeListSearch, jumpToNextUnread, phoneInboxChatOpen, setActiveNav],
+    [activeNav, clearSearch, jumpToNextUnread, phoneInboxChatOpen, setActiveNav],
   );
 
   const handleSelectListSegment = (next: "chat" | "bots") => {
@@ -745,25 +701,15 @@ export function PrecisionMobileShell({
       ? "edit_org"
       : editingWorkspace
         ? "edit_space"
-        : deleteConfirmThread !== null
-          ? "delete_confirm"
-          : threadActionsOpen
-            ? "thread_action"
-            : phoneSpaceSwitcherOpen
-              ? "space_switcher"
-              : null;
+        : phoneSpaceSwitcherOpen
+          ? "space_switcher"
+          : null;
 
   const handleCloseShellModal = useCallback((modal: MobileShellModalKind) => {
     switch (modal) {
       case "edit_org":
       case "edit_space":
         setEditingWorkspace(null);
-        break;
-      case "delete_confirm":
-        setDeleteConfirmThread(null);
-        break;
-      case "thread_action":
-        closeThreadActionSheet();
         break;
       case "space_switcher":
         setPhoneSpaceSwitcherOpen(false);
@@ -778,10 +724,17 @@ export function PrecisionMobileShell({
     () => setPhoneInboxChatOpen(false),
   );
 
-  useMobileBackHandler(agentActionTarget !== null, () => setAgentActionTarget(null));
+  // Over the list, whose own search also takes the back button
+  const exitBotChat = () => {
+    setBotChatOpen(false);
+    setAgentWorkspaceOpen(false);
+  };
   useMobileBackHandler(
-    listSearchOpen && agentActionTarget === null && !showingPhoneInboxChat && !botChatOpen,
-    closeListSearch,
+    !isFoldable &&
+      activeNav === "bots" &&
+      (botChatOpen || agentWorkspaceOpen) &&
+      !stageSheetOpen,
+    exitBotChat,
   );
 
   // Foldable focus mode: pressing Android Back restores the left conversation/agent list
@@ -809,10 +762,7 @@ export function PrecisionMobileShell({
     onSelectNav: handleSelectNav,
     botChatOpen,
     agentWorkspaceOpen,
-    onExitBotChat: () => {
-      setBotChatOpen(false);
-      setAgentWorkspaceOpen(false);
-    },
+    onExitBotChat: exitBotChat,
     homeNav: "chat",
   });
 
@@ -838,283 +788,11 @@ export function PrecisionMobileShell({
   const pageOverlays = (
     <>
 
-    {/* Long-press / context action sheet for inbox rows and sidebar threads (prevents accidental delete) */}
-    <ActionSheet
-      open={threadActionsOpen}
-      onOpenChange={(nextOpen) => {
-        if (!nextOpen) closeThreadActionSheet();
-      }}
-      safeArea={!nativeSafeAreaHandled}
-      title={
-        threadActionTarget
-          ? cleanConversationTitle(threadActionTarget.title)
-          : inboxRowActions?.title
-      }
-      description={
-        pickingFolder
-          ? isZh
-            ? "移入哪个分组？"
-            : "Move to which group?"
-          : (threadActionOwner?.name ?? threadActionTarget?.ref)
-      }
-      data-testid="precision-mobile-thread-actions-sheet"
-    >
-      {pickingFolder && threadActionFolders ? (
-        <div className="flex flex-col" data-testid="precision-mobile-sheet-folders">
-          {threadActionFolders.items.map((folder) => {
-            const chosen = folder.id === threadActionFolders.assignedId;
-            return (
-              <ActionSheetItem
-                key={folder.id}
-                aria-pressed={chosen}
-                icon={<Folder strokeWidth={1.8} />}
-                trailing={chosen ? <Check size={17} strokeWidth={2} /> : null}
-                onClick={() => {
-                  closeThreadActionSheet();
-                  threadActionFolders.assign(folder.id);
-                }}
-              >
-                {folder.name}
-              </ActionSheetItem>
-            );
-          })}
-          <ActionSheetItem
-            icon={<FolderPlus strokeWidth={1.8} />}
-            onClick={() => {
-              closeThreadActionSheet();
-              threadActionFolders.createAndAssign();
-            }}
-          >
-            {isZh ? "新建分组" : "New group"}
-          </ActionSheetItem>
-          {threadActionFolders.assignedId ? (
-            <ActionSheetItem
-              icon={<FolderMinus strokeWidth={1.8} />}
-              onClick={() => {
-                closeThreadActionSheet();
-                threadActionFolders.assign(null);
-              }}
-            >
-              {isZh ? "移出当前分组" : "Remove from group"}
-            </ActionSheetItem>
-          ) : null}
-          <ActionSheetItem
-            icon={<ChevronLeft strokeWidth={1.8} />}
-            onClick={() => setPickingFolder(false)}
-            className="text-muted-foreground"
-          >
-            {isZh ? "返回" : "Back"}
-          </ActionSheetItem>
-        </div>
-      ) : (
-        <>
-          {threadActionPinId ? (
-            <ActionSheetItem
-              data-testid="precision-mobile-sheet-pin-thread-btn"
-              icon={
-                pinnedThreadSet.has(threadActionPinId) ? (
-                  <PinOff strokeWidth={1.8} />
-                ) : (
-                  <Pin strokeWidth={1.8} />
-                )
-              }
-              onClick={() => {
-                closeThreadActionSheet();
-                togglePinThread(threadActionPinId);
-              }}
-            >
-              {pinnedThreadSet.has(threadActionPinId)
-                ? isZh
-                  ? "取消置顶"
-                  : "Unpin"
-                : isZh
-                  ? "置顶"
-                  : "Pin"}
-            </ActionSheetItem>
-          ) : null}
-          {threadActionFolders ? (
-            <ActionSheetItem
-              data-testid="precision-mobile-sheet-folder-btn"
-              icon={<FolderInput strokeWidth={1.8} />}
-              trailing={
-                <>
-                  {threadActionFolderName ? (
-                    <span className="min-w-0 truncate">{threadActionFolderName}</span>
-                  ) : null}
-                  <ChevronRight size={16} strokeWidth={1.8} className="shrink-0" />
-                </>
-              }
-              onClick={() => setPickingFolder(true)}
-            >
-              {isZh ? "移入分组" : "Move to group"}
-            </ActionSheetItem>
-          ) : null}
-          {threadActionTarget &&
-          ((threadActionOwner && onStartAgentThread) ||
-            (onBranchThread && canBranch(threadActionTarget))) ? (
-            <ActionSheetItem
-              data-testid="precision-mobile-sheet-branch-thread-btn"
-              icon={<CopyPlus strokeWidth={1.8} />}
-              onClick={() => {
-                closeThreadActionSheet();
-                if (threadActionOwner && onStartAgentThread) {
-                  void handleStartAgentSession(threadActionOwner);
-                } else if (onBranchThread) {
-                  onBranchThread(threadActionTarget);
-                }
-              }}
-            >
-              {isZh ? "新建分身" : "New clone"}
-            </ActionSheetItem>
-          ) : null}
-          {threadActionTarget && onUnnestThread && canUnnest(threadForks, threadActionTarget.id) ? (
-            <ActionSheetItem
-              data-testid="precision-mobile-sheet-unnest-thread-btn"
-              icon={<CornerLeftUp strokeWidth={1.8} />}
-              onClick={() => {
-                closeThreadActionSheet();
-                onUnnestThread(threadActionTarget);
-              }}
-            >
-              {isZh ? "转为主对话" : "Move to main list"}
-            </ActionSheetItem>
-          ) : null}
-          {threadActionTarget && threadActionOwner && onForkThreadToBot ? (
-            <ActionSheetItem
-              data-testid="precision-mobile-sheet-fork-bot-btn"
-              icon={<GitFork strokeWidth={1.8} />}
-              onClick={() => {
-                closeThreadActionSheet();
-                onForkThreadToBot(threadActionTarget, threadActionOwner);
-              }}
-            >
-              {isZh ? "独立分叉为新智能体…" : "Fork into new Agent…"}
-            </ActionSheetItem>
-          ) : null}
-          {threadActionTarget && !threadActionOwner && onAdoptThread ? (
-            <ActionSheetItem
-              data-testid="precision-mobile-sheet-adopt-thread-btn"
-              icon={<UserPlus strokeWidth={1.8} />}
-              onClick={() => {
-                closeThreadActionSheet();
-                onAdoptThread(threadActionTarget);
-              }}
-            >
-              {isZh ? "升格为智能体" : "Promote to Agent"}
-            </ActionSheetItem>
-          ) : null}
-          {threadActionTarget && !threadActionOwner && onHandoffThread ? (
-            <ActionSheetItem
-              icon={<UserCheck strokeWidth={1.8} />}
-              onClick={() => {
-                closeThreadActionSheet();
-                onHandoffThread(threadActionTarget);
-              }}
-            >
-              {isZh ? "交给智能体接管" : "Hand off to Agent"}
-            </ActionSheetItem>
-          ) : null}
-          {threadActionTarget && onDeleteThread ? (
-            <ActionSheetItem
-              destructive
-              data-testid="precision-mobile-sheet-delete-thread-btn"
-              icon={<Trash2 strokeWidth={1.8} />}
-              onClick={() => {
-                closeThreadActionSheet();
-                setDeleteConfirmThread(threadActionTarget);
-              }}
-            >
-              {threadActionOwner
-                ? isZh
-                  ? "关闭此分身"
-                  : "Close clone session"
-                : isZh
-                  ? "删除对话"
-                  : "Delete chat"}
-            </ActionSheetItem>
-          ) : null}
-        </>
-      )}
-    </ActionSheet>
-
-    <Dialog
-      open={Boolean(deleteConfirmThread)}
-      onOpenChange={(nextOpen) => {
-        if (!nextOpen) setDeleteConfirmThread(null);
-      }}
-      maxWidth="sm"
-      data-testid="precision-mobile-delete-thread-dialog"
-    >
-      {deleteConfirmThread ? (() => {
-        const ownerAgent =
-          agents?.find(
-            (a) =>
-              a.terminalId === deleteConfirmThread.id ||
-              Boolean(a.sessionIds?.includes(deleteConfirmThread.id)),
-          ) ?? null;
-        return (
-          <>
-            <DialogHeader>
-              <DialogTitle>
-                {ownerAgent
-                  ? isZh
-                    ? "关闭此分身"
-                    : "Close clone session"
-                  : isZh
-                    ? "关闭并删除对话？"
-                    : "Close & delete conversation?"}
-              </DialogTitle>
-            </DialogHeader>
-            <DialogBody className="flex flex-col gap-2 text-sm text-foreground-secondary">
-              <p className="font-medium text-foreground">
-                {cleanConversationTitle(
-                  deleteConfirmThread.title,
-                  formatThreadDisplayRef(deleteConfirmThread),
-                )}
-              </p>
-              <p className="text-xs text-foreground-muted">
-                {ownerAgent
-                  ? isZh
-                    ? `确定要关闭智能体「${ownerAgent.name}」的这个会话分身吗？仅关闭当前对话，智能体本体（记忆、规则与外部嵌入绑定）完全不受影响。`
-                    : `Close this clone session for "${ownerAgent.name}"? Only this conversation will close — the Agent entity (memory, rules, and external embed bindings) remains completely intact.`
-                  : isZh
-                    ? "将终止该对话对应的后台会话并从列表中移除，此操作无法撤销。"
-                    : "This will terminate the background session and remove the conversation from your list."}
-              </p>
-            </DialogBody>
-            <DialogFooter>
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                onClick={() => setDeleteConfirmThread(null)}
-              >
-                {isZh ? "取消" : "Cancel"}
-              </Button>
-              <Button
-                type="button"
-                variant="destructive"
-                size="sm"
-                data-testid="precision-mobile-confirm-delete-thread"
-                onClick={() => {
-                  const target = deleteConfirmThread;
-                  setDeleteConfirmThread(null);
-                  onDeleteThread?.(target);
-                }}
-              >
-                {ownerAgent
-                  ? isZh
-                    ? "确认关闭"
-                    : "Close clone"
-                  : isZh
-                    ? "关闭并删除"
-                    : "Close & delete"}
-              </Button>
-            </DialogFooter>
-          </>
-        );
-      })() : null}
-    </Dialog>
+    <PrecisionDeleteChatDialog
+      target={deletingChat}
+      onClose={() => setDeletingChat(null)}
+      onDelete={onDeleteThread}
+    />
 
     <PrecisionWorkspaceEditDialogs
       target={editingWorkspace}
@@ -1167,54 +845,6 @@ export function PrecisionMobileShell({
   );
 
   const listSegment: "chat" | "bots" = activeNav === "bots" ? "bots" : "chat";
-  const createFromList = listSegment === "bots" ? onNewAgent : onNewChat;
-  /** Avatar, 消息 | 智能体, search and +: one row over both lists. */
-  const listHeader = (
-    <div
-      data-testid="precision-list-header"
-      className="box-border flex h-[52px] w-full shrink-0 items-center gap-1.5 pr-2 pl-3"
-    >
-      {accountMenu}
-      <InboxSegments value={listSegment} onChange={handleSelectListSegment} />
-      <span className="flex-1" />
-      <IconButton
-        variant="ghost"
-        size="icon-lg"
-        active={listSearchOpen}
-        aria-pressed={listSearchOpen}
-        aria-label={isZh ? "搜索" : "Search"}
-        data-testid="precision-list-search-toggle"
-        onClick={() => (listSearchOpen ? closeListSearch() : setListSearchOpen(true))}
-      >
-        <Search size={19} strokeWidth={1.8} />
-      </IconButton>
-      {createFromList ? (
-        <IconButton
-          variant="ghost"
-          size="icon-lg"
-          aria-label={
-            listSegment === "bots"
-              ? isZh
-                ? "新建智能体"
-                : "New agent"
-              : isZh
-                ? "新对话"
-                : "New chat"
-          }
-          data-testid={
-            listSegment === "bots" ? "phone-bots-new-agent" : "phone-inbox-new-chat-btn"
-          }
-          onClick={() => {
-            createFromList();
-            if (listSegment === "chat" && !isFoldable) setPhoneInboxChatOpen(true);
-          }}
-        >
-          <Plus size={21} strokeWidth={1.8} />
-        </IconButton>
-      ) : null}
-    </div>
-  );
-
   const openAgentFromList = (agent: PrecisionAgentMember) => {
     setSelectedAgentId(agent.id);
     const matched = resolveAgentPrimaryThread(agent, sortedThreads);
@@ -1228,104 +858,95 @@ export function PrecisionMobileShell({
     setBotChatOpen(!isFoldable);
   };
 
-  const listBody =
-    listSegment === "bots" ? (
-      <>
-        {listSearchOpen ? (
-          <div className="shrink-0 px-3.5 pt-0.5 pb-2">
-            <SearchInput
-              value={agentQuery}
-              onChange={(e) => setAgentQuery(e.target.value)}
-              placeholder={isZh ? "搜索智能体" : "Search agents"}
-              aria-label={isZh ? "搜索智能体" : "Search agents"}
-              autoFocus
-              data-testid="precision-agent-list-search"
-            />
-          </div>
-        ) : null}
-        <PrecisionAgentList
-          density="touch"
-          agents={scopedAgents}
-          threadLiveActivityById={threadLiveActivityById}
-          selectedAgentId={isFoldable ? (activeAgent?.id ?? null) : null}
-          groupOrder={mobileBotGroupOrder}
-          query={agentQuery}
-          onSelectAgent={openAgentFromList}
-          onOpenActions={
-            onStartAgentThread || renderAgentWorkspace || renderAgentDossier
-              ? setAgentActionTarget
-              : undefined
-          }
-          onNewAgent={onNewAgent}
-        />
-      </>
-    ) : (
-      <PrecisionMobileInbox
-        threads={regularThreads}
-        agents={scopedAgents}
-        botGroups={scopedBotGroups}
-        pinnedThreadIds={pinnedThreadIds}
-        threadLiveActivityById={threadLiveActivityById}
-        activeThreadId={isFoldable ? (activeThread?.id ?? null) : null}
-        activeBotGroupId={isFoldable ? activeBotGroupId : null}
-        onSelectThread={handleSelectInboxThread}
-        onSelectAgent={handleSelectInboxAgent}
-        onSelectBotGroup={onSelectBotGroup ? handleSelectInboxBotGroup : undefined}
-        onOpenRowActions={openInboxRowActionSheet}
-        searchOpen={listSearchOpen}
-        safeArea={!nativeSafeAreaHandled}
-        connection={connection}
-        onOpenConnection={onRelayClick}
-        nowMs={nowMs}
-      />
-    );
-
-  const agentActionSheet = (
-    <ActionSheet
-      open={agentActionTarget !== null}
-      onOpenChange={(open) => {
-        if (!open) setAgentActionTarget(null);
+  const openAgentProfile = (agent: PrecisionAgentMember) => {
+    if (isFoldable) {
+      openAgentFromList(agent);
+      handleOpenStageTab("agent");
+    } else {
+      setSelectedAgentId(agent.id);
+      setBotChatOpen(false);
+      setPhoneInboxChatOpen(false);
+      setActiveNav("bots");
+      setAgentWorkspaceOpen(true);
+    }
+  };
+  const canOpenProfile = Boolean(isFoldable ? renderAgentDossier : renderAgentWorkspace);
+  const startAgentSession = onStartAgentThread
+    ? (agent: PrecisionAgentMember) => void handleStartAgentSession(agent)
+    : undefined;
+  const createChoices: CreateChoice[] = [];
+  if (listSegment === "chat" && onNewChat) {
+    createChoices.push({
+      id: "chat",
+      icon: <MessageSquarePlus />,
+      label: isZh ? "新对话" : "New chat",
+      onSelect: () => {
+        onNewChat();
+        if (!isFoldable) setPhoneInboxChatOpen(true);
+      },
+    });
+  }
+  if (listSegment === "bots" && onNewAgent) {
+    createChoices.push({
+      id: "agent",
+      icon: <Sparkles />,
+      label: isZh ? "新建智能体" : "New agent",
+      onSelect: onNewAgent,
+    });
+  }
+  const messageColumn = (welcome?: ReactNode) => (
+    <PrecisionMessageColumn
+      segment={listSegment}
+      onSegmentChange={handleSelectListSegment}
+      search={messageSearch}
+      create={createChoices}
+      welcome={welcome}
+      messages={{
+        threads: regularThreads,
+        agents: scopedAgents,
+        botGroups: scopedBotGroups,
+        pinnedThreadIds,
+        threadForks,
+        threadLiveActivityById,
+        activeThreadId: activeBotGroupId ? null : (activeThread?.id ?? null),
+        activeBotGroupId,
+        onSelectThread: handleSelectInboxThread,
+        onSelectAgent: handleSelectInboxAgent,
+        onSelectBotGroup: onSelectBotGroup ? handleSelectInboxBotGroup : undefined,
+        connection,
+        onOpenConnection: onRelayClick,
+        nowMs,
+        onTogglePinThread: togglePinThread,
+        onRenameThread,
+        onStartAgentThread: startAgentSession,
+        onBranchThread,
+        onOpenAgentProfile: canOpenProfile ? openAgentProfile : undefined,
+        onUnnestThread,
+        onForkThreadToBot,
+        onAdoptThread,
+        onHandoffThread,
+        onDeleteThread,
       }}
-      safeArea={!nativeSafeAreaHandled}
-      title={agentActionTarget?.name}
-      description={agentActionTarget?.role?.trim() || undefined}
-      data-testid="precision-agent-action-sheet"
-    >
-      {onStartAgentThread ? (
-        <ActionSheetItem
-          data-testid="precision-agent-action-new-chat"
-          icon={<Plus strokeWidth={1.8} />}
-          onClick={() => {
-            const target = agentActionTarget;
-            setAgentActionTarget(null);
-            if (target) void handleStartAgentSession(target);
-          }}
-        >
-          {isZh ? "新对话" : "New chat"}
-        </ActionSheetItem>
-      ) : null}
-      {(isFoldable ? renderAgentDossier : renderAgentWorkspace) ? (
-        <ActionSheetItem
-          data-testid="precision-agent-action-profile"
-          icon={<SlidersHorizontal strokeWidth={1.8} />}
-          onClick={() => {
-            const target = agentActionTarget;
-            setAgentActionTarget(null);
-            if (!target) return;
-            if (isFoldable) {
-              openAgentFromList(target);
-              handleOpenStageTab("agent");
-            } else {
-              setSelectedAgentId(target.id);
-              setBotChatOpen(false);
-              setAgentWorkspaceOpen(true);
-            }
-          }}
-        >
-          {isZh ? "档案与记忆" : "Profile and memory"}
-        </ActionSheetItem>
-      ) : null}
-    </ActionSheet>
+      agents={{
+        agents: scopedAgents,
+        archivedAgents,
+        threadLiveActivityById,
+        selectedAgentId: activeAgent?.id ?? null,
+        groupOrder: mobileBotGroupOrder,
+        onSelectAgent: openAgentFromList,
+        onNewAgent,
+        onStartAgentThread: startAgentSession,
+        onOpenAgentProfile: canOpenProfile ? openAgentProfile : undefined,
+        onSetAgentGroup,
+        onReorderGroups:
+          activeSpaceObj?.localSpaceId && onUpdateBotGroupOrder
+            ? (order) => onUpdateBotGroupOrder(activeSpaceObj.id, order)
+            : undefined,
+        onArchiveAgent,
+        onLoadArchivedAgents,
+        onRestoreAgent,
+      }}
+    />
   );
 
   const mainNavButtons = (look: "dock" | "bar") =>
@@ -1506,7 +1127,7 @@ export function PrecisionMobileShell({
     // These pages have a list of their own on the left, with the navigation under it
     const pageHasNav =
       (activeNav === "tasks" || activeNav === "docs" || activeNav === "files");
-    const pageNavigation = pageHasNav ? (
+    const pageNavigation = (
       <>
         {dockAccessory ? (
           <div className="flex shrink-0 justify-end px-3 pb-2">{dockAccessory}</div>
@@ -1515,17 +1136,16 @@ export function PrecisionMobileShell({
           {navBar}
         </div>
       </>
-    ) : undefined;
+    );
+    const foldableFrame: PageFrame = {
+      density: "touch",
+      split: true,
+      account: accountMenu,
+      navigation: pageNavigation,
+      listWidthClassName: leftWidth,
+    };
     const foldablePage = (
-      <PageFrameProvider
-        frame={{
-          density: "touch",
-          split: true,
-          account: accountMenu,
-          navigation: pageNavigation,
-          listWidthClassName: leftWidth,
-        }}
-      >
+      <PageFrameProvider frame={foldableFrame}>
         <div
           // Pages share a Suspense boundary: without a key, the one just left stays in the
           // document, navigation included, while the next one loads
@@ -1573,24 +1193,15 @@ export function PrecisionMobileShell({
               className="flex min-h-0 min-w-0 flex-1 overflow-hidden"
               data-testid="precision-chat-split"
             >
-              {showFoldableMasterPane ? (
-                <aside
-                  data-testid="foldable-master-pane"
-                  className={cn(
-                    "flex shrink-0 flex-col overflow-hidden border-r border-border bg-sidebar",
-                    leftWidth,
-                  )}
+              <PageFrameProvider frame={foldableFrame}>
+                <ListPane
+                  testId="foldable-master-pane"
+                  label={isZh ? "消息列表" : "Messages"}
+                  hidden={!showFoldableMasterPane}
                 >
-                  {listHeader}
-                  {listBody}
-                  {dockAccessory ? (
-                    <div className="flex shrink-0 justify-end px-3 pb-2">{dockAccessory}</div>
-                  ) : null}
-                  <div data-notice-avoid="" className="shrink-0 border-t border-border">
-                    {navBar}
-                  </div>
-                </aside>
-              ) : null}
+                  {messageColumn()}
+                </ListPane>
+              </PageFrameProvider>
               {foldableDetailPanes}
             </div>
           ) : (
@@ -1606,7 +1217,6 @@ export function PrecisionMobileShell({
           )}
         </main>
         {pageOverlays}
-        {agentActionSheet}
         {exitHintToast}
       </div>
     );
@@ -1631,6 +1241,7 @@ export function PrecisionMobileShell({
     showingPhoneInboxChat || showingBotsWorkspace || (activeNav === "bots" && botChatOpen);
   // Its `ListHeader` is the top of the screen
   const pageHasOwnHeader =
+    showingListHeader ||
     activeNav === "tasks" || activeNav === "docs" || activeNav === "files";
   const hidePhoneTopBar =
     pageHasOwnHeader ||
@@ -1654,6 +1265,16 @@ export function PrecisionMobileShell({
         } as const)
       : undefined;
 
+  const phoneFrame: PageFrame = { density: "touch", split: false, account: accountMenu };
+  const phoneChat = renderChat?.({
+    activeThread,
+    activeStageTab: shownStageTab,
+    onSelectStageTab: handleOpenStageTab,
+    stageOpen: false,
+    onToggleStage: () => setStageSheetOpen(true),
+    hideHeader: true,
+  });
+
   return (
     <div
       data-testid="precision-mobile-phone"
@@ -1661,15 +1282,8 @@ export function PrecisionMobileShell({
       style={phoneViewportStyle}
       className="relative flex h-[100dvh] w-screen flex-col overflow-hidden bg-surface font-sans text-foreground"
     >
-      {showingListHeader ? (
-        <header
-          className={cn("shrink-0", !nativeSafeAreaHandled && "pt-[env(safe-area-inset-top)]")}
-        >
-          {listHeader}
-        </header>
-      ) : null}
       {/* Safe-area top bar (hidden on Tasks where CloudMultiListView owns the top chrome) */}
-      {!hidePhoneTopBar && !showingListHeader ? (
+      {!hidePhoneTopBar ? (
       <header
         className={cn(
           "box-border flex shrink-0 items-center justify-between gap-2 border-b border-border-outline bg-surface py-1",
@@ -1821,7 +1435,7 @@ export function PrecisionMobileShell({
                         <MenuSeparator />
                         <MenuItem
                           variant="destructive"
-                          onClick={() => setDeleteConfirmThread(activeThread)}
+                          onClick={() => setDeletingChat({ thread: activeThread, agent: activeAgent })}
                         >
                           <Trash2 size={14} />
                           <span>
@@ -1863,6 +1477,14 @@ export function PrecisionMobileShell({
               : "pt-[max(8px,env(safe-area-inset-top))]"),
         )}
       >
+        {activeNav === "chat" || activeNav === "bots" ? (
+          <PageFrameProvider frame={phoneFrame}>
+            {/* Out of sight while a chat is open, so it comes back where it was */}
+            <ListPane testId="precision-mobile-inbox" hidden={!showingListHeader}>
+              {messageColumn(activeNav === "chat" && !hasPhoneInboxEntries ? phoneChat : undefined)}
+            </ListPane>
+          </PageFrameProvider>
+        ) : null}
         {showingBotsWorkspace && workspaceAgent && renderAgentWorkspace ? (
           renderAgentWorkspace({
             agent: workspaceAgent,
@@ -1876,20 +1498,11 @@ export function PrecisionMobileShell({
             },
             onEnterThreadMode: () => setBotChatOpen(true),
           })
-        ) : showingPhoneInbox || showingBotsRoster ? (
-          listBody
-        ) : showingConversation
-          ? renderChat?.({
-              activeThread,
-              activeStageTab: shownStageTab,
-              onSelectStageTab: handleOpenStageTab,
-              stageOpen: false,
-              onToggleStage: () => setStageSheetOpen(true),
-              hideHeader: true,
-            })
+        ) : showingListHeader ? null : showingConversation
+          ? phoneChat
           : activeNav === "tasks" || activeNav === "docs" || activeNav === "files"
             ? (
-                <PageFrameProvider frame={{ density: "touch", split: false, account: accountMenu }}>
+                <PageFrameProvider frame={phoneFrame}>
                   {activeNav === "tasks"
                     ? renderMultiList?.({
                         activeThread,
@@ -1989,7 +1602,6 @@ export function PrecisionMobileShell({
       </Sheet>
 
       {pageOverlays}
-      {agentActionSheet}
       {exitHintToast}
     </div>
   );

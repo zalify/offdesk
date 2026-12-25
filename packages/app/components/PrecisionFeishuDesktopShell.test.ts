@@ -11,7 +11,7 @@ import {
   PrecisionDesktopShell,
   type PrecisionAgentMember,
 } from "./PrecisionDesktopShell.web";
-import { PrecisionFeishuStreamColumn } from "./PrecisionFeishuRail.web";
+import { PrecisionAgentList } from "./PrecisionAgentList.web";
 
 function makeRecord(
   overrides: Partial<LocalAgentTaskRecord> &
@@ -113,8 +113,8 @@ describe("PrecisionDesktopShell Feishu 3-column mode", () => {
 
     expect(html).toContain('data-testid="precision-feishu-rail"');
     expect(html).toContain('data-testid="precision-nav-chat"');
-    expect(html).toContain('data-testid="precision-seg-chat"');
-    expect(html).toContain('data-testid="precision-seg-bots"');
+    expect(html).toContain('data-testid="messages-segment-chat"');
+    expect(html).toContain('data-testid="messages-segment-bots"');
     expect(html).toContain('data-testid="precision-nav-tasks"');
     expect(html).toContain('data-testid="precision-nav-docs"');
     expect(html).toContain('data-testid="precision-nav-files"');
@@ -124,7 +124,7 @@ describe("PrecisionDesktopShell Feishu 3-column mode", () => {
     expect(html).not.toContain('data-testid="precision-nav-settings"');
   });
 
-  it("renders full-height PrecisionSidebarInbox in Column 2 with Bot sessions and regular chats on activeNav='chat'", () => {
+  it("lists agents' conversations and regular chats on activeNav='chat'", () => {
     const botPrimary = makeRecord({
       id: "term-ops-main",
       ref: "ODK-1",
@@ -166,15 +166,15 @@ describe("PrecisionDesktopShell Feishu 3-column mode", () => {
       }),
     );
 
-    expect(html).toContain('data-testid="precision-feishu-stream-column"');
+    expect(html).toContain('data-testid="precision-message-column"');
     expect(html).toContain('data-testid="precision-org-space-trigger"');
     expect(html).toContain('data-testid="precision-cmdk-trigger"');
-    expect(html).toContain('data-testid="precision-feishu-create-trigger"');
-    expect(html).toContain('data-testid="desktop-im-inbox"');
+    expect(html).toContain('data-testid="messages-create"');
+    expect(html).toContain('data-testid="message-list"');
     // All Bot primary, Bot sub-session, and regular chats are present in the unified stream
-    expect(html).toContain('data-testid="desktop-im-row-term-ops-main"');
-    expect(html).toContain('data-testid="desktop-im-row-term-ops-sub"');
-    expect(html).toContain('data-testid="desktop-im-row-term-adhoc"');
+    expect(html).toContain('data-testid="message-row-term-ops-main"');
+    expect(html).toContain('data-testid="message-row-term-ops-sub"');
+    expect(html).toContain('data-testid="message-row-term-adhoc"');
   });
 
   it("starts with the side panel closed", () => {
@@ -237,7 +237,7 @@ describe("PrecisionDesktopShell Feishu 3-column mode", () => {
     );
     expect(tasksHtml).toContain('data-slot="tasks-main"');
     expect(tasksHtml).not.toContain(
-      'data-testid="precision-feishu-stream-column"',
+      'data-testid="precision-message-column"',
     );
 
     const botsHtml = renderToStaticMarkup(
@@ -254,7 +254,7 @@ describe("PrecisionDesktopShell Feishu 3-column mode", () => {
     );
     expect(botsHtml).toContain('data-testid="precision-feishu-rail"');
     // Merged Messages + Team keeps Column 2 alongside Manage Team / Ops view
-    expect(botsHtml).toContain('data-testid="precision-feishu-stream-column"');
+    expect(botsHtml).toContain('data-testid="precision-message-column"');
     expect(botsHtml).toContain("运营助手");
 
     for (const nav of ["docs", "files", "settings"] as const) {
@@ -272,7 +272,7 @@ describe("PrecisionDesktopShell Feishu 3-column mode", () => {
       );
       expect(fullWidthHtml).toContain('data-testid="precision-feishu-rail"');
       expect(fullWidthHtml).not.toContain(
-        'data-testid="precision-feishu-stream-column"',
+        'data-testid="precision-message-column"',
       );
       expect(fullWidthHtml).toContain(`data-testid="precision-view-${nav}"`);
     }
@@ -313,42 +313,25 @@ describe("PrecisionDesktopShell Feishu 3-column mode", () => {
     const html = renderToStaticMarkup(
       createElement(I18nProvider, {
         initialPreference: "zh-CN",
-        children: createElement(PrecisionFeishuStreamColumn, {
-          unifiedSpaces: sampleSpaces,
-          activeSpaceId: "__all__",
-          scopedAgents: [coreAgentOnline, coreAgentWaiting, ungroupedOffline],
-          threads: [],
-          botGroups: [],
-          pinnedThreadIds: [],
-          onTogglePinThread: () => {},
-          activeThreadId: null,
-          activeBotGroupId: null,
-          selectedAgentId: null,
-          onSelectThread: () => {},
+        children: createElement(PrecisionAgentList, {
+          agents: [coreAgentOnline, coreAgentWaiting, ungroupedOffline],
           onSelectAgent: () => {},
-          onSelectAgentThread: () => {},
-          onSelectBotGroup: () => {},
-          onTriggerCommandPalette: () => {},
-          onNewBotGroup: () => {},
-          defaultColumnTab: "bots",
-          defaultCollapsedMap: {
-            "team:核心中台": true,
-          },
+          defaultCollapsedMap: { "team:核心中台": true },
         }),
       }),
     );
 
-    expect(html).toContain('data-testid="precision-agent-list"');
-    expect(html).toContain('data-testid="desktop-im-section-toggle-team:核心中台"');
-    expect(html).not.toContain('data-testid="precision-agent-list-agent-bot-core-1"');
-    expect(html).toContain('data-testid="precision-agent-list-agent-bot-default-1"');
+    expect(html).toContain('data-testid="agent-list"');
+    expect(html).toContain('data-testid="agent-group-核心中台-heading"');
+    expect(html).not.toContain('data-testid="agent-row-bot-core-1"');
+    expect(html).toContain('data-testid="agent-row-bot-default-1"');
     expect(html).toContain("空闲");
     // An agent's deadline shows once it is near or past
-    expect(html).toContain('data-testid="precision-agent-list-due-bot-default-1"');
+    expect(html).toContain('data-testid="agent-due-bot-default-1"');
     expect(html).not.toContain("hibernated");
   });
 
-  it("renders collapsible Archived Agents recycle bin in Team tab with one-click Restore button", () => {
+  it("keeps archived agents at the end of the list, each with a way back", () => {
     const archivedBot: PrecisionAgentMember = {
       id: "bot-archived-1",
       terminalId: "",
@@ -363,42 +346,23 @@ describe("PrecisionDesktopShell Feishu 3-column mode", () => {
     const html = renderToStaticMarkup(
       createElement(I18nProvider, {
         initialPreference: "zh-CN",
-        children: createElement(PrecisionFeishuStreamColumn, {
-          unifiedSpaces: sampleSpaces,
-          activeSpaceId: "__all__",
-          scopedAgents: [sampleAgent],
-          threads: [],
-          botGroups: [],
-          pinnedThreadIds: [],
-          onTogglePinThread: () => {},
-          activeThreadId: null,
-          activeBotGroupId: null,
-          selectedAgentId: null,
-          onSelectThread: () => {},
+        children: createElement(PrecisionAgentList, {
+          agents: [sampleAgent],
           onSelectAgent: () => {},
-          onSelectAgentThread: () => {},
-          onSelectBotGroup: () => {},
-          onTriggerCommandPalette: () => {},
-          onNewBotGroup: () => {},
           archivedAgents: [archivedBot],
-          onLoadArchivedAgents: () => {},
           onRestoreAgent: async () => {},
-          defaultColumnTab: "bots",
-          defaultArchivedOpen: true,
+          defaultCollapsedMap: { "team:__archived": false },
         }),
       }),
     );
 
-    expect(html).toContain('data-testid="precision-feishu-archived-section"');
-    expect(html).toContain('data-testid="precision-feishu-archived-toggle"');
-    expect(html).toContain("已归档智能体");
+    expect(html).toContain('data-testid="agent-group-archived"');
     expect(html).toContain(
-      'data-testid="precision-feishu-archived-agent-bot-archived-1"',
+      'data-testid="agent-archived-bot-archived-1"',
     );
     expect(html).toContain("旧版客服助手");
-    expect(html).toContain("@legacy-cs");
     expect(html).toContain(
-      'data-testid="precision-feishu-restore-agent-bot-archived-1"',
+      'data-testid="agent-restore-bot-archived-1"',
     );
     expect(html).toContain("恢复");
   });

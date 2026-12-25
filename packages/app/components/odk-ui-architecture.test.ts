@@ -173,12 +173,13 @@ describe("ODK UI architecture boundary (Coss UI -> odk-ui -> screens)", () => {
 
   it("renders every inline banner through odk-ui NoticeBanner (text never squeezed on phones)", () => {
     const violations: string[] = [];
-    // A banner is anything tagged data-testid="…banner"; the tag must sit on <NoticeBanner>.
+    // A banner is anything tagged data-testid="…banner"; the tag must sit on <NoticeBanner>, or on
+    // <ListNotice>, which is one within a list.
     const bannerTestId = /<(\w+)\b[^>]*?data-testid=\{?["'`][^"'`]*banner["'`]/gs;
     for (const file of ALL_GUARDED_FILES) {
       const src: string = fs.readFileSync(file.fullPath, "utf8");
       for (const m of src.matchAll(bannerTestId)) {
-        if (m[1] !== "NoticeBanner") violations.push(`${file.label}: <${m[1]}>`);
+        if (!["NoticeBanner", "ListNotice"].includes(m[1])) violations.push(`${file.label}: <${m[1]}>`);
       }
     }
     expect(violations).toEqual([]);

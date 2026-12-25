@@ -20,7 +20,7 @@ export interface ImInboxCustomFoldersState {
 }
 
 /** In the order they show; a conversation is in exactly one. */
-export type ImInboxSectionKind = "approval" | "pinned" | "custom" | "recent";
+export type ImInboxSectionKind = "approval" | "pinned" | "custom" | "recent" | "done";
 
 export interface ImInboxSection {
   id: string;
@@ -73,11 +73,10 @@ export function saveImInboxCollapsedMap(
 export function toggleImInboxCollapsed(
   map: Readonly<ImInboxCollapsedMap>,
   sectionId: string,
+  /** Whether it is folded now, for one that starts out folded. */
+  collapsed = Boolean(map[sectionId]),
 ): ImInboxCollapsedMap {
-  return {
-    ...map,
-    [sectionId]: !Boolean(map[sectionId]),
-  };
+  return { ...map, [sectionId]: !collapsed };
 }
 
 export function sanitizeCustomFoldersState(
@@ -281,17 +280,17 @@ export function assignRowToImInboxFolder(
 }
 
 /**
- * Whether a section's rows are folded away. Only the user's own groups fold; while
- * searching they all open, so every match shows.
+ * Whether a section's rows are folded away. Only the user's own groups fold, and 已完成, which
+ * starts out folded; while searching they all open, so every match shows.
  */
 export function isImInboxSectionCollapsed(params: {
   section: Pick<ImInboxSection, "id" | "kind">;
   collapsedMap: Readonly<ImInboxCollapsedMap>;
   query?: string;
 }): boolean {
-  if (params.section.kind !== "custom") return false;
+  if (params.section.kind !== "custom" && params.section.kind !== "done") return false;
   if ((params.query ?? "").trim().length > 0) return false;
-  return Boolean(params.collapsedMap[params.section.id]);
+  return params.collapsedMap[params.section.id] ?? params.section.kind === "done";
 }
 
 function makeSection(input: {
@@ -310,29 +309,34 @@ function makeSection(input: {
 
 /**
  * The message list: what waits for the user, then pinned, then the user's own groups,
- * then everything else by time. A pinned or grouped conversation that needs the user
- * moves to the top, and goes back to its place once handled.
+ * then everything else by time, and last the side chats that are done. A pinned or grouped
+ * conversation that needs the user moves to the top, and goes back to its place once handled.
  */
 export function buildImInboxSections(params: {
   rows: readonly ImInboxRow[];
   customFolders?: ImInboxCustomFoldersState | null;
   /** Searching or showing unread only: groups with nothing to show stay out. */
   narrowed?: boolean;
+  /** Side chats and subtasks that are done (`doneThreadIds`). */
+  doneIds?: ReadonlySet<string>;
   isZh: boolean;
 }): ImInboxSection[] {
-  const { rows, customFolders, narrowed = false, isZh } = params;
+  const { rows, customFolders, narrowed = false, doneIds, isZh } = params;
   const folders = customFolders?.folders ?? [];
   const assignments = customFolders?.assignments ?? {};
 
   const approval: ImInboxRow[] = [];
   const pinned: ImInboxRow[] = [];
   const recent: ImInboxRow[] = [];
+  const done: ImInboxRow[] = [];
   const byFolder = new Map<string, ImInboxRow[]>(folders.map((f) => [f.id, []]));
 
   for (const row of rows) {
     if (row.needsApproval) approval.push(row);
     else if (row.pinned) pinned.push(row);
-    else (byFolder.get(assignments[row.id] ?? "") ?? recent).push(row);
+    else if (byFolder.has(assignments[row.id] ?? "")) byFolder.get(assignments[row.id]!)!.push(row);
+    else if (doneIds?.has(row.id) && !row.unread) done.push(row);
+    else recent.push(row);
   }
   approval.sort((a, b) => b.lastActivityMs - a.lastActivityMs);
 
@@ -377,6 +381,16 @@ export function buildImInboxSections(params: {
         title: isZh ? "最近" : "Recent",
         kind: "recent",
         rows: recent,
+      }),
+    );
+  }
+  if (done.length > 0) {
+    sections.push(
+      makeSection({
+        id: "__done__",
+        title: isZh ? "已完成的支线" : "Finished side chats",
+        kind: "done",
+        rows: done,
       }),
     );
   }

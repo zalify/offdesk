@@ -276,7 +276,6 @@ export interface PrecisionWorkbenchProps {
   ) => void;
   /** Archived Bots shown in the Team recycle bin. */
   archivedAgents?: readonly PrecisionAgentMember[];
-  archivedAgentsLoading?: boolean;
   onLoadArchivedAgents?: () => Promise<void> | void;
   onRestoreAgent?: (agentId: string) => Promise<unknown> | void;
   /** Called when an AI Member's name/role/group/keepAwake/isManager is updated. */
@@ -494,6 +493,7 @@ export function PrecisionWorkbench({
   onOpenSpaceMembers,
   onMoveAgentToSpace,
   onSetAgentGroup,
+  onUpdateBotGroupOrder,
   onPromoteSpaceToCloud,
   onUpdateSpace,
   onDeleteSpace,
@@ -510,7 +510,6 @@ export function PrecisionWorkbench({
   onArchiveAgent,
   onForkThreadToBot,
   archivedAgents,
-  archivedAgentsLoading,
   onLoadArchivedAgents,
   onRestoreAgent,
   onAgentUpdated,
@@ -1589,6 +1588,13 @@ export function PrecisionWorkbench({
           onReloadThread={onReloadThread}
           reloadAvailabilityFor={reloadAvailabilityFor}
           onDeleteThread={onDeleteThread}
+          onRenameThread={onRenameThread}
+          onSetAgentGroup={onSetAgentGroup}
+          onUpdateBotGroupOrder={onUpdateBotGroupOrder}
+          onArchiveAgent={onArchiveAgent}
+          archivedAgents={archivedAgents}
+          onLoadArchivedAgents={onLoadArchivedAgents}
+          onRestoreAgent={onRestoreAgent}
           relay={resolvedRelay}
           onRelayClick={onRelayClick}
           focusNavRequest={focusNavRequest}
@@ -1645,11 +1651,13 @@ export function PrecisionWorkbench({
         onSelectAgent={onSelectAgent}
         onMarkAllAgentsRead={onMarkAllAgentsRead}
         onAdoptThread={onAdoptThread}
+        onBranchThread={onBranchThread}
+        onUnnestThread={onUnnestThread}
+        onUpdateBotGroupOrder={onUpdateBotGroupOrder}
         onHandoffThread={onHandoffThread}
         onArchiveAgent={onArchiveAgent}
         onForkThreadToBot={onForkThreadToBot}
         archivedAgents={archivedAgents}
-        archivedAgentsLoading={archivedAgentsLoading}
         onLoadArchivedAgents={onLoadArchivedAgents}
         onRestoreAgent={onRestoreAgent}
         relay={resolvedRelay}

@@ -24,7 +24,6 @@ vi.mock("@/lib/odkUiStore", async (importOriginal) => {
 
 import { useOdkUiStore } from "@/lib/odkUiStore";
 import type { PrecisionAgentMember } from "./PrecisionDesktopShell.web";
-import { PrecisionMobileInbox } from "./PrecisionMobileInbox.web";
 import { PrecisionMobileShell } from "./PrecisionMobileShell.web";
 
 const NOW_MS = 1_700_000_600_000;
@@ -130,7 +129,7 @@ afterEach(() => {
   useOdkUiStore.setState(initialStoreState);
 });
 
-describe("PrecisionMobileInbox", () => {
+describe("the messages page in PrecisionMobileShell", () => {
   const pinnedThread = makeThread({
     id: "t-pin",
     ref: "ODK-201",
@@ -205,85 +204,13 @@ describe("PrecisionMobileInbox", () => {
     ],
   ]);
 
-  const render = (props: Partial<Parameters<typeof PrecisionMobileInbox>[0]> = {}) =>
-    renderToStaticMarkup(
-      createElement(I18nProvider, {
-        initialPreference: "zh-CN",
-        children: createElement(PrecisionMobileInbox, {
-          threads: [approvalThread, wakingThread, plainThread, pinnedThread],
-          agents: [pinnedAgent, approvalAgent, wakingAgent, hibernatedAgent],
-          botGroups: [group],
-          pinnedThreadIds: ["t-pin"],
-          threadLiveActivityById: liveActivity,
-          onOpenRowActions: () => {},
-          nowMs: NOW_MS,
-          ...props,
-        }),
-      }),
-    );
   const at = (html: string, id: string) => {
     const index = html.indexOf(`data-testid="${id}"`);
     expect(index, id).toBeGreaterThan(-1);
     return index;
   };
 
-  it("lists what waits for the user first, then pinned, then the rest, and never leaks sleep states", () => {
-    const html = render();
-    const order = [
-      "mobile-im-section-approval",
-      "mobile-im-row-t-approval",
-      "mobile-im-section-pinned",
-      "mobile-im-row-t-pin",
-      "mobile-im-section-recent",
-      "mobile-im-row-t-plain",
-    ].map((id) => at(html, id));
-    expect(order).toEqual([...order].sort((a, b) => a - b));
-    at(html, "mobile-im-row-group:grp-release");
-    expect(html).toContain("请确认是否执行生产迁移");
-    at(html, "mobile-im-unread-t-approval");
-
-    // Search only shows once asked for
-    expect(html).not.toContain('data-testid="mobile-im-inbox-search"');
-    at(render({ searchOpen: true }), "mobile-im-inbox-search");
-
-    for (const raw of ["hibernated", "hibernating", "waking"]) {
-      expect(html.toLowerCase()).not.toContain(raw);
-    }
-  });
-
-  it("only shows unread conversations when asked, and says so when there are none", () => {
-    const html = render({ searchOpen: true, initialUnreadOnly: true });
-    at(html, "mobile-im-row-t-approval");
-    expect(html).not.toContain('data-testid="mobile-im-row-t-plain"');
-    const empty = render({
-      threads: [plainThread],
-      agents: [],
-      botGroups: [],
-      searchOpen: true,
-      initialUnreadOnly: true,
-    });
-    at(empty, "mobile-im-inbox-empty");
-  });
-
-  it("shows the user's groups; a folded one keeps its count, and searching opens it", () => {
-    const props = {
-      defaultCustomFolders: {
-        folders: [{ id: "vip", name: "重点客户" }],
-        assignments: { "t-boot": "vip" },
-      },
-      defaultCollapsedMap: { "custom:vip": true },
-    };
-    const html = render(props);
-    at(html, "mobile-im-section-toggle-custom:vip");
-    expect(html).toContain("重点客户");
-    expect(html).not.toContain('data-testid="mobile-im-row-t-boot"');
-    at(html, "mobile-im-section-unread-custom:vip");
-    at(render({ ...props, searchOpen: true, initialQuery: "构建日志" }), "mobile-im-row-t-boot");
-    // Pinning and groups are in the long-press sheet, not on the row
-    expect(html).not.toContain("移入分组");
-  });
-
-  it("integrates into PrecisionMobileShell Phone inbox mode with four pages, a count on 消息, and the account menu", () => {
+  it("shows the phone four pages, a count on 消息, and the account menu", () => {
     useOdkUiStore.setState({
       activeNav: "chat",
       pinnedThreadIds: ["t-pin"],
@@ -308,15 +235,14 @@ describe("PrecisionMobileInbox", () => {
 
     expect(html).toContain('data-testid="precision-mobile-inbox"');
     expect(html).toContain('data-testid="precision-org-space-trigger"');
-    expect(html).toContain('data-testid="phone-inbox-new-chat-btn"');
+    expect(html).toContain('data-testid="messages-create"');
     for (const id of ["chat", "tasks", "docs", "files"]) at(html, `precision-nav-${id}`);
     expect(html).not.toContain('data-testid="precision-nav-bots"');
-    expect(html).not.toContain('data-testid="mobile-im-mode-toggle"');
     at(html, "precision-nav-chat-badge");
-    at(html, "precision-seg-bots");
+    at(html, "messages-segment-bots");
   });
 
-  it("integrates into PrecisionMobileShell Foldable split-pane inbox mode", () => {
+  it("shows the list beside the chat on a foldable", () => {
     useOdkUiStore.setState({
       activeNav: "chat",
       stageOpen: false,
@@ -341,7 +267,7 @@ describe("PrecisionMobileInbox", () => {
     );
 
     expect(html).toContain('data-testid="foldable-master-pane"');
-    expect(html).toContain('data-testid="precision-mobile-inbox"');
+    expect(html).toContain('data-testid="message-list"');
     expect(html).toContain('data-testid="foldable-detail-pane"');
     expect(html).toContain("foldable-live-chat");
   });

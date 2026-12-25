@@ -12,8 +12,10 @@ import {
   ListHeader,
   ListLink,
   ListLinks,
+  ListPane,
   ListRow,
   ListRowMenu,
+  ListSection,
   ListSectionHeading,
   ListTitleMenu,
   PageFrameProvider,
@@ -82,6 +84,18 @@ describe("ListDetailPage", () => {
   });
 });
 
+describe("ListPane", () => {
+  it("is a column with the navigation under it, the whole screen on a phone, and stays while hidden", () => {
+    const pane = (hidden: boolean) =>
+      createElement(ListPane, { testId: "p", hidden, children: "清单" });
+    const beside = render(pane(false), FOLDABLE);
+    expect(beside).toContain("w-[400px]");
+    expect(beside).toContain('<nav id="navigation"');
+    expect(render(pane(false), PHONE)).toContain("flex-1");
+    expect(render(pane(true), PHONE)).toMatch(/class="[^"]* hidden[ "][^>]*[^>]*>清单/);
+  });
+});
+
 describe("DetailPanel", () => {
   it("gives the same bar a close button and a lower height in a side panel", () => {
     const html = render(
@@ -109,6 +123,38 @@ describe("the list's parts", () => {
   it("marks the open row only where it is shown beside the list", () => {
     expect(render(row, DESKTOP)).toContain('aria-current="true"');
     expect(render(row, PHONE)).not.toContain("aria-current");
+  });
+
+  it("shows a row's actions as a button of its own on the desktop, and by a long press on touch", () => {
+    const withActions = createElement(ListRow, {
+      testId: "r",
+      title: "方案",
+      onOpen: noop,
+      onOpenActions: noop,
+    });
+    expect(render(withActions, DESKTOP)).toContain('data-testid="r-more"');
+    expect(render(withActions, FOLDABLE)).not.toContain('data-testid="r-more"');
+    expect(render(withActions, PHONE)).not.toContain('data-testid="r-more"');
+  });
+
+  it("keeps the unread count of a folded group in sight", () => {
+    const group = (collapsed: boolean) =>
+      render(
+        createElement(ListSection, {
+          testId: "g",
+          label: "重点",
+          named: true,
+          count: 1,
+          unread: 4,
+          collapsed,
+          onToggle: noop,
+          children: createElement(ListRow, { title: "方案", onOpen: noop }),
+        }),
+      );
+    expect(group(true)).toContain(">4<");
+    expect(group(true)).not.toContain("方案");
+    expect(group(false)).toContain("方案");
+    expect(group(false)).not.toContain(">4<");
   });
 
   it("folds a group only when it can be", () => {

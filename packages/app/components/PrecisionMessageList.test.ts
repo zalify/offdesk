@@ -1,9 +1,3 @@
-// @ts-ignore Vitest runs this in Node; the app tsconfig omits Node types.
-import fs from "node:fs";
-// @ts-ignore Vitest runs this in Node; the app tsconfig omits Node types.
-import path from "node:path";
-// @ts-ignore Vitest runs this in Node; the app tsconfig omits Node types.
-import { fileURLToPath } from "node:url";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
@@ -12,7 +6,7 @@ import { I18nProvider } from "@/lib/i18n";
 import type { BotGroupSummary } from "@/lib/botGroupsApi";
 import type { ThreadLiveActivity } from "@/lib/threadLiveActivity";
 import type { PrecisionAgentMember } from "./PrecisionDesktopShell.web";
-import { PrecisionSidebarInbox } from "./PrecisionSidebarInbox.web";
+import { PrecisionMessageList } from "./PrecisionMessageList.web";
 
 const NOW = 1_735_000_000_000;
 
@@ -94,7 +88,7 @@ function makeGroup(
   };
 }
 
-describe("PrecisionSidebarInbox", () => {
+describe("PrecisionMessageList", () => {
   const threadA = makeThread({
     id: "term-alpha",
     ref: "ODK-1",
@@ -195,11 +189,11 @@ describe("PrecisionSidebarInbox", () => {
     nowMs: NOW,
   };
 
-  const render = (props: Partial<Parameters<typeof PrecisionSidebarInbox>[0]> = {}) =>
+  const render = (props: Partial<Parameters<typeof PrecisionMessageList>[0]> = {}) =>
     renderToStaticMarkup(
       createElement(I18nProvider, {
         initialPreference: "zh-CN",
-        children: createElement(PrecisionSidebarInbox, { ...baseProps, ...props }),
+        children: createElement(PrecisionMessageList, { ...baseProps, ...props }),
       }),
     );
   const at = (html: string, id: string) => {
@@ -211,29 +205,27 @@ describe("PrecisionSidebarInbox", () => {
   it("lists what waits for the user, then pins in their order, then the rest, and never leaks sleep states", () => {
     const html = render();
     const order = [
-      "desktop-im-section-approval",
-      "desktop-im-row-term-beta",
-      "desktop-im-section-pinned",
-      "desktop-im-row-term-gamma",
-      "desktop-im-row-term-alpha",
-      "desktop-im-section-recent",
+      "message-section-__approval__",
+      "message-row-term-beta",
+      "message-section-__pinned__",
+      "message-row-term-gamma",
+      "message-row-term-alpha",
+      "message-section-__recent__",
     ].map((id) => at(html, id));
     expect(order).toEqual([...order].sort((a, b) => a - b));
-    at(html, "desktop-im-row-group:grp-release");
+    at(html, "message-row-group:grp-release");
     // An agent that has no open conversation is listed too
-    at(html, "desktop-im-row-term-sleepy-offline");
-    // Search and filters are in the column's header
-    expect(html).not.toContain("desktop-im-inbox-search");
-    expect(html).not.toContain("desktop-im-filter-");
+    at(html, "message-row-term-sleepy-offline");
+    expect(html).toContain("请确认是否执行生产部署");
     for (const raw of ["hibernated", "waking"]) expect(html.toLowerCase()).not.toContain(raw);
   });
 
   it("shows only unread conversations, those waiting for the user included", () => {
     const html = render({ unreadOnly: true });
-    at(html, "desktop-im-row-term-beta");
-    at(html, "desktop-im-row-term-gamma");
-    expect(html).not.toContain('data-testid="desktop-im-row-term-alpha"');
-    at(render({ unreadOnly: true, threads: [], agents: [], botGroups: [] }), "desktop-im-inbox-empty");
+    at(html, "message-row-term-beta");
+    at(html, "message-row-term-gamma");
+    expect(html).not.toContain('data-testid="message-row-term-alpha"');
+    at(render({ unreadOnly: true, threads: [], agents: [], botGroups: [] }), "message-list-empty");
   });
 
   it("folds the user's groups, keeping the unread count in sight", () => {
@@ -245,32 +237,32 @@ describe("PrecisionSidebarInbox", () => {
       },
       defaultCollapsedMap: { "custom:vip": true, __recent__: true },
     });
-    at(html, "desktop-im-section-toggle-custom:vip");
+    at(html, "message-section-custom:vip-heading");
     expect(html).toContain("重点客户");
-    expect(html).not.toContain('data-testid="desktop-im-row-term-gamma"');
-    at(html, "desktop-im-section-unread-custom:vip");
+    expect(html).not.toContain('data-testid="message-row-term-gamma"');
+    at(html, "message-section-custom:vip-heading-unread");
     // Only the user's own groups fold
-    at(html, "desktop-im-row-term-alpha");
+    at(html, "message-row-term-alpha");
+    // Searching opens it
+    at(
+      render({
+        query: "Gamma",
+        defaultCustomFolders: {
+          folders: [{ id: "vip", name: "重点客户" }],
+          assignments: { "term-gamma": "vip" },
+        },
+        defaultCollapsedMap: { "custom:vip": true },
+        pinnedThreadIds: [],
+      }),
+      "message-row-term-gamma",
+    );
   });
 
-  it("enforces Clone-as-Entity safety: removes archive-agent from message list, allows closing any clone session, and offers Fork into new Agent", () => {
-    const src = fs.readFileSync(
-      path.join(
-        path.dirname(fileURLToPath(import.meta.url)),
-        "PrecisionSidebarInbox.web.tsx",
-      ),
-      "utf8",
+  it("offers the way back from a search or 只看未读 that found nothing", () => {
+    const none = { query: "没有的", onShowAll: () => {} };
+    expect(render(none)).toContain("查看全部");
+    expect(render({ ...none, query: "", threads: [], agents: [], botGroups: [] })).not.toContain(
+      "查看全部",
     );
-    // Message list must NEVER archive a Bot entity
-    expect(src).not.toContain("移除智能体");
-    expect(src).not.toContain("desktop-im-archive-agent");
-    expect(src).not.toContain("desktop-im-ctx-archive-agent");
-    // Bot clone rows offer Fork into new Agent in the unified row menu
-    expect(src).toContain("独立分叉为新智能体…");
-    expect(src).toContain("desktop-im-ctx-fork-thread");
-    // Deleting/closing is allowed on ANY row with ctxRow.thread (including Bot clones)
-    expect(src).toContain("ctxRow.thread && onDeleteThread");
-    expect(src).toContain("关闭此分身");
-    expect(src).toContain("智能体本体（记忆、规则与外部嵌入绑定）完全不受影响");
   });
 });

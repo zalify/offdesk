@@ -467,7 +467,6 @@ export function PrecisionLiveBridge({
     setHubDrafts,
     hubBots,
     archivedAgents,
-    archivedAgentsLoading,
     refreshArchivedAgents,
     restoreAgent,
     forkSessionToBot,
@@ -4287,7 +4286,6 @@ export function PrecisionLiveBridge({
           setForkBotTarget({ thread: record, sourceAgent })
         }
         archivedAgents={archivedAgents}
-        archivedAgentsLoading={archivedAgentsLoading}
         onLoadArchivedAgents={refreshArchivedAgents}
         onRestoreAgent={restoreAgent}
         onAgentUpdated={updateAgent}

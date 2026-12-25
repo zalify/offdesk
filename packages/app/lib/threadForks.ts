@@ -171,6 +171,30 @@ export function openSideChatCount(links: ThreadForkMap, parentId: string): numbe
   return n;
 }
 
+/** How long a subtask stays among the others after its run ended: long enough to read it. */
+export const DONE_SUBTASK_LINGER_MS = 12 * 60 * 60 * 1000;
+
+/**
+ * Side chats and subtasks that are done: the message list folds them away under 已完成. A side
+ * chat is done once the user says so; a subtask another agent started, some time after its run
+ * ended. The one that is open is never folded.
+ */
+export function doneThreadIds(
+  forks: ThreadForkMap,
+  activeId: string | null | undefined,
+  nowMs: number = Date.now(),
+): Set<string> {
+  const done = new Set<string>();
+  for (const [childId, link] of forks) {
+    if (link.kind !== "branch" || link.state !== "done" || childId === activeId) continue;
+    if (link.fromRun && link.endedAt != null && nowMs - link.endedAt < DONE_SUBTASK_LINGER_MS) {
+      continue;
+    }
+    done.add(childId);
+  }
+  return done;
+}
+
 /** A side chat needs an agent to branch: Claude Code, Codex or Antigravity. */
 export function canBranch(record: Pick<LocalAgentTaskRecord, "agentKind">): boolean {
   const kind = (record.agentKind ?? "").toLowerCase();

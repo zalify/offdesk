@@ -164,8 +164,8 @@ export function PrecisionArchiveBotDialog({
               {embedCount > 0 ? (
                 <li>
                   {isZh
-                    ? `⚠️ 该智能体正绑定 ${embedCount} 个外部嵌入助手会话（如 Kitik），归档会导致外部助手直接 404 中断。`
-                    : `This agent is bound to ${embedCount} external embed assistant session(s) (e.g. Kitik). Archiving will immediately break them with 404 errors.`}
+                    ? `⚠️ 该智能体正绑定 ${embedCount} 个外部嵌入助手会话，归档会导致外部助手直接 404 中断。`
+                    : `This agent is bound to ${embedCount} external embed assistant session(s). Archiving will immediately break them with 404 errors.`}
                 </li>
               ) : null}
               {routineCount > 0 ? (
@@ -186,8 +186,8 @@ export function PrecisionArchiveBotDialog({
           <ul className="flex list-disc flex-col gap-1 pl-4 text-foreground-secondary">
             <li>
               {isZh
-                ? "归档后可在团队底部的「已归档智能体」中一键恢复。"
-                : 'Archived agents can be restored with one click from "Archived Agents" at the bottom of Team.'}
+                ? "归档后可在「智能体」列表最下面的「已归档」里恢复。"
+                : "You can restore it from Archived, at the end of the agent list."}
             </li>
             <li>
               {isZh

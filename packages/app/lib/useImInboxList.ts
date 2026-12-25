@@ -29,6 +29,8 @@ export function useImInboxList(params: {
   threadLiveActivityById?: ReadonlyMap<string, ThreadLiveActivity>;
   unreadOnly: boolean;
   query: string;
+  /** Side chats and subtasks that are done, folded away at the end. */
+  doneIds?: ReadonlySet<string>;
   isZh: boolean;
   initialFolders?: ImInboxCustomFoldersState;
   initialCollapsed?: ImInboxCollapsedMap;
@@ -36,10 +38,10 @@ export function useImInboxList(params: {
   sections: ImInboxSection[];
   folders: ImInboxFoldersApi;
   collapsedMap: ImInboxCollapsedMap;
-  toggleCollapsed: (sectionId: string) => void;
+  toggleCollapsed: (sectionId: string, collapsed?: boolean) => void;
 } {
   const { threads, agents, botGroups, pinnedThreadIds, threadLiveActivityById, isZh } = params;
-  const { unreadOnly, query } = params;
+  const { unreadOnly, query, doneIds } = params;
   const folders = useImInboxFolders(params.initialFolders);
   const { collapsedMap, toggleCollapsed } = useImInboxCollapsed(params.initialCollapsed);
   const terminals = useHubSnapshotCache()?.terminals;
@@ -67,9 +69,10 @@ export function useImInboxList(params: {
         rows: filterImInboxRows({ rows, filter: unreadOnly ? "unread" : "all", query }),
         customFolders: folders.customFolders,
         narrowed: unreadOnly || query.trim().length > 0,
+        doneIds,
         isZh,
       }),
-    [rows, unreadOnly, query, folders.customFolders, isZh],
+    [rows, unreadOnly, query, folders.customFolders, doneIds, isZh],
   );
   return { sections, folders, collapsedMap, toggleCollapsed };
 }
@@ -104,8 +107,8 @@ export function useInboxJump(sections: readonly ImInboxSection[]) {
     lastRowId.current = next.id;
     const sectionId = shown.find((s) => s.rows.includes(next))?.id ?? "";
     const target =
-      list.querySelector(`[data-inbox-row="${CSS.escape(next.id)}"]`) ??
-      list.querySelector(`[data-inbox-section="${CSS.escape(sectionId)}"]`);
+      list.querySelector(`[data-testid="message-row-${CSS.escape(next.id)}"]`) ??
+      list.querySelector(`[data-testid="message-section-${CSS.escape(sectionId)}"]`);
     target?.scrollIntoView({ block: "center", behavior: "smooth" });
     setHighlightedRowId(next.id);
     const timer = window.setTimeout(() => setHighlightedRowId(null), JUMP_HIGHLIGHT_MS);

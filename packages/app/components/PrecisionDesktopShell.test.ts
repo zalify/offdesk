@@ -215,7 +215,7 @@ describe("PrecisionDesktopShell SSR rendering", () => {
     );
 
     expect(html).toContain('data-testid="precision-feishu-rail"');
-    expect(html).toContain('data-testid="precision-feishu-stream-column"');
+    expect(html).toContain('data-testid="precision-message-column"');
     expect(html).toContain('data-testid="precision-cmdk-trigger"');
     expect(html).toContain("⌘K");
     expect(html).toContain('data-testid="precision-nav-chat"');

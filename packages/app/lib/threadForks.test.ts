@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import type { AgentRunInfo, LocalAgentTaskRecord } from "@offdesk/shared";
 import {
+  DONE_SUBTASK_LINGER_MS,
+  doneThreadIds,
   EMPTY_THREAD_FORKS,
   derivedThreadStatus,
   derivedThreadTree,
@@ -217,6 +219,29 @@ describe("side chats", () => {
     expect(resolveDerivedThreadOwner("s1", owners, forks)).toBe("agent-a");
     expect(resolveDerivedThreadOwner("s1b", owners, forks)).toBe("agent-a");
     expect(resolveDerivedThreadOwner("unknown", owners, forks)).toBeUndefined();
+  });
+
+  it("fold away once they are done, a run's subtask some time after it ended", () => {
+    const now = 1_700_000_000_000;
+    const forks = new Map<string, ThreadForkLink>([
+      ["done", { parentId: "main", kind: "branch", state: "done" }],
+      ["active", { parentId: "main", kind: "branch", state: "active" }],
+      ["switched", { parentId: "main", agent: "codex", state: "done" }],
+      ["just", { parentId: "main", kind: "branch", state: "done", fromRun: true, endedAt: now - 60_000 }],
+      [
+        "long-ago",
+        {
+          parentId: "main",
+          kind: "branch",
+          state: "done",
+          fromRun: true,
+          endedAt: now - DONE_SUBTASK_LINGER_MS,
+        },
+      ],
+    ]);
+    expect([...doneThreadIds(forks, null, now)]).toEqual(["done", "long-ago"]);
+    // The one being read stays where it is
+    expect([...doneThreadIds(forks, "done", now)]).toEqual(["long-ago"]);
   });
 
   it("can move to the main list, unless a run started them", () => {
