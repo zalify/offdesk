@@ -4,7 +4,6 @@ import "../PrecisionChatPane.css";
 import * as React from "react";
 import {
   AlertCircle,
-  BookMarked,
   Brain,
   Check,
   ChevronDown,
@@ -20,7 +19,6 @@ import {
   Image as ImageIcon,
   MessageSquareMore,
   Paperclip,
-  Plus,
   RefreshCw,
   Send,
   ShieldAlert,
@@ -43,9 +41,7 @@ import {
   FileInput,
   HtmlContent,
   IconButton,
-  Input,
   NoticeBanner,
-  SearchInput,
   Select,
   SelectItem,
   SelectPopup,
@@ -57,40 +53,39 @@ import {
   UnstyledAction,
   type StatusDotTone,
 } from "@/components/odk-ui";
-import type { MemoryRow } from "@/lib/botDossierApi";
 import { cn } from "@/lib/cn";
+import type { MemoryRow } from "@/lib/botDossierApi";
 import {
   buildAllowedEmbedOrigins,
   isAllowedEmbedOrigin,
+  KITIK_MESSAGE_ID_RE,
   parseEmbedUrlParams,
   parseKitikContextMessage,
   resolveInitialParentOrigin,
   sendEmbedAuthExpired,
   sendEmbedCustomerAccessExpired,
+  sendEmbedNavigate,
   sendEmbedReady,
   stripEmbedCodeFromUrl,
   type EmbedThemePreference,
+  type ParsedKitikUri,
 } from "@/lib/embedBridge";
 import {
-  addEmbedMemory,
   cancelEmbedSession,
   createEmbedConsult,
   EmbedApiError,
   fetchEmbedOutputBlob,
   fetchEmbedSessionEvents,
   fileToBase64,
-  forgetEmbedMemory,
   getEmbedToken,
   getKitikAuthStatus,
   isCustomerAccessExpiredError,
   listEmbedConsults,
   listEmbedConsultTargets,
-  listEmbedMemories,
   listEmbedOutputs,
   onEmbedAuthExpired,
   redeemEmbedSsoCode,
   resolveEmbedSession,
-  searchEmbedMemories,
   sendEmbedTurn,
   startKitikAuth,
   subscribeEmbedEvents,
@@ -615,6 +610,33 @@ export interface AssistantMarkdownContentProps {
   text: string;
   /** Optional embed outputs resolver for inline authenticated output images. */
   embedOutputsResolver?: EmbedOutputsImageResolver;
+  /** Optional callback when a valid `kitik://message/<id>` jump pill is clicked. */
+  onKitikNavigate?: (target: ParsedKitikUri) => void;
+}
+
+/**
+ * Inspect a DOM click target (or its ancestor) for a validated
+ * `data-testid="embed-kitik-jump-link"` pill button and return its structured
+ * Kitik navigation payload, or `null` if not a valid jump pill.
+ */
+export function extractKitikNavigateFromElement(
+  target: EventTarget | null,
+): ParsedKitikUri | null {
+  const el = target as {
+    closest?: (selector: string) => { getAttribute: (name: string) => string | null } | null;
+  } | null;
+  const button = el?.closest?.('[data-testid="embed-kitik-jump-link"]') ?? null;
+  if (!button) return null;
+  const messageId = button.getAttribute("data-message-id")?.trim() ?? "";
+  if (!KITIK_MESSAGE_ID_RE.test(messageId)) return null;
+  const channel = button.getAttribute("data-channel")?.trim() || undefined;
+  const threadId = button.getAttribute("data-thread-id")?.trim() || undefined;
+  return {
+    target: "message",
+    messageId,
+    ...(channel !== undefined ? { channel } : {}),
+    ...(threadId !== undefined ? { threadId } : {}),
+  };
 }
 
 export const EmbedInlineOutputImageCard = React.memo(
@@ -738,12 +760,18 @@ const MarkdownProseWithInlineOutputs = React.memo(
   function MarkdownProseWithInlineOutputs({
     content,
     embedOutputsResolver,
+    onKitikNavigate,
   }: {
     content: string;
     embedOutputsResolver?: EmbedOutputsImageResolver;
+    onKitikNavigate?: (target: ParsedKitikUri) => void;
   }): React.ReactElement | null {
     const rawHtml = React.useMemo(
-      () => renderSafeMarkdownHtml(content, { simplifyLinks: true }),
+      () =>
+        renderSafeMarkdownHtml(content, {
+          simplifyLinks: true,
+          enableKitikLinks: true,
+        }),
       [content],
     );
 
@@ -773,8 +801,19 @@ const MarkdownProseWithInlineOutputs = React.memo(
       );
     }, [embedOutputsResolver, inlineOutputNames.length, rawHtml]);
 
+    const hasKitikJumpLinks = Boolean(
+      finalHtml && finalHtml.includes('data-testid="embed-kitik-jump-link"'),
+    );
+
     const handleClick = React.useCallback(
       (event: React.MouseEvent<HTMLDivElement>) => {
+        const kitikTarget = extractKitikNavigateFromElement(event.target);
+        if (kitikTarget) {
+          event.preventDefault();
+          onKitikNavigate?.(kitikTarget);
+          return;
+        }
+
         if (!embedOutputsResolver) return;
         const target = event.target as HTMLElement | null;
         const node = target?.closest?.("[data-embed-output]") as
@@ -791,7 +830,7 @@ const MarkdownProseWithInlineOutputs = React.memo(
         const label = node.getAttribute("data-embed-label") || outputName;
         embedOutputsResolver.onPreview?.(outputName, label);
       },
-      [embedOutputsResolver],
+      [embedOutputsResolver, onKitikNavigate],
     );
 
     if (!finalHtml) return null;
@@ -799,7 +838,11 @@ const MarkdownProseWithInlineOutputs = React.memo(
       <HtmlContent
         className="coss-chat-prose text-sm"
         html={finalHtml}
-        onClick={inlineOutputNames.length > 0 ? handleClick : undefined}
+        onClick={
+          inlineOutputNames.length > 0 || hasKitikJumpLinks
+            ? handleClick
+            : undefined
+        }
       />
     );
   },
@@ -809,6 +852,7 @@ export const AssistantMarkdownContent = React.memo(
   function AssistantMarkdownContent({
     text,
     embedOutputsResolver,
+    onKitikNavigate,
   }: AssistantMarkdownContentProps) {
     const segments = React.useMemo(() => splitMarkdownCodeBlocks(text), [text]);
 
@@ -826,15 +870,11 @@ export const AssistantMarkdownContent = React.memo(
           }
 
           if (!embedOutputsResolver) {
-            const html = renderSafeMarkdownHtml(segment.content, {
-              simplifyLinks: true,
-            });
-            if (!html) return null;
             return (
-              <HtmlContent
+              <MarkdownProseWithInlineOutputs
                 key={`prose-${index}`}
-                className="coss-chat-prose text-sm"
-                html={html}
+                content={segment.content}
+                onKitikNavigate={onKitikNavigate}
               />
             );
           }
@@ -866,6 +906,7 @@ export const AssistantMarkdownContent = React.memo(
                     key={`prose-${index}-${subIndex}`}
                     content={sub.content}
                     embedOutputsResolver={embedOutputsResolver}
+                    onKitikNavigate={onKitikNavigate}
                   />
                 );
               })}
@@ -921,11 +962,9 @@ export interface EmbedTopBarProps {
   showFiles: boolean;
   filesCount: number;
   filesOpen: boolean;
-  showMemory: boolean;
   newChatDisabled: boolean;
   onOpenConsult: () => void;
   onToggleFiles: () => void;
-  onOpenMemory: () => void;
   onNewChat: () => void;
 }
 
@@ -937,11 +976,9 @@ export function EmbedTopBar({
   showFiles,
   filesCount,
   filesOpen,
-  showMemory,
   newChatDisabled,
   onOpenConsult,
   onToggleFiles,
-  onOpenMemory,
   onNewChat,
 }: EmbedTopBarProps): React.ReactElement {
   return (
@@ -1002,19 +1039,6 @@ export function EmbedTopBar({
             open={filesOpen}
             onToggle={onToggleFiles}
           />
-        ) : null}
-        {showMemory ? (
-          <Button
-            type="button"
-            variant="outline"
-            size="xs"
-            onClick={onOpenMemory}
-            data-testid="embed-memory-btn"
-            className={EMBED_TOPBAR_ACTION_BTN_CLASS}
-          >
-            <BookMarked className="size-3" />
-            <span>记忆</span>
-          </Button>
         ) : null}
         <Button
           type="button"
@@ -1606,17 +1630,6 @@ export function EmbedChatShell(): React.ReactElement {
   const [consultLoading, setConsultLoading] = React.useState(false);
   const [consultError, setConsultError] = React.useState<string | null>(null);
 
-  // Customer-scoped Memory v2 dialog state
-  const [memoryOpen, setMemoryOpen] = React.useState(false);
-  const [memoryScopeKey, setMemoryScopeKey] = React.useState<string>("");
-  const [memories, setMemories] = React.useState<MemoryRow[]>([]);
-  const [memorySearch, setMemorySearch] = React.useState("");
-  const [memoryLoading, setMemoryLoading] = React.useState(false);
-  const [memoryTopic, setMemoryTopic] = React.useState("");
-  const [memoryText, setMemoryText] = React.useState("");
-  const [memorySaving, setMemorySaving] = React.useState(false);
-  const [memoryError, setMemoryError] = React.useState<string | null>(null);
-
   const allowedOriginsRef = React.useRef<string[]>(buildAllowedEmbedOrigins([]));
   const parentOriginRef = React.useRef<string | null>(
     resolveInitialParentOrigin(allowedOriginsRef.current),
@@ -1940,11 +1953,6 @@ export function EmbedChatShell(): React.ReactElement {
     setConsultTargets([]);
     setConsults([]);
     setConsultError(null);
-    setMemoryOpen(false);
-    setMemories([]);
-    setMemoryScopeKey("");
-    setMemorySearch("");
-    setMemoryError(null);
     setUploads([]);
     setComposerError(null);
     setSessionError(null);
@@ -2909,75 +2917,21 @@ export function EmbedChatShell(): React.ReactElement {
     sessionId,
   ]);
 
-  // Customer-scoped Memory v2 loader + debounced CJK FTS5 search
-  const loadMemories = React.useCallback(
-    async (query: string) => {
-      if (!sessionId) return;
-      setMemoryLoading(true);
-      setMemoryError(null);
-      try {
-        const trimmed = query.trim();
-        const res = trimmed
-          ? await searchEmbedMemories(sessionId, trimmed, {
-              limit: 40,
-              scope: "customer",
-            })
-          : await listEmbedMemories(sessionId);
-        setMemoryScopeKey(res.scopeKey || "");
-        setMemories((res.memories ?? []).filter((m) => !m.forgotten_at));
-      } catch (err) {
-        setMemoryError(err instanceof Error ? err.message : "加载客户记忆失败");
-      } finally {
-        setMemoryLoading(false);
-      }
+  const handleKitikNavigate = React.useCallback(
+    (nav: ParsedKitikUri) => {
+      sendEmbedNavigate(
+        {
+          target: nav.target,
+          messageId: nav.messageId,
+          customerId: context?.customerId,
+          channel: nav.channel,
+          threadId: nav.threadId,
+        },
+        parentOriginRef.current,
+        allowedOriginsRef.current,
+      );
     },
-    [sessionId],
-  );
-
-  React.useEffect(() => {
-    if (!memoryOpen || !sessionId) return;
-    const timer = window.setTimeout(() => {
-      void loadMemories(memorySearch);
-    }, memorySearch.trim() ? 220 : 0);
-    return () => window.clearTimeout(timer);
-  }, [loadMemories, memoryOpen, memorySearch, sessionId]);
-
-  const handleAddMemory = React.useCallback(async () => {
-    if (!sessionId || !memoryTopic.trim() || !memoryText.trim() || memorySaving) {
-      return;
-    }
-    setMemorySaving(true);
-    setMemoryError(null);
-    try {
-      const res = await addEmbedMemory(sessionId, {
-        topic: memoryTopic.trim(),
-        text: memoryText.trim(),
-      });
-      setMemoryScopeKey(res.scopeKey || memoryScopeKey);
-      setMemories((prev) => [res.memory, ...prev]);
-      setMemoryTopic("");
-      setMemoryText("");
-    } catch (err) {
-      setMemoryError(err instanceof Error ? err.message : "保存客户记忆失败");
-    } finally {
-      setMemorySaving(false);
-    }
-  }, [memorySaving, memoryScopeKey, memoryText, memoryTopic, sessionId]);
-
-  const handleForgetMemory = React.useCallback(
-    async (memoryId: string) => {
-      if (!sessionId) return;
-      const target = memories.find((m) => m.id === memoryId);
-      if (target && isGlobalEmbedMemory(target)) return;
-      setMemoryError(null);
-      try {
-        await forgetEmbedMemory(sessionId, memoryId);
-        setMemories((prev) => prev.filter((m) => m.id !== memoryId));
-      } catch (err) {
-        setMemoryError(err instanceof Error ? err.message : "删除客户记忆失败");
-      }
-    },
-    [memories, sessionId],
+    [context?.customerId],
   );
 
   const consultTargetItems = React.useMemo(() => {
@@ -3027,11 +2981,9 @@ export function EmbedChatShell(): React.ReactElement {
         showFiles={Boolean(viewedSessionId && !authExpired)}
         filesCount={viewedOutputs.length}
         filesOpen={filesOpen}
-        showMemory={Boolean(sessionId && !authExpired)}
         newChatDisabled={!authReady || authExpired || !customerId || loadingSession}
         onOpenConsult={() => setConsultOpen(true)}
         onToggleFiles={() => setFilesOpen((v) => !v)}
-        onOpenMemory={() => setMemoryOpen(true)}
         onNewChat={() => {
           userManuallySelectedViewRef.current = true;
           setActivePeerSessionId(null);
@@ -3247,6 +3199,7 @@ export function EmbedChatShell(): React.ReactElement {
                       <AssistantMarkdownContent
                         text={item.text}
                         embedOutputsResolver={embedOutputsResolver}
+                        onKitikNavigate={handleKitikNavigate}
                       />
                     </div>
                   );
@@ -3710,105 +3663,6 @@ export function EmbedChatShell(): React.ReactElement {
             variant="outline"
             size="sm"
             onClick={() => setConsultOpen(false)}
-          >
-            关闭
-          </Button>
-        </DialogFooter>
-      </Dialog>
-
-      {/* Customer-Scoped Memory v2 Dialog */}
-      <Dialog
-        open={memoryOpen}
-        onOpenChange={setMemoryOpen}
-        maxWidth="md"
-        aria-label="客户专属记忆"
-        data-testid="embed-memory-dialog"
-      >
-        <DialogHeader>
-          <DialogTitle className="flex items-center gap-2">
-            <span>客户专属记忆</span>
-            <Badge variant="brand" size="sm">
-              {customerLabel}
-            </Badge>
-            {memoryScopeKey ? (
-              <Badge variant="mono" size="sm">
-                {memoryScopeKey}
-              </Badge>
-            ) : null}
-          </DialogTitle>
-          <DialogDescription>
-            仅读写当前客户的作用域记忆（严格隔离，绝不串客，也不会修改母体全局记忆）。
-          </DialogDescription>
-        </DialogHeader>
-        <DialogBody className="flex flex-col gap-3">
-          {memoryError ? (
-            <NoticeBanner
-              tone="danger"
-              icon={<AlertCircle className="size-4 text-danger" />}
-              title={memoryError}
-            />
-          ) : null}
-
-          <SearchInput
-            value={memorySearch}
-            onChange={(e) => setMemorySearch(e.target.value)}
-            placeholder="搜索客户记忆（支持中文关键词 / SKU / 报价）…"
-            data-testid="embed-memory-search"
-          />
-
-          {/* Quick add note form */}
-          <div className="flex flex-col gap-2 rounded-lg border border-border-outline bg-background-secondary/50 p-3">
-            <div className="flex items-center gap-2">
-              <Input
-                size="sm"
-                value={memoryTopic}
-                onChange={(e) => setMemoryTopic(e.target.value)}
-                placeholder="主题（如：历史报价 / 包装偏好 / 交期）"
-                className="flex-1"
-                data-testid="embed-memory-topic"
-              />
-              <Button
-                type="button"
-                variant="primary"
-                size="xs"
-                disabled={
-                  memorySaving || !memoryTopic.trim() || !memoryText.trim()
-                }
-                onClick={() => void handleAddMemory()}
-                data-testid="embed-memory-add-btn"
-                className="shrink-0 gap-1"
-              >
-                {memorySaving ? (
-                  <Spinner className="size-3" />
-                ) : (
-                  <Plus className="size-3" />
-                )}
-                <span>记住</span>
-              </Button>
-            </div>
-            <Textarea
-              rows={2}
-              size="sm"
-              value={memoryText}
-              onChange={(e) => setMemoryText(e.target.value)}
-              placeholder="记录需要长期记住的客户事实…"
-              data-testid="embed-memory-text"
-            />
-          </div>
-
-          <EmbedMemoryList
-            memories={memories}
-            loading={memoryLoading}
-            searchQuery={memorySearch}
-            onForget={(id) => void handleForgetMemory(id)}
-          />
-        </DialogBody>
-        <DialogFooter>
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            onClick={() => setMemoryOpen(false)}
           >
             关闭
           </Button>

@@ -6,13 +6,14 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { buildEmbedChatItems } from "@/lib/embedTranscript";
 import {
   resolveEmbedOutputName,
   type EmbedOutputsImageResolver,
 } from "@/lib/embedOutputImages";
 import type { MemoryRow } from "@/lib/botDossierApi";
+import * as embedChatApi from "@/lib/embedChatApi";
 import type {
   EmbedOutputFile,
   EmbedSequencedEvent,
@@ -31,6 +32,7 @@ import {
   EmbedFilesDrawerContent,
   EmbedMemoryList,
   EmbedTopBar,
+  extractKitikNavigateFromElement,
   isGlobalEmbedMemory,
   isPeerSessionNewer,
   isPeerSessionWorking,
@@ -720,7 +722,7 @@ describe("EmbedChatShell ODK-461 collapsed business tool progress & narrow top b
     expect(level2Html).toContain("RAW_WRITE_OK");
   });
 
-  it("removes @botHandle placeholder from top bar and renders all 4 compact narrow-width action buttons cleanly", () => {
+  it("removes @botHandle placeholder and Memory UI from top bar, keeping ONLY 协查 / 文件 / 新对话", () => {
     const html = renderToStaticMarkup(
       createElement(EmbedTopBar, {
         statusIndicator: { tone: "ok", label: "就绪" },
@@ -730,11 +732,9 @@ describe("EmbedChatShell ODK-461 collapsed business tool progress & narrow top b
         showFiles: true,
         filesCount: 3,
         filesOpen: false,
-        showMemory: true,
         newChatDisabled: false,
         onOpenConsult: () => {},
         onToggleFiles: () => {},
-        onOpenMemory: () => {},
         onNewChat: () => {},
       }),
     );
@@ -746,22 +746,25 @@ describe("EmbedChatShell ODK-461 collapsed business tool progress & narrow top b
     expect(html).toContain("shrink-0");
     expect(html).toContain("whitespace-nowrap");
 
-    // All 4 right-side action buttons present & compact for 320px–520px widths
+    // Top bar right action cluster keeps ONLY 协查 / 文件 (N) / 新对话
     expect(html).toContain('data-testid="embed-consult-btn"');
     expect(html).toContain("协查");
     expect(html).toContain('data-testid="embed-files-btn"');
     expect(html).toContain("文件");
     expect(html).toContain("(3)");
-    expect(html).toContain('data-testid="embed-memory-btn"');
-    expect(html).toContain("记忆");
     expect(html).toContain('data-testid="embed-new-chat-btn"');
     expect(html).toContain("新对话");
+
+    // NO Memory button in top bar
+    expect(html).not.toContain('data-testid="embed-memory-btn"');
+    expect(html).not.toContain("记忆");
+
     expect(EMBED_TOPBAR_ACTION_BTN_CLASS).toContain("shrink-0");
     expect(EMBED_TOPBAR_ACTION_BTN_CLASS).toContain("whitespace-nowrap");
     expect(EMBED_TOPBAR_ACTION_BTN_CLASS).toContain("px-1.5");
     expect(EMBED_TOPBAR_ACTION_BTN_CLASS).toContain("text-[11px]");
 
-    // No @bot handle badge in top bar source or rendered markup
+    // No @bot handle badge or Memory drawer dialog in EmbedChatShell source
     expect(html).not.toContain("@bot");
     const shellPath = path.join(
       path.dirname(fileURLToPath(import.meta.url)),
@@ -769,6 +772,91 @@ describe("EmbedChatShell ODK-461 collapsed business tool progress & narrow top b
     );
     const src: string = fs.readFileSync(shellPath, "utf8");
     expect(src).not.toContain("@{botHandle}");
+    expect(src).not.toContain('data-testid="embed-memory-btn"');
+    expect(src).not.toContain('data-testid="embed-memory-dialog"');
+    expect(src).not.toContain("客户专属记忆");
+
+    // Backend/client memory APIs remain intact for silent background memory
+    expect(typeof embedChatApi.listEmbedMemories).toBe("function");
+    expect(typeof embedChatApi.addEmbedMemory).toBe("function");
+    expect(typeof embedChatApi.forgetEmbedMemory).toBe("function");
+    expect(typeof embedChatApi.searchEmbedMemories).toBe("function");
+  });
+});
+
+describe("EmbedChatShell ODK-467 Kitik message jump pills", () => {
+  it("renders valid kitik://message/<id> Markdown links as inline pill buttons without raw kitik:// anchors", () => {
+    const md = [
+      "根据客户历史消息 [2026-12-02 20:43 Mia 发送](kitik://message/01J9Z123456789?channel=whatsapp&thread=01M7HMW1SD7R) 确认：",
+      "",
+      "- 仅带 ID：[补充说明](kitik://message/msg_12345678)",
+      "- 无效短 ID：[忽略短链接](kitik://message/short)",
+      "- 未知目标：[忽略未知目标](kitik://customer/01J9Z123456789)",
+    ].join("\n");
+
+    const html = renderToStaticMarkup(
+      createElement(AssistantMarkdownContent, { text: md }),
+    );
+
+    expect(html).toContain('data-testid="embed-kitik-jump-link"');
+    expect(html).toContain('data-message-id="01J9Z123456789"');
+    expect(html).toContain('data-channel="whatsapp"');
+    expect(html).toContain('data-thread-id="01M7HMW1SD7R"');
+    expect(html).toContain("2026-12-02 20:43 Mia 发送");
+    expect(html).toContain("inline-flex");
+    expect(html).toContain("rounded-full");
+    expect(html).toContain("<svg");
+
+    expect(html).toContain('data-message-id="msg_12345678"');
+    expect(html).toContain("补充说明");
+
+    // Invalid IDs / unknown targets stay plain text, never jump buttons or raw anchors
+    expect(html).toContain("忽略短链接");
+    expect(html).toContain("忽略未知目标");
+    expect(html).not.toContain('data-message-id="short"');
+    expect(html).not.toContain('href="kitik://');
+    expect(html).not.toMatch(/<a\b[^>]*kitik:/i);
+  });
+
+  it("extracts validated Kitik navigation payload from clicked pill elements and rejects invalid ones", () => {
+    const attrs: Record<string, string> = {
+      "data-message-id": "01J9Z123456789",
+      "data-channel": "whatsapp",
+      "data-thread-id": "01M7HMW1SD7R",
+    };
+    const fakeButton = {
+      getAttribute: (name: string) => attrs[name] ?? null,
+    };
+    const fakeChildSpan = {
+      closest: vi.fn((selector: string) =>
+        selector === '[data-testid="embed-kitik-jump-link"]'
+          ? fakeButton
+          : null,
+      ),
+    } as unknown as EventTarget;
+
+    expect(extractKitikNavigateFromElement(fakeChildSpan)).toEqual({
+      target: "message",
+      messageId: "01J9Z123456789",
+      channel: "whatsapp",
+      threadId: "01M7HMW1SD7R",
+    });
+
+    // Rejects invalid messageId attribute even if button exists
+    const badButton = {
+      getAttribute: (name: string) =>
+        name === "data-message-id" ? "bad" : null,
+    };
+    const badTarget = {
+      closest: () => badButton,
+    } as unknown as EventTarget;
+    expect(extractKitikNavigateFromElement(badTarget)).toBeNull();
+
+    // Unrelated element
+    const plainTarget = {
+      closest: () => null,
+    } as unknown as EventTarget;
+    expect(extractKitikNavigateFromElement(plainTarget)).toBeNull();
   });
 });
 

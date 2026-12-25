@@ -7,9 +7,11 @@ import {
   normalizeEmbedOrigin,
   parseEmbedUrlParams,
   parseKitikContextMessage,
+  parseKitikUri,
   resolveInitialParentOrigin,
   sendEmbedAuthExpired,
   sendEmbedCustomerAccessExpired,
+  sendEmbedNavigate,
   sendEmbedReady,
   stripEmbedCodeFromUrl,
 } from "./embedBridge";
@@ -216,5 +218,178 @@ describe("embedBridge URL parameter helpers", () => {
       "",
       "/?embed=chat&customer=c1#top",
     );
+  });
+});
+
+describe("embedBridge Kitik message jump protocol (ODK-467)", () => {
+  it("parses valid kitik://message/<id> URIs with optional channel and thread params", () => {
+    expect(parseKitikUri("kitik://message/01J9Z123456789")).toEqual({
+      target: "message",
+      messageId: "01J9Z123456789",
+    });
+
+    expect(
+      parseKitikUri(
+        "kitik://message/01J9Z_abc-12345678?channel=whatsapp&thread=01M7HMW1SD7R",
+      ),
+    ).toEqual({
+      target: "message",
+      messageId: "01J9Z_abc-12345678",
+      channel: "whatsapp",
+      threadId: "01M7HMW1SD7R",
+    });
+
+    // Trims optional query params and omits blank ones; preserves messageId case
+    expect(
+      parseKitikUri(
+        "  KITIK://MESSAGE/AbCd1234?channel=%20email%20&thread=%20%20 ",
+      ),
+    ).toEqual({
+      target: "message",
+      messageId: "AbCd1234",
+      channel: "email",
+    });
+
+    // Accepts boundary lengths 8 and 64
+    const id64 = "A".repeat(64);
+    expect(parseKitikUri(`kitik://message/${id64}`)).toEqual({
+      target: "message",
+      messageId: id64,
+    });
+  });
+
+  it("rejects short, overly long, malformed, unsupported-target, or XSS URIs", () => {
+    // Too short (<8) or too long (>64)
+    expect(parseKitikUri("kitik://message/abc1234")).toBeNull();
+    expect(parseKitikUri(`kitik://message/${"a".repeat(65)}`)).toBeNull();
+
+    // Malformed characters / extra path segments
+    expect(parseKitikUri("kitik://message/01J9Z123456789/extra")).toBeNull();
+    expect(parseKitikUri("kitik://message/bad!id_123456")).toBeNull();
+    expect(parseKitikUri("kitik://message/01J9Z%20123456")).toBeNull();
+    expect(parseKitikUri("kitik://message/01J9Z<script>")).toBeNull();
+
+    // Unsupported target in v1
+    expect(parseKitikUri("kitik://customer/01J9Z123456789")).toBeNull();
+    expect(parseKitikUri("kitik://thread/01J9Z123456789")).toBeNull();
+
+    // XSS / javascript / non-kitik protocols
+    expect(parseKitikUri("javascript:alert(1)")).toBeNull();
+    expect(parseKitikUri("javascript://kitik://message/01J9Z123456789")).toBeNull();
+    expect(parseKitikUri("https://kitik.ai/message/01J9Z123456789")).toBeNull();
+    expect(parseKitikUri("vbscript:msgbox(1)")).toBeNull();
+    expect(parseKitikUri("")).toBeNull();
+  });
+
+  it("posts exact offdesk:navigate payload only to validated origins and omits empty optional fields", () => {
+    const postMessage = vi.fn();
+    const target = { postMessage };
+    const allowed = buildAllowedEmbedOrigins([], "http://localhost:5173");
+
+    // Refuses wildcard, missing, or untrusted origins
+    expect(
+      sendEmbedNavigate(
+        { target: "message", messageId: "01J9Z123456789" },
+        "*",
+        allowed,
+        target,
+      ),
+    ).toBe(false);
+    expect(
+      sendEmbedNavigate(
+        { target: "message", messageId: "01J9Z123456789" },
+        null,
+        allowed,
+        target,
+      ),
+    ).toBe(false);
+    expect(
+      sendEmbedNavigate(
+        { target: "message", messageId: "01J9Z123456789" },
+        undefined,
+        allowed,
+        target,
+      ),
+    ).toBe(false);
+    expect(
+      sendEmbedNavigate(
+        { target: "message", messageId: "01J9Z123456789" },
+        "https://evil.example.com",
+        allowed,
+        target,
+      ),
+    ).toBe(false);
+
+    // Refuses invalid messageId even with valid origin
+    expect(
+      sendEmbedNavigate(
+        { target: "message", messageId: "short" },
+        "https://kitik.yunzhua.cc",
+        allowed,
+        target,
+      ),
+    ).toBe(false);
+    expect(
+      sendEmbedNavigate(
+        { target: "message", messageId: "bad id with space" },
+        "https://kitik.yunzhua.cc",
+        allowed,
+        target,
+      ),
+    ).toBe(false);
+    expect(postMessage).not.toHaveBeenCalled();
+
+    // Full payload with trimmed optional fields
+    expect(
+      sendEmbedNavigate(
+        {
+          target: "message",
+          messageId: " 01J9Z123456789 ",
+          customerId: " cust_42 ",
+          channel: " whatsapp ",
+          threadId: " 01M7HMW1SD7R ",
+        },
+        "https://kitik.yunzhua.cc/inbox/123",
+        allowed,
+        target,
+      ),
+    ).toBe(true);
+    expect(postMessage).toHaveBeenLastCalledWith(
+      {
+        type: "offdesk:navigate",
+        target: "message",
+        messageId: "01J9Z123456789",
+        customerId: "cust_42",
+        channel: "whatsapp",
+        threadId: "01M7HMW1SD7R",
+      },
+      "https://kitik.yunzhua.cc",
+    );
+
+    // Omits empty / whitespace optional fields
+    expect(
+      sendEmbedNavigate(
+        {
+          target: "message",
+          messageId: "01J9Z123456789",
+          customerId: "   ",
+          channel: "",
+          threadId: undefined,
+        },
+        "https://console.kitik.ai",
+        allowed,
+        target,
+      ),
+    ).toBe(true);
+    const [lastPayload, lastOrigin] = postMessage.mock.calls[1];
+    expect(lastOrigin).toBe("https://console.kitik.ai");
+    expect(lastPayload).toEqual({
+      type: "offdesk:navigate",
+      target: "message",
+      messageId: "01J9Z123456789",
+    });
+    expect("customerId" in lastPayload).toBe(false);
+    expect("channel" in lastPayload).toBe(false);
+    expect("threadId" in lastPayload).toBe(false);
   });
 });

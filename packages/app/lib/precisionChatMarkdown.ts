@@ -1,4 +1,5 @@
 import { marked } from "marked";
+import { parseKitikUri } from "./embedBridge";
 import { wrapMarkdownTables } from "./markdownTables";
 
 function escapeHtml(raw: string): string {
@@ -137,7 +138,7 @@ export function extractClickableFilePath(rawToken: string): string | null {
   if (!trimmed || trimmed.length > 512 || /[\s\r\n<>"]/.test(trimmed)) {
     return null;
   }
-  if (/^https?:\/\/|^mailto:|^odk(?:-item)?:\/\//i.test(trimmed)) {
+  if (/^https?:\/\/|^mailto:|^odk(?:-item)?:\/\/|^kitik:\/\//i.test(trimmed)) {
     return null;
   }
   if (trimmed.toLowerCase().startsWith("file://")) {
@@ -223,7 +224,7 @@ export function extractClickableDirPath(
   if (!trimmed || trimmed.length > 512 || /[\s\r\n<>"]/.test(trimmed)) {
     return null;
   }
-  if (/^https?:\/\/|^mailto:|^odk(?:-item)?:\/\//i.test(trimmed)) {
+  if (/^https?:\/\/|^mailto:|^odk(?:-item)?:\/\/|^kitik:\/\//i.test(trimmed)) {
     return null;
   }
   let p = trimmed;
@@ -1099,6 +1100,68 @@ export function simplifyLinksInHtml(html: string): string {
   );
 }
 
+const KITIK_JUMP_ARROW_SVG =
+  '<svg class="odk-kitik-jump-icon size-3 shrink-0" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 7h10v10"/><path d="M7 17 17 7"/></svg>';
+
+const KITIK_JUMP_PILL_CLASS =
+  "odk-kitik-jump-pill inline-flex max-w-full cursor-pointer items-center gap-1 rounded-full border border-brand/25 bg-brand/8 px-2 py-0.5 align-baseline text-xs font-medium leading-tight text-brand transition-colors hover:border-brand/45 hover:bg-brand/15 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/40";
+
+/**
+ * Post-process rendered Markdown HTML for embed chat:
+ * - Valid `kitik://message/<id>` anchors become compact inline clickable pill
+ *   `<button type="button" data-testid="embed-kitik-jump-link" ...>` elements
+ *   so clicking dispatches `offdesk:navigate` via postMessage and never triggers
+ *   browser navigation on a custom `kitik://` protocol.
+ * - Invalid `kitik://` links (bad ID, unsupported target) and dangerous
+ *   `javascript:` / `vbscript:` links degrade safely to plain text.
+ */
+export function transformKitikLinksInHtml(html: string): string {
+  if (!html || !html.includes("<a")) return html;
+  const parts = html.split(/(<pre\b[\s\S]*?<\/pre>|<a\b[^>]*>[\s\S]*?<\/a>)/gi);
+  return parts
+    .map((part, idx) => {
+      if (idx % 2 === 0) return part;
+      if (!part.toLowerCase().startsWith("<a")) return part;
+
+      const m = /^(<a\b[^>]*>)([\s\S]*?)(<\/a>)$/i.exec(part);
+      if (!m) return part;
+      const openTag = m[1];
+      const inner = m[2];
+      const href = (htmlAttr(openTag, "href") ?? "").trim();
+      if (!href) return part;
+
+      if (/^(?:javascript|vbscript):/i.test(href)) {
+        return inner;
+      }
+
+      if (!/^kitik:/i.test(href)) {
+        return part;
+      }
+
+      const parsed = parseKitikUri(href);
+      if (!parsed) {
+        return inner;
+      }
+
+      const attrs = [
+        'type="button"',
+        'data-testid="embed-kitik-jump-link"',
+        `data-message-id="${escapeHtml(parsed.messageId)}"`,
+        ...(parsed.channel
+          ? [`data-channel="${escapeHtml(parsed.channel)}"`]
+          : []),
+        ...(parsed.threadId
+          ? [`data-thread-id="${escapeHtml(parsed.threadId)}"`]
+          : []),
+        `class="${KITIK_JUMP_PILL_CLASS}"`,
+        'title="跳转到 Kitik 原消息"',
+      ].join(" ");
+
+      return `<button ${attrs}><span class="truncate">${inner}</span>${KITIK_JUMP_ARROW_SVG}</button>`;
+    })
+    .join("");
+}
+
 export interface RenderSafeMarkdownOptions {
   /**
    * When true, auto-linkify file paths in prose, inline code, and single-line
@@ -1112,6 +1175,12 @@ export interface RenderSafeMarkdownOptions {
   knownDrafts?: readonly KnownDraftRef[];
   /** Known Offdesk Agents so `@handle` / `@name` mentions linkify to `odk://agent/<id>`. */
   knownAgents?: readonly KnownAgentRef[];
+  /**
+   * When true, transform valid `kitik://message/<id>` links into inline
+   * `<button data-testid="embed-kitik-jump-link">` pills and degrade invalid
+   * `kitik://` links to plain text (no raw `<a href="kitik://...">`).
+   */
+  enableKitikLinks?: boolean;
 }
 
 const SAFE_MARKED_RENDERER = (() => {
@@ -1135,7 +1204,7 @@ function setBoundedCache(cache: Map<string, string>, key: string, value: string,
 }
 
 function buildRenderOptionsKey(opts?: RenderSafeMarkdownOptions): string {
-  const flags = `${opts?.linkifyFilePaths ? 1 : 0}:${opts?.simplifyLinks ? 1 : 0}`;
+  const flags = `${opts?.linkifyFilePaths ? 1 : 0}:${opts?.simplifyLinks ? 1 : 0}:${opts?.enableKitikLinks ? 1 : 0}`;
   const drafts = opts?.knownDrafts;
   const agents = opts?.knownAgents;
   if ((!drafts || drafts.length === 0) && (!agents || agents.length === 0)) {
@@ -1251,7 +1320,12 @@ function renderSingleMarkdownChunk(
   const withAgents = opts?.knownAgents?.length
     ? linkifyAgentMentionsInHtml(withFiles, opts.knownAgents)
     : withFiles;
-  return opts?.simplifyLinks ? simplifyLinksInHtml(withAgents) : withAgents;
+  const simplified = opts?.simplifyLinks
+    ? simplifyLinksInHtml(withAgents)
+    : withAgents;
+  return opts?.enableKitikLinks
+    ? transformKitikLinksInHtml(simplified)
+    : simplified;
 }
 
 /**
