@@ -793,16 +793,21 @@ export async function getEmbedConsult(
 
 export async function listEmbedMemories(
   sessionId: string,
-  opts?: { topic?: string; includeGlobal?: boolean },
+  opts?: {
+    topic?: string;
+    includeGlobal?: boolean;
+    scope?: "customer" | "all";
+  },
   apiBase?: string,
 ): Promise<EmbedMemoryListResponse> {
   const params = new URLSearchParams();
   if (opts?.topic?.trim()) {
     params.set("topic", opts.topic.trim());
   }
-  if (opts?.includeGlobal) {
-    params.set("include_global", "1");
-  }
+  const effectiveScope =
+    opts?.scope ?? (opts?.includeGlobal ? "all" : "customer");
+  params.set("scope", effectiveScope);
+  params.set("include_global", effectiveScope === "all" ? "true" : "false");
   const qs = params.toString();
   return embedFetchJson<EmbedMemoryListResponse>(
     `/api/embed/sessions/${encodeURIComponent(sessionId)}/memories${qs ? `?${qs}` : ""}`,

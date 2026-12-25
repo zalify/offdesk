@@ -12,6 +12,7 @@ import {
   resolveEmbedOutputName,
   type EmbedOutputsImageResolver,
 } from "@/lib/embedOutputImages";
+import type { MemoryRow } from "@/lib/botDossierApi";
 import type {
   EmbedOutputFile,
   EmbedSequencedEvent,
@@ -28,7 +29,9 @@ import {
   EMBED_TOPBAR_ACTION_BTN_CLASS,
   EmbedFilesButton,
   EmbedFilesDrawerContent,
+  EmbedMemoryList,
   EmbedTopBar,
+  isGlobalEmbedMemory,
   isPeerSessionNewer,
   isPeerSessionWorking,
   PeerReadOnlyBanner,
@@ -766,5 +769,83 @@ describe("EmbedChatShell ODK-461 collapsed business tool progress & narrow top b
     );
     const src: string = fs.readFileSync(shellPath, "utf8");
     expect(src).not.toContain("@{botHandle}");
+  });
+});
+
+describe("EmbedChatShell ODK-462 customer-scoped memory drawer defensive guard", () => {
+  const baseMem = {
+    bot_id: "bot-mother",
+    created_at: 1000,
+    updated_at: 1000,
+    forgotten_at: null,
+  };
+
+  it("classifies null, empty, undefined, and 'global' scope_key memories as global", () => {
+    expect(isGlobalEmbedMemory({ scope_key: null })).toBe(true);
+    expect(isGlobalEmbedMemory({ scope_key: undefined })).toBe(true);
+    expect(isGlobalEmbedMemory({ scope_key: "" })).toBe(true);
+    expect(isGlobalEmbedMemory({ scope_key: "   " })).toBe(true);
+    expect(isGlobalEmbedMemory({ scope_key: "global" })).toBe(true);
+    expect(isGlobalEmbedMemory({ scope_key: "GLOBAL" })).toBe(true);
+    expect(isGlobalEmbedMemory({ scope_key: "customer:cust-123" })).toBe(false);
+  });
+
+  it("renders forget button ONLY for customer-scoped memories and NEVER for global memories", () => {
+    const memories: MemoryRow[] = [
+      {
+        ...baseMem,
+        id: "mem-customer",
+        topic: "包装偏好",
+        text: "独立磨砂袋",
+        scope_key: "customer:cust-123",
+        kind: "preference",
+      },
+      {
+        ...baseMem,
+        id: "mem-global-null",
+        topic: "母体全局内部规则",
+        text: "毛利底线 28%",
+        scope_key: null,
+      },
+      {
+        ...baseMem,
+        id: "mem-global-str",
+        topic: "全局备注",
+        text: "公司内部SOP",
+        scope_key: "global",
+      },
+      {
+        ...baseMem,
+        id: "mem-global-missing",
+        topic: "无作用域记忆",
+        text: "遗留全局记录",
+      },
+    ];
+
+    const html = renderToStaticMarkup(
+      createElement(EmbedMemoryList, {
+        memories,
+        loading: false,
+        searchQuery: "",
+        onForget: () => {},
+      }),
+    );
+
+    expect(html).toContain('data-testid="embed-memory-item-mem-customer"');
+    expect(html).toContain('data-testid="embed-memory-forget-mem-customer"');
+    expect(html).toContain('aria-label="忘记 包装偏好"');
+
+    // Global memories must NEVER render a delete/forget button
+    expect(html).toContain('data-testid="embed-memory-item-mem-global-null"');
+    expect(html).not.toContain('data-testid="embed-memory-forget-mem-global-null"');
+    expect(html).not.toContain('aria-label="忘记 母体全局内部规则"');
+
+    expect(html).toContain('data-testid="embed-memory-item-mem-global-str"');
+    expect(html).not.toContain('data-testid="embed-memory-forget-mem-global-str"');
+    expect(html).not.toContain('aria-label="忘记 全局备注"');
+
+    expect(html).toContain('data-testid="embed-memory-item-mem-global-missing"');
+    expect(html).not.toContain('data-testid="embed-memory-forget-mem-global-missing"');
+    expect(html).not.toContain('aria-label="忘记 无作用域记忆"');
   });
 });

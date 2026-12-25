@@ -513,6 +513,12 @@ describe("embedChatApi consult & customer Memory v2 endpoints", () => {
       )
       .mockResolvedValueOnce(
         new Response(
+          JSON.stringify({ scopeKey: "customer:cust_1", memories: [sampleMem] }),
+          { status: 200 },
+        ),
+      )
+      .mockResolvedValueOnce(
+        new Response(
           JSON.stringify({ scopeKey: "customer:cust_1", memory: sampleMem }),
           { status: 200 },
         ),
@@ -528,13 +534,20 @@ describe("embedChatApi consult & customer Memory v2 endpoints", () => {
       );
     vi.stubGlobal("fetch", fetchMock);
 
-    const listed = await listEmbedMemories("sess_1", {
+    // Default call MUST explicitly pass scope=customer and include_global=false (ODK-462).
+    const defaultListed = await listEmbedMemories("sess_1");
+    expect(defaultListed.scopeKey).toBe("customer:cust_1");
+    expect(fetchMock.mock.calls[0][0]).toBe(
+      "/api/embed/sessions/sess_1/memories?scope=customer&include_global=false",
+    );
+
+    const optInListed = await listEmbedMemories("sess_1", {
       topic: "报价",
       includeGlobal: true,
     });
-    expect(listed.scopeKey).toBe("customer:cust_1");
-    expect(fetchMock.mock.calls[0][0]).toBe(
-      "/api/embed/sessions/sess_1/memories?topic=%E6%8A%A5%E4%BB%B7&include_global=1",
+    expect(optInListed.scopeKey).toBe("customer:cust_1");
+    expect(fetchMock.mock.calls[1][0]).toBe(
+      "/api/embed/sessions/sess_1/memories?topic=%E6%8A%A5%E4%BB%B7&scope=all&include_global=true",
     );
 
     const found = await searchEmbedMemories("sess_1", "SKU-88", {
@@ -542,7 +555,7 @@ describe("embedChatApi consult & customer Memory v2 endpoints", () => {
       scope: "customer",
     });
     expect(found.memories).toHaveLength(1);
-    expect(fetchMock.mock.calls[1][0]).toBe(
+    expect(fetchMock.mock.calls[2][0]).toBe(
       "/api/embed/sessions/sess_1/memories/search?q=SKU-88&limit=10&scope=customer",
     );
 
@@ -552,14 +565,53 @@ describe("embedChatApi consult & customer Memory v2 endpoints", () => {
       pinned: true,
     });
     expect(added.memory.id).toBe("m1");
-    expect(fetchMock.mock.calls[2][0]).toBe(
+    expect(fetchMock.mock.calls[3][0]).toBe(
       "/api/embed/sessions/sess_1/memories",
     );
 
     const forgotten = await forgetEmbedMemory("sess_1", "m1");
     expect(forgotten.memory.forgotten_at).toBe(2000);
-    expect(fetchMock.mock.calls[3][0]).toBe(
+    expect(fetchMock.mock.calls[4][0]).toBe(
       "/api/embed/sessions/sess_1/memories/m1/forget",
+    );
+  });
+
+  it("defaults listEmbedMemories to scope=customer even with topic filter and lets explicit scope win", async () => {
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({ scopeKey: "customer:cust_1", memories: [] }),
+          { status: 200 },
+        ),
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({ scopeKey: "customer:cust_1", memories: [] }),
+          { status: 200 },
+        ),
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({ scopeKey: "customer:cust_1", memories: [] }),
+          { status: 200 },
+        ),
+      );
+    vi.stubGlobal("fetch", fetchMock);
+
+    await listEmbedMemories("sess_1", { topic: "交期" });
+    expect(fetchMock.mock.calls[0][0]).toBe(
+      "/api/embed/sessions/sess_1/memories?topic=%E4%BA%A4%E6%9C%9F&scope=customer&include_global=false",
+    );
+
+    await listEmbedMemories("sess_1", { scope: "customer", includeGlobal: true });
+    expect(fetchMock.mock.calls[1][0]).toBe(
+      "/api/embed/sessions/sess_1/memories?scope=customer&include_global=false",
+    );
+
+    await listEmbedMemories("sess_1", { scope: "all" });
+    expect(fetchMock.mock.calls[2][0]).toBe(
+      "/api/embed/sessions/sess_1/memories?scope=all&include_global=true",
     );
   });
 });
