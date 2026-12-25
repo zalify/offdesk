@@ -2,10 +2,13 @@ import { describe, expect, it } from "vitest";
 import {
   EXIT_CONFIRM_WINDOW_MS,
   decideMobileBackAction,
+  hasOpenChildOverlayInDom,
   hasRegisteredMobileBackHandler,
   invokeTopMobileBackHandler,
+  isRemoteMobileHubOrigin,
   recordNavHistoryTransition,
   registerMobileBackHandler,
+  resolveRootExitStrategy,
   type MobileBackSnapshot,
 } from "./mobileBackNavigation";
 
@@ -177,5 +180,53 @@ describe("sub-view back handler LIFO stack", () => {
     releaseOuter();
     expect(hasRegisteredMobileBackHandler()).toBe(false);
     expect(invokeTopMobileBackHandler()).toBe(false);
+  });
+});
+
+describe("remote mobile Hub exit strategy", () => {
+  it("keeps the back guard armed and uses process exit on remote Tauri mobile Hubs", () => {
+    expect(isRemoteMobileHubOrigin(true, false)).toBe(true);
+    expect(resolveRootExitStrategy(true, false)).toBe(
+      "keep_guard_and_process_exit",
+    );
+  });
+
+  it("uses native history pop on bundled mobile origins and web browsers", () => {
+    expect(isRemoteMobileHubOrigin(true, true)).toBe(false);
+    expect(resolveRootExitStrategy(true, true)).toBe("native_history_pop");
+    expect(isRemoteMobileHubOrigin(false, false)).toBe(false);
+    expect(resolveRootExitStrategy(false, false)).toBe("native_history_pop");
+    expect(isRemoteMobileHubOrigin(false, true)).toBe(false);
+    expect(resolveRootExitStrategy(false, true)).toBe("native_history_pop");
+  });
+});
+
+describe("hasOpenChildOverlayInDom", () => {
+  it("detects open drawer-popup (ActionSheet) overlays and ignores closed/hidden ones", () => {
+    const makeNode = (attrs: Record<string, string | null>) =>
+      ({
+        getAttribute: (name: string) => attrs[name] ?? null,
+      }) as unknown as HTMLElement;
+
+    const fakeDoc = (nodes: HTMLElement[]) =>
+      ({
+        querySelectorAll: () => nodes,
+      }) as unknown as Document;
+
+    expect(
+      hasOpenChildOverlayInDom(
+        fakeDoc([makeNode({ "data-slot": "drawer-popup" })]),
+      ),
+    ).toBe(true);
+    expect(
+      hasOpenChildOverlayInDom(
+        fakeDoc([makeNode({ "data-slot": "drawer-popup", "data-closed": "" })]),
+      ),
+    ).toBe(false);
+    expect(
+      hasOpenChildOverlayInDom(
+        fakeDoc([makeNode({ "data-slot": "drawer-popup", "aria-hidden": "true" })]),
+      ),
+    ).toBe(false);
   });
 });

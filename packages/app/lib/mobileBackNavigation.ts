@@ -1,10 +1,46 @@
 import { useEffect, useRef, useState } from "react";
+import { isBundledOrigin, isTauriMobile } from "./platform";
 import { claimSamePagePops } from "./samePagePops";
 import type { PrecisionPrimaryView } from "@/components/PrecisionDesktopShell.web";
 
 export const EXIT_CONFIRM_WINDOW_MS = 2_000;
 const MAX_NAV_HISTORY = 8;
 const GUARD_STATE_KEY = "__odkMobileBackGuard";
+
+export type RootExitStrategy =
+  | "native_history_pop"
+  | "keep_guard_and_process_exit";
+
+/**
+ * True when running inside the Tauri mobile WebView on a remote Hub origin
+ * (legacy `mobile_hub` mode). In that mode WebView history entry [0] is the
+ * bundled `tauri.localhost` launch shell, so disarming the guard or calling
+ * `window.history.back()` navigates back into the "Can't reach Hub / Not
+ * reached on launch" screen instead of exiting the app.
+ */
+export function isRemoteMobileHubOrigin(
+  tauriMobile = isTauriMobile(),
+  bundledOrigin = isBundledOrigin(),
+): boolean {
+  return tauriMobile && !bundledOrigin;
+}
+
+/**
+ * Choose how root-level double-back exits the app:
+ * - On bundled origins (encrypted mobile / web), disarming the sentinel lets
+ *   Android's native Back exit once `webView.canGoBack()` becomes `false`.
+ * - On remote mobile Hub origins, keep the sentinel armed at all times so
+ *   WebView history can never pop into `tauri.localhost`, and exit cleanly via
+ *   `@tauri-apps/plugin-process` on the 2nd Back press.
+ */
+export function resolveRootExitStrategy(
+  tauriMobile = isTauriMobile(),
+  bundledOrigin = isBundledOrigin(),
+): RootExitStrategy {
+  return isRemoteMobileHubOrigin(tauriMobile, bundledOrigin)
+    ? "keep_guard_and_process_exit"
+    : "native_history_pop";
+}
 
 export type MobileShellModalKind =
   | "edit_org"
@@ -170,7 +206,7 @@ export function hasOpenChildOverlayInDom(
 ): boolean {
   if (!doc) return false;
   const nodes = doc.querySelectorAll<HTMLElement>(
-    '[data-slot="dialog-popup"], [data-slot="alert-dialog-popup"], [data-slot="sheet-popup"], [data-slot="popover-popup"], [data-slot="menu-popup"], [role="dialog"]',
+    '[data-slot="dialog-popup"], [data-slot="alert-dialog-popup"], [data-slot="sheet-popup"], [data-slot="drawer-popup"], [data-slot="popover-popup"], [data-slot="menu-popup"], [role="dialog"]',
   );
   for (const el of nodes) {
     const testId = el.getAttribute("data-testid") ?? "";
@@ -365,18 +401,30 @@ export function useMobileBackNavigation(
         }
         lastRootBackAtRef.current = null;
         setExitHintVisible(false);
+        if (resolveRootExitStrategy() === "keep_guard_and_process_exit") {
+          // Never pop WebView history back into the bundled `tauri.localhost` shell.
+          pushBackGuard();
+          void import("@tauri-apps/plugin-process")
+            .then(({ exit }) => exit(0))
+            .catch(() => {});
+          return;
+        }
         release();
         window.history.back();
         return;
       }
 
       if (action.type === "warn_exit") {
-        // Leave the guard disarmed during the 2s window so a 2nd Android Back press
-        // sees webView.canGoBack() === false and exits natively.
         lastRootBackAtRef.current = nowMs;
         setExitHintVisible(true);
         if (exitHintTimerRef.current !== null) {
           window.clearTimeout(exitHintTimerRef.current);
+        }
+        if (resolveRootExitStrategy() === "keep_guard_and_process_exit") {
+          // Keep the guard armed on remote Hub origins so a 2nd Back press is
+          // handled in JS rather than letting Android WebView goBack() to
+          // `http://tauri.localhost/` ("Can't reach Hub").
+          pushBackGuard();
         }
         exitHintTimerRef.current = window.setTimeout(() => {
           exitHintTimerRef.current = null;

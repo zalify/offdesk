@@ -6,7 +6,6 @@ import {
   Gauge,
   Minimize2,
   Paperclip,
-  Plus,
   Terminal,
   X,
 } from "lucide-react";
@@ -29,7 +28,6 @@ import {
   MenuGroupLabel,
   MenuItem,
   MenuPopup,
-  MenuSeparator,
   MenuTrigger,
   Popover,
   PopoverPopup,
@@ -477,13 +475,8 @@ export function PrecisionComposerControls({
     spec.efforts.length > 0 &&
     !(resolved.activeModelId === DEFAULT_MODEL_ID && resolved.effortSource === "none");
   const hasCommands = spec.slashCommands.length > 0;
-  const plusLabel = hasCommands
-    ? isZh
-      ? "附件与快捷指令"
-      : "Attach & commands"
-    : isZh
-      ? "添加附件"
-      : "Attach files";
+  const attachLabel = isZh ? "添加图片或文件" : "Attach images or files";
+  const commandsLabel = isZh ? "快捷指令" : "Quick commands";
 
   // What the session runs right now, apart from a switch still waiting for the turn to end
   const current = queuedNextTurn
@@ -674,70 +667,68 @@ export function PrecisionComposerControls({
   );
 
   return (
-    <div className="inline-flex min-w-0 items-center gap-1">
-      {/* Unified [+] button: Attach files + Quick slash commands */}
-      {isMobile ? (
-        <>
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon-sm"
-            disabled={disabled}
-            data-testid="coss-composer-attach-btn"
-            className="size-9 shrink-0 rounded-full text-foreground-muted hover:bg-surface-hover/70 hover:text-foreground"
-            onClick={() => setPlusSheetOpen(true)}
-            aria-label={plusLabel}
-            title={plusLabel}
-          >
-            <Plus size={18} strokeWidth={2} />
-          </Button>
-          <Sheet open={plusSheetOpen} onOpenChange={setPlusSheetOpen}>
-            <SheetPopup
-              side="bottom"
-              showCloseButton={false}
-              initialFocus={false}
-              className="rounded-t-2xl bg-background-secondary p-0"
-            >
-              <div className="mx-auto mt-2 h-1 w-9 shrink-0 rounded-full bg-border-outline/90" />
-              <div className="flex h-11 shrink-0 items-center justify-between gap-2 px-4">
-                <SheetTitle className="font-sans text-[14px] font-semibold text-foreground">
-                  {hasCommands ? (isZh ? "添加与快捷指令" : "Attach & Commands") : plusLabel}
-                </SheetTitle>
-                <IconButton
-                  variant="ghost"
-                  size="icon-xs"
-                  onClick={() => setPlusSheetOpen(false)}
-                  aria-label={isZh ? "关闭" : "Close"}
-                >
-                  <X size={15} strokeWidth={1.8} />
-                </IconButton>
-              </div>
-              <SheetPanel className="flex flex-col gap-3 rounded-t-xl border-t border-border-outline bg-surface px-3.5 pt-3 pb-[max(1.25rem,env(safe-area-inset-bottom))]">
-                {onAttachClick ? (
-                  <UnstyledAction
-                    onClick={() => {
-                      setPlusSheetOpen(false);
-                      onAttachClick();
-                    }}
-                    className="flex min-h-[48px] w-full items-center gap-3 rounded-xl border border-border-outline/80 bg-surface-subtle/50 px-3.5 text-left transition-colors active:bg-surface-hover"
-                  >
-                    <Paperclip size={16} strokeWidth={1.8} className="shrink-0 text-foreground-secondary" />
-                    <div className="flex min-w-0 flex-1 flex-col">
-                      <span className="text-[13.5px] font-medium text-foreground">
-                        {isZh ? "添加图片或文件" : "Attach images or files"}
-                      </span>
-                      <span className="text-[11.5px] text-foreground-muted">
-                        {isZh ? "发送截图、PDF 或代码文件给智能体" : "Send screenshots, PDFs, or files"}
-                      </span>
-                    </div>
-                  </UnstyledAction>
-                ) : null}
+    <div className="inline-flex min-w-0 items-center gap-0.5 sm:gap-1">
+      {/* Direct 1-tap attachment button (always visible, including compact mobile pill) */}
+      {onAttachClick ? (
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon-sm"
+          disabled={disabled}
+          data-testid="coss-composer-attach-btn"
+          className={cn(
+            "shrink-0 rounded-full text-foreground-muted hover:bg-surface-hover/70 hover:text-foreground",
+            isMobile ? "size-9" : "size-8",
+          )}
+          onClick={onAttachClick}
+          aria-label={attachLabel}
+          title={attachLabel}
+        >
+          <Paperclip size={isMobile ? 18 : 15} strokeWidth={1.8} />
+        </Button>
+      ) : null}
 
-                {spec.slashCommands.length > 0 ? (
+      {/* Quick slash commands trigger (separate from direct attachment button) */}
+      {hasCommands ? (
+        isMobile ? (
+          <>
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-sm"
+              disabled={disabled}
+              hidden={compact && Boolean(onAttachClick)}
+              data-testid="coss-composer-commands-btn"
+              className="size-8 shrink-0 rounded-full text-foreground-muted hover:bg-surface-hover/70 hover:text-foreground"
+              onClick={() => setPlusSheetOpen(true)}
+              aria-label={commandsLabel}
+              title={commandsLabel}
+            >
+              <Terminal size={16} strokeWidth={1.8} />
+            </Button>
+            <Sheet open={plusSheetOpen} onOpenChange={setPlusSheetOpen}>
+              <SheetPopup
+                side="bottom"
+                showCloseButton={false}
+                initialFocus={false}
+                className="rounded-t-2xl bg-background-secondary p-0"
+              >
+                <div className="mx-auto mt-2 h-1 w-9 shrink-0 rounded-full bg-border-outline/90" />
+                <div className="flex h-11 shrink-0 items-center justify-between gap-2 px-4">
+                  <SheetTitle className="font-sans text-[14px] font-semibold text-foreground">
+                    {commandsLabel}
+                  </SheetTitle>
+                  <IconButton
+                    variant="ghost"
+                    size="icon-xs"
+                    onClick={() => setPlusSheetOpen(false)}
+                    aria-label={isZh ? "关闭" : "Close"}
+                  >
+                    <X size={15} strokeWidth={1.8} />
+                  </IconButton>
+                </div>
+                <SheetPanel className="flex flex-col gap-3 rounded-t-xl border-t border-border-outline bg-surface px-3.5 pt-3 pb-[max(1.25rem,env(safe-area-inset-bottom))]">
                   <div className="flex flex-col gap-1">
-                    <span className="px-1 text-[11px] font-semibold text-foreground-muted">
-                      {isZh ? "快捷指令" : "Quick Commands"}
-                    </span>
                     {spec.slashCommands.map((cmd) => {
                       const isDestructive = isDestructiveSlashCommand(cmd.command);
                       const isConfirming = confirmCommand === cmd.command;
@@ -787,48 +778,33 @@ export function PrecisionComposerControls({
                       );
                     })}
                   </div>
-                ) : null}
-              </SheetPanel>
-            </SheetPopup>
-          </Sheet>
-        </>
-      ) : (
-        <Menu onOpenChange={(open) => !open && setConfirmCommand(null)}>
-          <MenuTrigger
-            render={
-              <Button
-                type="button"
-                variant="ghost"
-                size="icon-sm"
-                disabled={disabled}
-                data-testid="coss-composer-attach-btn"
-                className="size-8 shrink-0 rounded-full text-foreground-muted hover:bg-surface-hover/70 hover:text-foreground"
-                aria-label={plusLabel}
-                title={
-                  hasCommands
-                    ? isZh
-                      ? "附件与快捷指令（也可在输入框输入 /）"
-                      : "Attach & commands (or type /)"
-                    : plusLabel
-                }
-              />
-            }
-          >
-            <Plus size={16} strokeWidth={2} />
-          </MenuTrigger>
-          <MenuPopup align="start" side="top" sideOffset={6} className="min-w-[240px]">
-            {onAttachClick ? (
-              <>
-                <MenuItem onClick={onAttachClick}>
-                  <Paperclip size={13} strokeWidth={1.8} className="shrink-0 text-foreground-muted" />
-                  <span className="text-xs font-medium">
-                    {isZh ? "添加图片或文件" : "Attach images or files"}
-                  </span>
-                </MenuItem>
-                {spec.slashCommands.length > 0 ? <MenuSeparator /> : null}
-              </>
-            ) : null}
-            {spec.slashCommands.length > 0 ? (
+                </SheetPanel>
+              </SheetPopup>
+            </Sheet>
+          </>
+        ) : (
+          <Menu onOpenChange={(open) => !open && setConfirmCommand(null)}>
+            <MenuTrigger
+              render={
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon-sm"
+                  disabled={disabled}
+                  data-testid="coss-composer-commands-btn"
+                  className="size-8 shrink-0 rounded-full text-foreground-muted hover:bg-surface-hover/70 hover:text-foreground"
+                  aria-label={commandsLabel}
+                  title={
+                    isZh
+                      ? "快捷指令（也可在输入框输入 /）"
+                      : "Quick commands (or type /)"
+                  }
+                />
+              }
+            >
+              <Terminal size={15} strokeWidth={1.8} />
+            </MenuTrigger>
+            <MenuPopup align="start" side="top" sideOffset={6} className="min-w-[240px]">
               <MenuGroup>
                 <MenuGroupLabel className="flex items-center gap-1.5">
                   <Terminal size={11} />
@@ -872,10 +848,10 @@ export function PrecisionComposerControls({
                   );
                 })}
               </MenuGroup>
-            ) : null}
-          </MenuPopup>
-        </Menu>
-      )}
+            </MenuPopup>
+          </Menu>
+        )
+      ) : null}
 
       {/* Unified Model · Effort selector (clean text pill -> Desktop Popover / Mobile Sheet) */}
       {isMobile ? (
