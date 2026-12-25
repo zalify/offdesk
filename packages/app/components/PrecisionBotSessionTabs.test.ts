@@ -1,6 +1,11 @@
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import type { LocalAgentTaskRecord } from "@offdesk/shared";
-import { buildBotSessionTabs } from "./PrecisionBotSessionTabs.web";
+import {
+  buildBotSessionTabs,
+  PrecisionBotSessionTabs,
+} from "./PrecisionBotSessionTabs.web";
 
 function makeThread(
   id: string,
@@ -91,5 +96,22 @@ describe("buildBotSessionTabs", () => {
       isZh: true,
     });
     expect(tabs[1]?.label).toBe("对话 1");
+  });
+
+  it("allows closing EVERY clone tab including the primary tab when onDeleteSession is provided", () => {
+    const html = renderToStaticMarkup(
+      createElement(PrecisionBotSessionTabs, {
+        tabs: [
+          { terminalId: "t-main", label: "主聊天", isPrimary: true, tone: null },
+          { terminalId: "t-sub", label: "子会话 1", isPrimary: false, tone: "run" },
+        ],
+        activeTerminalId: "t-main",
+        isZh: true,
+        onSelectSession: () => {},
+        onDeleteSession: () => {},
+      }),
+    );
+    expect(html).toContain('data-testid="precision-bot-session-delete-t-main"');
+    expect(html).toContain('data-testid="precision-bot-session-delete-t-sub"');
   });
 });

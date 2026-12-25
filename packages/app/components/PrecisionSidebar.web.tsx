@@ -188,6 +188,7 @@ import {
   WorkspaceSquareLogo,
 } from "./PrecisionWorkspaceLogo.web";
 import { PrecisionSidebarInbox } from "./PrecisionSidebarInbox.web";
+import { PrecisionArchiveBotDialog } from "./PrecisionArchiveBotDialog.web";
 
 const SIDEBAR_IM_MODE_STORAGE_KEY = "odk:sidebar-im-mode:v1";
 
@@ -279,7 +280,14 @@ export interface PrecisionSidebarProps {
   onStartAgentThread?: (agent: PrecisionAgentMember) => Promise<void> | void;
   onOpenAgentProfile: (agent: PrecisionAgentMember) => void;
   onNewAgent?: () => void;
-  onArchiveAgent?: (agent: PrecisionAgentMember) => Promise<void> | void;
+  onArchiveAgent?: (
+    agent: PrecisionAgentMember,
+    options?: { force?: boolean },
+  ) => Promise<unknown> | void;
+  onForkThreadToBot?: (
+    record: LocalAgentTaskRecord,
+    sourceAgent: PrecisionAgentMember,
+  ) => void;
   onSetAgentGroup?: (agentId: string, group: string | null) => Promise<void> | void;
   onUpdateBotGroupOrder?: (spaceId: string, order: string[]) => Promise<void> | void;
 
@@ -396,6 +404,7 @@ export function PrecisionSidebar({
   onOpenAgentProfile,
   onNewAgent,
   onArchiveAgent,
+  onForkThreadToBot,
   onSetAgentGroup,
   onUpdateBotGroupOrder,
   onNewChat,
@@ -630,6 +639,8 @@ export function PrecisionSidebar({
     useState<LocalAgentTaskRecord | null>(null);
   const [deleteTarget, setDeleteTarget] =
     useState<LocalAgentTaskRecord | null>(null);
+  const [archiveAgentTarget, setArchiveAgentTarget] =
+    useState<PrecisionAgentMember | null>(null);
   const [renameDraft, setRenameDraft] = useState("");
 
   const {
@@ -2316,7 +2327,7 @@ export function PrecisionSidebar({
                   onSelectBotGroup={onSelectBotGroup}
                   onStartAgentThread={onStartAgentThread}
                   onOpenAgentProfile={onOpenAgentProfile}
-                  onArchiveAgent={onArchiveAgent}
+                  onForkThreadToBot={onForkThreadToBot}
                   onRenameThread={onRenameThread}
                   onHandoffThread={onHandoffThread}
                   onAdoptThread={onAdoptThread}
@@ -2931,7 +2942,7 @@ export function PrecisionSidebar({
                   onSelectBotGroup={onSelectBotGroup}
                   onStartAgentThread={onStartAgentThread}
                   onOpenAgentProfile={onOpenAgentProfile}
-                  onArchiveAgent={onArchiveAgent}
+                  onForkThreadToBot={onForkThreadToBot}
                   onRenameThread={onRenameThread}
                   onHandoffThread={onHandoffThread}
                   onAdoptThread={onAdoptThread}
@@ -3547,7 +3558,7 @@ export function PrecisionSidebar({
                     onClick={() => {
                       const target = contextMenu.agent;
                       setContextMenu(null);
-                      onArchiveAgent(target);
+                      setArchiveAgentTarget(target);
                     }}
                   >
                     <Trash2 strokeWidth={1.75} />
@@ -4094,6 +4105,17 @@ export function PrecisionSidebar({
           </DialogFooter>
         </form>
       </Dialog>
+
+      {onArchiveAgent ? (
+        <PrecisionArchiveBotDialog
+          open={Boolean(archiveAgentTarget)}
+          onOpenChange={(open) => {
+            if (!open) setArchiveAgentTarget(null);
+          }}
+          agent={archiveAgentTarget}
+          onConfirmArchive={onArchiveAgent}
+        />
+      ) : null}
     </>
   );
 }

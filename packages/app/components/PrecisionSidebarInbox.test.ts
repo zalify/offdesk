@@ -1,3 +1,9 @@
+// @ts-ignore Vitest runs this in Node; the app tsconfig omits Node types.
+import fs from "node:fs";
+// @ts-ignore Vitest runs this in Node; the app tsconfig omits Node types.
+import path from "node:path";
+// @ts-ignore Vitest runs this in Node; the app tsconfig omits Node types.
+import { fileURLToPath } from "node:url";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
@@ -299,5 +305,25 @@ describe("PrecisionSidebarInbox", () => {
     );
     expect(inboxSidebarHtml.toLowerCase()).not.toContain("hibernated");
     expect(inboxSidebarHtml.toLowerCase()).not.toContain("waking");
+  });
+  it("enforces Clone-as-Entity safety: removes archive-agent from message list, allows closing any clone session, and offers Fork into new Agent", () => {
+    const src = fs.readFileSync(
+      path.join(
+        path.dirname(fileURLToPath(import.meta.url)),
+        "PrecisionSidebarInbox.web.tsx",
+      ),
+      "utf8",
+    );
+    // Message list must NEVER archive a Bot entity
+    expect(src).not.toContain("移除智能体");
+    expect(src).not.toContain("desktop-im-archive-agent");
+    expect(src).not.toContain("desktop-im-ctx-archive-agent");
+    // Bot clone rows offer Fork into new Agent in the unified row menu
+    expect(src).toContain("独立分叉为新智能体…");
+    expect(src).toContain("desktop-im-ctx-fork-thread");
+    // Deleting/closing is allowed on ANY row with ctxRow.thread (including Bot clones)
+    expect(src).toContain("ctxRow.thread && onDeleteThread");
+    expect(src).toContain("关闭此分身");
+    expect(src).toContain("智能体本体（记忆、规则与外部嵌入绑定）完全不受影响");
   });
 });

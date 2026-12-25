@@ -3,6 +3,11 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import { TestProviders } from "@/lib/testProviders";
 import { resolveAgentEditSaveOrder } from "./PrecisionAgentDialogs.web";
+import {
+  matchesArchiveHandleConfirmation,
+  PrecisionArchiveBotDialog,
+} from "./PrecisionArchiveBotDialog.web";
+import { PrecisionForkBotDialog } from "./PrecisionForkBotDialog.web";
 import { PrecisionAgentWorkspace } from "./PrecisionAgentWorkspace.web";
 import type { PrecisionAgentMember } from "./PrecisionDesktopShell.web";
 import { PrecisionPixelOffice } from "./PrecisionPixelOffice.web";
@@ -182,5 +187,50 @@ describe("Agent Manager badges", () => {
     );
     expect(html).toContain('data-testid="agent-session-rename-term-1"');
     expect(html).toContain('data-testid="agent-session-rename-term-2"');
+  });
+});
+
+describe("Safe Bot Archive confirmation & Fork Clone dialog", () => {
+  it("matches typed handle with or without leading @ and case-insensitively", () => {
+    expect(matchesArchiveHandleConfirmation("bot-6867", "bot-6867")).toBe(true);
+    expect(matchesArchiveHandleConfirmation("@bot-6867", "bot-6867")).toBe(true);
+    expect(matchesArchiveHandleConfirmation("  @BOT-6867 ", "bot-6867")).toBe(true);
+    expect(matchesArchiveHandleConfirmation("wrong", "bot-6867")).toBe(false);
+    expect(matchesArchiveHandleConfirmation("", "bot-6867")).toBe(false);
+  });
+
+  it("renders PrecisionArchiveBotDialog and PrecisionForkBotDialog components cleanly", () => {
+    // Verify exported components & props compile and render cleanly when closed/open
+    const closedArchiveHtml = renderToStaticMarkup(
+      createElement(
+        TestProviders,
+        null,
+        createElement(PrecisionArchiveBotDialog, {
+          open: false,
+          onOpenChange: () => {},
+          agent: {
+            ...WORKER_AGENT,
+            handle: "bot-6867",
+            embedSessionCount: 3,
+            activeRoutineCount: 1,
+          },
+          onConfirmArchive: async () => {},
+        }),
+      ),
+    );
+    expect(closedArchiveHtml).toBe("");
+
+    const closedForkHtml = renderToStaticMarkup(
+      createElement(
+        TestProviders,
+        null,
+        createElement(PrecisionForkBotDialog, {
+          target: null,
+          onOpenChange: () => {},
+          onSubmit: async () => {},
+        }),
+      ),
+    );
+    expect(closedForkHtml).toBe("");
   });
 });

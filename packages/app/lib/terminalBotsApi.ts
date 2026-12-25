@@ -43,6 +43,7 @@ export interface TerminalBot {
   id: string;
   /** null = the Default Space. */
   space_id: string | null;
+  /** Primary clone session terminal id, or `""` when the Bot currently has 0 active clone sessions. */
   terminal_id: string;
   machine_id: string;
   name: string;
@@ -115,6 +116,10 @@ export interface TerminalBot {
   idle_ttl_minutes?: number | null;
   /** All terminal sessions belonging to this Bot (1:N). Absent on older hubs. */
   sessions?: BotSessionLink[];
+  /** Number of active external embed assistant sessions bound to this Bot. */
+  embed_session_count?: number;
+  /** Number of active scheduled routines configured on this Bot. */
+  active_routine_count?: number;
   /** Populated with `"member"` when viewed by an invited Space Member. */
   shared_role?: "member" | string | null;
 }
@@ -249,8 +254,84 @@ export function patchTerminalBot(id: string, patch: PatchBotInput): Promise<Term
   return orchRequest<TerminalBot>("PATCH", `/api/terminal-bots/${encodeURIComponent(id)}`, patch);
 }
 
-export function archiveTerminalBot(id: string): Promise<TerminalBot> {
-  return orchRequest<TerminalBot>("DELETE", `/api/terminal-bots/${encodeURIComponent(id)}`);
+export function archiveTerminalBot(
+  id: string,
+  options?: { force?: boolean },
+): Promise<TerminalBot> {
+  const qs = options?.force ? "?force=true" : "";
+  return orchRequest<TerminalBot>(
+    "DELETE",
+    `/api/terminal-bots/${encodeURIComponent(id)}${qs}`,
+  );
+}
+
+export function listArchivedTerminalBots(
+  scope: SpaceScope = { kind: "all" },
+  signal?: AbortSignal,
+): Promise<TerminalBot[]> {
+  return orchRequest<TerminalBot[]>(
+    "GET",
+    `/api/terminal-bots/archived${spaceScopeQuery(scope)}`,
+    undefined,
+    signal,
+  );
+}
+
+export function restoreTerminalBot(id: string): Promise<TerminalBot> {
+  return orchRequest<TerminalBot>(
+    "POST",
+    `/api/terminal-bots/${encodeURIComponent(id)}/restore`,
+  );
+}
+
+export interface ForkBotFromSessionInput {
+  terminal_id: string;
+  name: string;
+  handle?: string;
+  role?: string;
+  group?: string;
+  space_id?: string | null;
+  inherit_soul?: boolean;
+  inherit_rules?: boolean;
+}
+
+export interface ForkBotFromSessionResult {
+  bot: TerminalBot;
+  source_bot?: TerminalBot | null;
+  copied_soul: boolean;
+  copied_rules: number;
+}
+
+export function forkBotFromSession(
+  input: ForkBotFromSessionInput,
+): Promise<ForkBotFromSessionResult> {
+  const body: ForkBotFromSessionInput = {
+    ...input,
+    name: input.name.trim(),
+  };
+  if (body.handle?.trim()) {
+    body.handle = body.handle.trim().replace(/^@+/, "");
+  } else {
+    delete body.handle;
+  }
+  if (body.role?.trim()) {
+    body.role = body.role.trim();
+  } else {
+    delete body.role;
+  }
+  if (body.group?.trim()) {
+    body.group = body.group.trim();
+  } else {
+    delete body.group;
+  }
+  if (body.space_id === undefined) {
+    delete body.space_id;
+  }
+  return orchRequest<ForkBotFromSessionResult>(
+    "POST",
+    "/api/terminal-bots/fork-from-session",
+    body,
+  );
 }
 
 export {

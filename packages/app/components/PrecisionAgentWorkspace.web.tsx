@@ -160,7 +160,10 @@ export interface PrecisionAgentWorkspaceProps {
     },
   ) => Promise<void>;
   /** Called when the user confirms archiving/removing this Agent. */
-  onArchiveAgent?: (agent: PrecisionAgentMember) => Promise<void> | void;
+  onArchiveAgent?: (
+    agent: PrecisionAgentMember,
+    options?: { force?: boolean },
+  ) => Promise<unknown> | void;
   /** Optional callback to open an artifact/draft in Docs & Canvas. */
   onOpenArtifact?: (draft: DraftInfo) => void;
   /** Optional machine display label. */

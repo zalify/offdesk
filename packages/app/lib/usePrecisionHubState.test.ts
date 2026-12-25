@@ -7,6 +7,7 @@ import {
   mergeProtectedBotSessions,
   mergeProtectedThreadsIntoReconciled,
   parseCloudTaskRefBinding,
+  pruneSessionFromBots,
   recordLastTranscriptMessageAt,
   resolveLaunchModelAndEffort,
   subscribeLastTranscriptMessageAt,
@@ -917,5 +918,47 @@ describe("parseCloudTaskRefBinding", () => {
     // A local task's run is linked by the task's id
     expect(parseCloudTaskRefBinding("todo:abc", "t1")).toBeUndefined();
     expect(parseCloudTaskRefBinding("", "t1")).toBeUndefined();
+  });
+});
+
+describe("pruneSessionFromBots (Clone-as-Entity)", () => {
+  const baseBot = {
+    id: "bot-1",
+    space_id: null,
+    terminal_id: "t-1",
+    machine_id: "m1",
+    name: "webmux 开发",
+    handle: "webmux",
+    role: "全栈工程师",
+    created_at: 1000,
+    updated_at: 2000,
+    sessions: [
+      { terminal_id: "t-1", created_at: 1000 },
+      { terminal_id: "t-2", created_at: 2000 },
+    ],
+  };
+
+  it("promotes terminal_id to the next remaining clone when destroying the primary session and keeps the Bot entity", () => {
+    const next = pruneSessionFromBots([baseBot], "t-1");
+    expect(next).toHaveLength(1);
+    expect(next[0]?.id).toBe("bot-1");
+    expect(next[0]?.terminal_id).toBe("t-2");
+    expect(next[0]?.sessions?.map((s) => s.terminal_id)).toEqual(["t-2"]);
+  });
+
+  it("sets terminal_id to empty string when destroying the last remaining clone without removing the Bot entity", () => {
+    const afterFirst = pruneSessionFromBots([baseBot], "t-1");
+    const afterLast = pruneSessionFromBots(afterFirst, "t-2");
+    expect(afterLast).toHaveLength(1);
+    expect(afterLast[0]?.id).toBe("bot-1");
+    expect(afterLast[0]?.terminal_id).toBe("");
+    expect(afterLast[0]?.sessions).toEqual([]);
+  });
+
+  it("removes only the targeted sub-session while preserving primary terminal_id", () => {
+    const next = pruneSessionFromBots([baseBot], "t-2");
+    expect(next).toHaveLength(1);
+    expect(next[0]?.terminal_id).toBe("t-1");
+    expect(next[0]?.sessions?.map((s) => s.terminal_id)).toEqual(["t-1"]);
   });
 });

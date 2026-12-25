@@ -5,12 +5,16 @@ vi.mock("./orchestrationApi", () => ({ orchRequest: vi.fn() }));
 import { orchRequest } from "./orchestrationApi";
 import {
   adoptTerminalBot,
+  archiveTerminalBot,
   dispatcherPath,
+  forkBotFromSession,
   getDispatcher,
   hibernateBot,
+  listArchivedTerminalBots,
   sendToDispatcher,
   listMachineAgents,
   markBotSeen,
+  restoreTerminalBot,
   sendToBot,
   patchTerminalBot,
   startAgentRun,
@@ -265,5 +269,106 @@ describe("markBotSeen", () => {
     request.mockResolvedValue({ seen_at: 5 });
     await expect(markBotSeen("b1")).resolves.toEqual({ seen_at: 5 });
     expect(request).toHaveBeenLastCalledWith("PUT", "/api/terminal-bots/b1/seen");
+  });
+});
+
+describe("archiveTerminalBot / listArchivedTerminalBots / restoreTerminalBot", () => {
+  it("deletes without query string by default and appends ?force=true when requested", async () => {
+    request.mockResolvedValueOnce({ id: "b/1", archived_at: 100 });
+    await expect(archiveTerminalBot("b/1")).resolves.toEqual({
+      id: "b/1",
+      archived_at: 100,
+    });
+    expect(request).toHaveBeenLastCalledWith("DELETE", "/api/terminal-bots/b%2F1");
+
+    request.mockResolvedValueOnce({ id: "b/1", archived_at: 200 });
+    await expect(archiveTerminalBot("b/1", { force: true })).resolves.toEqual({
+      id: "b/1",
+      archived_at: 200,
+    });
+    expect(request).toHaveBeenLastCalledWith(
+      "DELETE",
+      "/api/terminal-bots/b%2F1?force=true",
+    );
+  });
+
+  it("lists archived bots with optional space scope", async () => {
+    request.mockResolvedValueOnce([{ id: "b1", archived_at: 300 }]);
+    await expect(listArchivedTerminalBots()).resolves.toEqual([
+      { id: "b1", archived_at: 300 },
+    ]);
+    expect(request).toHaveBeenLastCalledWith(
+      "GET",
+      "/api/terminal-bots/archived",
+      undefined,
+      undefined,
+    );
+
+    request.mockResolvedValueOnce([]);
+    await listArchivedTerminalBots({ kind: "space", id: "sp/1" });
+    expect(request).toHaveBeenLastCalledWith(
+      "GET",
+      "/api/terminal-bots/archived?space_id=sp%2F1",
+      undefined,
+      undefined,
+    );
+
+    request.mockResolvedValueOnce([]);
+    await listArchivedTerminalBots({ kind: "default" });
+    expect(request).toHaveBeenLastCalledWith(
+      "GET",
+      "/api/terminal-bots/archived?unscoped=true",
+      undefined,
+      undefined,
+    );
+  });
+
+  it("restores an archived bot via POST /restore", async () => {
+    request.mockResolvedValueOnce({ id: "b/1", archived_at: null });
+    await expect(restoreTerminalBot("b/1")).resolves.toEqual({
+      id: "b/1",
+      archived_at: null,
+    });
+    expect(request).toHaveBeenLastCalledWith(
+      "POST",
+      "/api/terminal-bots/b%2F1/restore",
+    );
+  });
+});
+
+describe("forkBotFromSession", () => {
+  it("posts trimmed fields to /api/terminal-bots/fork-from-session and omits blank optionals", async () => {
+    const result = {
+      bot: { id: "b-new", terminal_id: "t-clone", name: "SEO 专家" },
+      source_bot: { id: "b-src", terminal_id: "", name: "原智能体" },
+      copied_soul: true,
+      copied_rules: 3,
+    };
+    request.mockResolvedValueOnce(result);
+    await expect(
+      forkBotFromSession({
+        terminal_id: "t-clone",
+        name: "  SEO 专家  ",
+        handle: " @seo ",
+        role: " 独立站 SEO ",
+        group: "  ",
+        space_id: "sp-1",
+        inherit_soul: true,
+        inherit_rules: true,
+      }),
+    ).resolves.toEqual(result);
+    expect(request).toHaveBeenLastCalledWith(
+      "POST",
+      "/api/terminal-bots/fork-from-session",
+      {
+        terminal_id: "t-clone",
+        name: "SEO 专家",
+        handle: "seo",
+        role: "独立站 SEO",
+        space_id: "sp-1",
+        inherit_soul: true,
+        inherit_rules: true,
+      },
+    );
   });
 });

@@ -198,6 +198,12 @@ export interface PrecisionAgentMember {
   runningCount?: number;
   /** Number of sessions currently waiting for user decision/input. */
   waitingCount?: number;
+  /** Number of active external embed assistant sessions bound to this Bot. */
+  embedSessionCount?: number;
+  /** Number of active scheduled routines configured on this Bot. */
+  activeRoutineCount?: number;
+  /** Epoch ms when the Bot was archived; null/undefined while active. */
+  archivedAt?: number | null;
 }
 export type PrecisionRelayMode =
   | "direct"
@@ -638,7 +644,20 @@ export interface PrecisionDesktopShellProps {
   onUnnestThread?: (record: LocalAgentTaskRecord) => void;
   onHandoffThread?: (record: LocalAgentTaskRecord) => void;
   /** Called when the user archives an AI Member from its context menu. */
-  onArchiveAgent?: (agent: PrecisionAgentMember) => Promise<void> | void;
+  onArchiveAgent?: (
+    agent: PrecisionAgentMember,
+    options?: { force?: boolean },
+  ) => Promise<unknown> | void;
+  /** Fork a Bot's clone session into a brand-new independent Agent (Bot). */
+  onForkThreadToBot?: (
+    record: LocalAgentTaskRecord,
+    sourceAgent: PrecisionAgentMember,
+  ) => void;
+  /** Archived Bots shown in the Team recycle bin. */
+  archivedAgents?: readonly PrecisionAgentMember[];
+  archivedAgentsLoading?: boolean;
+  onLoadArchivedAgents?: () => Promise<void> | void;
+  onRestoreAgent?: (agentId: string) => Promise<unknown> | void;
   /** Render-prop for the AI Member dossier (Soul / Rules / Memory) stage. */
   renderAgentDossier?: (ctx: {
     agent: PrecisionAgentMember;
@@ -783,6 +802,11 @@ export function PrecisionDesktopShell({
   onUnnestThread,
   onHandoffThread,
   onArchiveAgent,
+  onForkThreadToBot,
+  archivedAgents,
+  archivedAgentsLoading,
+  onLoadArchivedAgents,
+  onRestoreAgent,
   renderAgentDossier,
   renderAgentWorkspace,
   threads: providedThreads,
@@ -1579,16 +1603,28 @@ export function PrecisionDesktopShell({
   const handleFeishuSelectAgent = useCallback(
     (agent: PrecisionAgentMember) => {
       setSelectedBotGroupId(null);
-      setAgentViewMode("thread");
       setSelectedAgentId(agent.id);
       const matched = resolveAgentPrimaryThread(agent, sortedThreads);
       if (matched) {
+        setAgentViewMode("thread");
         handleSelectThread(matched);
         return;
       }
+      if (!agent.terminalId?.trim() && renderAgentWorkspace) {
+        setAgentWorkspaceInitialTab("sessions");
+        setAgentViewMode("workspace");
+        if (controlledNav === undefined) {
+          setInternalState((prev) => selectPrecisionNav(prev, "chat"));
+        }
+        if (controlledNav !== "chat") {
+          onSelectNav?.("chat");
+        }
+        return;
+      }
+      setAgentViewMode("thread");
       if (onSelectAgent) {
         onSelectAgent(agent);
-      } else if (controlledThreadId === undefined) {
+      } else if (controlledThreadId === undefined && agent.terminalId) {
         setInternalState((prev) => ({
           ...prev,
           activeNav: "chat",
@@ -1605,6 +1641,7 @@ export function PrecisionDesktopShell({
       handleSelectThread,
       onSelectAgent,
       onSelectNav,
+      renderAgentWorkspace,
       setSelectedAgentId,
       sortedThreads,
     ],
@@ -1951,6 +1988,11 @@ export function PrecisionDesktopShell({
               onSelectBotGroup={handleFeishuSelectBotGroup}
               onOpenAgentProfile={handleOpenAgentProfile}
               onArchiveAgent={onArchiveAgent}
+              onForkThreadToBot={onForkThreadToBot}
+              archivedAgents={archivedAgents}
+              archivedAgentsLoading={archivedAgentsLoading}
+              onLoadArchivedAgents={onLoadArchivedAgents}
+              onRestoreAgent={onRestoreAgent}
               onSetAgentGroup={onSetAgentGroup}
               onRenameThread={onRenameThread}
               onHandoffThread={onHandoffThread}
@@ -2104,6 +2146,7 @@ export function PrecisionDesktopShell({
           onOpenAgentProfile={handleOpenAgentProfile}
           onNewAgent={onNewAgent}
           onArchiveAgent={onArchiveAgent}
+          onForkThreadToBot={onForkThreadToBot}
           onSetAgentGroup={onSetAgentGroup}
           onUpdateBotGroupOrder={onUpdateBotGroupOrder}
           onNewChat={onNewChat}
@@ -2635,10 +2678,15 @@ export function PrecisionDesktopShell({
             onNewAgent={onNewAgent}
             onNewTask={onNewTask}
           />
-        ) : activeNav === "bots" &&
-        workspaceAgent &&
-        renderAgentWorkspace &&
-        (agentViewMode === "workspace" || workspaceAgentThreads.length === 0) ? (
+        ) : ((activeNav === "bots" &&
+            workspaceAgent &&
+            renderAgentWorkspace &&
+            (agentViewMode === "workspace" || workspaceAgentThreads.length === 0)) ||
+          (isFeishuMode &&
+            activeNav === "chat" &&
+            workspaceAgent &&
+            renderAgentWorkspace &&
+            agentViewMode === "workspace")) ? (
           renderAgentWorkspace({
             agent: workspaceAgent,
             initialTab: agentWorkspaceInitialTab,
