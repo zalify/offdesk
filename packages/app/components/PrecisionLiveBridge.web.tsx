@@ -3494,6 +3494,9 @@ export function PrecisionLiveBridge({
             onSelectStageTab={onSelectStageTab}
             onToggleStage={onToggleStage}
             onRenameThread={handleRenameThread}
+            onAdoptThread={(record) =>
+              openAdoptThread(record, effectiveMentionSpaceId)
+            }
             onHandoffThread={setHandoffTargetThread}
             onSwitchThreadRuntime={setSwitchRuntimeThread}
             onReloadThread={handleReloadThread}

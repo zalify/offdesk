@@ -3157,17 +3157,24 @@ export function PrecisionChatPane({
               : "@min-[640px]:w-[52%] @min-[640px]:min-w-[380px] @min-[640px]:max-w-[860px]",
           )}
         >
-          <UnifiedContentViewerBar
-            tabs={resolvedViewerTabs}
-            activeKey={activeViewerTab.key}
-            expanded={openArtifactExpanded}
-            isZh={isZh}
-            leadingSlot={artifactSwitcherSlot}
-            onSelectTab={handleSelectViewerTab}
-            onCloseTab={handleCloseViewerTab}
-            onToggleExpanded={() => setOpenArtifactExpanded((v) => !v)}
-            onCloseAll={handleCloseAllViewerTabs}
-          />
+          {!(
+            previewCoversChat &&
+            resolvedViewerTabs.length === 1 &&
+            (activeViewerTab.kind === "draft" ||
+              activeViewerTab.kind === "open-artifact")
+          ) ? (
+            <UnifiedContentViewerBar
+              tabs={resolvedViewerTabs}
+              activeKey={activeViewerTab.key}
+              expanded={openArtifactExpanded}
+              isZh={isZh}
+              leadingSlot={artifactSwitcherSlot}
+              onSelectTab={handleSelectViewerTab}
+              onCloseTab={handleCloseViewerTab}
+              onToggleExpanded={() => setOpenArtifactExpanded((v) => !v)}
+              onCloseAll={handleCloseAllViewerTabs}
+            />
+          ) : null}
 
           {activeViewerTab.kind === "file" ? (
             <div
@@ -3236,6 +3243,11 @@ export function PrecisionChatPane({
                   compact={previewCoversChat}
                   activeMachineId={machineId}
                   initialView={activeViewerTab.initialView ?? "preview"}
+                  leadingSlot={
+                    previewCoversChat && resolvedViewerTabs.length === 1
+                      ? artifactSwitcherSlot
+                      : undefined
+                  }
                   onToggleExpanded={() => setOpenArtifactExpanded((v) => !v)}
                   onClose={() => handleCloseViewerTab(activeViewerTab.key)}
                   onOpenInArtifacts={onOpenDraft}

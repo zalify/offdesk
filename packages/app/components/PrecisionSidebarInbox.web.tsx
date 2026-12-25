@@ -16,6 +16,7 @@ import {
   Pin,
   PinOff,
   Search,
+  Sparkles,
   Trash2,
   Users,
   X,
@@ -103,6 +104,8 @@ export interface PrecisionSidebarInboxProps {
     record: LocalAgentTaskRecord,
   ) => void;
   onSelectBotGroup?: (group: BotGroupSummary) => void;
+  /** Promote a plain (non-Agent) conversation into a named Agent (Bot). */
+  onAdoptThread?: (record: LocalAgentTaskRecord) => void;
   onHoverRow?: (row: ImInboxRow, buttons: number) => void;
   onHoverLeave?: () => void;
   /** Optional initial filter tab (primarily for deterministic SSR tests). */
@@ -194,6 +197,7 @@ export function PrecisionSidebarInbox({
   onSelectAgent,
   onSelectAgentThread,
   onSelectBotGroup,
+  onAdoptThread,
   onHoverRow,
   onHoverLeave,
   defaultFilter = "all",
@@ -742,6 +746,18 @@ export function PrecisionSidebarInbox({
                   {isZh ? "新建分组并移入…" : "New folder & move…"}
                 </span>
               </MenuItem>
+              {row.thread && !row.agent && onAdoptThread ? (
+                <>
+                  <MenuSeparator />
+                  <MenuItem
+                    data-testid={`desktop-im-adopt-thread-${row.id}`}
+                    onClick={() => onAdoptThread(row.thread!)}
+                  >
+                    <Sparkles size={12} className="text-brand" />
+                    <span>{isZh ? "提升为智能体" : "Promote to Agent"}</span>
+                  </MenuItem>
+                </>
+              ) : null}
             </MenuPopup>
           </Menu>
 

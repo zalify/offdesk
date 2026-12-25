@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from "react";
 import { isImeComposingEvent } from "@/lib/imeGuard";
-import { Globe, Loader2, MessageSquare, MessageSquarePlus, MoreHorizontal, PanelRight, Pencil, Pin, PinOff, Settings, Terminal, UserCheck } from "lucide-react";
+import { Globe, Loader2, MessageSquare, MessageSquarePlus, MoreHorizontal, PanelRight, Pencil, Pin, PinOff, Settings, Sparkles, Terminal, UserCheck } from "lucide-react";
 import type { ChatReloadAvailability } from "@/lib/chatReload";
 import type { LocalAgentTaskRecord } from "@offdesk/shared";
 import { useI18n } from "@/lib/i18n";
@@ -42,6 +42,8 @@ export interface PrecisionLiveChatHeaderProps {
   onSelectStageTab: (tab: PrecisionStageTab) => void;
   onToggleStage: () => void;
   onRenameThread?: (record: LocalAgentTaskRecord, nextTitle: string) => void;
+  /** Promote this plain conversation/terminal into a named Agent (Bot). */
+  onAdoptThread?: (record: LocalAgentTaskRecord) => void;
   /** Opens the "Hand off to Agent" picker for the active conversation. */
   onHandoffThread?: (record: LocalAgentTaskRecord) => void;
   /** Opens the temporary conversation-scoped runtime switcher (without changing Agent default). */
@@ -105,6 +107,7 @@ export function PrecisionLiveChatHeader({
   onSelectStageTab,
   onToggleStage,
   onRenameThread,
+  onAdoptThread,
   onHandoffThread,
   onSwitchThreadRuntime,
   onReloadThread,
@@ -172,6 +175,7 @@ export function PrecisionLiveChatHeader({
       cleanTitle.trim().toLowerCase() !== activeAgent.name.trim().toLowerCase(),
   );
 
+  const canAdopt = !activeAgent && Boolean(onAdoptThread);
   const canHandoff = !activeAgent && Boolean(onHandoffThread);
   const hasSharedMenuItems = Boolean(
     activeThread &&
@@ -495,7 +499,7 @@ export function PrecisionLiveChatHeader({
               </IconButton>
             ) : null}
 
-            {activeThread && (onTogglePinThread || canHandoff || hasSharedMenuItems) ? (
+            {activeThread && (onTogglePinThread || canAdopt || canHandoff || hasSharedMenuItems) ? (
               <DropdownMenu>
                 <MenuTrigger
                   render={
@@ -520,6 +524,15 @@ export function PrecisionLiveChatHeader({
                     reloadAvailabilityFor={reloadAvailabilityFor}
                     onBranchThread={onBranchThread}
                   />
+                  {canAdopt ? (
+                    <MenuItem
+                      data-testid="precision-header-adopt-item"
+                      onClick={() => onAdoptThread?.(activeThread)}
+                    >
+                      <Sparkles size={14} />
+                      <span>{isZh ? "提升为智能体" : "Promote to Agent"}</span>
+                    </MenuItem>
+                  ) : null}
                   {canHandoff ? (
                     <MenuItem
                       data-testid="precision-header-handoff-item"

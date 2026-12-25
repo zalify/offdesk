@@ -119,7 +119,7 @@ export function UnifiedContentViewerBar({
       aria-label={isZh ? "内容预览标签页" : "Content viewer tabs"}
       className="flex h-9 shrink-0 items-center justify-between gap-1.5 border-b border-border-outline bg-background-secondary/90 px-2"
     >
-      <div className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+      <div className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto overflow-y-hidden [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
         {leadingSlot}
         {tabs.map((tab) => {
           const isActive = tab.key === activeKey;

@@ -309,6 +309,7 @@ export interface PrecisionFeishuStreamColumnProps {
     record: LocalAgentTaskRecord,
   ) => void;
   onStartAgentThread?: (agent: PrecisionAgentMember) => void;
+  onAdoptThread?: (record: LocalAgentTaskRecord) => void;
   onSelectBotGroup: (group: BotGroupSummary) => void;
   onHoverRow?: (row: ImInboxRow, buttons: number) => void;
   onHoverLeave?: () => void;
@@ -728,6 +729,7 @@ export function PrecisionFeishuStreamColumn({
   onSelectAgent,
   onSelectAgentThread,
   onStartAgentThread,
+  onAdoptThread,
   onSelectBotGroup,
   onHoverRow,
   onHoverLeave,
@@ -985,6 +987,7 @@ export function PrecisionFeishuStreamColumn({
               onSelectAgent={onSelectAgent}
               onSelectAgentThread={onSelectAgentThread}
               onSelectBotGroup={onSelectBotGroup}
+              onAdoptThread={onAdoptThread}
               onHoverRow={onHoverRow}
               onHoverLeave={onHoverLeave}
             />

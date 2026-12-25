@@ -1912,6 +1912,7 @@ export function PrecisionDesktopShell({
                   : undefined
               }
               onSelectBotGroup={handleFeishuSelectBotGroup}
+              onAdoptThread={onAdoptThread}
               onHoverRow={handleFeishuHoverRow}
               onHoverLeave={() => feishuInboxHoverRef.current?.cancel()}
               onTriggerCommandPalette={handleTriggerCommandPalette}
