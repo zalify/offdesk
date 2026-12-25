@@ -41,6 +41,7 @@ import {
   FolderTree,
   GitBranch,
   Hash,
+  LayoutTemplate,
   Lightbulb,
   List,
   Loader2,
@@ -308,6 +309,8 @@ export interface PrecisionSidebarProps {
   onRelayClick?: () => void;
   /** One row above the footer (the first run's "Connect your phone"). */
   footerNotice?: React.ReactNode;
+  /** Switch back from Classic desktop shell to Feishu 3-column layout. */
+  onSwitchToFeishu?: () => void;
 
   resolvedTheme: "light" | "dark";
   onToggleTheme?: () => void;
@@ -415,6 +418,7 @@ export function PrecisionSidebar({
   relayDotVariant,
   onRelayClick,
   footerNotice,
+  onSwitchToFeishu,
   resolvedTheme,
   onToggleTheme,
   accent,
@@ -3229,6 +3233,21 @@ export function PrecisionSidebar({
             <StatusDot tone={relayDotVariant} size="xs" />
             <span className="min-w-0 truncate">{relayLabel}</span>
           </ActionChip>
+
+          {/* One-click switch back to Feishu 3-column layout */}
+          {onSwitchToFeishu ? (
+            <IconButton
+              variant="ghost"
+              size="icon-xs"
+              onClick={onSwitchToFeishu}
+              className="h-[30px] w-[28px] shrink-0 rounded-[7px] border border-transparent text-foreground-muted hover:bg-surface-hover/60 hover:text-foreground"
+              aria-label={isZh ? "切回飞书 3 栏布局" : "Switch to Feishu layout"}
+              title={isZh ? "切回飞书 3 栏布局" : "Switch to Feishu layout"}
+              data-testid="desktop-shell-mode-toggle"
+            >
+              <LayoutTemplate size={14} strokeWidth={1.8} />
+            </IconButton>
+          ) : null}
 
           {/* One-click OTA check / apply button */}
           <IconButton

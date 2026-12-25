@@ -14,7 +14,6 @@ import {
   CheckSquare,
   Columns2,
   FolderOpen,
-  LayoutTemplate,
   Maximize2,
   Minimize2,
   PanelLeftClose,
@@ -1829,23 +1828,6 @@ export function PrecisionDesktopShell({
     ? ({ WebkitAppRegion: "no-drag" } as React.CSSProperties)
     : undefined;
 
-  const classicFooterNotice = (
-    <div className="flex shrink-0 flex-col gap-1.5">
-      {sidebarNotice}
-      <UnstyledAction
-        onClick={handleToggleDesktopShellMode}
-        data-testid="desktop-shell-mode-toggle"
-        title={isZh ? "切换到飞书 3 栏消息流工作台" : "Switch to Feishu 3-column layout"}
-        className="flex h-7 w-full items-center justify-center gap-1.5 rounded-lg border border-border-outline/80 bg-surface/75 px-2 text-[11.5px] font-medium text-foreground-secondary transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-      >
-        <LayoutTemplate size={12.5} strokeWidth={1.85} className="shrink-0" />
-        <span className="truncate">
-          {isZh ? "切回飞书 3 栏布局" : "Switch to Feishu layout"}
-        </span>
-      </UnstyledAction>
-    </div>
-  );
-
   return (
     <div
       className={cn(
@@ -1952,7 +1934,10 @@ export function PrecisionDesktopShell({
                   </IconButton>
                 ) : null}
               </div>
-              <div className="min-h-0 flex-1 overflow-y-auto px-2 py-2">
+              <div
+                className="min-h-0 flex-1 overflow-y-auto px-2 py-2"
+                data-testid="precision-tasks-sidebar"
+              >
                 {renderTasksSidebar()}
               </div>
             </aside>
@@ -2070,7 +2055,8 @@ export function PrecisionDesktopShell({
           onToggleTheme={onToggleTheme}
           accent={accent}
           onSelectAccent={onSelectAccent}
-          footerNotice={classicFooterNotice}
+          onSwitchToFeishu={handleToggleDesktopShellMode}
+          footerNotice={sidebarNotice}
         />
       )}
 

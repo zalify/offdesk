@@ -33,21 +33,33 @@ export function useSlideDeck(artifactId: string | null) {
   return { slides: deck.data?.slides ?? null, error: deck.error ?? (files.data ? null : files.error) };
 }
 
-function SlideFrame({ slide, number, width, isZh }: { slide: DeckSlide; number: number; width: number; isZh: boolean }) {
+function SlideFrame({
+  slide,
+  number,
+  width,
+  isZh,
+  scrollRoot,
+}: {
+  slide: DeckSlide;
+  number: number;
+  width: number;
+  isZh: boolean;
+  scrollRoot: Element | null;
+}) {
   const ref = useRef<HTMLDivElement | null>(null);
   // A frame per slide is heavy: each one starts when it is about to be seen
-  const [near, setNear] = useState(false);
+  const [near, setNear] = useState(number <= 2);
   useEffect(() => {
     if (near || !ref.current) return;
     const observer = new IntersectionObserver(
       (entries) => {
         if (entries.some((e) => e.isIntersecting)) setNear(true);
       },
-      { rootMargin: "800px" },
+      { root: scrollRoot, rootMargin: "800px" },
     );
     observer.observe(ref.current);
     return () => observer.disconnect();
-  }, [near]);
+  }, [near, scrollRoot]);
   const scale = width / slide.width;
 
   return (
@@ -115,7 +127,16 @@ export function SlideDeckViewer({ slides, error, isZh }: { slides: DeckSlide[] |
       {slides!.map((slide, i) => {
         // The whole slide fits the pane, wide or tall
         const width = Math.max(0, Math.min(size.width - 24, ((size.height - 24) * slide.width) / slide.height));
-        return <SlideFrame key={slide.id} slide={slide} number={i + 1} width={width} isZh={isZh} />;
+        return (
+          <SlideFrame
+            key={slide.id}
+            slide={slide}
+            number={i + 1}
+            width={width}
+            isZh={isZh}
+            scrollRoot={listRef.current}
+          />
+        );
       })}
     </div>
   );

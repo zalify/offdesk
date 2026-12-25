@@ -3066,7 +3066,12 @@ export function PrecisionChatPane({
         </div>
       ) : null}
 
-      {showStepsOrRecap && !anySplitArtifactOpen && !hideStepsRail ? (
+      {showStepsOrRecap &&
+      !anySplitArtifactOpen &&
+      (!hideStepsRail ||
+        latestPlanSteps.length > 0 ||
+        unifiedArtifacts.length > 0 ||
+        Boolean(threadRecap)) ? (
         <PrecisionChatStepsPanel
           steps={latestPlanSteps}
           recap={threadRecap}
