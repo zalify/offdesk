@@ -308,6 +308,8 @@ export interface PrecisionFeishuStreamColumnProps {
     agent: PrecisionAgentMember,
     record: LocalAgentTaskRecord,
   ) => void;
+  onStartAgentThread?: (agent: PrecisionAgentMember) => void;
+  onAdoptThread?: (record: LocalAgentTaskRecord) => void;
   onSelectBotGroup: (group: BotGroupSummary) => void;
   onHoverRow?: (row: ImInboxRow, buttons: number) => void;
   onHoverLeave?: () => void;
@@ -726,6 +728,8 @@ export function PrecisionFeishuStreamColumn({
   onSelectThread,
   onSelectAgent,
   onSelectAgentThread,
+  onStartAgentThread,
+  onAdoptThread,
   onSelectBotGroup,
   onHoverRow,
   onHoverLeave,
@@ -983,6 +987,7 @@ export function PrecisionFeishuStreamColumn({
               onSelectAgent={onSelectAgent}
               onSelectAgentThread={onSelectAgentThread}
               onSelectBotGroup={onSelectBotGroup}
+              onAdoptThread={onAdoptThread}
               onHoverRow={onHoverRow}
               onHoverLeave={onHoverLeave}
             />
@@ -1173,52 +1178,80 @@ export function PrecisionFeishuStreamColumn({
                                       ? "offline"
                                       : "ok";
                             return (
-                              <UnstyledAction
+                              <div
                                 key={agent.id}
                                 role="listitem"
-                                data-testid={`precision-feishu-team-agent-${agent.id}`}
-                                onClick={() => onSelectAgent(agent)}
                                 className={cn(
-                                  "flex items-center gap-2 rounded-lg border px-2 py-1.5 text-left transition-colors",
+                                  "group/teamagent relative flex items-center rounded-lg border transition-colors",
                                   isCurrent
                                     ? "border-border bg-card text-foreground shadow-xs/5"
                                     : "border-transparent text-foreground-secondary hover:bg-accent hover:text-foreground",
                                 )}
                               >
-                                <span className="relative inline-flex size-7 shrink-0">
-                                  <span className="size-full overflow-hidden rounded-full">
-                                    <AgentPortrait agent={agent} />
-                                  </span>
-                                  <StatusDot
-                                    tone={dotTone}
-                                    size="sm"
-                                    className="absolute -right-0.5 -bottom-0.5 h-[8px] w-[8px] border-[1.5px] border-sidebar"
-                                  />
-                                </span>
-                                <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-                                  <span className="flex min-w-0 items-center gap-1">
-                                    <span className="min-w-0 flex-1 truncate text-[12.5px] font-medium text-foreground">
-                                      {agent.name}
+                                <UnstyledAction
+                                  data-testid={`precision-feishu-team-agent-${agent.id}`}
+                                  onClick={() => onSelectAgent(agent)}
+                                  className="flex min-w-0 flex-1 items-center gap-2 px-2 py-1.5 text-left"
+                                >
+                                  <span className="relative inline-flex size-7 shrink-0">
+                                    <span className="size-full overflow-hidden rounded-full">
+                                      <AgentPortrait agent={agent} />
                                     </span>
-                                    {due ? (
-                                      <span
-                                        className={cn(
-                                          "shrink-0 rounded px-1 py-0.5 text-[9.5px] leading-none font-medium",
-                                          getBotDuePillClassName(due.severity),
-                                        )}
-                                      >
-                                        {due.pillText}
+                                    <StatusDot
+                                      tone={dotTone}
+                                      size="sm"
+                                      className="absolute -right-0.5 -bottom-0.5 h-[8px] w-[8px] border-[1.5px] border-sidebar"
+                                    />
+                                  </span>
+                                  <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+                                    <span className="flex min-w-0 items-center gap-1">
+                                      <span className="min-w-0 flex-1 truncate text-[12.5px] font-medium text-foreground">
+                                        {agent.name}
                                       </span>
-                                    ) : null}
+                                      {due ? (
+                                        <span
+                                          className={cn(
+                                            "shrink-0 rounded px-1 py-0.5 text-[9.5px] leading-none font-medium",
+                                            getBotDuePillClassName(due.severity),
+                                          )}
+                                        >
+                                          {due.pillText}
+                                        </span>
+                                      ) : null}
+                                    </span>
+                                    <span className="truncate text-[11px] text-foreground-muted">
+                                      {agent.role?.trim() || st.label}
+                                    </span>
                                   </span>
-                                  <span className="truncate text-[11px] text-foreground-muted">
-                                    {agent.role?.trim() || st.label}
-                                  </span>
-                                </span>
-                                {agent.unread ? (
-                                  <span className="size-2 shrink-0 rounded-full bg-red-500" />
+                                  {agent.unread ? (
+                                    <span className="size-2 shrink-0 rounded-full bg-red-500 group-hover/teamagent:hidden" />
+                                  ) : null}
+                                </UnstyledAction>
+                                {onStartAgentThread ? (
+                                  <IconButton
+                                    variant="ghost"
+                                    size="icon-xs"
+                                    data-testid={`precision-feishu-team-new-chat-${agent.id}`}
+                                    aria-label={
+                                      isZh
+                                        ? `给 ${agent.name} 新建会话`
+                                        : `New chat with ${agent.name}`
+                                    }
+                                    title={
+                                      isZh
+                                        ? `给 ${agent.name} 新建会话`
+                                        : `New chat with ${agent.name}`
+                                    }
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      onStartAgentThread(agent);
+                                    }}
+                                    className="mr-1 hidden size-6 shrink-0 rounded-md text-foreground-muted hover:bg-surface-hover hover:text-foreground group-hover/teamagent:inline-flex group-focus-within/teamagent:inline-flex"
+                                  >
+                                    <Plus size={13} strokeWidth={2} />
+                                  </IconButton>
                                 ) : null}
-                              </UnstyledAction>
+                              </div>
                             );
                           })
                         : null}

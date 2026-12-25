@@ -666,6 +666,8 @@ export interface PrecisionDesktopShellProps {
     hideHeader?: boolean;
     hideBotSessionTabs?: boolean;
     leadingControl?: ReactNode;
+    onUnifiedViewerOpenChange?: (open: boolean) => void;
+    closeUnifiedViewerNonce?: number;
   }) => ReactNode;
   renderCanvas?: (ctx: { activeThread: LocalAgentTaskRecord | null }) => ReactNode;
   renderTaskDoc?: (ctx: {
@@ -1346,8 +1348,15 @@ export function PrecisionDesktopShell({
     return () => window.removeEventListener("keydown", onGlobalKeyDown);
   }, [handleSelectNav, onNewChat, onNewTask, onOpenCommandPalette]);
 
+  const [closeUnifiedViewerNonce, setCloseUnifiedViewerNonce] = useState(0);
+  const stageOpenRef = useRef(stageOpen);
+  stageOpenRef.current = stageOpen;
+
   const handleSelectStageTab = useCallback(
     (tab: PrecisionStageTab) => {
+      if (!stageOpenRef.current) {
+        setCloseUnifiedViewerNonce((n) => n + 1);
+      }
       setStageOpen(true);
       if (controlledStageTab === undefined) {
         setInternalState((prev) => selectPrecisionStageTab(prev, tab));
@@ -1358,10 +1367,20 @@ export function PrecisionDesktopShell({
   );
 
   const handleToggleStage = useCallback(() => {
-    setStageOpen((prev) => {
-      if (prev) setStageMaximized(false);
-      return !prev;
-    });
+    if (stageOpenRef.current) {
+      setStageOpen(false);
+      setStageMaximized(false);
+    } else {
+      setStageOpen(true);
+      setCloseUnifiedViewerNonce((n) => n + 1);
+    }
+  }, []);
+
+  const handleUnifiedViewerOpenChange = useCallback((open: boolean) => {
+    if (open) {
+      setStageOpen(false);
+      setStageMaximized(false);
+    }
   }, []);
 
   const sortedThreadIdSet = useMemo(
@@ -1881,7 +1900,19 @@ export function PrecisionDesktopShell({
               onSelectThread={handleSelectThread}
               onSelectAgent={handleFeishuSelectAgent}
               onSelectAgentThread={handleFeishuSelectAgentThread}
+              onStartAgentThread={
+                onStartAgentThread
+                  ? async (agent) => {
+                      setSelectedAgentId(agent.id);
+                      const created = await onStartAgentThread(agent);
+                      if (created) {
+                        handleSelectThread(created);
+                      }
+                    }
+                  : undefined
+              }
               onSelectBotGroup={handleFeishuSelectBotGroup}
+              onAdoptThread={onAdoptThread}
               onHoverRow={handleFeishuHoverRow}
               onHoverLeave={() => feishuInboxHoverRef.current?.cancel()}
               onTriggerCommandPalette={handleTriggerCommandPalette}
@@ -2853,6 +2884,8 @@ export function PrecisionDesktopShell({
                   stageOpen,
                   onToggleStage: handleToggleStage,
                   hideBotSessionTabs: isFeishuMode,
+                  onUnifiedViewerOpenChange: handleUnifiedViewerOpenChange,
+                  closeUnifiedViewerNonce,
                 })
               ) : (
                 <div className={SLOT_EMPTY_CLASS}>{t("nav.chat")}</div>

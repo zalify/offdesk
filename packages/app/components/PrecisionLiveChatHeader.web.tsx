@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from "react";
 import { isImeComposingEvent } from "@/lib/imeGuard";
-import { Globe, MessageSquare, MoreHorizontal, PanelRight, Pencil, Pin, PinOff, Settings, Terminal, UserCheck } from "lucide-react";
+import { Globe, Loader2, MessageSquare, MessageSquarePlus, MoreHorizontal, PanelRight, Pencil, Pin, PinOff, Settings, Sparkles, Terminal, UserCheck } from "lucide-react";
 import type { ChatReloadAvailability } from "@/lib/chatReload";
 import type { LocalAgentTaskRecord } from "@offdesk/shared";
 import { useI18n } from "@/lib/i18n";
@@ -42,6 +42,8 @@ export interface PrecisionLiveChatHeaderProps {
   onSelectStageTab: (tab: PrecisionStageTab) => void;
   onToggleStage: () => void;
   onRenameThread?: (record: LocalAgentTaskRecord, nextTitle: string) => void;
+  /** Promote this plain conversation/terminal into a named Agent (Bot). */
+  onAdoptThread?: (record: LocalAgentTaskRecord) => void;
   /** Opens the "Hand off to Agent" picker for the active conversation. */
   onHandoffThread?: (record: LocalAgentTaskRecord) => void;
   /** Opens the temporary conversation-scoped runtime switcher (without changing Agent default). */
@@ -68,6 +70,10 @@ export interface PrecisionLiveChatHeaderProps {
   onToggleBotSettings?: () => void;
   /** Whether the right-side Bot quick-settings drawer is currently open. */
   botSettingsOpen?: boolean;
+  /** Start a new sub-session for the currently active Agent (1-click in Feishu mode). */
+  onCreateAgentSession?: () => void;
+  /** True while creating a new sub-session for the active Agent. */
+  creatingAgentSession?: boolean;
   /**
    * What the main column shows (desktop, conversation with a live terminal).
    * When set, the header shows an icon-only 终端 / 对话 switch instead of the open-terminal button;
@@ -101,6 +107,7 @@ export function PrecisionLiveChatHeader({
   onSelectStageTab,
   onToggleStage,
   onRenameThread,
+  onAdoptThread,
   onHandoffThread,
   onSwitchThreadRuntime,
   onReloadThread,
@@ -114,6 +121,8 @@ export function PrecisionLiveChatHeader({
   onOpenBrowser,
   onToggleBotSettings,
   botSettingsOpen = false,
+  onCreateAgentSession,
+  creatingAgentSession = false,
   mainView,
   onSelectMainView,
 }: PrecisionLiveChatHeaderProps) {
@@ -166,6 +175,7 @@ export function PrecisionLiveChatHeader({
       cleanTitle.trim().toLowerCase() !== activeAgent.name.trim().toLowerCase(),
   );
 
+  const canAdopt = !activeAgent && Boolean(onAdoptThread);
   const canHandoff = !activeAgent && Boolean(onHandoffThread);
   const hasSharedMenuItems = Boolean(
     activeThread &&
@@ -412,6 +422,33 @@ export function PrecisionLiveChatHeader({
               </IconButton>
             ) : null}
 
+            {activeAgent && onCreateAgentSession ? (
+              <IconButton
+                variant="outline"
+                size="icon-sm"
+                data-testid="precision-header-new-agent-session"
+                disabled={creatingAgentSession}
+                onClick={onCreateAgentSession}
+                aria-label={
+                  isZh
+                    ? `给 ${activeAgent.name} 新建会话`
+                    : `New chat with ${activeAgent.name}`
+                }
+                title={
+                  isZh
+                    ? `给 ${activeAgent.name} 新建会话`
+                    : `New chat with ${activeAgent.name}`
+                }
+                style={{ WebkitAppRegion: "no-drag" } as React.CSSProperties}
+              >
+                {creatingAgentSession ? (
+                  <Loader2 size={14} strokeWidth={1.85} className="animate-spin" />
+                ) : (
+                  <MessageSquarePlus size={14.5} strokeWidth={1.8} />
+                )}
+              </IconButton>
+            ) : null}
+
             {derivedChip}
 
             {mainView === "terminal-only" ? null : activeThread && mainView && onSelectMainView ? (
@@ -462,7 +499,7 @@ export function PrecisionLiveChatHeader({
               </IconButton>
             ) : null}
 
-            {activeThread && (onTogglePinThread || canHandoff || hasSharedMenuItems) ? (
+            {activeThread && (onTogglePinThread || canAdopt || canHandoff || hasSharedMenuItems) ? (
               <DropdownMenu>
                 <MenuTrigger
                   render={
@@ -487,6 +524,15 @@ export function PrecisionLiveChatHeader({
                     reloadAvailabilityFor={reloadAvailabilityFor}
                     onBranchThread={onBranchThread}
                   />
+                  {canAdopt ? (
+                    <MenuItem
+                      data-testid="precision-header-adopt-item"
+                      onClick={() => onAdoptThread?.(activeThread)}
+                    >
+                      <Sparkles size={14} />
+                      <span>{isZh ? "提升为智能体" : "Promote to Agent"}</span>
+                    </MenuItem>
+                  ) : null}
                   {canHandoff ? (
                     <MenuItem
                       data-testid="precision-header-handoff-item"
