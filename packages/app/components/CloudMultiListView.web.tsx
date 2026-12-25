@@ -1252,8 +1252,8 @@ export function CloudMultiListView({
     [lists, selectedListKey],
   );
 
-  // Per-list TanStack React Query cache so switching tabs/pages and coming back
-  // renders instantly from cache without clearing or re-fetching all lists.
+  // Fetches the list being shown (at most once a minute per list), rather than all of them.
+  // What it answers lands in `tasks`, which is what's shown.
   const seededTasksForActiveList = useMemo(() => {
     const matched = tasks.filter((t) => t.listKey === selectedListKey);
     return matched.length > 0 ? matched : undefined;
@@ -1287,18 +1287,11 @@ export function CloudMultiListView({
     odkQueryClient,
   );
 
-  const mergedSourceTasks = useMemo(() => {
-    if (!perListTasksQuery.data || selectedListKey === "ALL") return tasks;
-    const otherTasks = tasks.filter((t) => t.listKey !== selectedListKey);
-    return [...otherTasks, ...perListTasksQuery.data];
-  }, [perListTasksQuery.data, selectedListKey, tasks]);
-
+  // Not the query's own copy: that one goes by ref (the personal list has ODK-* tasks too)
+  // and lacks this Hub's to-dos, so the personal count changed with the list picked.
   const allTasks = useMemo(
-    () =>
-      localRecords
-        ? mergeLocalTasksWithCloudTasks(localRecords, mergedSourceTasks)
-        : mergedSourceTasks,
-    [localRecords, mergedSourceTasks],
+    () => (localRecords ? mergeLocalTasksWithCloudTasks(localRecords, tasks) : tasks),
+    [localRecords, tasks],
   );
 
   const listCounts = useMemo(
