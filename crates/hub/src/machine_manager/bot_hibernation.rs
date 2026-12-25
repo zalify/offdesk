@@ -638,6 +638,20 @@ impl MachineManager {
                 .contains_key(terminal_id)
     }
 
+    /// Transient in-memory sleep state (`Waking` / `Hibernating`) for a Bot
+    /// sub-session, used so `GET /api/terminal-bots` reports `"waking"` even
+    /// after `TerminalWoke` clears `terminal_sessions.hibernated_at`.
+    pub(crate) fn sub_session_transient_sleep_state(
+        &self,
+        terminal_id: &str,
+    ) -> Option<BotSleepState> {
+        self.sub_session_states
+            .lock()
+            .unwrap()
+            .get(terminal_id)
+            .copied()
+    }
+
     fn arm_sub_session_hibernate_watchdog(&self, terminal_id: String) {
         self.cancel_hibernate_watchdog(&terminal_id);
         let states = Arc::clone(&self.sub_session_states);

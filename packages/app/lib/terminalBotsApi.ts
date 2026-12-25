@@ -32,6 +32,7 @@ export interface BotSessionLink {
   task_ref?: string | null;
   created_at: number;
   hibernated_at?: number | null;
+  sleep_state?: BotSleepState | null;
   title?: string | null;
   last_message_at?: number | null;
   scope_key?: string | null;

@@ -1145,6 +1145,8 @@ pub struct BotSessionLink {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hibernated_at: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sleep_state: Option<BotSleepState>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_message_at: Option<i64>,
@@ -1230,6 +1232,7 @@ pub fn attach_session(
         task_ref: clean_task_ref,
         created_at: now,
         hibernated_at: None,
+        sleep_state: None,
         title: None,
         last_message_at: None,
         scope_key,
@@ -1275,6 +1278,7 @@ pub(crate) fn list_sessions_by_bot(
                 task_ref: r.get(2)?,
                 created_at: r.get(3)?,
                 hibernated_at: r.get(4)?,
+                sleep_state: None,
                 title: r.get(5)?,
                 last_message_at: r.get(6)?,
                 scope_key: r.get(7)?,
@@ -1816,6 +1820,7 @@ pub fn bot_views(
                 task_ref: None,
                 created_at: bot.created_at,
                 hibernated_at: None,
+                sleep_state: Some(bot.sleep_state),
                 title: None,
                 last_message_at: None,
                 scope_key: None,

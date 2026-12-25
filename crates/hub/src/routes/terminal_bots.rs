@@ -238,6 +238,28 @@ async fn adopt_bot(
     Ok((StatusCode::CREATED, Json(view)))
 }
 
+/// Stamp live `sleep_state` onto every `BotSessionLink` (including transient
+/// in-memory `waking` / `hibernating` states for Bot sub-sessions after
+/// `TerminalWoke` clears `hibernated_at` in SQLite).
+fn overlay_session_sleep_states(state: &AppState, views: &mut [TerminalBotView]) {
+    for view in views {
+        for session in &mut view.sessions {
+            session.sleep_state = Some(if session.terminal_id == view.bot.terminal_id {
+                view.bot.sleep_state
+            } else if let Some(transient) = state
+                .manager
+                .sub_session_transient_sleep_state(&session.terminal_id)
+            {
+                transient
+            } else if session.hibernated_at.is_some() {
+                offdesk_protocol::BotSleepState::Hibernated
+            } else {
+                offdesk_protocol::BotSleepState::Active
+            });
+        }
+    }
+}
+
 /// One Bot with its live state.
 pub(super) async fn view_one(state: &AppState, user_id: &str, bot: TerminalBotRow) -> Result<TerminalBotView, ApiErr> {
     let live = live_terminals(state, user_id).await;
@@ -247,6 +269,7 @@ pub(super) async fn view_one(state: &AppState, user_id: &str, bot: TerminalBotRo
         terminal_bots::bot_views(conn, &uid, vec![bot], &live, &online).map_err(db_err)
     })
     .await?;
+    overlay_session_sleep_states(state, &mut views);
     views.pop().ok_or_else(|| err_resp(StatusCode::INTERNAL_SERVER_ERROR, "bot view missing"))
 }
 
@@ -333,10 +356,11 @@ async fn list_bots(
         let live = live_terminals(&state, &auth_user.user_id).await;
         let online = online_machines(&state, &auth_user.user_id).await;
         let user_id = auth_user.user_id.clone();
-        let views = db_blocking(&state, move |conn| {
+        let mut views = db_blocking(&state, move |conn| {
             terminal_bots::bot_views(conn, &user_id, owned_bots, &live, &online).map_err(db_err)
         })
         .await?;
+        overlay_session_sleep_states(&state, &mut views);
         all_views.extend(views);
     }
 
@@ -354,6 +378,7 @@ async fn list_bots(
                 terminal_bots::bot_views(conn, &oid, bots, &live, &online).map_err(db_err)
             })
             .await?;
+            overlay_session_sleep_states(&state, &mut views);
             for view in &mut views {
                 view.shared_role = Some(crate::db::space_members::ROLE_MEMBER.to_string());
             }
@@ -3190,5 +3215,129 @@ mod tests {
         assert_eq!(got_w2["due_at"], "2027-01-05");
         assert_eq!(got_w2["due_label"], "发版");
         assert_eq!(got_w2["status_text"], "联调收尾中");
+    }
+
+    #[tokio::test]
+    async fn list_bots_exposes_sub_session_waking_sleep_state_after_terminal_woke() {
+        let state = test_state();
+        {
+            let conn = state.db.get().unwrap();
+            crate::db::terminal_sessions::insert(&conn, "t-main", "m-a", "自动回复", "/work", 120, 36)
+                .unwrap();
+            crate::db::terminal_sessions::insert(&conn, "t-sub", "m-a", "JJ", "/work", 120, 36)
+                .unwrap();
+            crate::db::terminal_sessions::mark_hibernated(
+                &conn,
+                "t-sub",
+                crate::db::now_ms(),
+                "/work",
+                120,
+                36,
+            )
+            .unwrap();
+        }
+        let (st, created) = call(
+            &state,
+            Method::POST,
+            "/api/terminal-bots",
+            None,
+            Some(json!({
+                "terminal_id": "t-main",
+                "name": "自动回复",
+                "handle": "auto-reply",
+                "role": "客服"
+            })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::CREATED, "{created}");
+        let bot_id = created["id"].as_str().unwrap().to_string();
+
+        let (st, attached) = call(
+            &state,
+            Method::POST,
+            &format!("/api/terminal-bots/{bot_id}/sessions"),
+            None,
+            Some(json!({ "terminal_id": "t-sub" })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK, "{attached}");
+
+        // While hibernated, GET /api/terminal-bots reports sleep_state = "hibernated".
+        let (st, list) = call(&state, Method::GET, "/api/terminal-bots", None, None).await;
+        assert_eq!(st, StatusCode::OK);
+        let sub = list[0]["sessions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|s| s["terminal_id"] == "t-sub")
+            .unwrap();
+        assert_eq!(sub["sleep_state"], "hibernated");
+
+        // Trigger wake-on-send -> Waking, then TerminalWoke clears hibernated_at in SQLite
+        // while sub_session_states remains Waking until TerminalPromptReady.
+        let (_conn_id, _rx) = state
+            .manager
+            .register_machine_with_capabilities(
+                offdesk_protocol::MachineInfo {
+                    id: "m-a".into(),
+                    name: "9950".into(),
+                    os: "linux".into(),
+                    home_dir: "/work".into(),
+                    production: false,
+                },
+                Some("user-a".into()),
+                vec![
+                    offdesk_protocol::TERMINAL_HIBERNATE_CAPABILITY.into(),
+                    offdesk_protocol::AGENT_KEYS_CAPABILITY.into(),
+                ],
+            )
+            .await;
+        state.manager.request_control("user-a", "m-a", "dev1");
+        let _ = state
+            .manager
+            .steer_terminal_prompt("user-a", "t-sub", "什么是硫化染", Some("dev1"))
+            .await
+            .unwrap();
+        state
+            .manager
+            .handle_machine_message(
+                "m-a",
+                offdesk_protocol::MachineToHub::TerminalWoke {
+                    request_id: "req-1".into(),
+                    terminal_id: "t-sub".into(),
+                },
+            )
+            .await;
+
+        let (st, list) = call(&state, Method::GET, "/api/terminal-bots", None, None).await;
+        assert_eq!(st, StatusCode::OK);
+        let sub = list[0]["sessions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|s| s["terminal_id"] == "t-sub")
+            .unwrap();
+        assert!(sub["hibernated_at"].is_null());
+        assert_eq!(sub["sleep_state"], "waking");
+
+        // Once TerminalPromptReady arrives, sleep_state transitions to "active".
+        state
+            .manager
+            .handle_machine_message(
+                "m-a",
+                offdesk_protocol::MachineToHub::TerminalPromptReady {
+                    terminal_id: "t-sub".into(),
+                },
+            )
+            .await;
+        let (st, list) = call(&state, Method::GET, "/api/terminal-bots", None, None).await;
+        assert_eq!(st, StatusCode::OK);
+        let sub = list[0]["sessions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|s| s["terminal_id"] == "t-sub")
+            .unwrap();
+        assert_eq!(sub["sleep_state"], "active");
     }
 }
