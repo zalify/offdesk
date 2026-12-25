@@ -55,7 +55,8 @@ fn is_blocked_sandbox_env(key: &str) -> bool {
 
 /// Safe runtime tool directories under `<host_home>` that may be mounted
 /// read-only inside the sandbox when present on the host.
-/// NEVER includes `.config`, `.ssh`, `.aws`, `.claude`, or `.gemini`.
+/// NEVER includes `.config`, `.ssh`, `.aws`, `.claude`, `.gemini`,
+/// `.cache/google-chrome`, or any personal browser profile/cookie directories.
 const SAFE_HOST_RUNTIME_DIRS: &[&str] = &[
     ".local",
     ".npm-global",
@@ -63,6 +64,8 @@ const SAFE_HOST_RUNTIME_DIRS: &[&str] = &[
     ".cargo/bin",
     ".nvm",
     ".pyenv",
+    ".cache/ms-playwright",
+    ".cache/puppeteer",
 ];
 
 /// Global concurrency semaphore limiting simultaneous sandboxed headless `agy`
@@ -300,9 +303,10 @@ pub fn build_bwrap_command(
         .stderr(Stdio::piped())
         .kill_on_drop(true);
 
-    // Base read-only rootfs + virtual filesystems + clean /tmp + hidden host $HOME
+    // Base read-only rootfs + virtual filesystems + isolated /dev/shm + clean /tmp + hidden host $HOME
     cmd.args(["--ro-bind", "/", "/"])
         .args(["--dev", "/dev"])
+        .args(["--tmpfs", "/dev/shm"])
         .args(["--proc", "/proc"])
         .args(["--tmpfs", "/tmp"])
         .arg("--tmpfs")
@@ -311,7 +315,7 @@ pub fn build_bwrap_command(
     // Selectively expose safe runtime tool directories under <host_home> (read-only).
     for rel in SAFE_HOST_RUNTIME_DIRS {
         let host_dir = prepared.host_home.join(rel);
-        if host_dir.exists() {
+        if host_dir.is_dir() {
             cmd.arg("--ro-bind").arg(&host_dir).arg(&host_dir);
         }
     }
@@ -478,6 +482,31 @@ pub fn build_bwrap_command(
                 .arg("JIASHUN_SHARED_DIR")
                 .arg(&shared_dir);
         }
+    }
+
+    // Point Playwright/Puppeteer at the read-only mounted host browser caches when present
+    // so headless Chromium inside bwrap resolves binaries even if HOME or XDG_CACHE_HOME
+    // is overridden. Unset inherited host values when the cache directory is absent.
+    let host_playwright_cache = prepared.host_home.join(".cache/ms-playwright");
+    if host_playwright_cache.is_dir() {
+        if !extra_env.contains_key("PLAYWRIGHT_BROWSERS_PATH") {
+            cmd.arg("--setenv")
+                .arg("PLAYWRIGHT_BROWSERS_PATH")
+                .arg(&host_playwright_cache);
+        }
+    } else if !extra_env.contains_key("PLAYWRIGHT_BROWSERS_PATH") {
+        cmd.args(["--unsetenv", "PLAYWRIGHT_BROWSERS_PATH"]);
+    }
+
+    let host_puppeteer_cache = prepared.host_home.join(".cache/puppeteer");
+    if host_puppeteer_cache.is_dir() {
+        if !extra_env.contains_key("PUPPETEER_CACHE_DIR") {
+            cmd.arg("--setenv")
+                .arg("PUPPETEER_CACHE_DIR")
+                .arg(&host_puppeteer_cache);
+        }
+    } else if !extra_env.contains_key("PUPPETEER_CACHE_DIR") {
+        cmd.args(["--unsetenv", "PUPPETEER_CACHE_DIR"]);
     }
 
     // Deterministic ordering of extra_env, skipping blocked or sandbox-managed keys.
@@ -1769,6 +1798,355 @@ echo "B_OK""#
                 .unwrap(),
             "BETA_QUOTE"
         );
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn build_bwrap_command_mounts_playwright_and_puppeteer_readonly_with_dev_shm() {
+        if find_bwrap_binary().is_err() {
+            eprintln!("skipping: bwrap not installed");
+            return;
+        }
+
+        // --- Case 1: Host has .cache/ms-playwright, .cache/puppeteer, AND sensitive dirs ---
+        let root_present = unique_temp_dir("offdesk-bwrap-pw-present");
+        let fake_home = root_present.join("home");
+        let pw_dir = fake_home.join(".cache/ms-playwright");
+        let pup_dir = fake_home.join(".cache/puppeteer");
+        std::fs::create_dir_all(pw_dir.join("chromium-1234")).unwrap();
+        std::fs::create_dir_all(pup_dir.join("chrome")).unwrap();
+        // Sensitive host directories that MUST NEVER be mounted
+        std::fs::create_dir_all(fake_home.join(".ssh")).unwrap();
+        std::fs::create_dir_all(fake_home.join(".config/google-chrome/Default")).unwrap();
+        std::fs::create_dir_all(fake_home.join(".cache/google-chrome/Default")).unwrap();
+        std::fs::create_dir_all(fake_home.join(".cache/google-chrome-for-testing-headless"))
+            .unwrap();
+        std::fs::create_dir_all(fake_home.join("Offdesk/shared/jiashun/mia")).unwrap();
+
+        let cfg = HeadlessSandboxConfig {
+            member_root: "~/Offdesk/shared/jiashun/mary".to_string(),
+            readonly_dirs: vec![],
+            kitik_config_dir: None,
+            jiashun_gaps_dir: None,
+            use_bwrap: true,
+        };
+        let prepared = prepare_member_sandbox(&cfg, &fake_home).unwrap();
+        let cmd = build_bwrap_command(&prepared, "/bin/sh", &[], &HashMap::new()).unwrap();
+        let args: Vec<String> = cmd
+            .as_std()
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+
+        let mut ro_binds: Vec<(String, String)> = Vec::new();
+        let mut rw_binds: Vec<(String, String)> = Vec::new();
+        let mut tmpfs_mounts: Vec<String> = Vec::new();
+        let mut set_vars: HashMap<String, String> = HashMap::new();
+        let mut dev_idx: Option<usize> = None;
+        let mut shm_idx: Option<usize> = None;
+
+        let mut i = 0;
+        while i < args.len() {
+            match args[i].as_str() {
+                "--dev" if i + 1 < args.len() => {
+                    if args[i + 1] == "/dev" {
+                        dev_idx = Some(i);
+                    }
+                    i += 2;
+                }
+                "--tmpfs" if i + 1 < args.len() => {
+                    if args[i + 1] == "/dev/shm" {
+                        shm_idx = Some(i);
+                    }
+                    tmpfs_mounts.push(args[i + 1].clone());
+                    i += 2;
+                }
+                "--ro-bind" if i + 2 < args.len() => {
+                    ro_binds.push((args[i + 1].clone(), args[i + 2].clone()));
+                    i += 3;
+                }
+                "--bind" if i + 2 < args.len() => {
+                    rw_binds.push((args[i + 1].clone(), args[i + 2].clone()));
+                    i += 3;
+                }
+                "--setenv" if i + 2 < args.len() => {
+                    set_vars.insert(args[i + 1].clone(), args[i + 2].clone());
+                    i += 3;
+                }
+                _ => i += 1,
+            }
+        }
+
+        // Isolated --tmpfs /dev/shm must be mounted after --dev /dev
+        assert!(
+            tmpfs_mounts.iter().any(|m| m == "/dev/shm"),
+            "expected --tmpfs /dev/shm in bwrap args: {args:?}"
+        );
+        assert!(
+            dev_idx.is_some() && shm_idx.is_some() && shm_idx.unwrap() > dev_idx.unwrap(),
+            "expected --tmpfs /dev/shm after --dev /dev: dev_idx={dev_idx:?} shm_idx={shm_idx:?}"
+        );
+
+        let pw_str = pw_dir.to_string_lossy().into_owned();
+        let pup_str = pup_dir.to_string_lossy().into_owned();
+        assert!(
+            ro_binds.iter().any(|(s, d)| s == &pw_str && d == &pw_str),
+            "expected --ro-bind for {pw_str}"
+        );
+        assert!(
+            ro_binds.iter().any(|(s, d)| s == &pup_str && d == &pup_str),
+            "expected --ro-bind for {pup_str}"
+        );
+        assert!(
+            !rw_binds.iter().any(|(s, d)| s == &pw_str || d == &pw_str || s == &pup_str || d == &pup_str),
+            "browser cache dirs must NEVER be writable --bind mounts"
+        );
+        assert_eq!(
+            set_vars.get("PLAYWRIGHT_BROWSERS_PATH").map(String::as_str),
+            Some(pw_str.as_str())
+        );
+        assert_eq!(
+            set_vars.get("PUPPETEER_CACHE_DIR").map(String::as_str),
+            Some(pup_str.as_str())
+        );
+
+        // Sensitive directories must NEVER appear in any bind or ro-bind mount
+        for forbidden in [
+            fake_home.join(".ssh"),
+            fake_home.join(".config"),
+            fake_home.join(".config/google-chrome"),
+            fake_home.join(".cache/google-chrome"),
+            fake_home.join(".cache/google-chrome-for-testing-headless"),
+            fake_home.join("Offdesk/shared/jiashun/mia"),
+        ] {
+            let f_str = forbidden.to_string_lossy().into_owned();
+            assert!(
+                !ro_binds.iter().any(|(s, d)| s == &f_str || d == &f_str),
+                "forbidden sensitive path {f_str} appeared in --ro-bind"
+            );
+            assert!(
+                !rw_binds.iter().any(|(s, d)| s == &f_str || d == &f_str),
+                "forbidden sensitive path {f_str} appeared in --bind"
+            );
+        }
+
+        let _ = std::fs::remove_dir_all(&root_present);
+
+        // --- Case 2: Host lacks .cache/ms-playwright and .cache/puppeteer ---
+        let root_absent = unique_temp_dir("offdesk-bwrap-pw-absent");
+        let fake_home_absent = root_absent.join("home");
+        std::fs::create_dir_all(fake_home_absent.join(".cache/google-chrome")).unwrap();
+
+        let prepared_absent = prepare_member_sandbox(&cfg, &fake_home_absent).unwrap();
+        let cmd_absent =
+            build_bwrap_command(&prepared_absent, "/bin/sh", &[], &HashMap::new()).unwrap();
+        let args_absent: Vec<String> = cmd_absent
+            .as_std()
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+
+        let mut ro_binds_absent: Vec<(String, String)> = Vec::new();
+        let mut set_vars_absent: HashMap<String, String> = HashMap::new();
+        let mut unset_vars_absent: HashSet<String> = HashSet::new();
+        let mut has_dev_shm_absent = false;
+        let mut j = 0;
+        while j < args_absent.len() {
+            match args_absent[j].as_str() {
+                "--tmpfs" if j + 1 < args_absent.len() => {
+                    if args_absent[j + 1] == "/dev/shm" {
+                        has_dev_shm_absent = true;
+                    }
+                    j += 2;
+                }
+                "--ro-bind" if j + 2 < args_absent.len() => {
+                    ro_binds_absent.push((args_absent[j + 1].clone(), args_absent[j + 2].clone()));
+                    j += 3;
+                }
+                "--setenv" if j + 2 < args_absent.len() => {
+                    set_vars_absent.insert(args_absent[j + 1].clone(), args_absent[j + 2].clone());
+                    j += 3;
+                }
+                "--unsetenv" if j + 1 < args_absent.len() => {
+                    unset_vars_absent.insert(args_absent[j + 1].clone());
+                    j += 2;
+                }
+                _ => j += 1,
+            }
+        }
+
+        assert!(has_dev_shm_absent, "expected --tmpfs /dev/shm even when caches absent");
+        assert!(
+            !ro_binds_absent
+                .iter()
+                .any(|(s, _)| s.contains("ms-playwright") || s.contains("puppeteer") || s.contains("google-chrome")),
+            "absent or sensitive cache dirs must not be ro-bound: {ro_binds_absent:?}"
+        );
+        assert!(!set_vars_absent.contains_key("PLAYWRIGHT_BROWSERS_PATH"));
+        assert!(!set_vars_absent.contains_key("PUPPETEER_CACHE_DIR"));
+        assert!(unset_vars_absent.contains("PLAYWRIGHT_BROWSERS_PATH"));
+        assert!(unset_vars_absent.contains("PUPPETEER_CACHE_DIR"));
+
+        let _ = std::fs::remove_dir_all(&root_absent);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn bwrap_runtime_browser_caches_readonly_dev_shm_isolated_and_profiles_hidden() {
+        if find_bwrap_binary().is_err() {
+            eprintln!("skipping: bwrap not installed");
+            return;
+        }
+
+        let root = unique_temp_dir("offdesk-bwrap-pw-runtime");
+        let fake_home = root.join("home");
+        let pw_dir = fake_home.join(".cache/ms-playwright");
+        let pup_dir = fake_home.join(".cache/puppeteer");
+        std::fs::create_dir_all(pw_dir.join("chromium-1234")).unwrap();
+        std::fs::create_dir_all(pup_dir.join("chrome")).unwrap();
+        std::fs::write(pw_dir.join("chromium-1234/chrome"), "FAKE_PLAYWRIGHT_CHROME").unwrap();
+        std::fs::write(pup_dir.join("chrome/chrome"), "FAKE_PUPPETEER_CHROME").unwrap();
+
+        // Populate sensitive host directories/files that MUST remain hidden inside bwrap
+        std::fs::create_dir_all(fake_home.join(".ssh")).unwrap();
+        std::fs::write(fake_home.join(".ssh/id_rsa"), "HOST_SSH_SECRET").unwrap();
+        std::fs::create_dir_all(fake_home.join(".config/google-chrome/Default")).unwrap();
+        std::fs::write(
+            fake_home.join(".config/google-chrome/Default/Login Data"),
+            "HOST_CHROME_PASSWORDS",
+        )
+        .unwrap();
+        std::fs::create_dir_all(fake_home.join(".cache/google-chrome/Default")).unwrap();
+        std::fs::write(
+            fake_home.join(".cache/google-chrome/Default/Cookies"),
+            "HOST_CHROME_COOKIES",
+        )
+        .unwrap();
+        std::fs::create_dir_all(fake_home.join(".cache/google-chrome-for-testing-headless"))
+            .unwrap();
+        std::fs::write(
+            fake_home.join(".cache/google-chrome-for-testing-headless/Cookies"),
+            "HOST_HEADLESS_PROFILE",
+        )
+        .unwrap();
+        std::fs::create_dir_all(fake_home.join("Offdesk/shared/jiashun/mia")).unwrap();
+        std::fs::write(
+            fake_home.join("Offdesk/shared/jiashun/mia/quote.txt"),
+            "MIA_SECRET",
+        )
+        .unwrap();
+
+        let cfg = HeadlessSandboxConfig {
+            member_root: "~/Offdesk/shared/jiashun/mary".to_string(),
+            readonly_dirs: vec![],
+            kitik_config_dir: None,
+            jiashun_gaps_dir: None,
+            use_bwrap: true,
+        };
+        let prepared = prepare_member_sandbox(&cfg, &fake_home).unwrap();
+
+        // Another customer's outputs under the same salesperson MUST remain unreachable
+        let other_cust_dir = prepared.member_root.join("outputs/other-cust");
+        std::fs::create_dir_all(&other_cust_dir).unwrap();
+        std::fs::write(other_cust_dir.join("secret.txt"), "OTHER_CUST_SECRET").unwrap();
+
+        let mut extra_env = HashMap::new();
+        extra_env.insert(
+            "OFFDESK_SANDBOX_CUSTOMER_ID".to_string(),
+            "active-cust".to_string(),
+        );
+
+        let shm_probe_name = format!("offdesk-bwrap-shm-probe-{}", uuid::Uuid::new_v4());
+        let script = format!(
+            r#"
+set -e
+# 1. Verify PLAYWRIGHT_BROWSERS_PATH & PUPPETEER_CACHE_DIR point to mounted caches and are readable
+test "$PLAYWRIGHT_BROWSERS_PATH" = "{pw}"
+test "$PUPPETEER_CACHE_DIR" = "{pup}"
+grep -q "FAKE_PLAYWRIGHT_CHROME" "$PLAYWRIGHT_BROWSERS_PATH/chromium-1234/chrome"
+grep -q "FAKE_PUPPETEER_CHROME" "$PUPPETEER_CACHE_DIR/chrome/chrome"
+
+# 2. Verify both browser caches are strictly read-only (EROFS)
+if sh -c 'echo hack > "$PLAYWRIGHT_BROWSERS_PATH/pwned"' 2>./outputs/pw_ro.err; then
+    echo "UNEXPECTED_PW_WRITE"
+    exit 1
+fi
+if sh -c 'echo hack > "$PUPPETEER_CACHE_DIR/pwned"' 2>./outputs/pup_ro.err; then
+    echo "UNEXPECTED_PUP_WRITE"
+    exit 1
+fi
+
+# 3. Verify /dev/shm is an isolated writable tmpfs inside bwrap
+grep -q ' /dev/shm ' /proc/self/mountinfo
+grep ' /dev/shm ' /proc/self/mountinfo | grep -q ' - tmpfs '
+printf 'SHM_DATA' > "/dev/shm/{shm_probe}"
+grep -q "SHM_DATA" "/dev/shm/{shm_probe}"
+
+# 4. Verify sensitive directories and cross-customer outputs are completely hidden
+for forbidden in \
+    "$HOME/.ssh" \
+    "$HOME/.ssh/id_rsa" \
+    "$HOME/.config/google-chrome" \
+    "$HOME/.config/google-chrome/Default/Login Data" \
+    "$HOME/.cache/google-chrome" \
+    "$HOME/.cache/google-chrome/Default/Cookies" \
+    "$HOME/.cache/google-chrome-for-testing-headless" \
+    "$HOME/Offdesk/shared/jiashun/mia" \
+    "./outputs/other-cust" \
+    "./outputs/other-cust/secret.txt"; do
+    if [ -e "$forbidden" ]; then
+        echo "LEAKED:$forbidden"
+        exit 1
+    fi
+done
+
+echo "PLAYWRIGHT_SANDBOX_RUNTIME_OK"
+"#,
+            pw = pw_dir.display(),
+            pup = pup_dir.display(),
+            shm_probe = shm_probe_name,
+        );
+
+        let args = vec!["-c".to_string(), script];
+        let mut cmd = build_bwrap_command(&prepared, "/bin/sh", &args, &extra_env).unwrap();
+        let output = cmd.output().await.unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            output.status.success(),
+            "bwrap runtime playwright test failed: stdout={stdout} stderr={stderr}"
+        );
+        assert!(
+            stdout.contains("PLAYWRIGHT_SANDBOX_RUNTIME_OK"),
+            "stdout={stdout}"
+        );
+
+        // Verify host /dev/shm did NOT receive the sandbox's shm probe file
+        assert!(
+            !PathBuf::from("/dev/shm").join(&shm_probe_name).exists(),
+            "sandbox /dev/shm write must NEVER leak onto host /dev/shm"
+        );
+
+        // Verify EROFS errors on both browser caches
+        let pw_ro_err = std::fs::read_to_string(
+            prepared.member_root.join("outputs/active-cust/pw_ro.err"),
+        )
+        .unwrap();
+        let pup_ro_err = std::fs::read_to_string(
+            prepared.member_root.join("outputs/active-cust/pup_ro.err"),
+        )
+        .unwrap();
+        assert!(
+            pw_ro_err.contains("Read-only file system"),
+            "expected EROFS for ms-playwright, got: {pw_ro_err}"
+        );
+        assert!(
+            pup_ro_err.contains("Read-only file system"),
+            "expected EROFS for puppeteer, got: {pup_ro_err}"
+        );
+        assert!(!pw_dir.join("pwned").exists());
+        assert!(!pup_dir.join("pwned").exists());
 
         let _ = std::fs::remove_dir_all(&root);
     }
