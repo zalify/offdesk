@@ -169,3 +169,59 @@ describe("simplifyLinksInHtml / renderSafeMarkdownHtml({ simplifyLinks })", () =
     expect(streamedHtml.length).toBeGreaterThan(0);
   });
 });
+
+describe("renderSafeMarkdownHtml({ enableKitikLinks }) (ODK-467)", () => {
+  it("renders valid kitik://message/<id> links as inline pill buttons without raw kitik:// anchors", () => {
+    const md =
+      "客户曾确认报价：[2026-12-02 20:43 Mia 发送](kitik://message/01J9Z123456789?channel=whatsapp&thread=01M7HMW1SD7R) 与 [纯ID消息](kitik://message/msg_1234-5678)。";
+    const html = renderSafeMarkdownHtml(md, {
+      simplifyLinks: true,
+      enableKitikLinks: true,
+    });
+
+    expect(html).toContain('data-testid="embed-kitik-jump-link"');
+    expect(html).toContain('data-message-id="01J9Z123456789"');
+    expect(html).toContain('data-channel="whatsapp"');
+    expect(html).toContain('data-thread-id="01M7HMW1SD7R"');
+    expect(html).toContain("2026-12-02 20:43 Mia 发送");
+
+    expect(html).toContain('data-message-id="msg_1234-5678"');
+    expect(html).toContain("纯ID消息");
+
+    // Must never emit a raw <a href="kitik://..."> that triggers browser navigation
+    expect(html).not.toContain('href="kitik://');
+    expect(html).not.toMatch(/<a\b[^>]*kitik:/i);
+  });
+
+  it("degrades invalid kitik:// links and javascript: XSS links to plain text", () => {
+    const md = [
+      "[太短ID](kitik://message/abc123)",
+      "[不支持目标](kitik://customer/01J9Z123456789)",
+      "[XSS](javascript:alert(1))",
+      "[正常网页](https://example.com/docs)",
+    ].join(" | ");
+
+    const html = renderSafeMarkdownHtml(md, {
+      simplifyLinks: true,
+      enableKitikLinks: true,
+    });
+
+    expect(html).not.toContain('data-testid="embed-kitik-jump-link"');
+    expect(html).not.toContain('href="kitik://');
+    expect(html).not.toContain('href="javascript:');
+    expect(html).toContain("太短ID");
+    expect(html).toContain("不支持目标");
+    expect(html).toContain("XSS");
+    expect(html).toContain('href="https://example.com/docs"');
+  });
+
+  it("keeps kitik:// links inside fenced code blocks untouched", () => {
+    const md = "```md\n[示例](kitik://message/01J9Z123456789)\n```";
+    const html = renderSafeMarkdownHtml(md, {
+      simplifyLinks: true,
+      enableKitikLinks: true,
+    });
+    expect(html).not.toContain('data-testid="embed-kitik-jump-link"');
+    expect(html).toContain("kitik://message/01J9Z123456789");
+  });
+});

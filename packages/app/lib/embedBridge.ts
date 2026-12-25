@@ -29,10 +29,39 @@ export interface EmbedCustomerAccessExpiredMessage {
   customerId: string;
 }
 
+export const KITIK_MESSAGE_ID_RE = /^[A-Za-z0-9_-]{8,64}$/;
+
+export interface ParsedKitikMessageUri {
+  target: "message";
+  messageId: string;
+  channel?: string;
+  threadId?: string;
+}
+
+export type ParsedKitikUri = ParsedKitikMessageUri;
+
+export interface EmbedNavigatePayload {
+  type: "offdesk:navigate";
+  target: "message";
+  messageId: string;
+  customerId?: string;
+  channel?: string;
+  threadId?: string;
+}
+
+export interface EmbedNavigateInput {
+  target: "message";
+  messageId: string;
+  customerId?: string;
+  channel?: string;
+  threadId?: string;
+}
+
 export type EmbedOutboundMessage =
   | EmbedReadyMessage
   | EmbedAuthExpiredMessage
-  | EmbedCustomerAccessExpiredMessage;
+  | EmbedCustomerAccessExpiredMessage
+  | EmbedNavigatePayload;
 
 export interface EmbedUrlParams {
   embed: string | null;
@@ -134,6 +163,57 @@ function parseOptionalNonEmptyString(value: unknown): string | undefined {
   if (typeof value !== "string") return undefined;
   const trimmed = value.trim();
   return trimmed.length > 0 ? trimmed : undefined;
+}
+
+const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f]/;
+const KITIK_URI_RE =
+  /^kitik:\/\/([a-z][a-z0-9_-]{0,31})\/([^/?#\s]+)(?:\?([^#\s]*))?(?:#[^\s]*)?$/i;
+
+function parseSafeOptionalParam(value: string | null | undefined): string | undefined {
+  const trimmed = parseOptionalNonEmptyString(value);
+  if (!trimmed || CONTROL_CHAR_RE.test(trimmed)) return undefined;
+  return trimmed;
+}
+
+/**
+ * Parse and validate an extensible `kitik://<target>/<id>?...` deep link.
+ * v1 accepts `target === "message"` with `<messageId>` strictly matching
+ * `/^[A-Za-z0-9_-]{8,64}$/` plus optional trimmed `channel` and `thread`
+ * (mapped to `threadId`) query parameters.
+ */
+export function parseKitikUri(rawUrl: string): ParsedKitikUri | null {
+  if (typeof rawUrl !== "string") return null;
+  const trimmed = rawUrl.trim();
+  if (!trimmed || CONTROL_CHAR_RE.test(trimmed)) return null;
+
+  const match = KITIK_URI_RE.exec(trimmed);
+  if (!match) return null;
+
+  const target = match[1].toLowerCase();
+  if (target !== "message") {
+    return null;
+  }
+
+  const messageId = match[2];
+  if (!KITIK_MESSAGE_ID_RE.test(messageId)) {
+    return null;
+  }
+
+  let channel: string | undefined;
+  let threadId: string | undefined;
+  const rawQuery = match[3];
+  if (rawQuery) {
+    const params = new URLSearchParams(rawQuery);
+    channel = parseSafeOptionalParam(params.get("channel"));
+    threadId = parseSafeOptionalParam(params.get("thread"));
+  }
+
+  return {
+    target: "message",
+    messageId,
+    ...(channel !== undefined ? { channel } : {}),
+    ...(threadId !== undefined ? { threadId } : {}),
+  };
 }
 
 export function parseEmbedTheme(value: unknown): EmbedThemePreference | null {
@@ -252,6 +332,44 @@ export function sendEmbedCustomerAccessExpired(
       type: "offdesk:customer_access_expired",
       customerId: normalizedCustomerId,
     },
+    targetOrigin,
+    allowedOrigins,
+    targetWindow,
+  );
+}
+
+/**
+ * Post `{ type: "offdesk:navigate", target: "message", messageId, ... }` to a
+ * strictly validated parent origin (never `"*"`). Only includes `customerId`,
+ * `channel`, and `threadId` when non-empty.
+ */
+export function sendEmbedNavigate(
+  input: EmbedNavigateInput,
+  targetOrigin?: string | null,
+  allowedOrigins: readonly string[] = buildAllowedEmbedOrigins(),
+  targetWindow?: PostMessageTarget | null,
+): boolean {
+  if (!input || input.target !== "message") return false;
+  const messageId = parseOptionalNonEmptyString(input.messageId);
+  if (!messageId || !KITIK_MESSAGE_ID_RE.test(messageId)) {
+    return false;
+  }
+
+  const customerId = parseSafeOptionalParam(input.customerId);
+  const channel = parseSafeOptionalParam(input.channel);
+  const threadId = parseSafeOptionalParam(input.threadId);
+
+  const payload: EmbedNavigatePayload = {
+    type: "offdesk:navigate",
+    target: "message",
+    messageId,
+    ...(customerId !== undefined ? { customerId } : {}),
+    ...(channel !== undefined ? { channel } : {}),
+    ...(threadId !== undefined ? { threadId } : {}),
+  };
+
+  return postValidatedEmbedMessage(
+    payload,
     targetOrigin,
     allowedOrigins,
     targetWindow,

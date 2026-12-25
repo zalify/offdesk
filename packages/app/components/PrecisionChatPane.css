@@ -329,6 +329,37 @@
   color: rgb(var(--color-fg-2));
 }
 
+/* Inline Kitik message jump pill inside embed assistant replies (ODK-467) */
+.coss-chat-prose button.odk-kitik-jump-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  max-width: 100%;
+  margin: 0 2px;
+  padding: 1px 8px;
+  border-radius: 9999px;
+  border: 1px solid rgb(var(--color-brand-rgb, 79 70 229) / 0.26);
+  background: rgb(var(--color-brand-rgb, 79 70 229) / 0.08);
+  color: var(--color-brand, #4f46e5);
+  font-family: inherit;
+  font-size: 0.75rem;
+  font-weight: 500;
+  line-height: 1.45;
+  vertical-align: baseline;
+  cursor: pointer;
+  transition: background-color 120ms ease, border-color 120ms ease;
+}
+
+.coss-chat-prose button.odk-kitik-jump-pill:hover {
+  border-color: rgb(var(--color-brand-rgb, 79 70 229) / 0.48);
+  background: rgb(var(--color-brand-rgb, 79 70 229) / 0.16);
+}
+
+.coss-chat-prose button.odk-kitik-jump-pill .odk-kitik-jump-icon {
+  flex-shrink: 0;
+  opacity: 0.85;
+}
+
 /* Task / comment detail density (smaller than chat bubbles) */
 .coss-task-prose {
   font-size: 0.875rem;
