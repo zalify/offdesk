@@ -133,7 +133,6 @@ async function openSettings(page: Page) {
   await page.getByTestId('precision-nav-settings').click();
   // On a phone Settings opens on its list: the update cards are under 这台设备
   const device = page.getByTestId('precision-settings-nav-device');
-  if (await page.getByTestId('precision-settings-back').isVisible().catch(() => false)) return;
   if (await device.isVisible().catch(() => false)) await device.click();
 }
 

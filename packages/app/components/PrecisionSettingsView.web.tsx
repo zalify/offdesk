@@ -2,7 +2,6 @@ import React, { Suspense, useCallback, useEffect, useMemo, useState, type ReactN
 import {
   Bell,
   Building2,
-  ChevronLeft,
   ChevronRight,
   KeyRound,
   Laptop,
@@ -27,6 +26,10 @@ import {
   SelectPopup,
   SelectTrigger,
   SelectValue,
+  DetailBar,
+  DetailStep,
+  DetailTitle,
+  useDetailFrame,
 } from "@/components/odk-ui";
 import {
   CloudWebAccountView,
@@ -141,6 +144,8 @@ export function PrecisionSettingsView({
 }: PrecisionSettingsViewProps) {
   const section = useOdkUiStore((s) => s.settingsSection);
   const setSection = useOdkUiStore((s) => s.setSettingsSection);
+  /** On a phone the sections fill the screen, and one opened from them has a way back. */
+  const onePane = Boolean(useDetailFrame().onBack);
 
   const signedIn = cloudWorkspace?.status === "connected";
   const apiOrigin = cloudWorkspace?.baseUrl || loadCloudConfig()?.baseUrl || "";
@@ -502,6 +507,20 @@ export function PrecisionSettingsView({
       </Select>
     ) : null;
 
+  const bar = (
+    <DetailBar
+      actions={
+        headerDetail ? (
+          <span className="min-w-0 truncate px-2 font-mono text-xs text-foreground-muted">
+            {headerDetail}
+          </span>
+        ) : undefined
+      }
+    >
+      <DetailTitle value={onePane && current ? label(current) : isZh ? "设置" : "Settings"} />
+    </DetailBar>
+  );
+
   const nav = (
     <nav
       className="flex flex-col gap-4"
@@ -535,7 +554,7 @@ export function PrecisionSettingsView({
           {group.sections.map((key) => (
             <NavRow
               key={key}
-              active={(current ?? "device") === key}
+              active={!onePane && (current ?? "device") === key}
               leading={SECTION_ICONS[key]}
               trailing={
                 <span className="flex items-center gap-1.5">
@@ -544,7 +563,7 @@ export function PrecisionSettingsView({
                       {invitations.length}
                     </Badge>
                   ) : null}
-                  <ChevronRight className="size-3.5 text-foreground-muted @2xl:hidden" />
+                  {onePane ? <ChevronRight className="size-3.5 text-foreground-muted" /> : null}
                 </span>
               }
               onClick={() => setSection(key)}
@@ -563,38 +582,18 @@ export function PrecisionSettingsView({
       className="@container flex h-full min-h-0 w-full flex-col bg-background-secondary"
       data-testid="precision-settings"
     >
-      <div className="flex h-12 shrink-0 items-center justify-between gap-2 border-b border-border-outline bg-background-secondary px-3 @2xl:px-5">
-        <div className="flex min-w-0 items-center gap-1">
-          {current ? (
-            <Button
-              variant="ghost"
-              size="icon-sm"
-              className="@2xl:hidden"
-              aria-label={isZh ? "返回设置" : "Back to Settings"}
-              onClick={() => setSection(null)}
-              data-testid="precision-settings-back"
-            >
-              <ChevronLeft className="size-4" />
-            </Button>
-          ) : null}
-          <h1 className="m-0 truncate font-sans text-sm font-semibold text-foreground">
-            <span className={cn(current && "hidden @2xl:inline")}>
-              {isZh ? "设置" : "Settings"}
-            </span>
-            {current ? <span className="@2xl:hidden">{label(current)}</span> : null}
-          </h1>
-        </div>
-        {headerDetail ? (
-          <span className="min-w-0 truncate font-mono text-xs text-foreground-muted">
-            {headerDetail}
-          </span>
-        ) : null}
-      </div>
+      {onePane && current ? (
+        <DetailStep onBack={() => setSection(null)}>{bar}</DetailStep>
+      ) : (
+        bar
+      )}
       <div className="flex min-h-0 flex-1">
         <div
           className={cn(
-            "min-h-0 w-full overflow-y-auto p-3 @2xl:block @2xl:w-56 @2xl:shrink-0 @2xl:border-r @2xl:border-border-outline",
-            current ? "hidden" : "block",
+            "min-h-0 overflow-y-auto p-3",
+            onePane
+              ? cn("w-full", current && "hidden")
+              : "w-56 shrink-0 border-r border-border-outline",
           )}
         >
           {nav}
@@ -602,7 +601,7 @@ export function PrecisionSettingsView({
         <div
           className={cn(
             "min-h-0 min-w-0 flex-1 overflow-y-auto",
-            current ? "block" : "hidden @2xl:block",
+            onePane && !current && "hidden",
           )}
         >
           <div className="mx-auto flex w-full max-w-[720px] flex-col gap-5 p-3 @3xl:p-6">

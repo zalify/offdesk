@@ -1,21 +1,9 @@
 import { useHubPref } from "@/lib/useHubPref";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
-  ChevronLeft,
-  GitFork,
-  MoreHorizontal,
-  Maximize2,
-  Minimize2,
-  Terminal,
-  SlidersHorizontal,
-  Trash2,
-  UserCheck,
-  UserPlus,
-  X,
   MessageSquarePlus,
   Sparkles,
 } from "lucide-react";
-import type { ChatReloadAvailability } from "@/lib/chatReload";
 import type { LocalAgentTaskRecord, SpaceInfo } from "@offdesk/shared";
 import type { BotGroupSummary } from "@/lib/botGroupsApi";
 import {
@@ -41,7 +29,6 @@ import {
 } from "@/lib/pinnedUnreadFocus";
 import type { ThreadLiveActivity } from "@/lib/threadLiveActivity";
 import {
-  canUnnest,
   type ThreadForkMap,
 } from "@/lib/threadForks";
 import { useVisualViewport } from "@/lib/hooks";
@@ -73,28 +60,20 @@ import {
   visibleStageTabs,
 } from "./PrecisionDesktopShell.web";
 import {
+  DetailBar,
+  DetailPane,
+  DetailTabs,
   ListPane,
+  type DetailPlace,
   type PageFrame,
-  IconButton,
-  Menu as DropdownMenu,
-  MenuItem,
-  MenuPopup,
-  MenuSeparator,
-  MenuTrigger,
   Sheet,
   SheetPopup,
-  Tabs,
-  TabsList,
-  TabsTab,
   PageFrameProvider,
 } from "@/components/odk-ui";
 import {
   collectAgentThreads,
   resolveAgentPrimaryThread,
 } from "./PrecisionPixelOffice.web";
-import { PhoneChatBack } from "./PrecisionChatTitle.web";
-import { AgentAvatarBadge } from "./PrecisionAgentDialogs.web";
-import { ChatMenuItems } from "./PrecisionChatMenuItems.web";
 import { PrecisionAccountMenu } from "./PrecisionAccountMenu.web";
 import {
   PrecisionWorkspaceEditDialogs,
@@ -106,7 +85,6 @@ import {
   useMessageSearch,
   type CreateChoice,
 } from "./PrecisionMessageColumn.web";
-import { PrecisionDeleteChatDialog, type DeleteChatTarget } from "./PrecisionDeleteChatDialog.web";
 
 export interface PrecisionMobileShellProps {
   /** On top of the phone's dock (a row of its own) or in the foldable's side rail; it takes up room, so it covers nothing. */
@@ -167,10 +145,6 @@ export interface PrecisionMobileShellProps {
   /** 转为主对话: move a nested conversation back to the top level. */
   onUnnestThread?: (record: LocalAgentTaskRecord) => void;
   onHandoffThread?: (record: LocalAgentTaskRecord) => void;
-  onSwitchThreadRuntime?: (record: LocalAgentTaskRecord) => void;
-  /** 重载对话: restart the agent on the same session (OFF-197). */
-  onReloadThread?: (record: LocalAgentTaskRecord) => void;
-  reloadAvailabilityFor?: (record: LocalAgentTaskRecord) => ChatReloadAvailability;
   onDeleteThread?: (record: LocalAgentTaskRecord) => void;
   relay?: PrecisionRelayStatus;
   onRelayClick?: () => void;
@@ -181,13 +155,8 @@ export interface PrecisionMobileShellProps {
     stageOpen: boolean;
     onToggleStage: () => void;
     hideHeader?: boolean;
-    /** Expands the chat over the list, on a foldable. */
-    expandControl?: ReactNode;
-  }) => ReactNode;
-  /** The open conversation's title for the phone's top bar. */
-  renderChatTitle?: (ctx: {
-    activeThread: LocalAgentTaskRecord;
-    onShowSummary: () => void;
+    /** Where the chat stands: the way back, expanding over the list. */
+    place?: DetailPlace;
   }) => ReactNode;
   /** The side panel's 摘要 tab. */
   renderChatSummary?: (ctx: { activeThread: LocalAgentTaskRecord }) => ReactNode;
@@ -269,14 +238,10 @@ export function PrecisionMobileShell({
   onBranchThread,
   onUnnestThread,
   onHandoffThread,
-  onSwitchThreadRuntime,
-  onReloadThread,
-  reloadAvailabilityFor,
   onDeleteThread,
   relay,
   onRelayClick,
   renderChat,
-  renderChatTitle,
   renderChatSummary,
   renderAgentDossier,
   renderAgentWorkspace,
@@ -329,7 +294,6 @@ export function PrecisionMobileShell({
     },
     [activeNav, onSelectThread, onStartAgentThread, setSelectedAgentId],
   );
-  const [deletingChat, setDeletingChat] = useState<DeleteChatTarget | null>(null);
   const [stageSheetOpen, setStageSheetOpen] = useState(false);
 
   useEffect(() => {
@@ -644,6 +608,17 @@ export function PrecisionMobileShell({
   const stageTabs = visibleStageTabs(shownStageTab, hasStageProfile, false).map(
     (id) => ({ id, label: stageTabLabel(id, isZh) }),
   );
+  const stageBar = (
+    <DetailBar>
+      <DetailTabs
+        label={isZh ? "侧面板" : "Side panel"}
+        testId="precision-stage-tab"
+        items={stageTabs}
+        value={shownStageTab}
+        onChange={setActiveStageTab}
+      />
+    </DetailBar>
+  );
 
   const clearSearch = messageSearch.clear;
   const handleSelectNav = useCallback(
@@ -788,11 +763,6 @@ export function PrecisionMobileShell({
   const pageOverlays = (
     <>
 
-    <PrecisionDeleteChatDialog
-      target={deletingChat}
-      onClose={() => setDeletingChat(null)}
-      onDelete={onDeleteThread}
-    />
 
     <PrecisionWorkspaceEditDialogs
       target={editingWorkspace}
@@ -989,52 +959,14 @@ export function PrecisionMobileShell({
     );
     const totalAttentionCount = unreadAgentCount + waitingThreadCount;
 
-    const foldableListToggleButton = (
-      <IconButton
-        variant="ghost"
-        size="icon-sm"
-        data-testid="foldable-toggle-list-btn"
-        aria-label={
-          showFoldableMasterPane
-            ? isZh
-              ? "展开对话"
-              : "Expand chat"
-            : isZh
-              ? "显示列表"
-              : "Show list"
-        }
-        title={
-          showFoldableMasterPane
-            ? isZh
-              ? "展开对话"
-              : "Expand chat"
-            : isZh
-              ? "显示列表"
-              : "Show list"
-        }
-        onClick={() => {
-          if (showFoldableSplitStage) {
-            setFoldableStageOpen(false);
-            setFoldableListCollapsed(false);
-            return;
-          }
-          setFoldableListCollapsed((prev) => !prev);
-        }}
-        className="relative"
-      >
-        {showFoldableMasterPane ? (
-          <Maximize2 size={16} strokeWidth={1.85} />
-        ) : (
-          <Minimize2 size={16} strokeWidth={1.85} />
-        )}
-        {!showFoldableMasterPane && totalAttentionCount > 0 ? (
-          <span
-            aria-hidden="true"
-            className="pointer-events-none absolute top-0 right-0 size-2 rounded-full bg-danger ring-2 ring-background"
-          />
-        ) : null}
-      </IconButton>
-    );
+    const toggleFoldableList = () => {
+      if (showFoldableSplitStage) {
+        setFoldableStageOpen(false);
+        setFoldableListCollapsed(false);
+        return;
+      }
+      setFoldableListCollapsed((prev) => !prev);
+    };
 
     const foldableDetailPanes = (
       <>
@@ -1061,7 +993,12 @@ export function PrecisionMobileShell({
               onSelectStageTab: handleOpenStageTab,
               stageOpen: foldableStageOpen,
               onToggleStage: () => setFoldableStageOpen((prev) => !prev),
-              expandControl: foldableListToggleButton,
+              place: {
+                density: "touch",
+                expanded: !showFoldableMasterPane,
+                onToggleExpanded: toggleFoldableList,
+                waiting: totalAttentionCount,
+              },
             })}
           </div>
         </section>
@@ -1073,35 +1010,9 @@ export function PrecisionMobileShell({
             aria-label="Live stage"
             data-testid="precision-live-stage"
           >
-            <div className="box-border flex h-[52px] shrink-0 items-center justify-between gap-1 border-b border-border-outline bg-surface px-3">
-              <Tabs
-                value={shownStageTab}
-                onValueChange={(val) =>
-                  setActiveStageTab(val as PrecisionStageTab)
-                }
-                className="min-w-0"
-              >
-                <TabsList size="sm" className="max-w-full overflow-x-auto">
-                  {stageTabs.map((tab) => (
-                    <TabsTab
-                      key={tab.id}
-                      value={tab.id}
-                      className="h-7 px-2.5 text-xs"
-                    >
-                      {tab.label}
-                    </TabsTab>
-                  ))}
-                </TabsList>
-              </Tabs>
-              <IconButton
-                variant="ghost"
-                size="icon-xs"
-                onClick={() => setFoldableStageOpen(false)}
-                aria-label={isZh ? "收起右侧面板" : "Collapse stage"}
-              >
-                <X size={14} strokeWidth={1.8} />
-              </IconButton>
-            </div>
+            <DetailPane density="touch" onClose={() => setFoldableStageOpen(false)}>
+              {stageBar}
+            </DetailPane>
             <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-surface">
               {renderStageBody()}
             </div>
@@ -1173,7 +1084,11 @@ export function PrecisionMobileShell({
                     surface: "nav",
                     onOpenThread: openThreadFromNav,
                   })
-                : renderSettings?.({ onClose: () => setActiveNav("chat") })}
+                : (
+                    <DetailPane density="touch">
+                      {renderSettings?.({ onClose: () => setActiveNav("chat") })}
+                    </DetailPane>
+                  )}
         </div>
       </PageFrameProvider>
     );
@@ -1239,16 +1154,10 @@ export function PrecisionMobileShell({
   /** A conversation opened from a list has the screen to itself, with a back button. */
   const phoneChatFillsScreen =
     showingPhoneInboxChat || showingBotsWorkspace || (activeNav === "bots" && botChatOpen);
-  // Its `ListHeader` is the top of the screen
-  const pageHasOwnHeader =
-    showingListHeader ||
-    activeNav === "tasks" || activeNav === "docs" || activeNav === "files";
-  const hidePhoneTopBar =
-    pageHasOwnHeader ||
-    // An agent's page has a header with its own back button
-    showingBotsWorkspace ||
-    // An artifact preview in full screen, which has its own toolbar
-    (showingConversation && phoneDockHidden);
+  // An artifact preview in full screen has its own toolbar in place of the chat's bar
+  const chatInFullScreen = showingConversation && phoneDockHidden;
+  // These two bring their own top; everything else has its bar right under the status bar
+  const topIsPlain = showingBotsWorkspace || chatInFullScreen;
 
   // On iOS WKWebView / mobile Safari, `100dvh` does not shrink when the soft
   // keyboard opens; instead iOS pans the visual viewport, pushing the header
@@ -1272,7 +1181,18 @@ export function PrecisionMobileShell({
     onSelectStageTab: handleOpenStageTab,
     stageOpen: false,
     onToggleStage: () => setStageSheetOpen(true),
-    hideHeader: true,
+    // Under the list's own header while there is nothing to list yet
+    hideHeader: showingListHeader || chatInFullScreen,
+    place: {
+      density: "touch",
+      waiting: otherAttentionCount,
+      ...(activeNav === "bots"
+        ? { onBack: exitBotChat, backLabel: isZh ? "返回智能体列表" : "Back to agents" }
+        : {
+            onBack: () => setPhoneInboxChatOpen(false),
+            backLabel: isZh ? "返回消息列表" : "Back to messages",
+          }),
+    },
   });
 
   return (
@@ -1282,183 +1202,6 @@ export function PrecisionMobileShell({
       style={phoneViewportStyle}
       className="relative flex h-[100dvh] w-screen flex-col overflow-hidden bg-surface font-sans text-foreground"
     >
-      {/* Safe-area top bar (hidden on Tasks where CloudMultiListView owns the top chrome) */}
-      {!hidePhoneTopBar ? (
-      <header
-        className={cn(
-          "box-border flex shrink-0 items-center justify-between gap-2 border-b border-border-outline bg-surface py-1",
-          showingConversation ? "min-h-14 pr-3 pl-1.5" : "px-3 py-2",
-          !nativeSafeAreaHandled &&
-            (showingConversation
-              ? "pt-[max(4px,env(safe-area-inset-top))]"
-              : "pt-[max(8px,env(safe-area-inset-top))]"),
-        )}
-      >
-        <div className={cn("flex min-w-0 items-center", showingConversation ? "gap-1.5" : "gap-2")}>
-          {activeNav === "bots" && (botChatOpen || showingBotsWorkspace) ? (
-            <PhoneChatBack
-              count={showingConversation ? otherAttentionCount : 0}
-              label={isZh ? "返回智能体列表" : "Back to agents"}
-              isZh={isZh}
-              data-testid="precision-mobile-bots-back-btn"
-              onClick={() => {
-                setBotChatOpen(false);
-                setAgentWorkspaceOpen(false);
-              }}
-            />
-          ) : showingPhoneInboxChat ? (
-            <PhoneChatBack
-              count={otherAttentionCount}
-              label={isZh ? "返回消息列表" : "Back to messages"}
-              isZh={isZh}
-              data-testid="precision-mobile-inbox-back-btn"
-              onClick={() => setPhoneInboxChatOpen(false)}
-            />
-          ) : (
-            <IconButton
-              variant="ghost"
-              size="icon-sm"
-              onClick={() => handleSelectNav("chat")}
-              aria-label={isZh ? "返回消息列表" : "Back to messages"}
-              data-testid="precision-mobile-settings-back-btn"
-            >
-              <ChevronLeft size={19} strokeWidth={2} />
-            </IconButton>
-          )}
-          {showingConversation && activeThread && renderChatTitle ? (
-            renderChatTitle({
-              activeThread,
-              onShowSummary: () => handleOpenStageTab("summary"),
-            })
-          ) : (
-            <div className="flex min-w-0 items-center gap-2">
-              {showingBotsWorkspace && workspaceAgent ? (
-                <AgentAvatarBadge agent={workspaceAgent} size="xs" />
-              ) : null}
-              <span className="truncate text-sm font-semibold text-foreground">
-                {showingBotsWorkspace
-                    ? (workspaceAgent?.name ?? (isZh ? "智能体" : "Agent"))
-                    : showingConversation
-                      ? isZh
-                        ? "新建对话"
-                        : "New chat"
-                      : isZh
-                        ? "设置"
-                        : "Settings"}
-              </span>
-            </div>
-          )}
-        </div>
-
-        <div className="flex shrink-0 items-center gap-1">
-          {/* One button on phones, so the title keeps its room: every action is in the menu */}
-          {showingConversation ? (
-            <DropdownMenu>
-              <MenuTrigger
-                render={
-                  <IconButton
-                    variant="ghost"
-                    size="icon-sm"
-                    aria-label={isZh ? "更多对话操作" : "More chat actions"}
-                    title={isZh ? "更多对话操作" : "More chat actions"}
-                    data-testid="precision-mobile-header-more-menu"
-                  />
-                }
-              >
-                <MoreHorizontal size={20} strokeWidth={1.85} />
-              </MenuTrigger>
-              <MenuPopup align="end">
-                <MenuItem
-                  data-testid="precision-mobile-header-terminal-item"
-                  onClick={() => handleOpenStageTab("terminal")}
-                >
-                  <Terminal size={14} />
-                  <span>{isZh ? "打开终端" : "Open terminal"}</span>
-                </MenuItem>
-                {activeAgent && renderAgentDossier ? (
-                  <MenuItem
-                    data-testid="precision-mobile-header-profile-item"
-                    onClick={() => handleOpenStageTab("agent")}
-                  >
-                    <SlidersHorizontal size={14} />
-                    <span>{isZh ? "档案与记忆" : "Profile"}</span>
-                  </MenuItem>
-                ) : null}
-                {activeThread ? (
-                  <>
-                    <ChatMenuItems
-                      thread={activeThread}
-                      isZh={isZh}
-                      onSwitchThreadRuntime={onSwitchThreadRuntime}
-                      onReloadThread={onReloadThread}
-                      reloadAvailabilityFor={reloadAvailabilityFor}
-                      onBranchThread={onBranchThread}
-                      onNewClone={
-                        activeAgent && onStartAgentThread
-                          ? () => {
-                              void handleStartAgentSession(activeAgent);
-                            }
-                          : undefined
-                      }
-                      onUnnestThread={
-                        canUnnest(threadForks, activeThread.id) ? onUnnestThread : undefined
-                      }
-                    />
-                    {activeAgent && onForkThreadToBot ? (
-                      <MenuItem
-                        data-testid="precision-mobile-header-fork-bot"
-                        onClick={() => onForkThreadToBot(activeThread, activeAgent)}
-                      >
-                        <GitFork size={14} />
-                        <span>
-                          {isZh ? "独立分叉为新智能体…" : "Fork into new Agent…"}
-                        </span>
-                      </MenuItem>
-                    ) : null}
-                    {!activeAgent && onAdoptThread ? (
-                      <MenuItem
-                        data-testid="precision-mobile-header-adopt-thread"
-                        onClick={() => onAdoptThread(activeThread)}
-                      >
-                        <UserPlus size={14} />
-                        <span>{isZh ? "升格为智能体" : "Promote to Agent"}</span>
-                      </MenuItem>
-                    ) : null}
-                    {!activeAgent && onHandoffThread ? (
-                      <MenuItem onClick={() => onHandoffThread(activeThread)}>
-                        <UserCheck size={14} />
-                        <span>{isZh ? "交给智能体接管" : "Hand off to Agent"}</span>
-                      </MenuItem>
-                    ) : null}
-                    {onDeleteThread ? (
-                      <>
-                        <MenuSeparator />
-                        <MenuItem
-                          variant="destructive"
-                          onClick={() => setDeletingChat({ thread: activeThread, agent: activeAgent })}
-                        >
-                          <Trash2 size={14} />
-                          <span>
-                            {activeAgent
-                              ? isZh
-                                ? "关闭此分身"
-                                : "Close clone session"
-                              : isZh
-                                ? "删除对话"
-                                : "Delete chat"}
-                          </span>
-                        </MenuItem>
-                      </>
-                    ) : null}
-                  </>
-                ) : null}
-              </MenuPopup>
-            </DropdownMenu>
-          ) : null}
-        </div>
-      </header>
-      ) : null}
-
       {/* Main view */}
       <main
         ref={phoneMainRef}
@@ -1469,12 +1212,11 @@ export function PrecisionMobileShell({
             !keyboardOpen &&
             !nativeSafeAreaHandled &&
             "pb-[env(safe-area-inset-bottom)]",
-          hidePhoneTopBar && !pageHasOwnHeader && "bg-background-secondary",
-          hidePhoneTopBar &&
-            !nativeSafeAreaHandled &&
-            (pageHasOwnHeader
-              ? "pt-[env(safe-area-inset-top)]"
-              : "pt-[max(8px,env(safe-area-inset-top))]"),
+          topIsPlain && "bg-background-secondary",
+          !nativeSafeAreaHandled &&
+            (topIsPlain
+              ? "pt-[max(8px,env(safe-area-inset-top))]"
+              : "pt-[env(safe-area-inset-top)]"),
         )}
       >
         {activeNav === "chat" || activeNav === "bots" ? (
@@ -1523,7 +1265,15 @@ export function PrecisionMobileShell({
                         })}
                 </PageFrameProvider>
               )
-            : renderSettings?.({ onClose: () => setActiveNav("chat") })}
+            : (
+                <DetailPane
+                  density="touch"
+                  onBack={() => handleSelectNav("chat")}
+                  backLabel={isZh ? "返回消息列表" : "Back to messages"}
+                >
+                  {renderSettings?.({ onClose: () => setActiveNav("chat") })}
+                </DetailPane>
+              )}
       </main>
 
       {/* The four pages (hidden inside WeChat-style open inbox chat, doc canvas, or iOS keyboard) */}
@@ -1566,35 +1316,9 @@ export function PrecisionMobileShell({
             !nativeSafeAreaHandled && "pb-[env(safe-area-inset-bottom)]",
           )}
         >
-            <div className="flex h-12 shrink-0 items-center justify-between gap-2 border-b border-border-outline px-3">
-              <Tabs
-                value={shownStageTab}
-                onValueChange={(val) =>
-                  setActiveStageTab(val as PrecisionStageTab)
-                }
-                className="min-w-0"
-              >
-                <TabsList size="sm" className="max-w-full overflow-x-auto">
-                  {stageTabs.map((tab) => (
-                    <TabsTab
-                      key={tab.id}
-                      value={tab.id}
-                      className="h-7 px-2.5 text-xs"
-                    >
-                      {tab.label}
-                    </TabsTab>
-                  ))}
-                </TabsList>
-              </Tabs>
-              <IconButton
-                variant="ghost"
-                size="icon-xs"
-                onClick={() => setStageSheetOpen(false)}
-                aria-label={isZh ? "关闭" : "Close"}
-              >
-                <X size={15} />
-              </IconButton>
-            </div>
+            <DetailPane density="touch" onClose={() => setStageSheetOpen(false)}>
+              {stageBar}
+            </DetailPane>
             <div className="min-h-0 flex-1 overflow-hidden bg-surface">
               {renderStageBody()}
             </div>

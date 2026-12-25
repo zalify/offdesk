@@ -12,15 +12,12 @@ import { useQuery } from "@tanstack/react-query";
 import {
   CheckSquare,
   Columns2,
-  Maximize2,
   MessageSquarePlus,
-  Minimize2,
   Search,
   Sparkles,
   Square,
   SquareTerminal,
   Users,
-  X,
 } from "lucide-react";
 import type {
   BotSleepState,
@@ -100,12 +97,12 @@ import {
 import { listBotGroups, type BotGroupSummary } from "@/lib/botGroupsApi";
 import { odkQueryClient, odkQueryKeys } from "@/lib/queryClient";
 import {
+  DetailBar,
+  DetailPane,
+  DetailTabs,
   ListPane,
-  IconButton,
+  type DetailPlace,
   PaneLoading,
-  Tabs,
-  TabsList,
-  TabsTab,
   UnstyledAction,
 } from "@/components/odk-ui";
 
@@ -582,8 +579,8 @@ export interface PrecisionDesktopShellProps {
     stageOpen: boolean;
     onToggleStage: () => void;
     hideHeader?: boolean;
-    /** Expands the chat over the list; given by the foldable shell. */
-    expandControl?: ReactNode;
+    /** Where the chat stands: the way back, expanding over the list. */
+    place?: DetailPlace;
     onOpenSideBySide?: () => void;
     onUnifiedViewerOpenChange?: (open: boolean) => void;
     closeUnifiedViewerNonce?: number;
@@ -1589,6 +1586,8 @@ export function PrecisionDesktopShell({
       : []),
   ];
 
+  const stageTabCounts = getStageTabCounts?.({ activeThread, activeAgent });
+
   // The Mac window buttons are wider than the rail, so they get a strip of their own
   const macTitleBar = isMacTauri;
 
@@ -2136,104 +2135,31 @@ export function PrecisionDesktopShell({
                 aria-label="Live stage"
                 data-testid="precision-live-stage"
               >
-                <div
-                  className="box-border flex h-[52px] shrink-0 items-center justify-between gap-3 border-b border-border-outline bg-surface pr-3 pl-4"
-                  style={dragRegionStyle}
-                  data-tauri-drag-region={tauriDesktop ? true : undefined}
+                <DetailPane
+                  density="dense"
+                  expanded={stageMaximized}
+                  onToggleExpanded={() => setStageMaximized((prev) => !prev)}
+                  onClose={handleToggleStage}
                 >
-                  <Tabs
-                    value={shownStageTab}
-                    onValueChange={(val) =>
-                      handleSelectStageTab(val as PrecisionStageTab)
-                    }
-                    style={noDragRegionStyle}
-                  >
-                    <TabsList
-                      size="sm"
-                      aria-label="Live stage views"
-                      style={noDragRegionStyle}
-                    >
-                      {(() => {
-                        const tabCounts = getStageTabCounts?.({
-                          activeThread,
-                          activeAgent,
-                        });
-                        return visibleStageTabs(
-                          shownStageTab,
-                          hasStageProfile,
-                          hideStageTerminal,
-                          tabCounts?.task,
-                        ).map((id) => {
-                          const count = id === "task" ? (tabCounts?.task ?? 0) : 0;
-                          return (
-                            <TabsTab
-                              key={id}
-                              value={id}
-                              style={noDragRegionStyle}
-                              data-testid={`precision-stage-tab-${id}`}
-                              className="h-7 gap-1.5 px-2.5 text-[12.5px]"
-                            >
-                              <span>{stageTabLabel(id, isZh)}</span>
-                              {count > 0 ? (
-                                <span
-                                  data-testid={`precision-stage-tab-count-${id}`}
-                                  className="inline-flex h-[16px] min-w-[16px] items-center justify-center rounded-full bg-foreground/[0.08] px-1 font-mono text-[10.5px] font-medium leading-none text-foreground-secondary"
-                                >
-                                  {count > 99 ? "99+" : count}
-                                </span>
-                              ) : null}
-                            </TabsTab>
-                          );
-                        });
-                      })()}
-                    </TabsList>
-                  </Tabs>
-                  <div
-                    className="inline-flex shrink-0 items-center gap-1"
-                    style={{ WebkitAppRegion: "no-drag" } as React.CSSProperties}
-                  >
-                    <IconButton
-                      variant="ghost"
-                      size="icon-sm"
-                      onClick={() => setStageMaximized((prev) => !prev)}
-                      aria-label={
-                        stageMaximized
-                          ? isZh
-                            ? "还原分屏"
-                            : "Restore split"
-                          : isZh
-                            ? "放大至全宽"
-                            : "Expand to full width"
-                      }
-                      title={
-                        stageMaximized
-                          ? isZh
-                            ? "还原分屏"
-                            : "Restore split"
-                          : isZh
-                            ? "放大至全宽"
-                            : "Expand to full width"
-                      }
-                      data-testid="precision-stage-maximize"
-                    >
-                      {stageMaximized ? (
-                        <Minimize2 size={14} strokeWidth={1.8} />
-                      ) : (
-                        <Maximize2 size={14} strokeWidth={1.8} />
-                      )}
-                    </IconButton>
-                    <IconButton
-                      variant="ghost"
-                      size="icon-sm"
-                      onClick={handleToggleStage}
-                      aria-label={isZh ? "收起侧面板" : "Close side panel"}
-                      title={isZh ? "收起侧面板" : "Close side panel"}
-                      data-testid="precision-stage-collapse"
-                    >
-                      <X size={17} strokeWidth={1.8} />
-                    </IconButton>
-                  </div>
-                </div>
+                  <DetailBar>
+                    <DetailTabs
+                      label={isZh ? "侧面板" : "Side panel"}
+                      testId="precision-stage-tab"
+                      items={visibleStageTabs(
+                        shownStageTab,
+                        hasStageProfile,
+                        hideStageTerminal,
+                        stageTabCounts?.task,
+                      ).map((id) => ({
+                        id,
+                        label: stageTabLabel(id, isZh),
+                        count: id === "task" ? stageTabCounts?.task : undefined,
+                      }))}
+                      value={shownStageTab}
+                      onChange={handleSelectStageTab}
+                    />
+                  </DetailBar>
+                </DetailPane>
 
                 <div
                   className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-surface"

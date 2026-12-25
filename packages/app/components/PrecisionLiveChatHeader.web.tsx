@@ -1,13 +1,13 @@
-import React, { useState } from "react";
+import { useState } from "react";
 import {
   Columns2,
   CopyPlus,
   GitFork,
   Globe,
   MessageSquare,
-  MoreHorizontal,
   PanelRight,
   Settings,
+  SlidersHorizontal,
   Sparkles,
   Terminal,
   Trash2,
@@ -17,30 +17,29 @@ import type { ChatHeading } from "@/lib/chatHeading";
 import type { ChatReloadAvailability } from "@/lib/chatReload";
 import type { LocalAgentTaskRecord } from "@offdesk/shared";
 import { useI18n } from "@/lib/i18n";
-import { isTauri, isTauriMobile } from "@/lib/platform";
 import type {
   PrecisionAgentMember,
   PrecisionStageTab,
 } from "./PrecisionDesktopShell.web";
-import { cleanConversationTitle } from "./PrecisionAgentIcon.web";
 import type { ChatOverview } from "./PrecisionChatSummary.web";
 import { PrecisionChatTitle } from "./PrecisionChatTitle.web";
 import { ChatMenuItems } from "./PrecisionChatMenuItems.web";
 import {
-  Button,
-  Dialog,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-  IconButton,
-  Menu as DropdownMenu,
+  PrecisionDeleteChatDialog,
+  deleteChatLabel,
+  type DeleteChatTarget,
+} from "./PrecisionDeleteChatDialog.web";
+import {
+  DetailBar,
+  DetailBarAction,
+  DetailBarMenu,
+  DetailPane,
+  DetailTitle,
   MenuItem,
-  MenuPopup,
   MenuSeparator,
-  MenuTrigger,
   SegmentedControl,
   SegmentedControlItem,
+  type DetailPlace,
 } from "@/components/odk-ui";
 
 export interface PrecisionLiveChatHeaderProps {
@@ -52,8 +51,8 @@ export interface PrecisionLiveChatHeaderProps {
   overview?: ChatOverview | null;
   stageOpen: boolean;
   hideHeader: boolean;
-  /** Expands the chat over the list (foldable). With it the header keeps only that button and ⋯. */
-  expandControl?: React.ReactNode;
+  /** Where the chat stands: the way back on a phone, expanding over the list on a foldable. */
+  place: DetailPlace;
   onSelectStageTab: (tab: PrecisionStageTab) => void;
   onToggleStage: () => void;
   onRenameThread?: (record: LocalAgentTaskRecord, nextTitle: string) => void;
@@ -98,7 +97,7 @@ export interface PrecisionLiveChatHeaderProps {
 }
 
 /**
- * The chat's one header row on desktop and foldable: its title, which opens everything about
+ * The chat's one header row, on every end: its title, which opens everything about
  * the conversation, and on the right only what is used all the time. The rest is in ⋯.
  */
 export function PrecisionLiveChatHeader({
@@ -108,7 +107,7 @@ export function PrecisionLiveChatHeader({
   overview,
   stageOpen,
   hideHeader,
-  expandControl,
+  place,
   onSelectStageTab,
   onToggleStage,
   onRenameThread,
@@ -131,161 +130,104 @@ export function PrecisionLiveChatHeader({
 }: PrecisionLiveChatHeaderProps) {
   const { locale } = useI18n();
   const isZh = locale === "zh-CN";
-  const tauriDesktop = isTauri() && !isTauriMobile();
-  const [confirmDeleteThread, setConfirmDeleteThread] =
-    useState<LocalAgentTaskRecord | null>(null);
+  const touch = place.density === "touch";
+  // The panel stands beside the chat; on a phone it comes over it, on the view that was asked for
+  const phone = Boolean(place.onBack);
+  const [deleting, setDeleting] = useState<DeleteChatTarget | null>(null);
 
   const canAdopt = !activeAgent && Boolean(onAdoptThread);
   const canHandoff = !activeAgent && Boolean(onHandoffThread);
   const hasViewItems = Boolean(
-    expandControl ||
+    touch ||
       (onOpenBrowser && browserCount > 0) ||
       onOpenSideBySide ||
-      (activeAgent && onToggleBotSettings),
+      (activeAgent && !phone && onToggleBotSettings),
   );
 
   return (
     <>
       {!hideHeader ? (
-        <div
-          data-tauri-drag-region={tauriDesktop ? true : undefined}
-          className="flex h-[52px] shrink-0 select-none items-center justify-between gap-2 border-b border-border-outline bg-surface pr-3 pl-4"
-          style={
-            tauriDesktop
-              ? ({ WebkitAppRegion: "drag" } as React.CSSProperties)
-              : undefined
-          }
-        >
-          <div className="flex min-w-0 flex-1 items-center">
-            {activeThread && heading ? (
-              <PrecisionChatTitle
-                thread={activeThread}
-                agent={activeAgent}
-                heading={heading}
-                overview={overview}
-                onRename={
-                  onRenameThread ? (next) => onRenameThread(activeThread, next) : undefined
-                }
-                onShowSummary={() => onSelectStageTab("summary")}
-                isZh={isZh}
-              />
-            ) : (
-              <span
-                data-testid="precision-header-thread-title"
-                className="truncate text-[14.5px] font-semibold text-foreground"
-              >
-                {isZh ? "新建对话" : "Start a new chat"}
-              </span>
-            )}
-          </div>
-
-          <div
-            className="inline-flex shrink-0 items-center gap-1"
-            style={{ WebkitAppRegion: "no-drag" } as React.CSSProperties}
-          >
-            {activeThread && mainView && mainView !== "terminal-only" && onSelectMainView ? (
-              <SegmentedControl
-                size="sm"
-                aria-label={isZh ? "主区域显示" : "Main view"}
-                data-testid="precision-main-view-switch"
-                style={{ WebkitAppRegion: "no-drag" } as React.CSSProperties}
-              >
-                <SegmentedControlItem
-                  aria-pressed={mainView === "chat"}
-                  aria-label={isZh ? "对话" : "Chat"}
-                  title={isZh ? "主区域显示对话" : "Show the chat"}
-                  onClick={() => onSelectMainView("chat")}
-                  data-testid="precision-main-view-chat"
-                  className="px-2"
-                >
-                  <MessageSquare size={14} strokeWidth={1.8} />
-                </SegmentedControlItem>
-                <SegmentedControlItem
-                  aria-pressed={mainView === "terminal"}
-                  aria-label={isZh ? "终端" : "Terminal"}
-                  title={isZh ? "主区域显示终端" : "Show the terminal"}
-                  onClick={() => onSelectMainView("terminal")}
-                  data-testid="precision-main-view-terminal"
-                  className="px-2"
-                >
-                  <Terminal size={14} strokeWidth={1.8} />
-                </SegmentedControlItem>
-              </SegmentedControl>
-            ) : null}
-
-            {!expandControl && activeAgent && onStartAgentThread ? (
-              <IconButton
-                variant="ghost"
-                size="icon-sm"
-                data-testid="precision-header-new-clone"
-                onClick={() => onStartAgentThread(activeAgent)}
-                aria-label={isZh ? "新建分身" : "New clone"}
-                title={
-                  isZh
-                    ? `给「${activeAgent.name}」派一个新分身（共享档案与记忆，独立上下文）`
-                    : `Spawn a new clone of "${activeAgent.name}" (shared profile & memory, independent chat)`
-                }
-                style={{ WebkitAppRegion: "no-drag" } as React.CSSProperties}
-              >
-                <CopyPlus size={16} strokeWidth={1.75} />
-              </IconButton>
-            ) : null}
-
-            {expandControl ??
-              (activeThread ? (
-                <IconButton
-                  variant="ghost"
-                  size="icon-sm"
-                  active={stageOpen}
-                  aria-pressed={stageOpen}
-                  data-testid="precision-stage-expand"
-                  onClick={onToggleStage}
-                  aria-label={isZh ? "侧面板" : "Side panel"}
-                  title={
-                    activeAgent
-                      ? isZh
-                        ? "侧面板：摘要、产出、文件、档案"
-                        : "Side panel: summary, outputs, files, profile"
-                      : isZh
-                        ? "侧面板：摘要、产出、文件"
-                        : "Side panel: summary, outputs, files"
-                  }
-                >
-                  <PanelRight size={17} strokeWidth={1.75} />
-                </IconButton>
-              ) : null)}
-
-            {activeThread ? (
-              <DropdownMenu>
-                <MenuTrigger
-                  render={
-                    <IconButton
-                      variant="ghost"
-                      size="icon-sm"
-                      data-testid="precision-header-more-menu"
-                      aria-label={isZh ? "更多对话操作" : "More chat actions"}
-                      title={isZh ? "更多对话操作" : "More chat actions"}
-                      style={{ WebkitAppRegion: "no-drag" } as React.CSSProperties}
-                    />
-                  }
-                >
-                  <MoreHorizontal size={18} strokeWidth={1.85} />
-                </MenuTrigger>
-                <MenuPopup align="end">
-                  {expandControl ? (
-                    <>
-                      <MenuItem data-testid="precision-stage-expand" onClick={onToggleStage}>
-                        <PanelRight size={14} />
-                        <span>{isZh ? "侧面板" : "Side panel"}</span>
-                      </MenuItem>
-                      <MenuItem
-                        data-testid="precision-header-terminal-item"
-                        onClick={() => onSelectStageTab("terminal")}
-                      >
-                        <Terminal size={14} />
-                        <span>{isZh ? "打开终端" : "Open terminal"}</span>
-                      </MenuItem>
-                    </>
+        <DetailPane {...place}>
+          <DetailBar
+            actions={
+              <>
+                {activeThread && mainView && mainView !== "terminal-only" && onSelectMainView ? (
+                  <SegmentedControl
+                    size="sm"
+                    aria-label={isZh ? "主区域显示" : "Main view"}
+                    data-testid="precision-main-view-switch"
+                    className="mr-1"
+                  >
+                    <SegmentedControlItem
+                      aria-pressed={mainView === "chat"}
+                      aria-label={isZh ? "对话" : "Chat"}
+                      title={isZh ? "主区域显示对话" : "Show the chat"}
+                      onClick={() => onSelectMainView("chat")}
+                      data-testid="precision-main-view-chat"
+                      className="px-2"
+                    >
+                      <MessageSquare size={14} strokeWidth={1.8} />
+                    </SegmentedControlItem>
+                    <SegmentedControlItem
+                      aria-pressed={mainView === "terminal"}
+                      aria-label={isZh ? "终端" : "Terminal"}
+                      title={isZh ? "主区域显示终端" : "Show the terminal"}
+                      onClick={() => onSelectMainView("terminal")}
+                      data-testid="precision-main-view-terminal"
+                      className="px-2"
+                    >
+                      <Terminal size={14} strokeWidth={1.8} />
+                    </SegmentedControlItem>
+                  </SegmentedControl>
+                ) : null}
+                {!touch && activeAgent && onStartAgentThread ? (
+                  <DetailBarAction
+                    label={isZh ? "新建分身" : "New clone"}
+                    data-testid="precision-header-new-clone"
+                    onClick={() => onStartAgentThread(activeAgent)}
+                  >
+                    <CopyPlus />
+                  </DetailBarAction>
+                ) : null}
+                {!touch && activeThread ? (
+                  <DetailBarAction
+                    label={isZh ? "侧面板" : "Side panel"}
+                    active={stageOpen}
+                    aria-pressed={stageOpen}
+                    data-testid="precision-stage-expand"
+                    onClick={onToggleStage}
+                  >
+                    <PanelRight />
+                  </DetailBarAction>
+                ) : null}
+              </>
+            }
+            menu={
+              activeThread ? (
+                <DetailBarMenu testId="precision-header-more-menu">
+                  {touch && !phone ? (
+                    <MenuItem data-testid="precision-stage-expand" onClick={onToggleStage}>
+                      <PanelRight size={14} />
+                      <span>{isZh ? "侧面板" : "Side panel"}</span>
+                    </MenuItem>
+                  ) : null}
+                  {touch ? (
+                    <MenuItem
+                      data-testid="precision-header-terminal-item"
+                      onClick={() => onSelectStageTab("terminal")}
+                    >
+                      <Terminal size={14} />
+                      <span>{isZh ? "打开终端" : "Open terminal"}</span>
+                    </MenuItem>
+                  ) : null}
+                  {touch && activeAgent ? (
+                    <MenuItem
+                      data-testid="precision-header-profile-item"
+                      onClick={() => onSelectStageTab("agent")}
+                    >
+                      <SlidersHorizontal size={14} />
+                      <span>{isZh ? "档案与记忆" : "Profile and memory"}</span>
+                    </MenuItem>
                   ) : null}
                   {onOpenBrowser && browserCount > 0 ? (
                     <MenuItem data-testid="precision-header-browser-item" onClick={onOpenBrowser}>
@@ -305,7 +247,7 @@ export function PrecisionLiveChatHeader({
                       <span>{isZh ? "并排显示多个对话" : "Show chats side by side"}</span>
                     </MenuItem>
                   ) : null}
-                  {activeAgent && onToggleBotSettings ? (
+                  {activeAgent && !phone && onToggleBotSettings ? (
                     <MenuItem
                       data-testid="precision-header-agent-settings-item"
                       onClick={onToggleBotSettings}
@@ -364,88 +306,40 @@ export function PrecisionLiveChatHeader({
                       <MenuItem
                         variant="destructive"
                         data-testid="precision-header-delete-thread-item"
-                        onClick={() => setConfirmDeleteThread(activeThread)}
+                        onClick={() => setDeleting({ thread: activeThread, agent: activeAgent })}
                       >
                         <Trash2 size={14} />
-                        <span>
-                          {activeAgent
-                            ? isZh
-                              ? "关闭此分身"
-                              : "Close clone session"
-                            : isZh
-                              ? "删除对话"
-                              : "Delete chat"}
-                        </span>
+                        <span>{deleteChatLabel(activeAgent !== null, isZh)}</span>
                       </MenuItem>
                     </>
                   ) : null}
-                </MenuPopup>
-              </DropdownMenu>
-            ) : null}
-          </div>
-        </div>
+                </DetailBarMenu>
+              ) : undefined
+            }
+          >
+            {activeThread && heading ? (
+              <PrecisionChatTitle
+                thread={activeThread}
+                agent={activeAgent}
+                heading={heading}
+                overview={overview}
+                onRename={
+                  onRenameThread ? (next) => onRenameThread(activeThread, next) : undefined
+                }
+                onShowSummary={() => onSelectStageTab("summary")}
+                isZh={isZh}
+              />
+            ) : (
+              <DetailTitle value={isZh ? "新建对话" : "New chat"} />
+            )}
+          </DetailBar>
+        </DetailPane>
       ) : null}
-
-      <Dialog
-        open={Boolean(confirmDeleteThread)}
-        onOpenChange={(open) => {
-          if (!open) setConfirmDeleteThread(null);
-        }}
-        className="max-w-[400px]"
-        data-testid="precision-header-delete-thread-dialog"
-      >
-        <DialogHeader>
-          <DialogTitle>
-            {activeAgent
-              ? isZh
-                ? "关闭此分身"
-                : "Close clone session"
-              : isZh
-                ? "删除对话"
-                : "Delete chat"}
-          </DialogTitle>
-          <DialogDescription>
-            {activeAgent
-              ? isZh
-                ? `确定要关闭智能体「${activeAgent.name}」的这个会话分身吗？仅关闭当前对话，智能体本体（记忆、规则与外部嵌入绑定）完全不受影响。`
-                : `Close this clone session for "${activeAgent.name}"? Only this conversation will close — the Agent entity (memory, rules, and external embed bindings) remains completely intact.`
-              : isZh
-                ? `确定要删除「${cleanConversationTitle(confirmDeleteThread?.title ?? "") || confirmDeleteThread?.ref || ""}」吗？删除后对话会结束，无法恢复。`
-                : `Delete "${cleanConversationTitle(confirmDeleteThread?.title ?? "") || confirmDeleteThread?.ref || ""}"? This ends and removes the conversation and cannot be undone.`}
-          </DialogDescription>
-        </DialogHeader>
-        <DialogFooter>
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            onClick={() => setConfirmDeleteThread(null)}
-          >
-            {isZh ? "取消" : "Cancel"}
-          </Button>
-          <Button
-            type="button"
-            variant="destructive"
-            size="sm"
-            autoFocus
-            data-testid="precision-header-delete-thread-confirm"
-            onClick={() => {
-              if (!confirmDeleteThread) return;
-              const target = confirmDeleteThread;
-              setConfirmDeleteThread(null);
-              onDeleteThread?.(target);
-            }}
-          >
-            {activeAgent
-              ? isZh
-                ? "确认关闭"
-                : "Close clone"
-              : isZh
-                ? "确认删除"
-                : "Delete"}
-          </Button>
-        </DialogFooter>
-      </Dialog>
+      <PrecisionDeleteChatDialog
+        target={deleting}
+        onClose={() => setDeleting(null)}
+        onDelete={onDeleteThread}
+      />
     </>
   );
 }
