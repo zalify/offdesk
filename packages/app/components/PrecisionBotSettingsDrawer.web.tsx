@@ -123,7 +123,10 @@ export interface PrecisionBotSettingsDrawerProps {
   /** Opens the Edit Agent dialog for full profile/avatar editing. */
   onEditProfile?: () => void;
   /** Archives/deletes the Bot after user confirmation. */
-  onArchiveAgent?: (agent: PrecisionAgentMember) => Promise<void> | void;
+  onArchiveAgent?: (
+    agent: PrecisionAgentMember,
+    options?: { force?: boolean },
+  ) => Promise<unknown> | void;
   /** Called after a successful Bot patch so parent state stays synchronized immediately. */
   onBotPatched?: (updated: TerminalBot) => void;
 }
@@ -1313,8 +1316,8 @@ export function PrecisionBotSettingsDrawer({
           open={archiveConfirmOpen}
           onOpenChange={setArchiveConfirmOpen}
           agent={agent}
-          onConfirmArchive={async (target) => {
-            await onArchiveAgent(target);
+          onConfirmArchive={async (target, options) => {
+            await onArchiveAgent(target, options);
             setArchiveConfirmOpen(false);
             onOpenChange(false);
           }}

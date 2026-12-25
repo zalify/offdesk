@@ -10,9 +10,11 @@ import {
   ChevronLeft,
   ChevronRight,
   Clock,
+  CopyPlus,
   Folder,
   FolderTree,
   GitBranch,
+  GitFork,
   Hash,
   Inbox,
   List,
@@ -251,6 +253,11 @@ export interface PrecisionMobileShellProps {
   cloudTeamMembers?: readonly CloudTeamMember[];
   onSelectAgent?: (agent: PrecisionAgentMember) => void;
   onAdoptThread?: (record: LocalAgentTaskRecord) => void;
+  /** Fork a Bot's clone session into a brand-new independent Agent (Bot). */
+  onForkThreadToBot?: (
+    record: LocalAgentTaskRecord,
+    sourceAgent: PrecisionAgentMember,
+  ) => void;
   /** 支线对话: branch a conversation into a side chat nested under it. */
   onBranchThread?: (record: LocalAgentTaskRecord) => void;
   /** 转为主对话: move a nested conversation back to the top level. */
@@ -363,6 +370,7 @@ export function PrecisionMobileShell({
   cloudTeamMembers = [],
   onSelectAgent,
   onAdoptThread,
+  onForkThreadToBot,
   onBranchThread,
   onUnnestThread,
   onHandoffThread,
@@ -2475,17 +2483,23 @@ export function PrecisionMobileShell({
               {isZh ? "移入分组" : "Move to group"}
             </ActionSheetItem>
           ) : null}
-          {threadActionTarget && onBranchThread && canBranch(threadActionTarget) ? (
+          {threadActionTarget &&
+          ((threadActionOwner && onStartAgentThread) ||
+            (onBranchThread && canBranch(threadActionTarget))) ? (
             <ActionSheetItem
               data-testid="precision-mobile-sheet-branch-thread-btn"
-              icon={<GitBranch strokeWidth={1.8} />}
+              icon={<CopyPlus strokeWidth={1.8} />}
               onClick={() => {
                 closeThreadActionSheet();
                 setDrawerOpen(false);
-                onBranchThread(threadActionTarget);
+                if (threadActionOwner && onStartAgentThread) {
+                  void handleStartAgentSession(threadActionOwner);
+                } else if (onBranchThread) {
+                  onBranchThread(threadActionTarget);
+                }
               }}
             >
-              {isZh ? "开支线对话" : "Open side chat"}
+              {isZh ? "新建分身" : "New clone"}
             </ActionSheetItem>
           ) : null}
           {threadActionTarget &&
@@ -2501,6 +2515,19 @@ export function PrecisionMobileShell({
               }}
             >
               {isZh ? "转为主对话" : "Move to main list"}
+            </ActionSheetItem>
+          ) : null}
+          {threadActionTarget && threadActionOwner && onForkThreadToBot ? (
+            <ActionSheetItem
+              data-testid="precision-mobile-sheet-fork-bot-btn"
+              icon={<GitFork strokeWidth={1.8} />}
+              onClick={() => {
+                closeThreadActionSheet();
+                setDrawerOpen(false);
+                onForkThreadToBot(threadActionTarget, threadActionOwner);
+              }}
+            >
+              {isZh ? "独立分叉为新智能体…" : "Fork into new Agent…"}
             </ActionSheetItem>
           ) : null}
           {threadActionTarget && !threadActionOwner && onAdoptThread ? (
@@ -2538,7 +2565,13 @@ export function PrecisionMobileShell({
                 setDeleteConfirmThread(threadActionTarget);
               }}
             >
-              {isZh ? "删除对话" : "Delete chat"}
+              {threadActionOwner
+                ? isZh
+                  ? "关闭此分身"
+                  : "Close clone session"
+                : isZh
+                  ? "删除对话"
+                  : "Delete chat"}
             </ActionSheetItem>
           ) : null}
         </>
@@ -2553,51 +2586,75 @@ export function PrecisionMobileShell({
       maxWidth="sm"
       data-testid="precision-mobile-delete-thread-dialog"
     >
-      {deleteConfirmThread ? (
-        <>
-          <DialogHeader>
-            <DialogTitle>
-              {isZh ? "关闭并删除对话？" : "Close & delete conversation?"}
-            </DialogTitle>
-          </DialogHeader>
-          <DialogBody className="flex flex-col gap-2 text-sm text-foreground-secondary">
-            <p className="font-medium text-foreground">
-              {cleanConversationTitle(
-                deleteConfirmThread.title,
-                formatThreadDisplayRef(deleteConfirmThread),
-              )}
-            </p>
-            <p className="text-xs text-foreground-muted">
-              {isZh
-                ? "将终止该对话对应的后台会话并从列表中移除，此操作无法撤销。"
-                : "This will terminate the background session and remove the conversation from your list."}
-            </p>
-          </DialogBody>
-          <DialogFooter>
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              onClick={() => setDeleteConfirmThread(null)}
-            >
-              {isZh ? "取消" : "Cancel"}
-            </Button>
-            <Button
-              type="button"
-              variant="destructive"
-              size="sm"
-              data-testid="precision-mobile-confirm-delete-thread"
-              onClick={() => {
-                const target = deleteConfirmThread;
-                setDeleteConfirmThread(null);
-                onDeleteThread?.(target);
-              }}
-            >
-              {isZh ? "关闭并删除" : "Close & delete"}
-            </Button>
-          </DialogFooter>
-        </>
-      ) : null}
+      {deleteConfirmThread ? (() => {
+        const ownerAgent =
+          agents?.find(
+            (a) =>
+              a.terminalId === deleteConfirmThread.id ||
+              Boolean(a.sessionIds?.includes(deleteConfirmThread.id)),
+          ) ?? null;
+        return (
+          <>
+            <DialogHeader>
+              <DialogTitle>
+                {ownerAgent
+                  ? isZh
+                    ? "关闭此分身"
+                    : "Close clone session"
+                  : isZh
+                    ? "关闭并删除对话？"
+                    : "Close & delete conversation?"}
+              </DialogTitle>
+            </DialogHeader>
+            <DialogBody className="flex flex-col gap-2 text-sm text-foreground-secondary">
+              <p className="font-medium text-foreground">
+                {cleanConversationTitle(
+                  deleteConfirmThread.title,
+                  formatThreadDisplayRef(deleteConfirmThread),
+                )}
+              </p>
+              <p className="text-xs text-foreground-muted">
+                {ownerAgent
+                  ? isZh
+                    ? `确定要关闭智能体「${ownerAgent.name}」的这个会话分身吗？仅关闭当前对话，智能体本体（记忆、规则与外部嵌入绑定）完全不受影响。`
+                    : `Close this clone session for "${ownerAgent.name}"? Only this conversation will close — the Agent entity (memory, rules, and external embed bindings) remains completely intact.`
+                  : isZh
+                    ? "将终止该对话对应的后台会话并从列表中移除，此操作无法撤销。"
+                    : "This will terminate the background session and remove the conversation from your list."}
+              </p>
+            </DialogBody>
+            <DialogFooter>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => setDeleteConfirmThread(null)}
+              >
+                {isZh ? "取消" : "Cancel"}
+              </Button>
+              <Button
+                type="button"
+                variant="destructive"
+                size="sm"
+                data-testid="precision-mobile-confirm-delete-thread"
+                onClick={() => {
+                  const target = deleteConfirmThread;
+                  setDeleteConfirmThread(null);
+                  onDeleteThread?.(target);
+                }}
+              >
+                {ownerAgent
+                  ? isZh
+                    ? "确认关闭"
+                    : "Close clone"
+                  : isZh
+                    ? "关闭并删除"
+                    : "Close & delete"}
+              </Button>
+            </DialogFooter>
+          </>
+        );
+      })() : null}
     </Dialog>
 
     <Dialog
@@ -4494,6 +4551,13 @@ export function PrecisionMobileShell({
                       onReloadThread={onReloadThread}
                       reloadAvailabilityFor={reloadAvailabilityFor}
                       onBranchThread={onBranchThread}
+                      onNewClone={
+                        activeAgent && onStartAgentThread
+                          ? () => {
+                              void handleStartAgentSession(activeAgent);
+                            }
+                          : undefined
+                      }
                     />
                     {onUnnestThread && threadForks?.has(activeThread.id) && !threadForks.get(activeThread.id)?.fromRun ? (
                       <MenuItem
@@ -4502,6 +4566,17 @@ export function PrecisionMobileShell({
                       >
                         <CornerLeftUp size={14} />
                         <span>{isZh ? "转为主对话" : "Move to main list"}</span>
+                      </MenuItem>
+                    ) : null}
+                    {activeAgent && onForkThreadToBot ? (
+                      <MenuItem
+                        data-testid="precision-mobile-header-fork-bot"
+                        onClick={() => onForkThreadToBot(activeThread, activeAgent)}
+                      >
+                        <GitFork size={14} />
+                        <span>
+                          {isZh ? "独立分叉为新智能体…" : "Fork into new Agent…"}
+                        </span>
                       </MenuItem>
                     ) : null}
                     {!activeAgent && onAdoptThread ? (
@@ -4527,7 +4602,15 @@ export function PrecisionMobileShell({
                           onClick={() => setDeleteConfirmThread(activeThread)}
                         >
                           <Trash2 size={14} />
-                          <span>{isZh ? "删除对话" : "Delete chat"}</span>
+                          <span>
+                            {activeAgent
+                              ? isZh
+                                ? "关闭此分身"
+                                : "Close clone session"
+                              : isZh
+                                ? "删除对话"
+                                : "Delete chat"}
+                          </span>
                         </MenuItem>
                       </>
                     ) : null}

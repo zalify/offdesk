@@ -288,7 +288,9 @@ describe("buildImInboxRows", () => {
     // Deterministic order:
     // 1. Pinned in exact pinnedThreadIds order: t-pin-1, t-pin-2
     // 2. Latest first (tie-break by id asc); being unread doesn't move a row
-    //    group:grp-1 (6000), t-tie-a (5000), t-tie-b (5000), t-unread (2500), t-approval (2000), …
+    //    group:grp-1 (6000), t-tie-a (5000), t-tie-b (5000), t-unread (2500), t-approval (2000), t-sleepy-hidden (0)
+    // Note: a-no-tid has empty terminalId (0 active clones) and no unread/approval, so it
+    // lives cleanly in Contacts/Team instead of synthesizing a ghost inbox row.
     expect(rows.map((r) => r.id)).toEqual([
       "t-pin-1",
       "t-pin-2",
@@ -297,7 +299,6 @@ describe("buildImInboxRows", () => {
       "t-tie-b",
       "t-unread",
       "t-approval",
-      "a-no-tid",
       "t-sleepy-hidden",
     ]);
 
@@ -330,7 +331,7 @@ describe("buildImInboxRows", () => {
     expect(grp.preview).toBe("架构师: 灰度已准备完毕 可以开始");
     expect(grp.lastActivityMs).toBe(6_000);
 
-    // Hibernated bots without threads are synthesized with id = terminalId || agent.id
+    // Hibernated bots WITH a primary terminalId still appear in the stream
     const sleepy = rows.find((r) => r.id === "t-sleepy-hidden")!;
     expect(sleepy.kind).toBe("thread");
     expect(sleepy.thread).toBeUndefined();
@@ -340,9 +341,42 @@ describe("buildImInboxRows", () => {
     expect(sleepy.statusLabel).toBe("空闲");
     expect(sleepy.preview).toBe("月度归档");
 
-    const noTid = rows.find((r) => r.id === "a-no-tid")!;
-    expect(noTid.title).toBe("备用顾问");
-    expect(noTid.preview).toBe("空闲");
+    // 0-clone bot without urgent unread/approval does NOT synthesize a ghost row
+    expect(rows.find((r) => r.id === "a-no-tid")).toBeUndefined();
+  });
+
+  it("skips 0-clone Bots from inbox stream unless they have urgent unread or approval state", () => {
+    const idleZeroClone = makeAgent("bot-zero-idle", "待命助手", {
+      terminalId: "",
+      sessionIds: [],
+      status: "idle",
+      unread: false,
+    });
+    const urgentZeroClone = makeAgent("bot-zero-urgent", "紧急审批助手", {
+      terminalId: "",
+      sessionIds: [],
+      status: "waiting",
+      waitingCount: 1,
+      unread: false,
+    });
+    const unreadZeroClone = makeAgent("bot-zero-unread", "未读通知助手", {
+      terminalId: "",
+      sessionIds: [],
+      status: "offline",
+      unread: true,
+    });
+
+    const rows = buildImInboxRows({
+      threads: [],
+      agents: [idleZeroClone, urgentZeroClone, unreadZeroClone],
+      pinnedThreadIds: [],
+      isZh: true,
+    });
+
+    expect(rows.map((r) => r.id)).toEqual([
+      "bot-zero-unread",
+      "bot-zero-urgent",
+    ]);
   });
 
   it("computes dueBadge tones (overdue, soon, normal) from agent.dueAt and dueLabel", () => {
@@ -882,7 +916,7 @@ describe("IM data hygiene (raw CLI/path titles & real latest message previews)",
     expect(hibernatedRow.lastActivityMs).toBe(9_500);
   });
 
-  it("propagates lastText/lastRole/lastAt through deriveAgentMembers and detects changes in stabilizeAgentMembers", () => {
+  it("propagates lastText/lastRole/lastAt/embedSessionCount/activeRoutineCount through deriveAgentMembers and detects changes in stabilizeAgentMembers", () => {
     const baseBot: TerminalBot = {
       id: "bot-1",
       space_id: null,
@@ -896,6 +930,8 @@ describe("IM data hygiene (raw CLI/path titles & real latest message previews)",
       last_text: "第一条消息",
       last_role: "assistant",
       last_at: 5_000,
+      embed_session_count: 2,
+      active_routine_count: 1,
     };
 
     const derived1 = deriveAgentMembers([baseBot]);
@@ -903,6 +939,8 @@ describe("IM data hygiene (raw CLI/path titles & real latest message previews)",
       lastText: "第一条消息",
       lastRole: "assistant",
       lastAt: 5_000,
+      embedSessionCount: 2,
+      activeRoutineCount: 1,
     });
 
     const sameRef = stabilizeAgentMembers(derived1, deriveAgentMembers([baseBot]));

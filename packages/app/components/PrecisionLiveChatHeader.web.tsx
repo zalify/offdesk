@@ -1,6 +1,8 @@
 import React, { useState } from "react";
 import {
   Columns2,
+  CopyPlus,
+  GitFork,
   Globe,
   MessageSquare,
   MoreHorizontal,
@@ -75,10 +77,15 @@ export interface PrecisionLiveChatHeaderProps {
   onToggleBotSettings?: () => void;
   /** Shows several conversations side by side (wide desktop windows). */
   onOpenSideBySide?: () => void;
-  /** Delete / close a plain conversation or a Bot sub-session (confirmed via dialog). */
+  /** Delete / close a plain conversation or a Bot clone session (confirmed via dialog). */
   onDeleteThread?: (record: LocalAgentTaskRecord) => void;
-  /** Archive / remove the currently active Agent (confirmed via dialog). */
-  onArchiveAgent?: (agent: PrecisionAgentMember) => Promise<void> | void;
+  /** Spawn a fresh equal clone session for this Bot (1-click header button + menu). */
+  onStartAgentThread?: (agent: PrecisionAgentMember) => void;
+  /** Fork a Bot's clone session into a brand-new independent Agent (Bot). */
+  onForkThreadToBot?: (
+    record: LocalAgentTaskRecord,
+    sourceAgent: PrecisionAgentMember,
+  ) => void;
   /**
    * What the main column shows (desktop, conversation with a live terminal).
    * When set, the header shows an icon-only 终端 / 对话 switch instead of the open-terminal button;
@@ -114,7 +121,8 @@ export function PrecisionLiveChatHeader({
   onToggleBotSettings,
   onOpenSideBySide,
   onDeleteThread,
-  onArchiveAgent,
+  onStartAgentThread,
+  onForkThreadToBot,
   mainView,
   onSelectMainView,
 }: PrecisionLiveChatHeaderProps) {
@@ -123,8 +131,6 @@ export function PrecisionLiveChatHeader({
   const tauriDesktop = isTauri() && !isTauriMobile();
   const [confirmDeleteThread, setConfirmDeleteThread] =
     useState<LocalAgentTaskRecord | null>(null);
-  const [confirmArchiveAgent, setConfirmArchiveAgent] =
-    useState<PrecisionAgentMember | null>(null);
 
   const canAdopt = !activeAgent && Boolean(onAdoptThread);
   const canHandoff = !activeAgent && Boolean(onHandoffThread);
@@ -202,6 +208,24 @@ export function PrecisionLiveChatHeader({
                   <Terminal size={14} strokeWidth={1.8} />
                 </SegmentedControlItem>
               </SegmentedControl>
+            ) : null}
+
+            {!expandControl && activeAgent && onStartAgentThread ? (
+              <IconButton
+                variant="ghost"
+                size="icon-sm"
+                data-testid="precision-header-new-clone"
+                onClick={() => onStartAgentThread(activeAgent)}
+                aria-label={isZh ? "新建分身" : "New clone"}
+                title={
+                  isZh
+                    ? `给「${activeAgent.name}」派一个新分身（共享档案与记忆，独立上下文）`
+                    : `Spawn a new clone of "${activeAgent.name}" (shared profile & memory, independent chat)`
+                }
+                style={{ WebkitAppRegion: "no-drag" } as React.CSSProperties}
+              >
+                <CopyPlus size={16} strokeWidth={1.75} />
+              </IconButton>
             ) : null}
 
             {expandControl ??
@@ -295,6 +319,11 @@ export function PrecisionLiveChatHeader({
                     onReloadThread={onReloadThread}
                     reloadAvailabilityFor={reloadAvailabilityFor}
                     onBranchThread={onBranchThread}
+                    onNewClone={
+                      activeAgent && onStartAgentThread
+                        ? () => onStartAgentThread(activeAgent)
+                        : undefined
+                    }
                   />
                   {canAdopt ? (
                     <MenuItem
@@ -314,8 +343,18 @@ export function PrecisionLiveChatHeader({
                       <span>{isZh ? "交给智能体接管" : "Hand off to Agent"}</span>
                     </MenuItem>
                   ) : null}
-                  {onDeleteThread &&
-                  (!activeAgent || activeThread.id !== activeAgent.terminalId) ? (
+                  {activeAgent && onForkThreadToBot ? (
+                    <MenuItem
+                      data-testid="precision-header-fork-bot-item"
+                      onClick={() => onForkThreadToBot(activeThread, activeAgent)}
+                    >
+                      <GitFork size={14} className="text-brand" />
+                      <span>
+                        {isZh ? "独立分叉为新智能体…" : "Fork into new Agent…"}
+                      </span>
+                    </MenuItem>
+                  ) : null}
+                  {onDeleteThread ? (
                     <>
                       <MenuSeparator />
                       <MenuItem
@@ -325,21 +364,14 @@ export function PrecisionLiveChatHeader({
                       >
                         <Trash2 size={14} />
                         <span>
-                          {isZh ? "删除对话" : "Delete chat"}
+                          {activeAgent
+                            ? isZh
+                              ? "关闭此分身"
+                              : "Close clone session"
+                            : isZh
+                              ? "删除对话"
+                              : "Delete chat"}
                         </span>
-                      </MenuItem>
-                    </>
-                  ) : null}
-                  {activeAgent && onArchiveAgent ? (
-                    <>
-                      <MenuSeparator />
-                      <MenuItem
-                        variant="destructive"
-                        data-testid="precision-header-archive-agent-item"
-                        onClick={() => setConfirmArchiveAgent(activeAgent)}
-                      >
-                        <Trash2 size={14} />
-                        <span>{isZh ? "移除智能体" : "Remove Agent"}</span>
                       </MenuItem>
                     </>
                   ) : null}
@@ -360,12 +392,22 @@ export function PrecisionLiveChatHeader({
       >
         <DialogHeader>
           <DialogTitle>
-            {isZh ? "删除对话" : "Delete chat"}
+            {activeAgent
+              ? isZh
+                ? "关闭此分身"
+                : "Close clone session"
+              : isZh
+                ? "删除对话"
+                : "Delete chat"}
           </DialogTitle>
           <DialogDescription>
-            {isZh
-              ? `确定要删除「${cleanConversationTitle(confirmDeleteThread?.title ?? "") || confirmDeleteThread?.ref || ""}」吗？删除后对话会结束，无法恢复。`
-              : `Delete "${cleanConversationTitle(confirmDeleteThread?.title ?? "") || confirmDeleteThread?.ref || ""}"? This ends and removes the conversation and cannot be undone.`}
+            {activeAgent
+              ? isZh
+                ? `确定要关闭智能体「${activeAgent.name}」的这个会话分身吗？仅关闭当前对话，智能体本体（记忆、规则与外部嵌入绑定）完全不受影响。`
+                : `Close this clone session for "${activeAgent.name}"? Only this conversation will close — the Agent entity (memory, rules, and external embed bindings) remains completely intact.`
+              : isZh
+                ? `确定要删除「${cleanConversationTitle(confirmDeleteThread?.title ?? "") || confirmDeleteThread?.ref || ""}」吗？删除后对话会结束，无法恢复。`
+                : `Delete "${cleanConversationTitle(confirmDeleteThread?.title ?? "") || confirmDeleteThread?.ref || ""}"? This ends and removes the conversation and cannot be undone.`}
           </DialogDescription>
         </DialogHeader>
         <DialogFooter>
@@ -390,50 +432,13 @@ export function PrecisionLiveChatHeader({
               onDeleteThread?.(target);
             }}
           >
-            {isZh ? "确认删除" : "Delete"}
-          </Button>
-        </DialogFooter>
-      </Dialog>
-
-      <Dialog
-        open={Boolean(confirmArchiveAgent)}
-        onOpenChange={(open) => {
-          if (!open) setConfirmArchiveAgent(null);
-        }}
-        className="max-w-[400px]"
-        data-testid="precision-header-archive-agent-dialog"
-      >
-        <DialogHeader>
-          <DialogTitle>{isZh ? "移除智能体" : "Remove Agent"}</DialogTitle>
-          <DialogDescription>
-            {isZh
-              ? `确定要将智能体「${confirmArchiveAgent?.name ?? ""}」从当前团队移除（归档）吗？`
-              : `Remove (archive) agent "${confirmArchiveAgent?.name ?? ""}" from your team?`}
-          </DialogDescription>
-        </DialogHeader>
-        <DialogFooter>
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            onClick={() => setConfirmArchiveAgent(null)}
-          >
-            {isZh ? "取消" : "Cancel"}
-          </Button>
-          <Button
-            type="button"
-            variant="destructive"
-            size="sm"
-            autoFocus
-            data-testid="precision-header-archive-agent-confirm"
-            onClick={() => {
-              if (!confirmArchiveAgent) return;
-              const target = confirmArchiveAgent;
-              setConfirmArchiveAgent(null);
-              void onArchiveAgent?.(target);
-            }}
-          >
-            {isZh ? "确认移除" : "Remove"}
+            {activeAgent
+              ? isZh
+                ? "确认关闭"
+                : "Close clone"
+              : isZh
+                ? "确认删除"
+                : "Delete"}
           </Button>
         </DialogFooter>
       </Dialog>

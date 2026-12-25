@@ -273,6 +273,10 @@ import { PrecisionChatTitle } from "./PrecisionChatTitle.web";
 import { ConnectPhoneAside, ConnectPhoneRow } from "./ConnectPhonePanel.web";
 import { PreferredNameFirstRunDialog } from "./PrecisionPreferredName.web";
 import { PrecisionBotSkillsSection } from "./PrecisionBotSkillsSection.web";
+import {
+  PrecisionForkBotDialog,
+  type ForkBotDialogTarget,
+} from "./PrecisionForkBotDialog.web";
 
 const PrecisionBotSettingsDrawer = React.lazy(() =>
   import("./PrecisionBotSettingsDrawer.web").then((m) => ({
@@ -451,6 +455,8 @@ export function PrecisionLiveBridge({
     id: string;
     name: string;
   } | null>(null);
+  const [forkBotTarget, setForkBotTarget] =
+    useState<ForkBotDialogTarget | null>(null);
   const customOrgName = useOdkUiStore((s) => s.customOrgName);
   const setCustomOrgName = useOdkUiStore((s) => s.setCustomOrgName);
   const secureConnection = useSecureConnectionStatus();
@@ -463,6 +469,11 @@ export function PrecisionLiveBridge({
     hubDrafts,
     setHubDrafts,
     hubBots,
+    archivedAgents,
+    archivedAgentsLoading,
+    refreshArchivedAgents,
+    restoreAgent,
+    forkSessionToBot,
     hubSpaces,
     hubBotAsks,
     setHubBotAsks,
@@ -3612,7 +3623,14 @@ export function PrecisionLiveBridge({
                 : undefined
             }
             onDeleteThread={handleDeleteThread}
-            onArchiveAgent={archiveAgent}
+            onStartAgentThread={(agent) => {
+              void handleStartAgentSession(agent).catch((err) =>
+                showNotice(err instanceof Error ? err.message : String(err)),
+              );
+            }}
+            onForkThreadToBot={(record, sourceAgent) =>
+              setForkBotTarget({ thread: record, sourceAgent })
+            }
             mainView={
               !hideHeader && isDesktopFormFactor && threadHasTerminal(activeThread)
                 ? activeThread && terminalThreadIds.has(activeThread.id)
@@ -4280,6 +4298,13 @@ export function PrecisionLiveBridge({
         }}
         onUnnestThread={handleUnnestThread}
         onArchiveAgent={archiveAgent}
+        onForkThreadToBot={(record, sourceAgent) =>
+          setForkBotTarget({ thread: record, sourceAgent })
+        }
+        archivedAgents={archivedAgents}
+        archivedAgentsLoading={archivedAgentsLoading}
+        onLoadArchivedAgents={refreshArchivedAgents}
+        onRestoreAgent={restoreAgent}
         onAgentUpdated={updateAgent}
         onSwitchAgentRuntime={handleSwitchAgentRuntime}
         onStartAgentSession={handleStartAgentSession}
@@ -4401,6 +4426,24 @@ export function PrecisionLiveBridge({
           />
         </React.Suspense>
       ) : null}
+
+      <PrecisionForkBotDialog
+        target={forkBotTarget}
+        spaces={hubSpaces}
+        defaultSpaceId={effectiveMentionSpaceId}
+        onOpenChange={(open) => {
+          if (!open) setForkBotTarget(null);
+        }}
+        onSubmit={async (input) => {
+          const res = await forkSessionToBot(input);
+          showNotice(
+            isZh
+              ? `已独立分叉为新智能体「${res.bot.name}」`
+              : `Forked into new Agent "${res.bot.name}"`,
+          );
+          return res;
+        }}
+      />
 
       {handoffTargetThread ? (
         <React.Suspense fallback={null}>

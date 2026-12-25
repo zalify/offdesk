@@ -2,12 +2,17 @@
 
 import React, { useEffect, useMemo, useState } from "react";
 import {
+  Archive,
   Check,
   CheckSquare,
+  ChevronDown,
+  ChevronRight,
+  CopyPlus,
   FolderInput,
   ListFilter,
   MessageSquarePlus,
   Plus,
+  RotateCcw,
   Search,
   Settings2,
   SlidersHorizontal,
@@ -45,12 +50,15 @@ import {
   MenuSeparator,
   MenuShortcut,
   MenuTrigger,
+  Spinner,
   UnstyledAction,
 } from "@/components/odk-ui";
 import { PrecisionAgentList } from "./PrecisionAgentList.web";
 import { InboxSegments } from "./PrecisionInboxParts.web";
 import { MAIN_NAV_ITEMS, MainNavButton, isMainNavActive } from "./PrecisionMainNav.web";
 import { PrecisionSidebarInbox } from "./PrecisionSidebarInbox.web";
+import { PrecisionArchiveBotDialog } from "./PrecisionArchiveBotDialog.web";
+import { AgentPortrait } from "./AgentPortrait.web";
 import type { PrecisionAgentMember, PrecisionPrimaryView } from "./PrecisionDesktopShell.web";
 
 export interface PrecisionFeishuRailProps {
@@ -129,7 +137,18 @@ export interface PrecisionFeishuStreamColumnProps {
   ) => void;
   onStartAgentThread?: (agent: PrecisionAgentMember) => void;
   onOpenAgentProfile?: (agent: PrecisionAgentMember) => void;
-  onArchiveAgent?: (agent: PrecisionAgentMember) => Promise<void> | void;
+  onArchiveAgent?: (
+    agent: PrecisionAgentMember,
+    options?: { force?: boolean },
+  ) => Promise<unknown> | void;
+  onForkThreadToBot?: (
+    record: LocalAgentTaskRecord,
+    sourceAgent: PrecisionAgentMember,
+  ) => void;
+  archivedAgents?: readonly PrecisionAgentMember[];
+  archivedAgentsLoading?: boolean;
+  onLoadArchivedAgents?: () => Promise<void> | void;
+  onRestoreAgent?: (agentId: string) => Promise<unknown> | void;
   onSetAgentGroup?: (agentId: string, group: string | null) => Promise<void> | void;
   onRenameThread?: (record: LocalAgentTaskRecord, nextTitle: string) => void;
   onHandoffThread?: (record: LocalAgentTaskRecord) => void;
@@ -152,8 +171,28 @@ export interface PrecisionFeishuStreamColumnProps {
   /** Optional initial column tab (primarily for deterministic SSR tests). */
   defaultColumnTab?: "chat" | "bots";
   defaultCollapsedMap?: ImInboxCollapsedMap;
+  /** Optional initial archived section expanded state (for SSR tests). */
+  defaultArchivedOpen?: boolean;
   footerNotice?: React.ReactNode;
   noDragRegionStyle?: React.CSSProperties;
+}
+
+function formatArchivedDateLabel(
+  archivedAt: number | null | undefined,
+  isZh: boolean,
+): string {
+  if (!archivedAt || !Number.isFinite(archivedAt)) {
+    return isZh ? "已归档" : "Archived";
+  }
+  const ms = archivedAt < 1e12 ? archivedAt * 1000 : archivedAt;
+  const d = new Date(ms);
+  if (Number.isNaN(d.getTime())) {
+    return isZh ? "已归档" : "Archived";
+  }
+  const yyyy = d.getFullYear();
+  const mm = String(d.getMonth() + 1).padStart(2, "0");
+  const dd = String(d.getDate()).padStart(2, "0");
+  return isZh ? `归档于 ${yyyy}-${mm}-${dd}` : `Archived ${yyyy}-${mm}-${dd}`;
 }
 
 /** Column 2 of the desktop shell: 消息 and 智能体, under one row of controls. */
@@ -175,6 +214,11 @@ export function PrecisionFeishuStreamColumn({
   onStartAgentThread,
   onOpenAgentProfile,
   onArchiveAgent,
+  onForkThreadToBot,
+  archivedAgents = [],
+  archivedAgentsLoading = false,
+  onLoadArchivedAgents,
+  onRestoreAgent,
   onSetAgentGroup,
   onRenameThread,
   onHandoffThread,
@@ -195,6 +239,7 @@ export function PrecisionFeishuStreamColumn({
   onOpenManageTeam,
   defaultColumnTab = "chat",
   defaultCollapsedMap,
+  defaultArchivedOpen = false,
   footerNotice,
   noDragRegionStyle,
 }: PrecisionFeishuStreamColumnProps) {
@@ -202,6 +247,8 @@ export function PrecisionFeishuStreamColumn({
   const isZh = locale === "zh-CN";
   const [columnTab, setColumnTab] = useState<"chat" | "bots">(defaultColumnTab);
   const [unreadOnly, setUnreadOnly] = useState(false);
+  const [archivedOpen, setArchivedOpen] = useState(defaultArchivedOpen);
+  const [restoringAgentId, setRestoringAgentId] = useState<string | null>(null);
   const [createMenuOpen, setCreateMenuOpen] = useState(false);
   // 消息 was tapped again: its list is what should show
   const jumpSeq = useOdkUiStore((s) => s.inboxJumpSeq);
@@ -210,6 +257,11 @@ export function PrecisionFeishuStreamColumn({
     setSeenJumpSeq(jumpSeq);
     setColumnTab("chat");
   }
+  useEffect(() => {
+    if (columnTab === "bots" && onLoadArchivedAgents) {
+      void onLoadArchivedAgents();
+    }
+  }, [columnTab, onLoadArchivedAgents]);
   const activeSpace = unifiedSpaces.find(
     (sp) =>
       sp.id === activeSpaceId ||
@@ -394,7 +446,7 @@ export function PrecisionFeishuStreamColumn({
             onSelectBotGroup={onSelectBotGroup}
             onStartAgentThread={onStartAgentThread}
             onOpenAgentProfile={onOpenAgentProfile}
-            onArchiveAgent={onArchiveAgent}
+            onForkThreadToBot={onForkThreadToBot}
             onRenameThread={onRenameThread}
             onHandoffThread={onHandoffThread}
             onAdoptThread={onAdoptThread}
@@ -420,6 +472,139 @@ export function PrecisionFeishuStreamColumn({
               onNewAgent={onNewAgent}
               defaultCollapsedMap={defaultCollapsedMap}
             />
+            {onLoadArchivedAgents || onRestoreAgent || archivedAgents.length > 0 ? (
+              <div
+                data-testid="precision-feishu-archived-section"
+                data-open={archivedOpen ? "true" : "false"}
+                className="shrink-0 border-t border-border-outline/60 px-2.5 pt-1.5 pb-1"
+              >
+                <UnstyledAction
+                  data-testid="precision-feishu-archived-toggle"
+                  aria-expanded={archivedOpen}
+                  onClick={() => {
+                    const next = !archivedOpen;
+                    setArchivedOpen(next);
+                    if (next && onLoadArchivedAgents) {
+                      void onLoadArchivedAgents();
+                    }
+                  }}
+                  className="flex w-full items-center justify-between gap-1 rounded-md px-1.5 py-1 text-left transition-colors hover:bg-surface-hover/70 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+                >
+                  <span className="flex min-w-0 flex-1 items-center gap-1.5">
+                    {archivedOpen ? (
+                      <ChevronDown
+                        size={12}
+                        strokeWidth={2}
+                        className="shrink-0 text-foreground-muted"
+                        aria-hidden="true"
+                      />
+                    ) : (
+                      <ChevronRight
+                        size={12}
+                        strokeWidth={2}
+                        className="shrink-0 text-foreground-muted"
+                        aria-hidden="true"
+                      />
+                    )}
+                    <Archive
+                      size={11}
+                      strokeWidth={2}
+                      className="shrink-0 text-foreground-muted"
+                      aria-hidden="true"
+                    />
+                    <span className="min-w-0 truncate text-[11px] font-medium text-foreground-muted">
+                      {isZh ? "已归档智能体" : "Archived Agents"}
+                    </span>
+                    {archivedAgents.length > 0 ? (
+                      <span className="shrink-0 font-mono text-[10px] tabular-nums text-foreground-muted/85">
+                        {archivedAgents.length}
+                      </span>
+                    ) : null}
+                  </span>
+                  {archivedAgentsLoading ? (
+                    <Spinner className="size-3 shrink-0 text-foreground-muted" />
+                  ) : null}
+                </UnstyledAction>
+
+                {archivedOpen ? (
+                  <div
+                    data-testid="precision-feishu-archived-list"
+                    className="mt-0.5 flex max-h-[220px] flex-col gap-0.5 overflow-y-auto"
+                  >
+                    {archivedAgentsLoading && archivedAgents.length === 0 ? (
+                      <div className="px-3 py-2 text-[11px] text-foreground-muted">
+                        {isZh ? "加载中…" : "Loading…"}
+                      </div>
+                    ) : archivedAgents.length === 0 ? (
+                      <div
+                        data-testid="precision-feishu-archived-empty"
+                        className="px-3 py-2 text-[11px] text-foreground-muted/85"
+                      >
+                        {isZh ? "暂无已归档智能体" : "No archived agents"}
+                      </div>
+                    ) : (
+                      archivedAgents.map((bot) => {
+                        const restoring = restoringAgentId === bot.id;
+                        return (
+                          <div
+                            key={bot.id}
+                            data-testid={`precision-feishu-archived-agent-${bot.id}`}
+                            className="flex items-center gap-2 rounded-lg px-2 py-1.5 text-foreground-muted transition-colors hover:bg-surface-hover/50"
+                          >
+                            <span className="size-6 shrink-0 overflow-hidden rounded-full opacity-65 grayscale">
+                              <AgentPortrait agent={bot} />
+                            </span>
+                            <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+                              <div className="flex min-w-0 items-center gap-1">
+                                <span className="truncate text-[12px] font-medium text-foreground-secondary">
+                                  {bot.name}
+                                </span>
+                                {bot.handle ? (
+                                  <span className="shrink-0 font-mono text-[10px] text-foreground-muted">
+                                    @{bot.handle}
+                                  </span>
+                                ) : null}
+                              </div>
+                              <span className="truncate text-[10.5px] text-foreground-muted/85">
+                                {formatArchivedDateLabel(bot.archivedAt, isZh)}
+                              </span>
+                            </div>
+                            {onRestoreAgent ? (
+                              <Button
+                                type="button"
+                                variant="outline"
+                                size="xs"
+                                disabled={restoring}
+                                data-testid={`precision-feishu-restore-agent-${bot.id}`}
+                                onClick={async () => {
+                                  if (restoring) return;
+                                  setRestoringAgentId(bot.id);
+                                  try {
+                                    await onRestoreAgent(bot.id);
+                                  } finally {
+                                    setRestoringAgentId((prev) =>
+                                      prev === bot.id ? null : prev,
+                                    );
+                                  }
+                                }}
+                                className="h-6 shrink-0 gap-1 px-2 text-[11px]"
+                              >
+                                {restoring ? (
+                                  <Spinner className="size-3" />
+                                ) : (
+                                  <RotateCcw size={11} strokeWidth={2} />
+                                )}
+                                <span>{isZh ? "恢复" : "Restore"}</span>
+                              </Button>
+                            ) : null}
+                          </div>
+                        );
+                      })
+                    )}
+                  </div>
+                ) : null}
+              </div>
+            ) : null}
             {onOpenManageTeam ? (
               <div className="shrink-0 px-2.5 pt-1.5 pb-2.5">
                 <UnstyledAction
@@ -479,8 +664,8 @@ export function PrecisionFeishuStreamColumn({
                   onStartAgentThread(target);
                 }}
               >
-                <MessageSquarePlus strokeWidth={1.75} />
-                <span>{isZh ? "新对话" : "New chat"}</span>
+                <CopyPlus strokeWidth={1.75} />
+                <span>{isZh ? "新建分身" : "New clone"}</span>
               </FloatingMenuItem>
             ) : null}
 
@@ -628,49 +813,17 @@ export function PrecisionFeishuStreamColumn({
         </form>
       </Dialog>
 
-      {/* Confirm Archive / Remove Agent Dialog */}
-      <Dialog
-        open={Boolean(archiveAgentTarget)}
-        onOpenChange={(open) => {
-          if (!open) setArchiveAgentTarget(null);
-        }}
-        className="max-w-[400px]"
-        data-testid="precision-feishu-archive-agent-dialog"
-      >
-        <DialogHeader>
-          <DialogTitle>{isZh ? "移除智能体" : "Remove Agent"}</DialogTitle>
-          <DialogDescription>
-            {isZh
-              ? `确定要将智能体「${archiveAgentTarget?.name ?? ""}」从当前团队移除（归档）吗？`
-              : `Remove (archive) agent "${archiveAgentTarget?.name ?? ""}" from your team?`}
-          </DialogDescription>
-        </DialogHeader>
-        <DialogFooter>
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            onClick={() => setArchiveAgentTarget(null)}
-          >
-            {isZh ? "取消" : "Cancel"}
-          </Button>
-          <Button
-            type="button"
-            variant="destructive"
-            size="sm"
-            autoFocus
-            data-testid="precision-feishu-archive-agent-confirm"
-            onClick={() => {
-              if (!archiveAgentTarget) return;
-              const target = archiveAgentTarget;
-              setArchiveAgentTarget(null);
-              void onArchiveAgent?.(target);
-            }}
-          >
-            {isZh ? "确认移除" : "Remove"}
-          </Button>
-        </DialogFooter>
-      </Dialog>
+      {/* Safe Archive Bot Confirmation Dialog (with embed warning & force confirmation) */}
+      {onArchiveAgent ? (
+        <PrecisionArchiveBotDialog
+          open={Boolean(archiveAgentTarget)}
+          onOpenChange={(open) => {
+            if (!open) setArchiveAgentTarget(null);
+          }}
+          agent={archiveAgentTarget}
+          onConfirmArchive={onArchiveAgent}
+        />
+      ) : null}
     </>
   );
 }

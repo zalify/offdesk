@@ -153,3 +153,33 @@ describe("重载对话 in the chat menu (OFF-197)", () => {
     expect(MENU_SRC).toContain("{reload.disabledReason}</span>");
   });
 });
+
+describe("Clone-as-Entity actions in chat header", () => {
+  it("removes archive-agent, offers Fork into new Agent, New Clone button, and allows closing any Bot clone session", () => {
+    expect(SRC).not.toContain("移除智能体");
+    expect(SRC).not.toContain("precision-header-archive-agent-item");
+    expect(SRC).toContain('data-testid="precision-header-fork-bot-item"');
+    expect(SRC).toContain("独立分叉为新智能体…");
+    expect(SRC).toContain('data-testid="precision-header-new-clone"');
+    expect(MENU_SRC).toContain("新建分身");
+    expect(MENU_SRC).not.toContain("开支线对话");
+    expect(SRC).not.toContain("activeThread.id !== activeAgent.terminalId");
+    expect(SRC).toContain("关闭此分身");
+    expect(SRC).toContain("智能体本体（记忆、规则与外部嵌入绑定）完全不受影响");
+  });
+
+  it("renders the icon-only New Clone header button when onStartAgentThread is provided", () => {
+    const html = renderHeader({
+      mainView: "chat",
+      onSelectMainView: () => {},
+      onStartAgentThread: () => {},
+    });
+    expect(ids(html)).toEqual([
+      "precision-main-view-chat",
+      "precision-main-view-terminal",
+      "precision-header-new-clone",
+      "precision-stage-expand",
+      "precision-header-more-menu",
+    ]);
+  });
+});

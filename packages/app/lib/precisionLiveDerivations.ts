@@ -475,8 +475,53 @@ export function deriveAgentMembers(
         sessionStatuses,
         runningCount,
         waitingCount,
+        embedSessionCount: bot.embed_session_count ?? 0,
+        activeRoutineCount: bot.active_routine_count ?? 0,
+        archivedAt: bot.archived_at ?? null,
       };
     });
+}
+
+export function deriveArchivedAgentMembers(
+  archivedBots: readonly TerminalBot[],
+): PrecisionAgentMember[] {
+  return archivedBots.map((bot) => ({
+    id: bot.id,
+    terminalId: bot.terminal_id ?? "",
+    machineId: bot.machine_id,
+    name: bot.name,
+    handle: bot.handle,
+    role: bot.role,
+    group: bot.group ?? null,
+    engine: bot.engine,
+    isManager: Boolean(bot.is_manager),
+    keepAwake: Boolean(bot.keep_awake),
+    injectNotes: bot.inject_notes,
+    notifyMuted: bot.notify_muted ?? false,
+    notifyOnPermission: bot.notify_on_permission ?? true,
+    notifyOnDone: bot.notify_on_done ?? true,
+    notifyOnError: bot.notify_on_error ?? true,
+    dueAt: bot.due_at ?? null,
+    dueLabel: bot.due_label ?? null,
+    statusText: bot.status_text ?? null,
+    lastText: bot.last_text ?? null,
+    lastRole: bot.last_role ?? null,
+    lastAt: bot.last_at ?? null,
+    sleepState: bot.sleep_state ?? "hibernated",
+    machineOnline: bot.machine_online,
+    status: "offline",
+    unread: false,
+    cwd: bot.cwd,
+    spaceId: bot.space_id ?? null,
+    sessionIds: [],
+    sessionTaskRefs: {},
+    sessionStatuses: {},
+    runningCount: 0,
+    waitingCount: 0,
+    embedSessionCount: bot.embed_session_count ?? 0,
+    activeRoutineCount: bot.active_routine_count ?? 0,
+    archivedAt: bot.archived_at ?? null,
+  }));
 }
 
 function stringArraysEqual(
@@ -560,6 +605,9 @@ function agentMemberEqual(
     a.spaceId === b.spaceId &&
     a.runningCount === b.runningCount &&
     a.waitingCount === b.waitingCount &&
+    a.embedSessionCount === b.embedSessionCount &&
+    a.activeRoutineCount === b.activeRoutineCount &&
+    a.archivedAt === b.archivedAt &&
     stringArraysEqual(a.sessionIds, b.sessionIds) &&
     stringRecordsEqual(a.sessionTaskRefs, b.sessionTaskRefs) &&
     sessionScopesEqual(a.sessionScopes, b.sessionScopes) &&

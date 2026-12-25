@@ -35,6 +35,53 @@ export function extractBotErrorDetail(err: unknown): string {
   return "";
 }
 
+export interface BotArchiveEmbedConflict {
+  error: string;
+  code: "bot_has_embed_bindings";
+  embed_session_count: number;
+  active_routine_count: number;
+}
+
+/**
+ * Parse a 409 Conflict payload returned by `DELETE /api/terminal-bots/{id}` when
+ * the Bot still has active external embed assistant bindings and `force=true` was not passed.
+ */
+export function parseBotArchiveEmbedConflict(
+  err: unknown,
+): BotArchiveEmbedConflict | null {
+  if (!(err instanceof ApiError) || err.status !== 409) return null;
+  const raw = err.message.replace(/^\d{3}:\s*/, "").trim();
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    if (
+      parsed &&
+      typeof parsed === "object" &&
+      (parsed as Record<string, unknown>).code === "bot_has_embed_bindings"
+    ) {
+      const rec = parsed as Record<string, unknown>;
+      return {
+        error:
+          typeof rec.error === "string"
+            ? rec.error
+            : "Bot has active external embed bindings",
+        code: "bot_has_embed_bindings",
+        embed_session_count:
+          typeof rec.embed_session_count === "number"
+            ? rec.embed_session_count
+            : 0,
+        active_routine_count:
+          typeof rec.active_routine_count === "number"
+            ? rec.active_routine_count
+            : 0,
+      };
+    }
+  } catch {
+    // Not JSON
+  }
+  return null;
+}
+
 /** Whether a runtime-switch failure can be resolved by retrying with `force: true`. */
 export function isRuntimeSwitchForceableError(err: unknown): boolean {
   const detail = extractBotErrorDetail(err);

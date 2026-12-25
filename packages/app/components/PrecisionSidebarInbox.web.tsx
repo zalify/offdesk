@@ -3,9 +3,10 @@
 import React, { useEffect, useState } from "react";
 import {
   Check,
+  CopyPlus,
   FolderMinus,
   FolderPlus,
-  MessageSquarePlus,
+  GitFork,
   MoreHorizontal,
   Pencil,
   Pin,
@@ -76,15 +77,18 @@ export interface PrecisionSidebarInboxProps {
   onStartAgentThread?: (agent: PrecisionAgentMember) => void;
   /** Open an Agent's profile & memory workspace. */
   onOpenAgentProfile?: (agent: PrecisionAgentMember) => void;
-  /** Archive / remove an Agent (always confirmed via dialog first). */
-  onArchiveAgent?: (agent: PrecisionAgentMember) => Promise<void> | void;
+  /** Fork a Bot's clone session into a brand-new independent Agent (Bot). */
+  onForkThreadToBot?: (
+    record: LocalAgentTaskRecord,
+    sourceAgent: PrecisionAgentMember,
+  ) => void;
   /** Rename a plain conversation thread. */
   onRenameThread?: (record: LocalAgentTaskRecord, nextTitle: string) => void;
   /** Hand off a plain conversation to an Agent. */
   onHandoffThread?: (record: LocalAgentTaskRecord) => void;
   /** Promote a plain (non-Agent) conversation into a named Agent (Bot). */
   onAdoptThread?: (record: LocalAgentTaskRecord) => void;
-  /** Delete / close a conversation thread (always confirmed via dialog first). */
+  /** Delete / close a conversation or clone session (always confirmed via dialog first). */
   onDeleteThread?: (record: LocalAgentTaskRecord) => void;
   onHoverRow?: (row: ImInboxRow, buttons: number) => void;
   onHoverLeave?: () => void;
@@ -147,7 +151,7 @@ export function PrecisionSidebarInbox({
   onSelectBotGroup,
   onStartAgentThread,
   onOpenAgentProfile,
-  onArchiveAgent,
+  onForkThreadToBot,
   onRenameThread,
   onHandoffThread,
   onAdoptThread,
@@ -167,8 +171,10 @@ export function PrecisionSidebarInbox({
   const [contextMenu, setContextMenu] = useState<InboxContextMenuState>(null);
   const [renameTarget, setRenameTarget] = useState<LocalAgentTaskRecord | null>(null);
   const [renameDraft, setRenameDraft] = useState("");
-  const [deleteThreadTarget, setDeleteThreadTarget] = useState<LocalAgentTaskRecord | null>(null);
-  const [archiveAgentTarget, setArchiveAgentTarget] = useState<PrecisionAgentMember | null>(null);
+  const [deleteThreadTarget, setDeleteThreadTarget] = useState<{
+    thread: LocalAgentTaskRecord;
+    agent: PrecisionAgentMember | null;
+  } | null>(null);
 
   useEffect(() => {
     if (!contextMenu) return;
@@ -391,8 +397,8 @@ export function PrecisionSidebarInbox({
                   onStartAgentThread(target);
                 }}
               >
-                <MessageSquarePlus strokeWidth={1.75} />
-                <span>{isZh ? "新对话" : "New chat"}</span>
+                <CopyPlus strokeWidth={1.75} />
+                <span>{isZh ? "新建分身" : "New clone"}</span>
               </FloatingMenuItem>
             ) : null}
 
@@ -499,6 +505,26 @@ export function PrecisionSidebarInbox({
               </FloatingMenuItem>
             ) : null}
 
+            {ctxRow.thread && ctxRow.agent && onForkThreadToBot ? (
+              <>
+                <MenuSeparator />
+                <FloatingMenuItem
+                  data-testid="desktop-im-ctx-fork-thread"
+                  onClick={() => {
+                    const targetThread = ctxRow.thread!;
+                    const sourceAgent = ctxRow.agent!;
+                    setContextMenu(null);
+                    onForkThreadToBot(targetThread, sourceAgent);
+                  }}
+                >
+                  <GitFork strokeWidth={1.75} />
+                  <span>
+                    {isZh ? "独立分叉为新智能体…" : "Fork into new Agent…"}
+                  </span>
+                </FloatingMenuItem>
+              </>
+            ) : null}
+
             {ctxRow.thread && !ctxRow.agent && (onAdoptThread || onHandoffThread) ? (
               <>
                 <MenuSeparator />
@@ -531,38 +557,32 @@ export function PrecisionSidebarInbox({
               </>
             ) : null}
 
-            {ctxRow.agent && onArchiveAgent ? (
-              <>
-                <MenuSeparator />
-                <FloatingMenuItem
-                  variant="destructive"
-                  data-testid="desktop-im-ctx-archive-agent"
-                  onClick={() => {
-                    const target = ctxRow.agent!;
-                    setContextMenu(null);
-                    setArchiveAgentTarget(target);
-                  }}
-                >
-                  <Trash2 strokeWidth={1.75} />
-                  <span>{isZh ? "移除智能体" : "Remove Agent"}</span>
-                </FloatingMenuItem>
-              </>
-            ) : null}
-
-            {ctxRow.thread && !ctxRow.agent && onDeleteThread ? (
+            {ctxRow.thread && onDeleteThread ? (
               <>
                 <MenuSeparator />
                 <FloatingMenuItem
                   variant="destructive"
                   data-testid="desktop-im-ctx-delete-thread"
                   onClick={() => {
-                    const target = ctxRow.thread!;
+                    const targetThread = ctxRow.thread!;
+                    const ownerAgent = ctxRow.agent ?? null;
                     setContextMenu(null);
-                    setDeleteThreadTarget(target);
+                    setDeleteThreadTarget({
+                      thread: targetThread,
+                      agent: ownerAgent,
+                    });
                   }}
                 >
                   <Trash2 strokeWidth={1.75} />
-                  <span>{isZh ? "删除对话" : "Delete chat"}</span>
+                  <span>
+                    {ctxRow.agent
+                      ? isZh
+                        ? "关闭此分身"
+                        : "Close clone session"
+                      : isZh
+                        ? "删除对话"
+                        : "Delete chat"}
+                  </span>
                 </FloatingMenuItem>
               </>
             ) : null}
@@ -627,7 +647,7 @@ export function PrecisionSidebarInbox({
         </form>
       </Dialog>
 
-      {/* Confirm Delete Conversation Dialog */}
+      {/* Confirm Delete Conversation / Close Bot Clone Dialog */}
       <Dialog
         open={Boolean(deleteThreadTarget)}
         onOpenChange={(open) => {
@@ -636,85 +656,64 @@ export function PrecisionSidebarInbox({
         maxWidth="sm"
         data-testid="desktop-im-delete-thread-dialog"
       >
-        <DialogHeader>
-          <DialogTitle>{isZh ? "删除对话" : "Delete conversation"}</DialogTitle>
-          <DialogDescription>
-            {isZh
-              ? `确定要删除「${cleanConversationTitle(deleteThreadTarget?.title ?? "") || deleteThreadTarget?.ref || ""}」吗？删除后将结束并移除此对话，无法撤销。`
-              : `Delete "${cleanConversationTitle(deleteThreadTarget?.title ?? "") || deleteThreadTarget?.ref || ""}"? This ends and removes the conversation and cannot be undone.`}
-          </DialogDescription>
-        </DialogHeader>
-        <DialogFooter>
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            onClick={() => setDeleteThreadTarget(null)}
-          >
-            {isZh ? "取消" : "Cancel"}
-          </Button>
-          <Button
-            type="button"
-            variant="destructive"
-            size="sm"
-            autoFocus
-            data-testid="desktop-im-delete-thread-confirm"
-            onClick={() => {
-              if (!deleteThreadTarget) return;
-              const target = deleteThreadTarget;
-              setDeleteThreadTarget(null);
-              onDeleteThread?.(target);
-            }}
-          >
-            {isZh ? "确认删除" : "Delete"}
-          </Button>
-        </DialogFooter>
-      </Dialog>
-
-      {/* Confirm Archive / Remove Agent Dialog */}
-      <Dialog
-        open={Boolean(archiveAgentTarget)}
-        onOpenChange={(open) => {
-          if (!open) setArchiveAgentTarget(null);
-        }}
-        maxWidth="sm"
-        data-testid="desktop-im-archive-agent-dialog"
-      >
-        <DialogHeader>
-          <DialogTitle>
-            {isZh ? "移除智能体" : "Remove Agent"}
-          </DialogTitle>
-          <DialogDescription>
-            {isZh
-              ? `确定要将智能体「${archiveAgentTarget?.name ?? ""}」从当前团队移除（归档）吗？`
-              : `Remove (archive) agent "${archiveAgentTarget?.name ?? ""}" from your team?`}
-          </DialogDescription>
-        </DialogHeader>
-        <DialogFooter>
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            onClick={() => setArchiveAgentTarget(null)}
-          >
-            {isZh ? "取消" : "Cancel"}
-          </Button>
-          <Button
-            type="button"
-            variant="destructive"
-            size="sm"
-            autoFocus
-            data-testid="desktop-im-archive-agent-confirm"
-            onClick={() => {
-              if (!archiveAgentTarget) return;
-              const target = archiveAgentTarget;
-              setArchiveAgentTarget(null);
-              void onArchiveAgent?.(target);
-            }}
-          >
-            {isZh ? "确认移除" : "Remove"}
-          </Button>
-        </DialogFooter>
+        {(() => {
+          const deleteThreadOwnerAgent = deleteThreadTarget?.agent ?? null;
+          const threadRecord = deleteThreadTarget?.thread ?? null;
+          return (
+            <>
+              <DialogHeader>
+                <DialogTitle>
+                  {deleteThreadOwnerAgent
+                    ? isZh
+                      ? "关闭此分身"
+                      : "Close clone session"
+                    : isZh
+                      ? "删除对话"
+                      : "Delete conversation"}
+                </DialogTitle>
+                <DialogDescription>
+                  {deleteThreadOwnerAgent
+                    ? isZh
+                      ? `确定要关闭智能体「${deleteThreadOwnerAgent.name}」的这个会话分身吗？仅关闭当前对话，智能体本体（记忆、规则与外部嵌入绑定）完全不受影响。`
+                      : `Close this clone session for "${deleteThreadOwnerAgent.name}"? Only this conversation will close — the Agent entity (memory, rules, and external embed bindings) remains completely intact.`
+                    : isZh
+                      ? `确定要删除「${cleanConversationTitle(threadRecord?.title ?? "") || threadRecord?.ref || ""}」吗？删除后将结束并移除此对话，无法撤销。`
+                      : `Delete "${cleanConversationTitle(threadRecord?.title ?? "") || threadRecord?.ref || ""}"? This ends and removes the conversation and cannot be undone.`}
+                </DialogDescription>
+              </DialogHeader>
+              <DialogFooter>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={() => setDeleteThreadTarget(null)}
+                >
+                  {isZh ? "取消" : "Cancel"}
+                </Button>
+                <Button
+                  type="button"
+                  variant="destructive"
+                  size="sm"
+                  autoFocus
+                  data-testid="desktop-im-delete-thread-confirm"
+                  onClick={() => {
+                    if (!threadRecord) return;
+                    setDeleteThreadTarget(null);
+                    onDeleteThread?.(threadRecord);
+                  }}
+                >
+                  {deleteThreadOwnerAgent
+                    ? isZh
+                      ? "确认关闭"
+                      : "Close clone"
+                    : isZh
+                      ? "确认删除"
+                      : "Delete"}
+                </Button>
+              </DialogFooter>
+            </>
+          );
+        })()}
       </Dialog>
     </>
   );

@@ -421,19 +421,29 @@ export function buildImInboxRows(params: {
     const primaryTid = agent.terminalId?.trim() || "";
     const rowId = primaryTid || agent.id;
     if (!rowId || seenRowIds.has(rowId)) continue;
-    if (
-      !primaryTid &&
-      agent.sessionIds?.some((sid) => Boolean(sid && seenRowIds.has(sid)))
-    ) {
+    const hasSeenSession = Boolean(
+      agent.sessionIds?.some((sid) => Boolean(sid && seenRowIds.has(sid))),
+    );
+    if (!primaryTid && hasSeenSession) {
       continue;
     }
-    seenRowIds.add(rowId);
 
     const live = threadLiveActivityById?.get(rowId);
     const needsApproval =
       live?.state === "waiting" ||
       agent.status === "waiting" ||
       (agent.waitingCount ?? 0) > 0;
+    const unread = Boolean(agent.unread);
+
+    // Clone-as-Entity: a Bot with 0 active clone sessions (`terminalId === ""`) stays
+    // cleanly in Contacts/Team rather than synthesizing a ghost row in the message stream,
+    // unless it has an urgent approval request or unread message.
+    if (!primaryTid && !needsApproval && !unread) {
+      continue;
+    }
+
+    seenRowIds.add(rowId);
+
     const hasError =
       live?.state === "error" || agent.sleepState === "wake_failed";
     const isWorking =
@@ -452,7 +462,6 @@ export function buildImInboxRows(params: {
       isZh,
     });
 
-    const unread = Boolean(agent.unread);
     const unreadCount = unread ? Math.max(1, agent.waitingCount ?? 1) : 0;
     const title = cleanSingleLine(agent.name) || agent.id;
     const role = cleanSingleLine(agent.role);

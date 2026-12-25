@@ -5,6 +5,7 @@ import {
   describeBotError,
   extractBotErrorDetail,
   isRuntimeSwitchForceableError,
+  parseBotArchiveEmbedConflict,
 } from "./botErrors";
 
 describe("describeBotError", () => {
@@ -77,5 +78,29 @@ describe("describeBotError", () => {
     const uninstalled = new ApiError(400, '{"error":"Agent claude is not installed on machine"}');
     expect(extractBotErrorDetail(uninstalled)).toBe("Agent claude is not installed on machine");
     expect(isRuntimeSwitchForceableError(uninstalled)).toBe(false);
+  });
+
+  test("parseBotArchiveEmbedConflict parses 409 bot_has_embed_bindings payloads", () => {
+    const conflict = new ApiError(
+      409,
+      JSON.stringify({
+        error: "Bot has active external embed bindings",
+        code: "bot_has_embed_bindings",
+        embed_session_count: 3,
+        active_routine_count: 2,
+      }),
+    );
+    expect(parseBotArchiveEmbedConflict(conflict)).toEqual({
+      error: "Bot has active external embed bindings",
+      code: "bot_has_embed_bindings",
+      embed_session_count: 3,
+      active_routine_count: 2,
+    });
+    expect(
+      parseBotArchiveEmbedConflict(new ApiError(409, '{"error":"other"}')),
+    ).toBeNull();
+    expect(
+      parseBotArchiveEmbedConflict(new ApiError(500, '{"code":"bot_has_embed_bindings"}')),
+    ).toBeNull();
   });
 });

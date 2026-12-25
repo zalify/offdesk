@@ -369,4 +369,59 @@ describe("PrecisionDesktopShell Feishu 3-column mode", () => {
     expect(html).toContain('data-testid="precision-agent-list-due-bot-default-1"');
     expect(html).not.toContain("hibernated");
   });
+
+  it("renders collapsible Archived Agents recycle bin in Team tab with one-click Restore button", () => {
+    const archivedBot: PrecisionAgentMember = {
+      id: "bot-archived-1",
+      terminalId: "",
+      machineId: "mac-studio",
+      name: "旧版客服助手",
+      handle: "legacy-cs",
+      role: "客服",
+      status: "offline",
+      archivedAt: 1_766_620_800_000,
+    };
+
+    const html = renderToStaticMarkup(
+      createElement(I18nProvider, {
+        initialPreference: "zh-CN",
+        children: createElement(PrecisionFeishuStreamColumn, {
+          unifiedSpaces: sampleSpaces,
+          activeSpaceId: "__all__",
+          scopedAgents: [sampleAgent],
+          threads: [],
+          botGroups: [],
+          pinnedThreadIds: [],
+          onTogglePinThread: () => {},
+          activeThreadId: null,
+          activeBotGroupId: null,
+          selectedAgentId: null,
+          onSelectThread: () => {},
+          onSelectAgent: () => {},
+          onSelectAgentThread: () => {},
+          onSelectBotGroup: () => {},
+          onTriggerCommandPalette: () => {},
+          onNewBotGroup: () => {},
+          archivedAgents: [archivedBot],
+          onLoadArchivedAgents: () => {},
+          onRestoreAgent: async () => {},
+          defaultColumnTab: "bots",
+          defaultArchivedOpen: true,
+        }),
+      }),
+    );
+
+    expect(html).toContain('data-testid="precision-feishu-archived-section"');
+    expect(html).toContain('data-testid="precision-feishu-archived-toggle"');
+    expect(html).toContain("已归档智能体");
+    expect(html).toContain(
+      'data-testid="precision-feishu-archived-agent-bot-archived-1"',
+    );
+    expect(html).toContain("旧版客服助手");
+    expect(html).toContain("@legacy-cs");
+    expect(html).toContain(
+      'data-testid="precision-feishu-restore-agent-bot-archived-1"',
+    );
+    expect(html).toContain("恢复");
+  });
 });

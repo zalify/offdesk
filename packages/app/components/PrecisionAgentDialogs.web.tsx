@@ -1,5 +1,9 @@
 import React, { useRef, useState } from "react";
-import { AlertTriangle, ArrowLeftRight, Check, Crown, ImagePlus, Loader2, ShieldAlert, X } from "lucide-react";
+import { AlertTriangle, ArrowLeftRight, Check, Crown, ImagePlus, Loader2, X } from "lucide-react";
+import {
+  PrecisionArchiveBotDialog,
+  type PrecisionArchiveBotDialogProps,
+} from "./PrecisionArchiveBotDialog.web";
 import { prepareSquareLogo } from "@/lib/workspaceLogos";
 import { useDialogOpenInit } from "@/lib/useDialogOpenInit";
 import {
@@ -1205,115 +1209,12 @@ export function PrecisionAgentEditDialog({
   );
 }
 
-export interface PrecisionAgentArchiveDialogProps {
-  open: boolean;
-  onOpenChange: (open: boolean) => void;
-  agent: PrecisionAgentMember | null;
-  onConfirmArchive: (agent: PrecisionAgentMember) => Promise<void> | void;
-}
+export type PrecisionAgentArchiveDialogProps = PrecisionArchiveBotDialogProps;
 
 /**
- * Confirmation dialog for archiving/removing an AI Employee with an explicit
- * breakdown of what stays intact (terminals, chats, tasks, artifacts) and what stops.
+ * Shared safe Bot Archive confirmation dialog (re-exported for existing callers).
  */
-export function PrecisionAgentArchiveDialog({
-  open,
-  onOpenChange,
-  agent,
-  onConfirmArchive,
-}: PrecisionAgentArchiveDialogProps) {
-  const { locale } = useI18n();
-  const isZh = locale === "zh-CN";
-  const [archiving, setArchiving] = useState(false);
-
-  if (!agent) return null;
-
-  const handleConfirm = async () => {
-    if (archiving) return;
-    setArchiving(true);
-    try {
-      await onConfirmArchive(agent);
-      onOpenChange(false);
-    } finally {
-      setArchiving(false);
-    }
-  };
-
-  return (
-    <Dialog
-      open={open}
-      onOpenChange={onOpenChange}
-      data-testid="precision-agent-archive-dialog"
-      maxWidth="sm"
-    >
-      <DialogHeader>
-        <DialogTitle className="flex items-center gap-2 text-danger">
-          <ShieldAlert size={16} strokeWidth={2} />
-          <span>
-            {isZh
-              ? `移除智能体「${agent.name}」？`
-              : `Archive agent "${agent.name}"?`}
-          </span>
-        </DialogTitle>
-        <DialogDescription>
-          {isZh
-            ? "该操作会归档此智能体并从团队列表中移除（软归档，不会销毁底层数据）。"
-            : "This soft-archives the agent and removes it from your active team roster."}
-        </DialogDescription>
-      </DialogHeader>
-
-      <DialogBody className="flex flex-col gap-2.5 text-xs">
-        <div className="rounded-xl border border-border-outline bg-background-secondary/50 p-3">
-          <div className="mb-1.5 font-semibold text-foreground">
-            {isZh ? "以下关联资源会安全保留：" : "Safely preserved:"}
-          </div>
-          <ul className="flex list-disc flex-col gap-1 pl-4 text-foreground-secondary">
-            <li>
-              {isZh
-                ? "底层终端进程与全部聊天记录不删除，原对话会还原为普通对话留在对话列表中。"
-                : "Terminal processes and chat transcripts stay intact as regular conversations."}
-            </li>
-            <li>
-              {isZh
-                ? "关联的任务、文档产出与 Wireframe 均完整保留。"
-                : "All linked tasks, docs, and wireframe artifacts remain untouched."}
-            </li>
-          </ul>
-        </div>
-
-        <div className="flex items-start gap-2 rounded-xl border border-amber-500/30 bg-amber-500/8 p-3 text-amber-800 dark:text-amber-300">
-          <AlertTriangle size={14} className="mt-0.5 shrink-0" />
-          <span>
-            {isZh
-              ? `未回复的待确认提问与通知会被关闭，关联定时任务将停止触发，句柄 ${agent.handle ? `@${agent.handle}` : ""} 会释放。`
-              : `Pending asks and notices will be closed, scheduled routines will stop, and ${agent.handle ? `@${agent.handle}` : "its handle"} will be released.`}
-          </span>
-        </div>
-      </DialogBody>
-
-      <DialogFooter>
-        <Button
-          variant="outline"
-          size="sm"
-          onClick={() => onOpenChange(false)}
-          disabled={archiving}
-        >
-          {isZh ? "取消" : "Cancel"}
-        </Button>
-        <Button
-          variant="destructive"
-          size="sm"
-          disabled={archiving}
-          onClick={() => void handleConfirm()}
-          data-testid="archive-agent-confirm-btn"
-        >
-          {archiving ? <Loader2 size={13} className="animate-spin" /> : null}
-          <span>{isZh ? "确认移除" : "Archive agent"}</span>
-        </Button>
-      </DialogFooter>
-    </Dialog>
-  );
-}
+export const PrecisionAgentArchiveDialog = PrecisionArchiveBotDialog;
 
 export interface PrecisionThreadRuntimeSwitchDialogProps {
   open: boolean;

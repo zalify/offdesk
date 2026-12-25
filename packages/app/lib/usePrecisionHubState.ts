@@ -66,17 +66,25 @@ import {
   type CloudWorkspaceOverride,
   type RelayFailoverOverride,
 } from "@/lib/precisionSessionHelpers";
-import { deriveRelayStatus } from "@/lib/precisionLiveDerivations";
+import {
+  deriveArchivedAgentMembers,
+  deriveRelayStatus,
+} from "@/lib/precisionLiveDerivations";
 import { RelayFailoverController } from "@/lib/relayFailover";
 import {
   adoptTerminalBot,
   archiveTerminalBot,
   attachBotSession,
+  forkBotFromSession,
+  listArchivedTerminalBots,
   listTerminalBots,
   markBotSeen,
   patchTerminalBot,
+  restoreTerminalBot,
   sendToBot,
   startAgentRun,
+  type ForkBotFromSessionInput,
+  type ForkBotFromSessionResult,
   type TerminalBot,
 } from "@/lib/terminalBotsApi";
 import {
@@ -948,9 +956,43 @@ export function buildAgentTakeoverPrompt(params: {
   return truncateUtf8Bytes(combined, MAX_AGENT_START_PROMPT_BYTES);
 }
 
+/**
+ * Clone-as-Entity helper: prune a destroyed clone session (`terminalId`) from any
+ * Bot in `hubBots` without ever removing the Bot entity itself. When the destroyed
+ * session was the Bot's primary `terminal_id`, promote `terminal_id` to the next
+ * remaining session id in `bot.sessions`, or `""` when 0 clones remain.
+ */
+export function pruneSessionFromBots(
+  bots: readonly TerminalBot[],
+  terminalId: string,
+): TerminalBot[] {
+  if (!terminalId) return [...bots];
+  let changed = false;
+  const next = bots.map((bot) => {
+    const hasPrimary = bot.terminal_id === terminalId;
+    const prevSessions = bot.sessions ?? [];
+    const hasInSessions = prevSessions.some((s) => s.terminal_id === terminalId);
+    if (!hasPrimary && !hasInSessions) return bot;
+    changed = true;
+    const remainingSessions = prevSessions.filter(
+      (s) => s.terminal_id !== terminalId,
+    );
+    const nextTerminalId = hasPrimary
+      ? (remainingSessions[0]?.terminal_id ?? "")
+      : bot.terminal_id;
+    return {
+      ...bot,
+      terminal_id: nextTerminalId,
+      sessions: remainingSessions,
+    };
+  });
+  return changed ? next : (bots as TerminalBot[]);
+}
+
 const EMPTY_TODOS: TodoInfo[] = [];
 const EMPTY_DRAFTS: DraftInfo[] = [];
 const EMPTY_BOTS: TerminalBot[] = [];
+const EMPTY_ARCHIVED_BOTS: TerminalBot[] = [];
 const EMPTY_SPACES: SpaceInfo[] = [];
 const EMPTY_BOT_ASKS: BotAskInfo[] = [];
 
@@ -1167,6 +1209,19 @@ export function usePrecisionHubState({
     },
     odkQueryClient,
   );
+  const hubArchivedBotsQuery = useQuery<TerminalBot[]>(
+    {
+      queryKey: odkQueryKeys.hubArchivedBots(),
+      queryFn: () =>
+        odkQueryClient.getQueryData<TerminalBot[]>(
+          odkQueryKeys.hubArchivedBots(),
+        ) ?? EMPTY_ARCHIVED_BOTS,
+      enabled: false,
+      staleTime: Infinity,
+      gcTime: Infinity,
+    },
+    odkQueryClient,
+  );
   const hubSpacesQuery = useQuery<SpaceInfo[]>(
     {
       queryKey: odkQueryKeys.hubSpaces(),
@@ -1196,8 +1251,15 @@ export function usePrecisionHubState({
   const hubTodos = hubTodosQuery.data ?? EMPTY_TODOS;
   const hubDrafts = hubDraftsQuery.data ?? EMPTY_DRAFTS;
   const hubBots = hubBotsQuery.data ?? EMPTY_BOTS;
+  const hubArchivedBots = hubArchivedBotsQuery.data ?? EMPTY_ARCHIVED_BOTS;
   const hubSpaces = hubSpacesQuery.data ?? EMPTY_SPACES;
   const hubBotAsks = hubBotAsksQuery.data ?? EMPTY_BOT_ASKS;
+  const [archivedAgentsLoading, setArchivedAgentsLoading] = useState(false);
+  const archivedAgentsLoadedRef = useRef(false);
+  const archivedAgents = useMemo(
+    () => deriveArchivedAgentMembers(hubArchivedBots),
+    [hubArchivedBots],
+  );
 
   const sessionMutationSeqRef = useRef(0);
   const protectSessionRecord = useCallback(
@@ -1267,6 +1329,16 @@ export function usePrecisionHubState({
         odkQueryKeys.hubBots(),
         next,
         EMPTY_BOTS,
+      );
+    },
+    [],
+  );
+  const setHubArchivedBots = useCallback(
+    (next: TerminalBot[] | ((prev: TerminalBot[]) => TerminalBot[])) => {
+      setSharedQueryData<TerminalBot[]>(
+        odkQueryKeys.hubArchivedBots(),
+        next,
+        EMPTY_ARCHIVED_BOTS,
       );
     },
     [],
@@ -1872,7 +1944,9 @@ export function usePrecisionHubState({
         setActiveThreadId(remaining[0]?.id ?? null);
       }
       // If backed by a live Hub terminal OR a persisted/hibernated Bot session,
-      // destroy it on the Hub and prune it from `hubBots` so it never reappears on sync.
+      // destroy it on the Hub and prune ONLY the session link from `hubBots`
+      // (promoting primary `terminal_id` to the next remaining clone or `""`) —
+      // NEVER remove the Bot entity itself.
       const matchingBot = hubBots.find(
         (b) =>
           !b.archived_at &&
@@ -1883,18 +1957,7 @@ export function usePrecisionHubState({
         record.agentKind === "terminal" ||
         Boolean(hubSnapshot?.terminals?.some((t) => t.id === record.id));
       if (matchingBot) {
-        setHubBots((prev) =>
-          prev.map((bot) =>
-            bot.id === matchingBot.id && bot.sessions?.length
-              ? {
-                  ...bot,
-                  sessions: bot.sessions.filter(
-                    (s) => s.terminal_id !== record.id,
-                  ),
-                }
-              : bot,
-          ),
-        );
+        setHubBots((prev) => pruneSessionFromBots(prev, record.id));
       }
       if (isLiveTerminal || matchingBot) {
         setHubSnapshot((prev) =>
@@ -1929,21 +1992,30 @@ export function usePrecisionHubState({
 
   const selectAgent = useCallback(
     (agent: PrecisionAgentMember) => {
+      useOdkUiStore.getState().setSelectedAgentId(agent.id);
       // Prefer an already-tracked thread belonging to this agent (primary or 1:N session)
       // instead of fabricating a temporary local record that gets wiped on next Hub sync.
-      const existingPrimary = agent.terminalId
-        ? taskRefStore.getBySessionId(agent.terminalId)
+      const primaryTid = agent.terminalId?.trim() || "";
+      const existingPrimary = primaryTid
+        ? taskRefStore.getBySessionId(primaryTid)
         : undefined;
       if (existingPrimary) {
         setActiveThreadId(existingPrimary.id);
         return;
       }
       for (const sid of agent.sessionIds ?? []) {
-        const existingSub = taskRefStore.getBySessionId(sid);
+        const cleanSid = sid?.trim();
+        if (!cleanSid) continue;
+        const existingSub = taskRefStore.getBySessionId(cleanSid);
         if (existingSub) {
           setActiveThreadId(existingSub.id);
           return;
         }
+      }
+      // 0-clone Bot (`terminalId === ""` and 0 sessions): stay selected without fabricating
+      // a broken dead terminal record.
+      if (!primaryTid) {
+        return;
       }
       // Only allocate a record for an absent primary terminal when the Bot is
       // sleeping/waking or its machine is temporarily offline — never for a
@@ -1951,16 +2023,16 @@ export function usePrecisionHubState({
       const isSleepingOrOfflineMachine =
         (Boolean(agent.sleepState) && agent.sleepState !== "active") ||
         agent.machineOnline === false;
-      if (agent.terminalId && (isSleepingOrOfflineMachine || agent.status !== "offline")) {
+      if (isSleepingOrOfflineMachine || agent.status !== "offline") {
         taskRefStore.allocate({
-          sessionId: agent.terminalId,
+          sessionId: primaryTid,
           title: agent.name,
           cwd: agent.cwd || "~",
           machineId: agent.machineId,
           agentKind: agent.engine || "terminal",
           status: agent.status === "working" ? "in-progress" : "not-started",
         });
-        setActiveThreadId(agent.terminalId);
+        setActiveThreadId(primaryTid);
       }
     },
     [setActiveThreadId, taskRefStore],
@@ -2038,14 +2110,94 @@ export function usePrecisionHubState({
     }
   }, [adoptDialog, isZh, setActiveThreadId]);
 
-  const archiveAgent = useCallback(async (agent: PrecisionAgentMember) => {
-    setHubBots((prev) => prev.filter((b) => b.id !== agent.id));
+  const refreshArchivedAgents = useCallback(async () => {
+    setArchivedAgentsLoading(true);
     try {
-      await archiveTerminalBot(agent.id);
+      const archived = await listArchivedTerminalBots({ kind: "all" });
+      archivedAgentsLoadedRef.current = true;
+      setHubArchivedBots(Array.isArray(archived) ? archived : []);
     } catch {
-      // ignore if already archived
+      // Non-fatal: older Hub without /archived route or offline
+    } finally {
+      setArchivedAgentsLoading(false);
     }
-  }, []);
+  }, [setHubArchivedBots]);
+
+  const archiveAgent = useCallback(
+    async (
+      agent: PrecisionAgentMember,
+      options?: { force?: boolean },
+    ): Promise<TerminalBot> => {
+      // Call backend FIRST so 409 embed-binding conflicts keep the Bot intact in hubBots
+      // and surface cleanly to the Archive confirmation dialog.
+      const archived = await archiveTerminalBot(agent.id, options);
+      setHubBots((prev) => prev.filter((b) => b.id !== agent.id));
+      if (archivedAgentsLoadedRef.current) {
+        setHubArchivedBots((prev) => [
+          archived,
+          ...prev.filter((b) => b.id !== archived.id),
+        ]);
+        void refreshArchivedAgents();
+      }
+      return archived;
+    },
+    [refreshArchivedAgents, setHubArchivedBots, setHubBots],
+  );
+
+  const restoreAgent = useCallback(
+    async (agentId: string): Promise<TerminalBot> => {
+      const restored = await restoreTerminalBot(agentId);
+      setHubArchivedBots((prev) => prev.filter((b) => b.id !== agentId));
+      setHubBots((prev) => [
+        restored,
+        ...prev.filter((b) => b.id !== restored.id),
+      ]);
+      void syncFromRealHub({ core: true });
+      return restored;
+    },
+    [setHubArchivedBots, setHubBots, syncFromRealHub],
+  );
+
+  const forkSessionToBot = useCallback(
+    async (
+      input: ForkBotFromSessionInput,
+    ): Promise<ForkBotFromSessionResult> => {
+      const result = await forkBotFromSession(input);
+      removeLocalAgentSession(input.terminal_id);
+      setHubBots((prev) => {
+        const updated = prev
+          .filter((b) => b.id !== result.bot.id)
+          .map((b) => {
+            if (result.source_bot && b.id === result.source_bot.id) {
+              return result.source_bot;
+            }
+            const hadSession =
+              b.terminal_id === input.terminal_id ||
+              Boolean(b.sessions?.some((s) => s.terminal_id === input.terminal_id));
+            if (!hadSession) return b;
+            const remaining = (b.sessions ?? []).filter(
+              (s) => s.terminal_id !== input.terminal_id,
+            );
+            return {
+              ...b,
+              terminal_id:
+                b.terminal_id === input.terminal_id
+                  ? (remaining[0]?.terminal_id ?? "")
+                  : b.terminal_id,
+              sessions: remaining,
+            };
+          });
+        return [result.bot, ...updated];
+      });
+      useOdkUiStore.getState().setSelectedAgentId(result.bot.id);
+      if (result.bot.terminal_id) {
+        setActiveThreadId(result.bot.terminal_id);
+      }
+      void syncFromRealHub({ core: true });
+      return result;
+    },
+    [setActiveThreadId, setHubBots, syncFromRealHub],
+  );
 
   const updateAgent = useCallback(
     async (
@@ -2621,6 +2773,11 @@ export function usePrecisionHubState({
     hubDrafts,
     setHubDrafts,
     hubBots,
+    archivedAgents,
+    archivedAgentsLoading,
+    refreshArchivedAgents,
+    restoreAgent,
+    forkSessionToBot,
     hubSpaces,
     hubBotAsks,
     setHubBotAsks,
