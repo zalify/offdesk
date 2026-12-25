@@ -974,6 +974,24 @@ pub fn reject_item(
     ) {
         tracing::warn!("bot_learning outcome hook (reject) for {}: {error}", item.task_ref);
     }
+    if let Err(error) = super::bot_improvements::record_improvement(
+        conn,
+        user_id,
+        &super::bot_improvements::NewImprovement {
+            observation: &format!("工作项 {} 被退回：{}", item.task_ref, note),
+            area: Some("unknown"),
+            explicit_dedupe_key: Some(&format!("auto:reject:{}", item.bot_id)),
+            key_label: Some(&format!("reject:{}", item.bot_id)),
+            source: Some("hub_reject"),
+            bot_id: Some(&item.bot_id),
+            space_id: item.space_id.as_deref(),
+            work_item_ref: Some(&item.task_ref),
+            evidence_ref: Some(&format!("work-item:{}", item.task_ref)),
+            ..Default::default()
+        },
+    ) {
+        tracing::warn!("bot_improvements hook (reject) for {}: {error}", item.task_ref);
+    }
     let text = format!(
         "[Offdesk] {n} 被退回，需要修改：{}。改完用 offdesk item review {n} 再次交回。",
         clip(&note, NOTICE_CLIP),

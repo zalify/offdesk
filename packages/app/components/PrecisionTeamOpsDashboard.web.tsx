@@ -12,6 +12,7 @@ import {
   CheckCircle2,
   ClipboardCheck,
   FileWarning,
+  Flag,
   FlaskConical,
   Loader2,
   Lock,
@@ -51,6 +52,7 @@ import {
   UnstyledAction,
 } from "@/components/odk-ui";
 import { getTeamRules, putTeamRules, type TeamRules } from "@/lib/botDossierApi";
+import type { BotImprovementsListResponse } from "@/lib/botImprovementsApi";
 import { cn } from "@/lib/cn";
 import {
   getEmbedConsultWhitelist,
@@ -76,8 +78,15 @@ import {
   PrecisionOpsDebugTab,
   type PrecisionOpsDebugInitialState,
 } from "./PrecisionOpsDebugTab.web";
+import { BotImprovementsPanel } from "./BotImprovementsPanel.web";
 
-export type TeamOpsTab = "usage" | "gaps" | "quality" | "rules" | "debug";
+export type TeamOpsTab =
+  | "usage"
+  | "gaps"
+  | "improvements"
+  | "quality"
+  | "rules"
+  | "debug";
 
 export interface PrecisionTeamOpsBotOption {
   id: string;
@@ -91,6 +100,7 @@ export interface PrecisionTeamOpsDashboardInitialData {
   overview?: EmbedOpsOverviewResponse | null;
   whitelist?: EmbedConsultWhitelistResponse | null;
   gaps?: EmbedOpsGapsResponse | null;
+  improvements?: BotImprovementsListResponse | null;
   sessions?: EmbedOpsSessionSummary[];
   teamRules?: TeamRules | null;
   debug?: PrecisionOpsDebugInitialState | null;
@@ -423,6 +433,10 @@ export function PrecisionTeamOpsDashboard({
       void whitelistQuery.refetch();
     } else if (tab === "gaps") {
       void gapsQuery.refetch();
+    } else if (tab === "improvements") {
+      void odkQueryClient.invalidateQueries({
+        queryKey: ["odk", "hub", "bot-improvements"],
+      });
     } else if (tab === "quality") {
       void sessionsQuery.refetch();
       if (activeSessionId) void transcriptQuery.refetch();
@@ -685,6 +699,11 @@ export function PrecisionTeamOpsDashboard({
                   id: "gaps",
                   label: isZh ? "知识缺口榜" : "Gaps",
                   icon: FileWarning,
+                },
+                {
+                  id: "improvements",
+                  label: isZh ? "改进线索" : "Improvements",
+                  icon: Flag,
                 },
                 {
                   id: "quality",
@@ -1736,6 +1755,37 @@ export function PrecisionTeamOpsDashboard({
               onOpenBotChat={onOpenBotChat}
               initialState={initialData?.debug ?? undefined}
             />
+          </div>
+        ) : null}
+
+        {/* ── Tab 6: Bot Improvements Registry ── */}
+        {tab === "improvements" ? (
+          <div
+            className="flex flex-col gap-4"
+            data-testid="team-ops-panel-improvements"
+          >
+            <SectionCard
+              title={isZh ? "Bot 改进线索库" : "Bot Improvement Registry"}
+              icon={<Flag className="size-4 text-muted-foreground" />}
+              description={
+                spaceId
+                  ? isZh
+                    ? `汇聚「${spaceName}」Space 内 Bot 自省与用户标记的改进线索，支持按状态筛选、展开明细并快速标记解决或忽略。`
+                    : `Self-reflection and user-flagged improvements scoped to "${spaceName}".`
+                  : isZh
+                    ? "汇聚全部 Space 的 Bot 自省与用户标记改进线索，支持按状态筛选、展开明细并快速标记解决或忽略。"
+                    : "Cross-space bot self-reflection and user-flagged improvements."
+              }
+            >
+              <BotImprovementsPanel
+                spaceId={spaceId}
+                isZh={isZh}
+                initialData={initialData?.improvements ?? null}
+                onFlashNotice={(msg) =>
+                  setActionBanner({ tone: "success", title: msg })
+                }
+              />
+            </SectionCard>
           </div>
         ) : null}
       </div>

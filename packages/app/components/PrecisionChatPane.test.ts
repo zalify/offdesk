@@ -990,4 +990,90 @@ describe("PrecisionChatPane helpers", () => {
     expect(src).toContain('data-testid="chat-direct-download-card"');
     expect(src).toContain("onDockToSide=");
   });
+
+  it("renders the subtle Needs improvement action on assistant messages only for Bot or Hub chat", () => {
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    const baseThread = {
+      id: "term-improve",
+      ref: "ODK-210" as const,
+      title: "Sales Bot",
+      machineId: "m-1",
+      cwd: "/tmp",
+      agentKind: "claude" as const,
+      status: "in-progress" as const,
+      createdAt: 1000,
+      updatedAt: 2000,
+    };
+    const transcript: TerminalTranscriptMessage[] = [
+      { id: "u-1", role: "user", text: "Quote this SKU" },
+      { id: "a-1", role: "agent", text: "Price is $12/unit." },
+    ];
+
+    const botHtml = renderToStaticMarkup(
+      createElement(
+        QueryClientProvider,
+        { client: queryClient },
+        createElement(PrecisionChatPane, {
+          activeThread: baseThread,
+          displayRef: "ODK-210",
+          activeAgentId: "bot-sales",
+          activeBotName: "销售助手",
+          currentSpaceId: "space-sales",
+          transcriptMessages: transcript,
+          fallbackMessages: [],
+          isLoadingTranscript: false,
+          composerValue: "",
+          onComposerChange: () => {},
+          onSend: () => {},
+          onSubmitQuestions: () => {},
+          answeredQuestions: {},
+        }),
+      ),
+    );
+    expect(botHtml).toContain('data-testid="chat-msg-improve-btn"');
+
+    const plainTerminalHtml = renderToStaticMarkup(
+      createElement(
+        QueryClientProvider,
+        { client: queryClient },
+        createElement(PrecisionChatPane, {
+          activeThread: baseThread,
+          displayRef: "ODK-210",
+          transcriptMessages: transcript,
+          fallbackMessages: [],
+          isLoadingTranscript: false,
+          composerValue: "",
+          onComposerChange: () => {},
+          onSend: () => {},
+          onSubmitQuestions: () => {},
+          answeredQuestions: {},
+        }),
+      ),
+    );
+    expect(plainTerminalHtml).not.toContain('data-testid="chat-msg-improve-btn"');
+
+    const hubFallbackHtml = renderToStaticMarkup(
+      createElement(
+        QueryClientProvider,
+        { client: queryClient },
+        createElement(PrecisionChatPane, {
+          activeThread: null,
+          displayRef: "Hub",
+          transcriptMessages: [],
+          fallbackMessages: [
+            { id: "fb-1", role: "agent", text: "Hub reply here", timestamp: "10:00" },
+          ],
+          isLoadingTranscript: false,
+          composerValue: "",
+          onComposerChange: () => {},
+          onSend: () => {},
+          onSubmitQuestions: () => {},
+          answeredQuestions: {},
+        }),
+      ),
+    );
+    expect(hubFallbackHtml).toContain('data-testid="chat-msg-improve-btn"');
+  });
 });

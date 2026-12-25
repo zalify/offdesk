@@ -681,13 +681,57 @@ impl MachineManager {
                 }
             }
         };
-        if report.queued_notices > 0 {
+        let digest_queued = self.tick_improvement_digests(now).await;
+        if report.queued_notices > 0 || digest_queued > 0 {
             self.deliver_due_bot_messages().await;
         }
         for job in &report.jobs {
             self.dispatch_routine_job(job).await;
         }
         report
+    }
+
+    /// Lightweight zero-LLM improvement digest pass: queues a summary notice to each
+    /// maintainer Bot that has qualified improvements due. Does nothing when no digests
+    /// are due.
+    pub async fn tick_improvement_digests(&self, now: i64) -> usize {
+        let Ok(conn) = self.db.get() else { return 0 };
+        let digests = match crate::db::bot_improvements::collect_due_digests(&conn, now) {
+            Ok(d) => d,
+            Err(error) => {
+                tracing::warn!("bot improvements digest check: {error}");
+                return 0;
+            }
+        };
+        if digests.is_empty() {
+            return 0;
+        }
+        let mut queued = 0;
+        for digest in digests {
+            match bot_messages::queue_line_notice(
+                &conn,
+                &digest.user_id,
+                &digest.maintainer_bot_id,
+                &digest.message,
+            ) {
+                Ok(true) => {
+                    queued += 1;
+                    if let Err(error) =
+                        crate::db::bot_improvements::mark_digest_sent(&conn, &digest, now)
+                    {
+                        tracing::warn!("bot improvements mark_digest_sent: {error}");
+                    }
+                }
+                Ok(false) => {}
+                Err(error) => {
+                    tracing::warn!(
+                        "bot improvements queue_line_notice for {}: {error}",
+                        digest.maintainer_bot_id
+                    );
+                }
+            }
+        }
+        queued
     }
 
     /// Send a claimed patrol, tidy, or study run to its Bot's machine. When that is not

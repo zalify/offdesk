@@ -287,4 +287,57 @@ describe("PrecisionTeamOpsDashboard SSR rendering", () => {
     expect(html).toContain('data-testid="ops-debug-rerun-btn"');
     expect(html).toContain('data-testid="ops-debug-save-prompt-btn"');
   });
+
+  it("renders the 「改进线索」 (Improvements) tab with BotImprovementsPanel", () => {
+    const html = renderToStaticMarkup(
+      createElement(PrecisionTeamOpsDashboard, {
+        spaceId: "space-sales",
+        spaceName: "嘉顺外贸",
+        isZh: true,
+        initialTab: "improvements",
+        initialData: {
+          improvements: {
+            improvements: [
+              {
+                id: "imp-7",
+                seq: 7,
+                ref_code: "I-7",
+                space_id: "space-sales",
+                area: "skill",
+                key_label: "sample-follow-up",
+                observation: "打样确认后未自动附上交期与运费口径。",
+                status: "open",
+                severity: "urgent",
+                occurrence_count: 3,
+                distinct_bots_count: 1,
+                distinct_tasks_count: 2,
+                linked_work_item_ref: null,
+                maintainer_bot_id: null,
+                resolution_note: null,
+                last_notified_at: null,
+                first_seen_at: 1_700_000_000_000,
+                last_seen_at: 1_700_000_500_000,
+                updated_at: 1_700_000_500_000,
+              },
+            ],
+            counts: {
+              open: 1,
+              linked: 0,
+              verifying: 0,
+              resolved: 0,
+              dismissed: 0,
+              ready: 1,
+            },
+          },
+        },
+      }),
+    );
+
+    expect(html).toContain('data-testid="team-ops-tab-improvements"');
+    expect(html).toContain('data-testid="team-ops-panel-improvements"');
+    expect(html).toContain('data-testid="bot-improvements-panel"');
+    expect(html).toContain("I-7");
+    expect(html).toContain("Skill 流程");
+    expect(html).toContain("打样确认后未自动附上交期与运费口径。");
+  });
 });

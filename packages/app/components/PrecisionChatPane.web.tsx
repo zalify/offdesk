@@ -14,6 +14,7 @@ import {
   Check,
   Download,
   FileText,
+  Flag,
   Image as ImageIcon,
   Layers,
   Loader2,
@@ -181,6 +182,7 @@ import {
 } from "./PrecisionAgentIcon.web";
 import { PrecisionMcpErrorCard } from "./PrecisionMcpErrorCard.web";
 import { BotAskCard } from "./BotAskCard.web";
+import { BotImproveDialog } from "./BotImproveDialog.web";
 import {
   PrecisionChatComposer,
   type ChatAgentActivity,
@@ -643,6 +645,8 @@ interface TranscriptMessageRowProps {
   ) => Promise<void> | void;
   hasNudgeQuestionConfirm: boolean;
   onNudgeQuestionConfirm: () => Promise<void> | void;
+  canImproveMessage: boolean;
+  onImproveMessage: (messageId: string, messageText: string) => void;
 }
 
 /** The list is rebuilt on every poll: what matters is whether its cards look the same. */
@@ -691,7 +695,9 @@ function areTranscriptMessageRowPropsEqual(
     prev.questionResolved !== next.questionResolved ||
     prev.onSubmitQuestions !== next.onSubmitQuestions ||
     prev.hasNudgeQuestionConfirm !== next.hasNudgeQuestionConfirm ||
-    prev.onNudgeQuestionConfirm !== next.onNudgeQuestionConfirm
+    prev.onNudgeQuestionConfirm !== next.onNudgeQuestionConfirm ||
+    prev.canImproveMessage !== next.canImproveMessage ||
+    prev.onImproveMessage !== next.onImproveMessage
   ) {
     return false;
   }
@@ -961,6 +967,8 @@ const TranscriptMessageRow = React.memo(function TranscriptMessageRow({
   onSubmitQuestions,
   hasNudgeQuestionConfirm,
   onNudgeQuestionConfirm,
+  canImproveMessage,
+  onImproveMessage,
 }: TranscriptMessageRowProps) {
   const timeStr = chatBubbleTimeLabel(msg.at_ms, isZh);
   const timeTitle = chatBubbleFullTime(msg.at_ms, isZh);
@@ -1172,8 +1180,29 @@ const TranscriptMessageRow = React.memo(function TranscriptMessageRow({
   }
 
   // Agent Markdown prose
+  const showImprove = canImproveMessage && Boolean(msg.text.trim());
   return (
-    <ChatMessage align="start" time={timeStr || undefined} timeTitle={timeTitle}>
+    <ChatMessage
+      align="start"
+      time={timeStr || undefined}
+      timeTitle={timeTitle}
+      actions={
+        showImprove ? (
+          <Button
+            variant="ghost"
+            size="xs"
+            data-testid="chat-msg-improve-btn"
+            aria-label={isZh ? "这里需要改进" : "Needs improvement"}
+            title={isZh ? "这里需要改进" : "Needs improvement"}
+            className="h-5 gap-1 px-1.5 text-[11.5px] font-normal text-foreground-muted hover:text-foreground pointer-coarse:h-9 pointer-coarse:px-2.5 pointer-coarse:text-xs"
+            onClick={() => onImproveMessage(msg.id, msg.text)}
+          >
+            <Flag size={11} strokeWidth={1.8} />
+            <span>{isZh ? "需要改进" : "Improve"}</span>
+          </Button>
+        ) : null
+      }
+    >
       <MarkdownBubble
         text={msg.text}
         knownDrafts={knownDraftRefs}
@@ -1193,6 +1222,8 @@ interface FallbackMessageRowProps {
   knownDraftRefs: readonly KnownDraftRef[];
   knownAgentRefs: readonly KnownAgentRef[];
   onProseClick: (e: React.MouseEvent<HTMLDivElement>) => void;
+  canImproveMessage: boolean;
+  onImproveMessage: (messageId: string, messageText: string) => void;
 }
 
 function areFallbackMessageRowPropsEqual(
@@ -1203,7 +1234,9 @@ function areFallbackMessageRowPropsEqual(
     prev.isZh !== next.isZh ||
     prev.knownDraftRefs !== next.knownDraftRefs ||
     prev.knownAgentRefs !== next.knownAgentRefs ||
-    prev.onProseClick !== next.onProseClick
+    prev.onProseClick !== next.onProseClick ||
+    prev.canImproveMessage !== next.canImproveMessage ||
+    prev.onImproveMessage !== next.onImproveMessage
   ) {
     return false;
   }
@@ -1222,6 +1255,8 @@ const FallbackMessageRow = React.memo(function FallbackMessageRow({
   knownDraftRefs,
   knownAgentRefs,
   onProseClick,
+  canImproveMessage,
+  onImproveMessage,
 }: FallbackMessageRowProps) {
   if (msg.role === "user") {
     const { sender: senderName, body: cleanBody } = parseMessageSenderPrefix(
@@ -1267,8 +1302,28 @@ const FallbackMessageRow = React.memo(function FallbackMessageRow({
       </ChatMessage>
     );
   }
+  const showImprove = canImproveMessage && Boolean(msg.text.trim());
   return (
-    <ChatMessage align="start" time={msg.timestamp || undefined}>
+    <ChatMessage
+      align="start"
+      time={msg.timestamp || undefined}
+      actions={
+        showImprove ? (
+          <Button
+            variant="ghost"
+            size="xs"
+            data-testid="chat-msg-improve-btn"
+            aria-label={isZh ? "这里需要改进" : "Needs improvement"}
+            title={isZh ? "这里需要改进" : "Needs improvement"}
+            className="h-5 gap-1 px-1.5 text-[11.5px] font-normal text-foreground-muted hover:text-foreground pointer-coarse:h-9 pointer-coarse:px-2.5 pointer-coarse:text-xs"
+            onClick={() => onImproveMessage(msg.id, msg.text)}
+          >
+            <Flag size={11} strokeWidth={1.8} />
+            <span>{isZh ? "需要改进" : "Improve"}</span>
+          </Button>
+        ) : null
+      }
+    >
       <MarkdownBubble
         text={msg.text}
         knownDrafts={knownDraftRefs}
@@ -1488,6 +1543,26 @@ export function PrecisionChatPane({
   const [waitingChoiceByRequestId, setWaitingChoiceByRequestId] = useState<
     Record<string, string>
   >({});
+  const [improveTarget, setImproveTarget] = useState<{
+    messageId: string;
+    messagePreview: string;
+  } | null>(null);
+
+  const handleImproveMessage = useCallback(
+    (messageId: string, messageText: string) => {
+      setImproveTarget({ messageId, messagePreview: messageText });
+    },
+    [],
+  );
+
+  const canImproveTranscriptMessage = Boolean(activeAgentId || activeBotName);
+  const resolvedImproveSpaceId =
+    currentSpaceId &&
+    currentSpaceId !== ORG_OVERVIEW_SCOPE_ID &&
+    currentSpaceId !== "all" &&
+    currentSpaceId !== "__all__"
+      ? currentSpaceId
+      : null;
 
   const threadKey = activeThread?.id ?? "__new__";
   const machineId = activeThread?.machineId || "";
@@ -2805,6 +2880,8 @@ export function PrecisionChatPane({
               onSubmitQuestions={handleSubmitQuestionsStable}
               hasNudgeQuestionConfirm={hasNudgeQuestionConfirm}
               onNudgeQuestionConfirm={handleNudgeQuestionConfirmStable}
+              canImproveMessage={canImproveTranscriptMessage}
+              onImproveMessage={handleImproveMessage}
             />
             </React.Fragment>
           );
@@ -2818,6 +2895,8 @@ export function PrecisionChatPane({
             knownDraftRefs={knownDraftRefs}
             knownAgentRefs={knownAgentRefs}
             onProseClick={handleProseClick}
+            canImproveMessage
+            onImproveMessage={handleImproveMessage}
           />
         ))
       ) : (
@@ -2908,10 +2987,12 @@ export function PrecisionChatPane({
       answeredQuestionAt,
       blockWindow.startIndex,
       blocks,
+      canImproveTranscriptMessage,
       cardsByMessage,
       displayRef,
       expandedToolGroups,
       handleComposerSend,
+      handleImproveMessage,
       handleNudgeQuestionConfirmStable,
       handleOpenMedia,
       handleOpenMentioned,
@@ -3678,6 +3759,20 @@ export function PrecisionChatPane({
           />
         </React.Suspense>
       ) : null}
+
+      <BotImproveDialog
+        open={Boolean(improveTarget)}
+        onOpenChange={(open) => {
+          if (!open) setImproveTarget(null);
+        }}
+        messageId={improveTarget?.messageId ?? null}
+        messagePreview={improveTarget?.messagePreview ?? ""}
+        botId={activeAgentId}
+        botName={activeBotName}
+        spaceId={resolvedImproveSpaceId}
+        isZh={isZh}
+        onNotice={(msg) => showNotice(msg)}
+      />
     </div>
     </>
   );

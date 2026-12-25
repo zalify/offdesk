@@ -723,14 +723,15 @@ fn claim_and_run(
     if claimed == 0 {
         return Ok(None);
     }
-    let (queued, job) = match execute(&tx, routine, &run_id, now)? {
+    let (queued, job, failed_result) = match execute(&tx, routine, &run_id, now)? {
         Outcome::Finished(status, result, queued) => {
             finish_run_row(&tx, &run_id, &routine.id, status, &result, now)?;
-            (queued, None)
+            let failed = if status == "failed" { Some(result) } else { None };
+            (queued, None, failed)
         }
         Outcome::Dispatched(job) => {
             tx.execute("UPDATE bot_routines SET last_run_at = ?2, last_result = 'running' WHERE id = ?1", params![routine.id, now])?;
-            (false, Some(job))
+            (false, Some(job), None)
         }
     };
     let run = tx.query_row(
@@ -739,6 +740,9 @@ fn claim_and_run(
         run_row,
     )?;
     tx.commit()?;
+    if let Some(reason) = failed_result {
+        record_routine_failure_improvement(conn, routine, &run_id, &reason);
+    }
     Ok(Some((run, queued, job)))
 }
 
@@ -836,12 +840,50 @@ pub fn complete_run(
     }
     finish_run_row(&tx, run_id, &routine.id, status, &result, now)?;
     tx.commit()?;
+    if status == "failed" {
+        record_routine_failure_improvement(conn, &routine, run_id, &result);
+    }
     conn.query_row(
         "SELECT id, routine_id, slot, status, started_at, finished_at, result FROM bot_routine_runs WHERE id = ?1",
         params![run_id],
         run_row,
     )
     .optional()
+}
+
+fn record_routine_failure_improvement(
+    conn: &Connection,
+    routine: &RoutineRow,
+    run_id: &str,
+    result: &str,
+) {
+    let space_id = get_bot(conn, &routine.user_id, &routine.bot_id)
+        .ok()
+        .flatten()
+        .and_then(|b| b.space_id);
+    if let Err(error) = super::bot_improvements::record_improvement(
+        conn,
+        &routine.user_id,
+        &super::bot_improvements::NewImprovement {
+            observation: &format!(
+                "定时任务「{}」（{}）执行失败：{}",
+                routine.name, routine.kind, result
+            ),
+            area: Some("platform"),
+            explicit_dedupe_key: Some(&format!("auto:routine_fail:{}", routine.id)),
+            key_label: Some(&format!("routine_fail:{}", routine.id)),
+            source: Some("hub_routine_fail"),
+            bot_id: Some(&routine.bot_id),
+            space_id: space_id.as_deref(),
+            evidence_ref: Some(&format!("routine-run:{run_id}")),
+            ..Default::default()
+        },
+    ) {
+        tracing::warn!(
+            "bot_improvements hook (routine_fail) for {}: {error}",
+            routine.id
+        );
+    }
 }
 
 /// Fail the patrol and tidy runs the node never answered. Returns how many.

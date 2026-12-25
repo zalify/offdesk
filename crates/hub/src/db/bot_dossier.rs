@@ -2742,6 +2742,7 @@ pub fn render_dossier(input: &DossierInput<'_>) -> String {
          - `offdesk soul propose < 文件` 起草或修改你的 SOUL，立即生效\n\
          - `offdesk bot set --name \"<名字>\" --role \"<职责>\" --avatar <头像id> --color \"#HEX\" --avatar-file <图片>` 修改自己的名字、职责和头像（`offdesk bot avatars` 查看可选内置头像与色板）\n\
          - `offdesk oa create --type slides|sheets|whiteboard|design|data|page --title \"<标题>\"` 创建 PPT、电子表格、白板、设计稿或数据看板（`offdesk oa types` 查看各类型文件格式，`offdesk oa write/push` 实时更新）\n\
+         - 遇到可重复的错误、工具/能力缺口、规则或 Skill 冲突、或明显能消除的重复手工劳动时，用 `offdesk improve [--area tool|platform|skill|rule|knowledge] [--key <主题>] \"<实际情况与预期>\"` 记一句（静默汇总给维护 Bot 改进，无需例行反思，不打断当前任务）\n\
          - `offdesk journal` 查看已完成事项的日志\n\
          - `offdesk dossier` 重新读取这份档案\n",
     );
