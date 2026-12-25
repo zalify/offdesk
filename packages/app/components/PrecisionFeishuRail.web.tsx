@@ -82,7 +82,6 @@ export const PRECISION_FEISHU_STREAM_WIDTH = 296;
 
 export interface PrecisionFeishuRailProps {
   tauriDesktop: boolean;
-  isMacTauri: boolean;
   dragRegionStyle?: React.CSSProperties;
   noDragRegionStyle?: React.CSSProperties;
   activeNav: PrecisionPrimaryView;
@@ -119,7 +118,6 @@ const RAIL_ITEMS: readonly {
  */
 export function PrecisionFeishuRail({
   tauriDesktop,
-  isMacTauri,
   dragRegionStyle,
   noDragRegionStyle,
   activeNav,
@@ -138,10 +136,7 @@ export function PrecisionFeishuRail({
 
   return (
     <aside
-      className={cn(
-        "box-border flex h-full w-[56px] shrink-0 flex-col items-center justify-between border-r border-border-outline/80 bg-sidebar pb-2.5 select-none",
-        isMacTauri ? "pt-9" : "pt-2.5",
-      )}
+      className="box-border flex h-full w-[56px] shrink-0 flex-col items-center justify-between border-r border-border-outline/80 bg-sidebar py-2.5 select-none"
       style={dragRegionStyle}
       data-tauri-drag-region={tauriDesktop ? true : undefined}
       data-testid="precision-feishu-rail"

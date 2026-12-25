@@ -1120,6 +1120,72 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
     });
   }
 
+  test("On a Mac the window buttons get a strip of their own above all three columns", async ({ browser }) => {
+    const context = await browser.newContext({
+      viewport: { width: 1200, height: 800 },
+      locale: "zh-CN",
+      deviceScaleFactor: 2,
+      userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko)",
+    });
+    const page = await context.newPage();
+    await setupApiMocks(page);
+    await hideFeedbackHint(page);
+    await page.goto(`${baseUrl}/?token=layout-guard`, { waitUntil: "networkidle" });
+    const shell = page.locator('[data-testid="precision-desktop-shell"]');
+    const strip = shell.locator('[data-testid="app-title-bar"]');
+    const rail = page.locator('[data-testid="precision-feishu-rail"]');
+    // In a browser there are no window buttons, so no strip
+    await expect(rail).toBeVisible();
+    await expect(strip).toHaveCount(0);
+
+    // The shell looks for Tauri when it renders: with the page loaded, the next render is the Mac app's
+    await page.evaluate(() => {
+      Object.assign(window, { __TAURI_INTERNALS__: { invoke: async () => null, transformCallback: () => 0 } });
+    });
+    for (const nav of ["tasks", "docs", "files", "chat"]) {
+      await page.locator(`[data-testid="precision-nav-${nav}"]`).click();
+      await page.waitForTimeout(300);
+      expect(await strip.boundingBox(), nav).toEqual({ x: 0, y: 0, width: 1200, height: 36 });
+      const { under, bottoms } = await shell.evaluate((el) => {
+        const bar = el.querySelector('[data-testid="app-title-bar"]')!;
+        return {
+          // What the window buttons cover, about 70px wide
+          under: [4, 15, 39, 63, 72].flatMap((x) =>
+            [4, 18, 32].map((y) => bar.contains(document.elementFromPoint(x, y))),
+          ),
+          bottoms: [...el.children]
+            .filter((c) => !c.contains(bar) && c.getBoundingClientRect().height > 0)
+            .map((c) => {
+              const r = c.getBoundingClientRect();
+              return [r.top, r.bottom];
+            }),
+        };
+      });
+      expect(under, nav).not.toContain(false);
+      expect(bottoms.length, nav).toBeGreaterThan(1);
+      for (const column of bottoms) expect(column, nav).toEqual([36, 800]);
+      if (process.env.LAYOUT_SHOTS) {
+        await page.evaluate(() => {
+          document.querySelector("#mac-buttons")?.remove();
+          const d = document.createElement("div");
+          d.id = "mac-buttons";
+          d.style.cssText = "position:fixed;inset:0 auto auto 0;z-index:9999;pointer-events:none";
+          d.innerHTML = ["#ff5f57", "#febc2e", "#28c840"]
+            .map((c, i) => `<i style="position:absolute;top:11px;left:${8 + i * 24}px;width:14px;height:14px;border-radius:50%;background:${c}"></i>`)
+            .join("");
+          document.body.append(d);
+        });
+        await page.screenshot({ path: path.join(process.env.LAYOUT_SHOTS, `mac-strip-${nav}.png`) });
+      }
+    }
+
+    // Classic mode's sidebar has room for the buttons
+    await page.locator('[data-testid="desktop-shell-mode-toggle"]').click();
+    await expect(page.locator('[data-testid="precision-sidebar"]')).toBeVisible();
+    await expect(strip).toHaveCount(0);
+    await context.close();
+  });
+
   for (const count of [2, 8, 20]) {
     test(`The message column's Space menu keeps one inset and one column of icons with ${count} Spaces`, async ({ browser }) => {
       const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, locale: "zh-CN", deviceScaleFactor: 2 });
