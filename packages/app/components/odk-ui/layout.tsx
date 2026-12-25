@@ -177,6 +177,7 @@ export function DetailStep({
   children?: React.ReactNode;
 }) {
   const frame = useDetailFrame();
+  useMobileBackHandler(true, onBack);
   return (
     <DetailFrameContext.Provider value={{ ...frame, onBack, backLabel: undefined, waiting: undefined }}>
       {children}

@@ -44,6 +44,7 @@ import { prepareScreenshot } from "@/lib/feedbackImages";
 import {
   closeFeedback,
 } from "@/lib/feedbackOpen";
+import { useMobileBackHandler } from "@/lib/mobileBackNavigation";
 import { openExternalUrl } from "@/lib/openExternalUrl";
 import { useOdkUiStore } from "@/lib/odkUiStore";
 import { odkQueryClient, odkQueryKeys } from "@/lib/queryClient";
@@ -500,6 +501,7 @@ export function PrecisionFeedbackDialog({
 
   const sent = draft.send.status === "sent" ? draft.send.receipt : null;
   const sending = draft.send.status === "sending";
+  useMobileBackHandler(Boolean(feedback) && !sending, closeFeedback);
 
   return (
     <Dialog
