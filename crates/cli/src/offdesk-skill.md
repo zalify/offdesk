@@ -149,7 +149,7 @@ offdesk run check 2 "页面刷新"   # by number, or by words from the item
 ```
 
 ### 8. Cross-terminal / multi-agent coordination → `offdesk msg`, `ls`, `read`, `send`, `wait`
-Inspect or coordinate with other terminals and agents on any connected machine:
+Inspect or coordinate with plain (non-Bot) terminals on any connected machine (**to message another Bot — awake or hibernated — always use `offdesk question @handle` or `offdesk handoff @handle`, which auto-wakes hibernated Bots; `offdesk msg send --to <bot>` also auto-routes to `offdesk question` as a safety net**):
 ```bash
 offdesk ls
 offdesk read <terminal-id>
