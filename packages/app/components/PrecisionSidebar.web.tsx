@@ -186,6 +186,9 @@ import {
   WorkspaceLogoPicker,
   WorkspaceSquareLogo,
 } from "./PrecisionWorkspaceLogo.web";
+import { PrecisionSidebarInbox } from "./PrecisionSidebarInbox.web";
+
+const SIDEBAR_IM_MODE_STORAGE_KEY = "odk:sidebar-im-mode:v1";
 
 const NAV_ICONS: Record<
   PrecisionNavItemId,
@@ -257,6 +260,10 @@ export interface PrecisionSidebarProps {
   activeThread: LocalAgentTaskRecord | null;
   /** Optional controlled pinned thread IDs (defaults to `useOdkUiStore`). */
   pinnedThreadIds?: readonly string[];
+  /** Optional Pin/Unpin callback (defaults to `useOdkUiStore`'s `togglePinThread`). */
+  onTogglePinThread?: (threadId: string) => void;
+  /** Initial Bots sidebar view mode ("inbox" = Feishu stream, "tree" = classic team tree). */
+  defaultAgentsListMode?: "inbox" | "tree";
   regularThreads: readonly LocalAgentTaskRecord[];
   /** Every conversation, outside this space too: names the one a derived conversation came from. */
   allThreads?: readonly LocalAgentTaskRecord[];
@@ -374,6 +381,8 @@ export function PrecisionSidebar({
   threadForks,
   activeThread,
   pinnedThreadIds: controlledPinnedThreadIds,
+  onTogglePinThread: controlledTogglePinThread,
+  defaultAgentsListMode,
   regularThreads,
   allThreads,
   formatThreadRef,
@@ -417,6 +426,29 @@ export function PrecisionSidebar({
   const settingsAttention = useCloudInvitations().length > 0;
 
   const [accentMenuOpen, setAccentMenuOpen] = useState(false);
+  const [agentsListMode, setAgentsListMode] = useState<"inbox" | "tree">(() => {
+    if (defaultAgentsListMode) return defaultAgentsListMode;
+    if (typeof window !== "undefined") {
+      try {
+        const stored = window.localStorage.getItem(SIDEBAR_IM_MODE_STORAGE_KEY);
+        if (stored === "tree" || stored === "inbox") return stored;
+      } catch {
+        // Ignore storage errors in restricted WebViews
+      }
+      return "inbox";
+    }
+    return "tree";
+  });
+  const handleChangeAgentsListMode = useCallback((next: "inbox" | "tree") => {
+    setAgentsListMode(next);
+    if (typeof window !== "undefined") {
+      try {
+        window.localStorage.setItem(SIDEBAR_IM_MODE_STORAGE_KEY, next);
+      } catch {
+        // Ignore storage errors in restricted WebViews
+      }
+    }
+  }, []);
   const [createMenuOpen, setCreateMenuOpen] = useState(false);
   const [switcherOpen, setSwitcherOpen] = useState(false);
   const [agentsUnreadOnly, setAgentsUnreadOnly] = useState(false);
@@ -904,8 +936,11 @@ export function PrecisionSidebar({
   const isOrgOverview = !activeSpace;
   const spaceCopy = spaceSwitcherCopy(orgLayer, isZh);
   const storePinnedThreadIds = useOdkUiStore((s) => s.pinnedThreadIds);
+  const storeTogglePinThread = useOdkUiStore((s) => s.togglePinThread);
   const effectivePinnedThreadIds =
     controlledPinnedThreadIds ?? storePinnedThreadIds;
+  const effectiveTogglePinThread =
+    controlledTogglePinThread ?? storeTogglePinThread;
   const pinnedThreadIdSet = useMemo(
     () => new Set(effectivePinnedThreadIds),
     [effectivePinnedThreadIds],
@@ -2192,7 +2227,7 @@ export function PrecisionSidebar({
                       {unreadAgentCount > 0 ? (
                         <span
                           data-testid="precision-nav-bots-unread-count"
-                          className="inline-flex h-[17px] min-w-[17px] items-center justify-center rounded-full bg-brand px-1 font-mono text-[10px] font-semibold leading-none text-white"
+                          className="inline-flex h-[17px] min-w-[17px] items-center justify-center rounded-full bg-red-500 px-1 font-mono text-[10px] font-semibold leading-none text-white"
                           title={
                             isZh
                               ? `${unreadAgentCount} 个智能体有未读消息`
@@ -2217,13 +2252,127 @@ export function PrecisionSidebar({
 
         {activeNav === "bots" ? (
           <div
-            className="-ml-3 -mr-2.5 flex min-h-0 flex-1 flex-col gap-0.5 overflow-x-hidden overflow-y-auto border-t border-border-outline pt-2.5 pr-2.5 pl-3"
+            className="-ml-3 -mr-2.5 flex min-h-0 flex-1 flex-col gap-0.5 overflow-x-hidden overflow-y-auto border-t border-border-outline pt-2 pr-2.5 pl-3"
             role="list"
             aria-label={isZh ? "智能体" : "Agents"}
             data-testid="precision-agents-list"
+            data-agents-list-mode={agentsListMode}
             onPointerMove={releaseHoverHold}
             onMouseLeave={cancelHoverSwitch}
           >
+            {/* 2-segment toggle: Feishu Unified Message Stream vs Classic Team Tree */}
+            <div
+              className="mb-1.5 grid shrink-0 grid-cols-2 gap-0.5 rounded-lg border border-border-outline bg-background-secondary/70 p-0.5"
+              role="group"
+              aria-label={isZh ? "视图模式" : "List mode"}
+            >
+              <UnstyledAction
+                onClick={() => handleChangeAgentsListMode("inbox")}
+                aria-pressed={agentsListMode === "inbox"}
+                data-testid="precision-sidebar-mode-inbox"
+                className={cn(
+                  "flex h-6 items-center justify-center rounded-md text-[11.5px] font-medium transition-colors",
+                  agentsListMode === "inbox"
+                    ? "bg-card text-foreground shadow-xs"
+                    : "text-foreground-muted hover:text-foreground",
+                )}
+              >
+                {isZh ? "消息流" : "Inbox"}
+              </UnstyledAction>
+              <UnstyledAction
+                onClick={() => handleChangeAgentsListMode("tree")}
+                aria-pressed={agentsListMode === "tree"}
+                data-testid="precision-sidebar-mode-tree"
+                className={cn(
+                  "flex h-6 items-center justify-center rounded-md text-[11.5px] font-medium transition-colors",
+                  agentsListMode === "tree"
+                    ? "bg-card text-foreground shadow-xs"
+                    : "text-foreground-muted hover:text-foreground",
+                )}
+              >
+                {isZh ? "团队树" : "Team"}
+              </UnstyledAction>
+            </div>
+
+            {agentsListMode === "inbox" ? (
+              <div className="flex min-h-0 flex-1 flex-col">
+                <PrecisionSidebarInbox
+                  threads={regularThreads}
+                  agents={agents}
+                  botGroups={botGroups}
+                  pinnedThreadIds={effectivePinnedThreadIds}
+                  onTogglePinThread={effectiveTogglePinThread}
+                  threadLiveActivityById={threadLiveActivityById}
+                  activeThreadId={activeThread?.id ?? null}
+                  activeBotGroupId={selectedBotGroupId}
+                  selectedAgentId={selectedAgentId}
+                  onSelectThread={onSelectThread}
+                  onSelectAgent={onSelectAgent}
+                  onSelectAgentThread={onSelectAgentThread}
+                  onSelectBotGroup={onSelectBotGroup}
+                  onHoverRow={(row, buttons) => {
+                    if (row.kind === "group" && row.group && onSelectBotGroup) {
+                      const targetGroup = row.group;
+                      scheduleHoverSwitch(() => onSelectBotGroup(targetGroup), buttons);
+                    } else if (row.agent && row.thread) {
+                      const targetAgent = row.agent;
+                      const targetThread = row.thread;
+                      scheduleHoverSwitch(() => {
+                        if (onSelectAgentThread) {
+                          onSelectAgentThread(targetAgent, targetThread);
+                        } else if (targetThread.id === targetAgent.terminalId) {
+                          onSelectAgent(targetAgent);
+                        } else {
+                          onSelectThread(targetThread);
+                        }
+                      }, buttons);
+                    } else if (row.thread) {
+                      const targetThread = row.thread;
+                      scheduleHoverSwitch(() => onSelectThread(targetThread), buttons);
+                    } else if (row.agent) {
+                      const targetAgent = row.agent;
+                      scheduleHoverSwitch(() => onSelectAgent(targetAgent), buttons);
+                    }
+                  }}
+                  onHoverLeave={cancelHoverSwitch}
+                  nowMs={nowMs}
+                />
+                {onOpenPixelOffice || onNewBotGroup ? (
+                  <div className="mt-1.5 flex shrink-0 items-center gap-1 border-t border-border-outline/70 pt-1.5">
+                    {onOpenPixelOffice ? (
+                      <Button
+                        variant="ghost"
+                        size="xs"
+                        className={cn(
+                          "h-7 flex-1 justify-center gap-1 text-[11.5px] text-foreground-muted hover:text-foreground",
+                          isPixelOfficeOpen && "bg-accent text-foreground",
+                        )}
+                        data-testid="precision-pixel-office-nav"
+                        onClick={onOpenPixelOffice}
+                      >
+                        <Settings2 size={12.5} strokeWidth={1.85} className="shrink-0" />
+                        <span className="truncate">
+                          {isZh ? "管理智能体" : "Manage"}
+                        </span>
+                      </Button>
+                    ) : null}
+                    {onNewBotGroup ? (
+                      <Button
+                        variant="ghost"
+                        size="xs"
+                        className="h-7 shrink-0 justify-center gap-1 px-2 text-[11.5px] text-foreground-muted hover:text-foreground"
+                        data-testid="precision-bot-groups-new"
+                        onClick={onNewBotGroup}
+                      >
+                        <Plus size={12} strokeWidth={2} className="shrink-0" />
+                        <span>{isZh ? "建群" : "Group"}</span>
+                      </Button>
+                    ) : null}
+                  </div>
+                ) : null}
+              </div>
+            ) : (
+              <>
             {onOpenPixelOffice ? (
               <NavRow
                 role="listitem"
@@ -2612,7 +2761,7 @@ export function PrecisionSidebar({
                         {isCollapsed && group.unreadCount > 0 ? (
                           <span
                             data-testid={`precision-bot-group-unread-${group.id}`}
-                            className="inline-flex h-[16px] min-w-[16px] shrink-0 items-center justify-center rounded-full bg-brand px-1 font-mono text-[10px] font-semibold leading-none text-white"
+                            className="inline-flex h-[16px] min-w-[16px] shrink-0 items-center justify-center rounded-full bg-red-500 px-1 font-mono text-[10px] font-semibold leading-none text-white"
                             title={
                               isZh
                                 ? `${group.unreadCount} 个智能体有未读消息`
@@ -2698,6 +2847,8 @@ export function PrecisionSidebar({
                 </span>
               </Button>
             ) : null}
+              </>
+            )}
           </div>
         ) : activeNav === "tasks" && renderTasksSidebar ? (
           <div
@@ -2709,7 +2860,7 @@ export function PrecisionSidebar({
           </div>
         ) : activeNav === "chat" ? (
           <div
-            className="-ml-3 -mr-2.5 flex min-h-0 flex-1 flex-col gap-0.5 overflow-x-hidden overflow-y-auto border-t border-border-outline pt-2.5 pr-2.5 pl-3"
+            className="-ml-3 -mr-2.5 flex min-h-0 flex-1 flex-col gap-0.5 overflow-x-hidden overflow-y-auto border-t border-border-outline pt-2 pr-2.5 pl-3"
             role="list"
             aria-label="Active threads"
             data-testid="precision-threads-list"
@@ -2717,6 +2868,96 @@ export function PrecisionSidebar({
             onPointerMove={releaseHoverHold}
             onMouseLeave={cancelHoverSwitch}
           >
+            {/* 2-segment toggle: Feishu Unified Message Stream vs Classic Chat List */}
+            <div
+              className="mb-1.5 grid shrink-0 grid-cols-2 gap-0.5 rounded-lg border border-border-outline bg-background-secondary/70 p-0.5"
+              role="group"
+              aria-label={isZh ? "视图模式" : "List mode"}
+            >
+              <UnstyledAction
+                onClick={() => handleChangeAgentsListMode("inbox")}
+                aria-pressed={agentsListMode === "inbox"}
+                data-testid="precision-sidebar-mode-inbox"
+                className={cn(
+                  "flex h-6 items-center justify-center rounded-md text-[11.5px] font-medium transition-colors",
+                  agentsListMode === "inbox"
+                    ? "bg-card text-foreground shadow-xs"
+                    : "text-foreground-muted hover:text-foreground",
+                )}
+              >
+                {isZh ? "消息流" : "Inbox"}
+              </UnstyledAction>
+              <UnstyledAction
+                onClick={() => handleChangeAgentsListMode("tree")}
+                aria-pressed={agentsListMode === "tree"}
+                data-testid="precision-sidebar-mode-tree"
+                className={cn(
+                  "flex h-6 items-center justify-center rounded-md text-[11.5px] font-medium transition-colors",
+                  agentsListMode === "tree"
+                    ? "bg-card text-foreground shadow-xs"
+                    : "text-foreground-muted hover:text-foreground",
+                )}
+              >
+                {isZh ? "经典列表" : "Classic"}
+              </UnstyledAction>
+            </div>
+
+            {agentsListMode === "inbox" ? (
+              <div className="flex min-h-0 flex-1 flex-col">
+                <PrecisionSidebarInbox
+                  threads={regularThreads}
+                  agents={agents}
+                  botGroups={botGroups}
+                  pinnedThreadIds={effectivePinnedThreadIds}
+                  onTogglePinThread={effectiveTogglePinThread}
+                  threadLiveActivityById={threadLiveActivityById}
+                  activeThreadId={activeThread?.id ?? null}
+                  activeBotGroupId={selectedBotGroupId}
+                  selectedAgentId={selectedAgentId}
+                  onSelectThread={onSelectThread}
+                  onSelectAgent={onSelectAgent}
+                  onSelectAgentThread={onSelectAgentThread}
+                  onSelectBotGroup={onSelectBotGroup}
+                  onHoverRow={(row, buttons) => {
+                    if (row.kind === "group" && row.group && onSelectBotGroup) {
+                      const targetGroup = row.group;
+                      scheduleHoverSwitch(() => onSelectBotGroup(targetGroup), buttons);
+                    } else if (row.agent && row.thread) {
+                      const targetAgent = row.agent;
+                      const targetThread = row.thread;
+                      scheduleHoverSwitch(() => {
+                        if (onSelectAgentThread) {
+                          onSelectAgentThread(targetAgent, targetThread);
+                        } else {
+                          onSelectThread(targetThread);
+                        }
+                      }, buttons);
+                    } else if (row.thread) {
+                      const targetThread = row.thread;
+                      scheduleHoverSwitch(() => onSelectThread(targetThread), buttons);
+                    } else if (row.agent && onSelectAgent) {
+                      const targetAgent = row.agent;
+                      scheduleHoverSwitch(() => onSelectAgent(targetAgent), buttons);
+                    }
+                  }}
+                />
+                {onNewBotGroup ? (
+                  <div className="mt-1.5 flex shrink-0 items-center gap-1 border-t border-border-outline/70 pt-1.5">
+                    <Button
+                      variant="ghost"
+                      size="xs"
+                      data-testid="precision-sidebar-inbox-new-group"
+                      onClick={onNewBotGroup}
+                      className="h-7 flex-1 justify-center gap-1.5 text-[11.5px] text-foreground-muted hover:text-foreground"
+                    >
+                      <MessageSquarePlus size={12.5} />
+                      <span>{isZh ? "建群协同" : "New Group"}</span>
+                    </Button>
+                  </div>
+                ) : null}
+              </div>
+            ) : (
+              <>
             <div className="flex items-center justify-between gap-1 px-2.5 pb-1">
               <span className="font-sans text-xs font-medium text-foreground-muted">
                 {isZh
@@ -2970,6 +3211,8 @@ export function PrecisionSidebar({
                 {formatFoldedDoneToggle(foldedDoneThreadIds.size, foldedDoneThreadsShown, isZh)}
               </Button>
             ) : null}
+              </>
+            )}
           </div>
         ) : (
           <div className="min-h-0 flex-1" />

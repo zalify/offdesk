@@ -1719,6 +1719,7 @@ export function PrecisionDesktopShell({
         threadForks={threadForks}
         activeThread={activeThread}
         pinnedThreadIds={pinnedThreadIds}
+        onTogglePinThread={(threadId) => togglePinThread(threadId)}
         regularThreads={regularThreads}
         allThreads={sortedThreads}
         formatThreadRef={formatThreadDisplayRef}
