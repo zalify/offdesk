@@ -1050,15 +1050,19 @@ export function PrecisionMobileShell({
   // workspace keeps its composer above it, so the dock stays in the flow there.
   const phoneMainRef = useRef<HTMLElement | null>(null);
   const dockRef = useRef<HTMLElement | null>(null);
+  const hasPhoneInboxEntries =
+    sortedThreads.length > 0 || agents.length > 0 || scopedBotGroups.length > 0;
   const showingPhoneInbox =
     !isFoldable &&
     activeNav === "chat" &&
     mobileImMode === "inbox" &&
+    hasPhoneInboxEntries &&
     !phoneInboxChatOpen;
   const showingPhoneInboxChat =
     !isFoldable &&
     activeNav === "chat" &&
     mobileImMode === "inbox" &&
+    hasPhoneInboxEntries &&
     phoneInboxChatOpen;
   const phoneShowsComposer =
     (activeNav === "chat" && !showingPhoneInbox) ||

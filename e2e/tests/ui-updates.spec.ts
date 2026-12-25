@@ -284,6 +284,12 @@ test('UI updates defer auto-reload while editing an unsaved note and resume once
     'plugin:event|listen',
   );
 
+  // On mobile IM inbox mode, open the first conversation if we landed on the inbox list
+  const firstInboxRow = page.locator('[data-testid^="mobile-im-row-"]').first();
+  if (await firstInboxRow.isVisible().catch(() => false)) {
+    await firstInboxRow.click();
+  }
+
   // Type unsaved text in ODK chat composer
   const composer = page.getByTestId('precision-chat-composer');
   await expect(composer).toBeVisible();
