@@ -225,3 +225,81 @@ export function summarizeResources(stats: ResourceStats): ComputerResourceSummar
       diskUsed !== null && diskTotal ? Math.round((diskUsed / diskTotal) * 100) : null,
   };
 }
+
+/** Open terminal tabs inside 电脑 -> 终端 for one machine. */
+export interface ComputerTerminalTabState {
+  openIds: string[];
+  activeId: string | null;
+}
+
+export const EMPTY_COMPUTER_TERMINAL_TABS: ComputerTerminalTabState = {
+  openIds: [],
+  activeId: null,
+};
+
+export function normalizeTerminalLaunchCwd(raw: string | null | undefined): string {
+  const trimmed = raw?.trim();
+  return trimmed ? trimmed : "~";
+}
+
+export function openComputerTerminalTab(
+  state: ComputerTerminalTabState,
+  terminalId: string,
+): ComputerTerminalTabState {
+  const openIds = state.openIds.includes(terminalId)
+    ? state.openIds
+    : [...state.openIds, terminalId];
+  return { openIds, activeId: terminalId };
+}
+
+export function closeComputerTerminalTab(
+  state: ComputerTerminalTabState,
+  terminalId: string,
+): ComputerTerminalTabState {
+  const idx = state.openIds.indexOf(terminalId);
+  if (idx === -1) {
+    return state.activeId === terminalId ? { ...state, activeId: null } : state;
+  }
+  const nextOpen = state.openIds.filter((id) => id !== terminalId);
+  if (state.activeId !== terminalId) {
+    return { openIds: nextOpen, activeId: state.activeId };
+  }
+  const nextActive = nextOpen[idx] ?? nextOpen[idx - 1] ?? null;
+  return { openIds: nextOpen, activeId: nextActive };
+}
+
+export function reconcileComputerTerminalTabs(
+  state: ComputerTerminalTabState,
+  validTerminalIds: ReadonlySet<string>,
+): ComputerTerminalTabState {
+  const nextOpen = state.openIds.filter((id) => validTerminalIds.has(id));
+  const activeStillValid =
+    state.activeId !== null && validTerminalIds.has(state.activeId);
+  if (nextOpen.length === state.openIds.length && (state.activeId === null || activeStillValid)) {
+    return state;
+  }
+  const nextActive = activeStillValid
+    ? state.activeId
+    : state.activeId !== null
+      ? (nextOpen[nextOpen.length - 1] ?? null)
+      : null;
+  return { openIds: nextOpen, activeId: nextActive };
+}
+
+/** Optimistically insert a newly created terminal into the shared Hub snapshot cache. */
+export function insertTerminalIntoHubSnapshotCache(terminal: TerminalInfo): void {
+  setSharedQueryData<BrowserStateSnapshot | null>(
+    odkQueryKeys.hubBootstrap(),
+    (prev) =>
+      prev
+        ? {
+            ...prev,
+            terminals: [
+              terminal,
+              ...(prev.terminals ?? []).filter((t) => t.id !== terminal.id),
+            ],
+          }
+        : prev,
+    null,
+  );
+}

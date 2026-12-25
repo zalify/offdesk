@@ -1,8 +1,13 @@
 import { describe, expect, it } from "vitest";
 import type { LocalAgentTaskRecord, TerminalInfo } from "@offdesk/shared";
 import {
+  closeComputerTerminalTab,
+  EMPTY_COMPUTER_TERMINAL_TABS,
   groupComputerTerminals,
+  normalizeTerminalLaunchCwd,
+  openComputerTerminalTab,
   parseComputerSectionSettings,
+  reconcileComputerTerminalTabs,
   summarizeResources,
 } from "./computerView";
 import type { TerminalBot } from "./terminalBotsApi";
@@ -67,5 +72,41 @@ describe("computerView", () => {
         ],
       }),
     ).toMatchObject({ cpuPercent: 23, memoryPercent: 50, diskPercent: 80, diskTotal: 500 * gb });
+  });
+
+  it("opens, closes, and reconciles direct terminal tabs", () => {
+    let tabs = openComputerTerminalTab(EMPTY_COMPUTER_TERMINAL_TABS, "t1");
+    tabs = openComputerTerminalTab(tabs, "t2");
+    tabs = openComputerTerminalTab(tabs, "t1");
+    expect(tabs).toEqual({ openIds: ["t1", "t2"], activeId: "t1" });
+
+    // Closing the active first tab falls forward to the neighbor
+    tabs = closeComputerTerminalTab(tabs, "t1");
+    expect(tabs).toEqual({ openIds: ["t2"], activeId: "t2" });
+
+    // Closing the last tab returns to list view (activeId: null)
+    tabs = closeComputerTerminalTab(tabs, "t2");
+    expect(tabs).toEqual({ openIds: [], activeId: null });
+
+    // Reconcile drops dead terminals and falls back cleanly
+    const reconciled = reconcileComputerTerminalTabs(
+      { openIds: ["t1", "t2", "t3"], activeId: "t2" },
+      new Set(["t1", "t3"]),
+    );
+    expect(reconciled).toEqual({ openIds: ["t1", "t3"], activeId: "t3" });
+
+    // When list view is intentionally open, reconcile preserves activeId: null
+    expect(
+      reconcileComputerTerminalTabs(
+        { openIds: ["t1", "t2"], activeId: null },
+        new Set(["t1"]),
+      ),
+    ).toEqual({ openIds: ["t1"], activeId: null });
+  });
+
+  it("normalizes terminal launch working directory", () => {
+    expect(normalizeTerminalLaunchCwd(undefined)).toBe("~");
+    expect(normalizeTerminalLaunchCwd("   ")).toBe("~");
+    expect(normalizeTerminalLaunchCwd("  ~/projects/webmux  ")).toBe("~/projects/webmux");
   });
 });
