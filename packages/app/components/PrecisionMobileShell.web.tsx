@@ -14,6 +14,7 @@ import {
   FolderTree,
   GitBranch,
   Hash,
+  Inbox,
   List,
   Menu,
   MessageSquare,
@@ -39,7 +40,12 @@ import {
 } from "lucide-react";
 import type { ChatReloadAvailability } from "@/lib/chatReload";
 import type { LocalAgentTaskRecord, SpaceInfo } from "@offdesk/shared";
+import type { BotGroupSummary } from "@/lib/botGroupsApi";
 import type { CloudTeamMember } from "@/lib/cloudClient";
+import {
+  buildImInboxRows,
+  computeImInboxCounts,
+} from "@/lib/imInboxModel";
 import {
   ORG_OVERVIEW_SCOPE_ID,
   filterAgentsByUnifiedScope,
@@ -175,6 +181,10 @@ import {
   WorkspaceLogoPicker,
   WorkspaceSquareLogo,
 } from "./PrecisionWorkspaceLogo.web";
+import { PrecisionMobileInbox } from "./PrecisionMobileInbox.web";
+
+const MOBILE_IM_MODE_STORAGE_KEY = "odk:mobile-im-mode:v1";
+type MobileImMode = "inbox" | "classic";
 
 export interface PrecisionMobileShellProps {
   /** On top of the phone's dock (a row of its own) or in the foldable's side rail; it takes up room, so it covers nothing. */
@@ -193,6 +203,11 @@ export interface PrecisionMobileShellProps {
     agent: PrecisionAgentMember,
   ) => Promise<LocalAgentTaskRecord | null | void> | void;
   agents?: readonly PrecisionAgentMember[];
+  botGroups?: readonly BotGroupSummary[];
+  activeBotGroupId?: string | null;
+  onSelectBotGroup?: (group: BotGroupSummary) => void;
+  /** Optional override for initial IM view mode ("inbox" | "classic"); defaults to "inbox" in browser and "classic" in SSR. */
+  defaultImMode?: MobileImMode;
   threadLiveActivityById?: ReadonlyMap<string, ThreadLiveActivity>;
   /** Temporary engine-switch links (child → parent) used to nest chats. */
   threadForks?: ThreadForkMap;
@@ -294,6 +309,10 @@ export function PrecisionMobileShell({
   onNewAgent,
   onStartAgentThread,
   agents = [],
+  botGroups = [],
+  activeBotGroupId = null,
+  onSelectBotGroup,
+  defaultImMode,
   threadLiveActivityById,
   threadForks,
   spaces = [],
@@ -361,6 +380,38 @@ export function PrecisionMobileShell({
     [pinnedThreadIds],
   );
   const [drawerOpen, setDrawerOpen] = useState(false);
+  const [phoneSpaceSwitcherOpen, setPhoneSpaceSwitcherOpen] = useState(false);
+  const [mobileImMode, setMobileImMode] = useState<MobileImMode>(() => {
+    if (defaultImMode) return defaultImMode;
+    if (typeof window === "undefined") return "classic";
+    try {
+      const saved = window.localStorage.getItem(MOBILE_IM_MODE_STORAGE_KEY);
+      if (saved === "classic" || saved === "inbox") return saved;
+    } catch {
+      // Ignore storage errors in sandboxed WebViews
+    }
+    return "inbox";
+  });
+  const [phoneInboxChatOpen, setPhoneInboxChatOpen] = useState(false);
+  const handleToggleMobileImMode = useCallback(() => {
+    setMobileImMode((prev) => {
+      const next: MobileImMode = prev === "inbox" ? "classic" : "inbox";
+      if (typeof window !== "undefined") {
+        try {
+          window.localStorage.setItem(MOBILE_IM_MODE_STORAGE_KEY, next);
+        } catch {
+          // Ignore storage errors in sandboxed WebViews
+        }
+      }
+      if (next === "inbox") {
+        setPhoneInboxChatOpen(false);
+        if (isFoldable && activeNav === "bots") {
+          setActiveNav("chat");
+        }
+      }
+      return next;
+    });
+  }, [activeNav, isFoldable, setActiveNav]);
   const [mobileAgentsFocusOnly, setMobileAgentsFocusOnly] = useState(false);
   const [phoneBotsSearchOpen, setPhoneBotsSearchOpen] = useState(false);
   useEffect(() => {
@@ -661,6 +712,35 @@ export function PrecisionMobileShell({
       ),
     [activeOfficeSpaceId, agents, sortedThreads, unifiedSpaces],
   );
+  const scopedBotGroups = useMemo(() => {
+    if (!activeSpaceObj) return botGroups;
+    const allowedIds = new Set<string>(
+      [
+        activeSpaceObj.id,
+        activeSpaceObj.localSpaceId,
+        activeSpaceObj.cloudListId,
+      ].filter((v): v is string => Boolean(v)),
+    );
+    return botGroups.filter((g) => !g.space_id || allowedIds.has(g.space_id));
+  }, [activeSpaceObj, botGroups]);
+  const imInboxCounts = useMemo(() => {
+    const rows = buildImInboxRows({
+      threads: regularThreads,
+      agents: scopedAgents,
+      botGroups: scopedBotGroups,
+      pinnedThreadIds,
+      threadLiveActivityById,
+      isZh,
+    });
+    return computeImInboxCounts(rows);
+  }, [
+    regularThreads,
+    scopedAgents,
+    scopedBotGroups,
+    pinnedThreadIds,
+    threadLiveActivityById,
+    isZh,
+  ]);
   const scopedThreads = useMemo(() => {
     if (threadScopeFilter === "all") return regularThreads;
     if (threadScopeFilter === "agent") {
@@ -752,6 +832,7 @@ export function PrecisionMobileShell({
       } else {
         setActiveNav("chat");
         setBotChatOpen(false);
+        setPhoneInboxChatOpen(true);
       }
     },
     [
@@ -796,6 +877,47 @@ export function PrecisionMobileShell({
   const subtaskGroupsExpanded = useOdkUiStore((s) => s.subtaskGroupsExpanded);
   const setSubtaskGroupExpanded = useOdkUiStore((s) => s.setSubtaskGroupExpanded);
 
+  const handleSelectInboxThread = useCallback(
+    (rec: LocalAgentTaskRecord) => {
+      const owner = agentByTerminalId.get(rec.id) ?? null;
+      setSelectedAgentId(owner ? owner.id : null);
+      onSelectThread(rec);
+      setDrawerOpen(false);
+      setAgentWorkspaceOpen(false);
+      setBotChatOpen(false);
+      setPhoneInboxChatOpen(true);
+    },
+    [agentByTerminalId, onSelectThread, setSelectedAgentId],
+  );
+
+  const handleSelectInboxAgent = useCallback(
+    (agent: PrecisionAgentMember) => {
+      setSelectedAgentId(agent.id);
+      const matched = resolveAgentPrimaryThread(agent, sortedThreads);
+      if (matched) {
+        onSelectThread(matched);
+      } else {
+        onSelectAgent?.(agent);
+      }
+      setDrawerOpen(false);
+      setAgentWorkspaceOpen(false);
+      setBotChatOpen(false);
+      setPhoneInboxChatOpen(true);
+    },
+    [onSelectAgent, onSelectThread, setSelectedAgentId, sortedThreads],
+  );
+
+  const handleSelectInboxBotGroup = useCallback(
+    (group: BotGroupSummary) => {
+      onSelectBotGroup?.(group);
+      setDrawerOpen(false);
+      setAgentWorkspaceOpen(false);
+      setBotChatOpen(false);
+      setPhoneInboxChatOpen(true);
+    },
+    [onSelectBotGroup],
+  );
+
   const openThreadFromList = (rec: LocalAgentTaskRecord) => {
     if (longPressFiredRef.current) {
       longPressFiredRef.current = false;
@@ -803,6 +925,7 @@ export function PrecisionMobileShell({
     }
     onSelectThread(rec);
     setActiveNav("chat");
+    setPhoneInboxChatOpen(true);
     setDrawerOpen(false);
   };
   const openThreadActions = (rec: LocalAgentTaskRecord, e: React.MouseEvent) => {
@@ -927,8 +1050,22 @@ export function PrecisionMobileShell({
   // workspace keeps its composer above it, so the dock stays in the flow there.
   const phoneMainRef = useRef<HTMLElement | null>(null);
   const dockRef = useRef<HTMLElement | null>(null);
+  const hasPhoneInboxEntries =
+    sortedThreads.length > 0 || agents.length > 0 || scopedBotGroups.length > 0;
+  const showingPhoneInbox =
+    !isFoldable &&
+    activeNav === "chat" &&
+    mobileImMode === "inbox" &&
+    hasPhoneInboxEntries &&
+    !phoneInboxChatOpen;
+  const showingPhoneInboxChat =
+    !isFoldable &&
+    activeNav === "chat" &&
+    mobileImMode === "inbox" &&
+    hasPhoneInboxEntries &&
+    phoneInboxChatOpen;
   const phoneShowsComposer =
-    activeNav === "chat" ||
+    (activeNav === "chat" && !showingPhoneInbox) ||
     (activeNav === "bots" &&
       (botChatOpen || (agentWorkspaceOpen && Boolean(workspaceAgent && renderAgentWorkspace))));
   // A view that wants the whole screen (a doc's canvas) hides the dock
@@ -995,7 +1132,12 @@ export function PrecisionMobileShell({
 
   const handleSelectNav = useCallback(
     (nav: PrecisionPrimaryView) => {
+      if (nav === "chat" && activeNav === "chat" && phoneInboxChatOpen) {
+        setPhoneInboxChatOpen(false);
+        return;
+      }
       setActiveNav(nav);
+      setPhoneInboxChatOpen(false);
       if (nav === "bots") {
         // Tapping the Bots tab opens the 2D Pixel Office (with Space isolation)
         // on both foldable and phone; tapping an agent inside opens Workspace or Chat.
@@ -1006,22 +1148,34 @@ export function PrecisionMobileShell({
         setAgentWorkspaceOpen(false);
       }
     },
-    [activeAgent, agents, isFoldable, selectedAgentId],
+    [activeNav, phoneInboxChatOpen, setActiveNav],
   );
 
   const openThreadFromNav = (id: string) => {
     const matched = sortedThreads.find((r) => r.id === id || r.ref === id);
     if (matched) onSelectThread(matched);
     setActiveNav("chat");
+    setPhoneInboxChatOpen(true);
   };
+
+  const chatAttentionCount = Math.max(
+    imInboxCounts.totalAttention,
+    attentionSummary.total,
+  );
 
   const navItems: {
     id: "chat" | "bots" | "tasks" | "docs" | "files";
     label: string;
     icon: React.ComponentType<{ size?: number; strokeWidth?: number }>;
+    attentionCount?: number;
   }[] = [
-    { id: "chat", label: isZh ? "对话" : "Chat", icon: MessageSquare },
-    { id: "bots", label: isZh ? "智能体" : "Agents", icon: Sparkles },
+    {
+      id: "chat",
+      label: isZh ? "消息" : "Messages",
+      icon: MessageSquare,
+      attentionCount: chatAttentionCount > 0 ? chatAttentionCount : undefined,
+    },
+    { id: "bots", label: isZh ? "团队" : "Team", icon: Sparkles },
     { id: "tasks", label: isZh ? "任务" : "Tasks", icon: CheckSquare },
     { id: "docs", label: isZh ? "产出" : "Artifacts", icon: Shapes },
     { id: "files", label: isZh ? "电脑" : "Computer", icon: Monitor },
@@ -1036,7 +1190,7 @@ export function PrecisionMobileShell({
         ? "delete_confirm"
         : threadActionTarget !== null
           ? "thread_action"
-          : drawerSpaceSwitcherOpen
+          : drawerSpaceSwitcherOpen || phoneSpaceSwitcherOpen
             ? "drawer_space_switcher"
             : null;
 
@@ -1056,9 +1210,17 @@ export function PrecisionMobileShell({
         break;
       case "drawer_space_switcher":
         setDrawerSpaceSwitcherOpen(false);
+        setPhoneSpaceSwitcherOpen(false);
         break;
     }
   }, []);
+
+  // Phone IM inbox conversation: pressing Android Back pops 1 level back to the Inbox list
+  // (after any open drawer or stage sheet is dismissed first).
+  useMobileBackHandler(
+    showingPhoneInboxChat && !drawerOpen && !stageSheetOpen,
+    () => setPhoneInboxChatOpen(false),
+  );
 
   // Foldable focus mode: pressing Android Back restores the left conversation/agent list
   // before popping tabs or exiting.
@@ -1490,6 +1652,7 @@ export function PrecisionMobileShell({
               setDrawerOpen(false);
               onNewChat();
               setActiveNav("chat");
+              setPhoneInboxChatOpen(true);
             }}
           >
             <Plus size={15} strokeWidth={2} />
@@ -1870,7 +2033,7 @@ export function PrecisionMobileShell({
                       {isCollapsed && group.unreadCount > 0 ? (
                         <span
                           data-testid={`precision-mobile-bot-group-unread-${group.id}`}
-                          className="inline-flex h-[16px] min-w-[16px] shrink-0 items-center justify-center rounded-full bg-brand px-1 font-mono text-[10px] font-semibold leading-none text-white"
+                          className="inline-flex h-[16px] min-w-[16px] shrink-0 items-center justify-center rounded-full bg-red-500 px-1 font-mono text-[10px] font-semibold leading-none text-white"
                         >
                           {group.unreadCount > 99 ? "99+" : group.unreadCount}
                         </span>
@@ -2904,13 +3067,18 @@ export function PrecisionMobileShell({
     }[] = [
       {
         id: "chat",
-        label: isZh ? "对话" : "Chat",
+        label: isZh ? "消息" : "Messages",
         icon: MessageSquare,
-        badgeCount: waitingThreadCount > 0 ? waitingThreadCount : undefined,
+        badgeCount:
+          chatAttentionCount > 0
+            ? chatAttentionCount
+            : waitingThreadCount > 0
+              ? waitingThreadCount
+              : undefined,
       },
       {
         id: "bots",
-        label: isZh ? "智能体" : "Agents",
+        label: isZh ? "团队" : "Team",
         icon: Sparkles,
         badgeCount: unreadAgentCount > 0 ? unreadAgentCount : undefined,
       },
@@ -3124,6 +3292,38 @@ export function PrecisionMobileShell({
                       </PopoverPopup>
                     </Popover>
 
+                    <ActionChip
+                      active={mobileImMode === "inbox"}
+                      data-testid="mobile-im-mode-toggle"
+                      aria-label={
+                        mobileImMode === "inbox"
+                          ? isZh
+                            ? "切换到经典树"
+                            : "Switch to classic tree"
+                          : isZh
+                            ? "切换到消息流"
+                            : "Switch to inbox stream"
+                      }
+                      title={isZh ? "消息流 ⇄ 经典树" : "Inbox ⇄ Classic"}
+                      onClick={handleToggleMobileImMode}
+                      className="h-7 shrink-0 gap-1 rounded-lg px-2 text-[11px] font-medium"
+                    >
+                      {mobileImMode === "inbox" ? (
+                        <List size={12} strokeWidth={2} />
+                      ) : (
+                        <Inbox size={12} strokeWidth={2} />
+                      )}
+                      <span>
+                        {mobileImMode === "inbox"
+                          ? isZh
+                            ? "经典树"
+                            : "Classic"
+                          : isZh
+                            ? "消息流"
+                            : "Inbox"}
+                      </span>
+                    </ActionChip>
+
                     {foldableMasterMode === "bots" && onNewAgent ? (
                       <IconButton
                         variant="primary"
@@ -3164,7 +3364,7 @@ export function PrecisionMobileShell({
                             : "text-foreground-muted hover:text-foreground",
                         )}
                       >
-                        <span>{isZh ? "对话" : "Chats"}</span>
+                        <span>{isZh ? "消息" : "Messages"}</span>
                         <span className="font-mono text-[10.5px] opacity-70">
                           {regularThreads.length}
                         </span>
@@ -3179,7 +3379,7 @@ export function PrecisionMobileShell({
                             : "text-foreground-muted hover:text-foreground",
                         )}
                       >
-                        <span>{isZh ? "智能体" : "Agents"}</span>
+                        <span>{isZh ? "团队" : "Team"}</span>
                         <span className="font-mono text-[10.5px] opacity-70">
                           {scopedAgents.length}
                         </span>
@@ -3190,11 +3390,31 @@ export function PrecisionMobileShell({
                     </div>
                   </div>
 
-                  {/* Pinned main lines & unread attention strip */}
-                  {renderPinnedFocusStrip("master")}
+                  {/* Pinned main lines & unread attention strip (shown in classic tree/list modes) */}
+                  {!(mobileImMode === "inbox" && foldableMasterMode === "chat")
+                    ? renderPinnedFocusStrip("master")
+                    : null}
 
                   {/* Master List Body */}
-                  {foldableMasterMode === "bots" ? (
+                  {mobileImMode === "inbox" && foldableMasterMode === "chat" ? (
+                    <PrecisionMobileInbox
+                      compact
+                      threads={regularThreads}
+                      agents={scopedAgents}
+                      botGroups={scopedBotGroups}
+                      pinnedThreadIds={pinnedThreadIds}
+                      threadLiveActivityById={threadLiveActivityById}
+                      activeThreadId={activeThread?.id ?? null}
+                      activeBotGroupId={activeBotGroupId}
+                      onSelectThread={handleSelectInboxThread}
+                      onSelectAgent={handleSelectInboxAgent}
+                      onSelectBotGroup={
+                        onSelectBotGroup ? handleSelectInboxBotGroup : undefined
+                      }
+                      onTogglePinThread={togglePinThread}
+                      nowMs={nowMs}
+                    />
+                  ) : foldableMasterMode === "bots" ? (
                     <div
                       className="flex min-h-0 flex-1 flex-col gap-0.5 overflow-x-hidden overflow-y-auto px-2 pb-2"
                       role="list"
@@ -3343,7 +3563,7 @@ export function PrecisionMobileShell({
                                   </span>
                                 ) : null}
                                 {isCollapsed && group.unreadCount > 0 ? (
-                                  <span className="inline-flex h-[16px] min-w-[16px] shrink-0 items-center justify-center rounded-full bg-brand px-1 font-mono text-[10px] font-semibold leading-none text-white">
+                                  <span className="inline-flex h-[16px] min-w-[16px] shrink-0 items-center justify-center rounded-full bg-red-500 px-1 font-mono text-[10px] font-semibold leading-none text-white">
                                     {group.unreadCount > 99
                                       ? "99+"
                                       : group.unreadCount}
@@ -3772,7 +3992,9 @@ export function PrecisionMobileShell({
                         </span>
                         <span className="whitespace-nowrap">{label}</span>
                         {badgeCount && badgeCount > 0 ? (
-                          <span className="inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-brand px-1 font-mono text-[10px] font-semibold leading-none text-white">
+                          <span
+                            className="inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-danger px-1 font-mono text-[10px] font-semibold leading-none text-white"
+                          >
                             {badgeCount > 99 ? "99+" : badgeCount}
                           </span>
                         ) : attentionDot ? (
@@ -3814,7 +4036,8 @@ export function PrecisionMobileShell({
   const showingBotsRoster =
     activeNav === "bots" && !botChatOpen && !showingBotsWorkspace;
   const showingConversation =
-    activeNav === "chat" || (activeNav === "bots" && botChatOpen);
+    (activeNav === "chat" && !showingPhoneInbox) ||
+    (activeNav === "bots" && botChatOpen);
   // Tasks and Artifacts each own their own compact 2-row Coss header on phone
   // (mode/list switcher + actions, then search/controls), so omit the redundant
   // outer "☰ 任务 / 产出" top bar.
@@ -3865,8 +4088,18 @@ export function PrecisionMobileShell({
                 setBotChatOpen(false);
                 setAgentWorkspaceOpen(false);
               }}
-              aria-label={isZh ? "返回智能体列表" : "Back to Agents"}
+              aria-label={isZh ? "返回团队列表" : "Back to Team"}
               data-testid="precision-mobile-bots-back-btn"
+            >
+              <ChevronLeft size={19} strokeWidth={2} />
+            </IconButton>
+          ) : showingPhoneInboxChat ? (
+            <IconButton
+              variant="ghost"
+              size="icon-sm"
+              onClick={() => setPhoneInboxChatOpen(false)}
+              aria-label={isZh ? "返回消息列表" : "Back to Inbox"}
+              data-testid="precision-mobile-inbox-back-btn"
             >
               <ChevronLeft size={19} strokeWidth={2} />
             </IconButton>
@@ -3881,6 +4114,122 @@ export function PrecisionMobileShell({
               <Menu size={18} strokeWidth={1.8} />
             </IconButton>
           )}
+          {showingPhoneInbox ? (
+            <Popover
+              open={phoneSpaceSwitcherOpen}
+              onOpenChange={setPhoneSpaceSwitcherOpen}
+            >
+              <PopoverTrigger
+                data-testid="phone-inbox-space-switcher-trigger"
+                className="flex min-w-0 cursor-pointer items-center gap-1.5 rounded-lg px-1.5 py-1 text-left transition-colors hover:bg-surface-hover"
+              >
+                <WorkspaceSquareLogo
+                  kind={activeSpaceObj ? "space" : "org"}
+                  name={activeSpaceObj ? activeSpaceObj.name : resolvedOrgName}
+                  logo={activeSpaceObj ? activeSpaceObj.logo : orgLogo}
+                  color={activeSpaceObj?.color}
+                  size="xs"
+                />
+                <span className="max-w-[140px] truncate text-sm font-semibold text-foreground">
+                  {activeSpaceObj ? activeSpaceObj.name : resolvedOrgName}
+                </span>
+                <ChevronDown
+                  size={13}
+                  strokeWidth={2}
+                  className={cn(
+                    "shrink-0 text-foreground-muted transition-transform duration-150",
+                    phoneSpaceSwitcherOpen && "rotate-180",
+                  )}
+                />
+              </PopoverTrigger>
+              <PopoverPopup
+                side="bottom"
+                align="start"
+                sideOffset={4}
+                className="w-[248px] flex-col rounded-xl p-0 [&_[data-slot=popover-viewport]]:p-1.5 [&_[data-slot=popover-viewport]]:[--viewport-inline-padding:0.375rem]"
+              >
+                <UnstyledAction
+                  onClick={() => {
+                    handleSelectOfficeSpace(ORG_OVERVIEW_SCOPE_ID);
+                    setPhoneSpaceSwitcherOpen(false);
+                  }}
+                  className={cn(
+                    "flex w-full items-center justify-between gap-2 rounded-lg px-2 py-2 text-left transition-colors",
+                    !activeSpaceObj
+                      ? "bg-brand/10 text-brand"
+                      : "text-foreground hover:bg-surface-hover",
+                  )}
+                >
+                  <span className="flex min-w-0 items-center gap-2">
+                    <WorkspaceSquareLogo
+                      kind="org"
+                      name={resolvedOrgName}
+                      logo={orgLogo}
+                      size="xs"
+                    />
+                    <span className="truncate text-[13px] font-semibold">
+                      {resolvedOrgName}
+                    </span>
+                  </span>
+                  <span className="shrink-0 rounded-full bg-foreground px-2 py-0.5 text-[10px] font-semibold text-background">
+                    {switcherCopy.overviewBadge}
+                  </span>
+                </UnstyledAction>
+                {unifiedSpaces.length > 0 ? (
+                  <>
+                    <Separator className="my-1" />
+                    <div className="px-2 py-1 text-[11px] font-medium text-foreground-muted">
+                      {switcherCopy.spacesHeading}
+                    </div>
+                    <div className="flex max-h-60 flex-col gap-0.5 overflow-y-auto">
+                      {unifiedSpaces.map((sp) => {
+                        const isSelected = activeOfficeSpaceId === sp.id;
+                        return (
+                          <UnstyledAction
+                            key={sp.id}
+                            onClick={() => {
+                              handleSelectOfficeSpace(sp.id);
+                              setPhoneSpaceSwitcherOpen(false);
+                            }}
+                            className={cn(
+                              "flex w-full items-center justify-between gap-2 rounded-lg px-2 py-2 text-left text-[13px] transition-colors",
+                              isSelected
+                                ? "bg-brand/10 font-medium text-brand"
+                                : "text-foreground hover:bg-surface-hover",
+                            )}
+                          >
+                            <span className="flex min-w-0 items-center gap-2">
+                              <WorkspaceSquareLogo
+                                kind="space"
+                                name={sp.name}
+                                logo={sp.logo}
+                                color={sp.color}
+                                size="xs"
+                              />
+                              <span className="truncate">{sp.name}</span>
+                            </span>
+                            <Badge
+                              variant={sp.kind === "local" ? "secondary" : "brand"}
+                              size="sm"
+                              className="shrink-0"
+                            >
+                              {sp.kind === "local"
+                                ? isZh
+                                  ? "本地"
+                                  : "Local"
+                                : isZh
+                                  ? "云端"
+                                  : "Cloud"}
+                            </Badge>
+                          </UnstyledAction>
+                        );
+                      })}
+                    </div>
+                  </>
+                ) : null}
+              </PopoverPopup>
+            </Popover>
+          ) : (
           <div className="flex min-w-0 items-center gap-2">
             {showingConversation && activeAgent ? (
               <AgentAvatarBadge agent={activeAgent} size="xs" />
@@ -3934,7 +4283,7 @@ export function PrecisionMobileShell({
               return (
                 <span className="truncate text-sm font-semibold text-foreground">
                   {showingBotsRoster
-                    ? `${isZh ? "智能体" : "Agents"}${scopedAgents.length > 0 ? ` (${scopedAgents.length})` : ""}`
+                    ? `${isZh ? "团队" : "Team"}${scopedAgents.length > 0 ? ` (${scopedAgents.length})` : ""}`
                     : showingBotsWorkspace
                       ? workspaceAgent?.name ?? (isZh ? "智能体" : "Agent")
                       : showingConversation
@@ -3951,9 +4300,59 @@ export function PrecisionMobileShell({
               );
             })()}
           </div>
+          )}
         </div>
 
         <div className="flex shrink-0 items-center gap-1">
+          {activeNav === "chat" && (showingPhoneInbox || mobileImMode === "classic") ? (
+            <ActionChip
+              active={mobileImMode === "inbox"}
+              data-testid="mobile-im-mode-toggle"
+              aria-label={
+                mobileImMode === "inbox"
+                  ? isZh
+                    ? "切换到经典视图"
+                    : "Switch to classic view"
+                  : isZh
+                    ? "切换到消息流"
+                    : "Switch to IM inbox"
+              }
+              title={isZh ? "消息流 ⇄ 经典视图" : "Inbox ⇄ Classic"}
+              onClick={handleToggleMobileImMode}
+              className="h-7 shrink-0 gap-1 rounded-lg px-2 text-[11.5px] font-medium"
+            >
+              {mobileImMode === "inbox" ? (
+                <List size={13} strokeWidth={2} />
+              ) : (
+                <Inbox size={13} strokeWidth={2} />
+              )}
+              <span>
+                {mobileImMode === "inbox"
+                  ? isZh
+                    ? "经典视图"
+                    : "Classic"
+                  : isZh
+                    ? "消息流"
+                    : "Inbox"}
+              </span>
+            </ActionChip>
+          ) : null}
+          {showingPhoneInbox && onNewChat ? (
+            <IconButton
+              variant="primary"
+              size="icon-sm"
+              data-testid="phone-inbox-new-chat-btn"
+              aria-label={isZh ? "新对话" : "New chat"}
+              title={isZh ? "新对话" : "New chat"}
+              onClick={() => {
+                onNewChat();
+                setPhoneInboxChatOpen(true);
+              }}
+              className="h-7 w-7 rounded-lg"
+            >
+              <Plus size={15} strokeWidth={2.2} />
+            </IconButton>
+          ) : null}
           {showingBotsRoster ? (
             <>
               <IconButton
@@ -4171,6 +4570,23 @@ export function PrecisionMobileShell({
               onNewTask={onNewTask}
             />
           </div>
+        ) : showingPhoneInbox ? (
+          <PrecisionMobileInbox
+            threads={regularThreads}
+            agents={scopedAgents}
+            botGroups={scopedBotGroups}
+            pinnedThreadIds={pinnedThreadIds}
+            threadLiveActivityById={threadLiveActivityById}
+            activeThreadId={activeThread?.id ?? null}
+            activeBotGroupId={activeBotGroupId}
+            onSelectThread={handleSelectInboxThread}
+            onSelectAgent={handleSelectInboxAgent}
+            onSelectBotGroup={
+              onSelectBotGroup ? handleSelectInboxBotGroup : undefined
+            }
+            onTogglePinThread={togglePinThread}
+            nowMs={nowMs}
+          />
         ) : showingConversation
           ? renderChat?.({
               activeThread,
@@ -4187,6 +4603,7 @@ export function PrecisionMobileShell({
                   const matched = sortedThreads.find((r) => r.id === id || r.ref === id);
                   if (matched) onSelectThread(matched);
                   setActiveNav("chat");
+                  setPhoneInboxChatOpen(true);
                 },
               })
             : activeNav === "docs"
@@ -4200,8 +4617,8 @@ export function PrecisionMobileShell({
                 : renderSettings?.({ onClose: () => setActiveNav("chat") })}
       </main>
 
-      {/* Floating 5-tab dock (a doc's canvas and the iOS keyboard hide it) */}
-      {!phoneDockHidden && !keyboardOpen ? (
+      {/* Floating 5-tab dock (hidden inside WeChat-style open inbox chat, doc canvas, or iOS keyboard) */}
+      {!phoneDockHidden && !keyboardOpen && !showingPhoneInboxChat ? (
         <nav
           ref={dockRef}
           aria-label="Mobile navigation"
@@ -4221,7 +4638,7 @@ export function PrecisionMobileShell({
             </div>
           ) : null}
           <div className="pointer-events-auto mx-auto grid max-w-md grid-cols-5 gap-0.5 rounded-full border bg-popover/88 p-1 not-dark:bg-clip-padding shadow-lg/5 backdrop-blur-xl dark:bg-input/32">
-            {navItems.map(({ id, label, icon: Icon }) => {
+            {navItems.map(({ id, label, icon: Icon, attentionCount }) => {
               const active = activeNav === id;
               return (
                 <UnstyledAction
@@ -4231,16 +4648,26 @@ export function PrecisionMobileShell({
                   aria-current={active ? "page" : undefined}
                   onClick={() => handleSelectNav(id)}
                   className={cn(
-                    "flex h-12 min-w-0 flex-col items-center justify-center gap-1 rounded-full text-[11px] leading-none font-medium transition-colors",
+                    "relative flex h-12 min-w-0 flex-col items-center justify-center gap-1 rounded-full text-[11px] leading-none font-medium transition-colors",
                     active
                       ? "bg-accent text-foreground"
                       : "text-muted-foreground hover:text-foreground",
                   )}
                 >
                   <span
-                    className={cn("flex size-5 items-center justify-center", active && "text-primary")}
+                    className={cn(
+                      "relative flex size-5 items-center justify-center",
+                      active && "text-primary",
+                    )}
                   >
                     <Icon size={19} strokeWidth={active ? 2 : 1.75} />
+                    {attentionCount && attentionCount > 0 ? (
+                      <span
+                        aria-hidden="true"
+                        data-testid={`precision-nav-${id}-attention`}
+                        className="absolute -top-0.5 -right-1 size-2 rounded-full bg-danger ring-2 ring-popover"
+                      />
+                    ) : null}
                   </span>
                   <span className="max-w-full truncate px-1">{label}</span>
                 </UnstyledAction>
