@@ -1,7 +1,6 @@
 import React, { useMemo, useState } from "react";
 import {
   Check,
-  ChevronDown,
   MessageSquareWarning,
   Pencil,
   Plus,
@@ -37,7 +36,7 @@ export interface PrecisionAccountMenuProps {
    * `rail` is the same for the desktop rail, and `named` shows the space's name in place
    * of the tile, for a column that isn't the message list.
    */
-  variant: "sheet" | "popover" | "rail" | "named";
+  variant: "sheet" | "popover" | "rail";
   orgName?: string | null;
   orgLogo?: string | null;
   unifiedSpaces: readonly UnifiedSpace[];
@@ -136,7 +135,7 @@ export function PrecisionAccountMenu({
       name={activeSpace?.name ?? orgLabel}
       logo={activeSpace ? activeSpace.logo : orgLogo}
       color={activeSpace?.color}
-      size={variant === "named" ? "xs" : "md"}
+      size="md"
       initial
       className={cn(
         variant === "rail" && "size-8 text-[13px]",
@@ -145,44 +144,33 @@ export function PrecisionAccountMenu({
     />
   );
 
-  const trigger =
-    variant === "named" ? (
-      <UnstyledAction
-        data-testid="precision-org-space-trigger"
-        aria-label={isZh ? `当前空间：${shownName}` : `Space: ${shownName}`}
-        className="inline-flex h-7 min-w-0 max-w-[160px] items-center gap-1.5 rounded-md px-1.5 text-[13px] font-medium text-foreground-secondary transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-      >
-        {tile}
-        <span className="truncate">{shownName}</span>
-        <ChevronDown size={12} strokeWidth={2} className="shrink-0 opacity-70" />
-      </UnstyledAction>
-    ) : (
-      <UnstyledAction
-        data-testid="precision-org-space-trigger"
-        data-space={shownName}
-        aria-label={
-          isZh ? `空间和设置，当前：${shownName}` : `Spaces and settings, showing ${shownName}`
-        }
-        title={shownName}
-        onClick={touch ? () => setOpen(true) : undefined}
-        className="relative flex size-10 shrink-0 items-center justify-center rounded-xl transition-opacity hover:opacity-85 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-      >
-        {tile}
-        {connection && !connection.online ? (
-          <span
-            aria-hidden="true"
-            data-testid="precision-menu-offline-dot"
-            className="absolute right-0.5 bottom-0.5 size-2.5 rounded-full bg-danger ring-2 ring-background"
-          />
-        ) : invited || uiUpdate.readyToApply ? (
-          <span
-            aria-hidden="true"
-            data-testid="precision-nav-settings-dot"
-            className="absolute top-0.5 right-0.5 size-2 rounded-full bg-brand ring-2 ring-background"
-          />
-        ) : null}
-      </UnstyledAction>
-    );
+  const trigger = (
+    <UnstyledAction
+      data-testid="precision-org-space-trigger"
+      data-space={shownName}
+      aria-label={
+        isZh ? `空间和设置，当前：${shownName}` : `Spaces and settings, showing ${shownName}`
+      }
+      title={shownName}
+      onClick={touch ? () => setOpen(true) : undefined}
+      className="relative flex size-10 shrink-0 items-center justify-center rounded-xl transition-opacity hover:opacity-85 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+    >
+      {tile}
+      {connection && !connection.online ? (
+        <span
+          aria-hidden="true"
+          data-testid="precision-menu-offline-dot"
+          className="absolute right-0.5 bottom-0.5 size-2.5 rounded-full bg-danger ring-2 ring-background"
+        />
+      ) : invited || uiUpdate.readyToApply ? (
+        <span
+          aria-hidden="true"
+          data-testid="precision-nav-settings-dot"
+          className="absolute top-0.5 right-0.5 size-2 rounded-full bg-brand ring-2 ring-background"
+        />
+      ) : null}
+    </UnstyledAction>
+  );
 
   const rowClass = cn(
     "flex w-full min-w-0 items-center text-left text-foreground transition-colors hover:bg-accent active:bg-accent focus-visible:bg-accent focus-visible:outline-none",

@@ -19,6 +19,7 @@ export const ComposerDock = React.forwardRef<
 >(({ className, ...props }, ref) => (
   <div
     ref={ref}
+    data-notice-avoid=""
     className={cn(
       "shrink-0 bg-surface px-3 pt-2 pb-2.5 sm:px-5 sm:pt-2.5 sm:pb-3.5",
       className,

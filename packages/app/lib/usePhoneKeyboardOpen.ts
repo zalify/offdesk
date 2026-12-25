@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { isTauriMobile } from "./platform";
 
 /** Fields that bring up the soft keyboard when focused. */
 const EDITABLE_SELECTOR =
@@ -84,4 +85,14 @@ export function usePhoneKeyboardOpen(enabled: boolean): boolean {
     };
   }, [enabled]);
   return enabled && open;
+}
+
+/**
+ * Android's app pads its content for the system bars and the keyboard itself, so
+ * `env(safe-area-inset-*)` on top would pad twice.
+ */
+export function nativePadsSafeArea(): boolean {
+  return (
+    isTauriMobile() && typeof navigator !== "undefined" && /Android/i.test(navigator.userAgent)
+  );
 }
