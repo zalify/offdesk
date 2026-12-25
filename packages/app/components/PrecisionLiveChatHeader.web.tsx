@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from "react";
 import { isImeComposingEvent } from "@/lib/imeGuard";
-import { Globe, Loader2, MessageSquare, MessageSquarePlus, MoreHorizontal, PanelRight, Pencil, Pin, PinOff, Settings, Sparkles, Terminal, UserCheck } from "lucide-react";
+import { Globe, Loader2, MessageSquare, MessageSquarePlus, MoreHorizontal, PanelRight, Pencil, Pin, PinOff, Settings, Sparkles, Terminal, Trash2, UserCheck } from "lucide-react";
 import type { ChatReloadAvailability } from "@/lib/chatReload";
 import type { LocalAgentTaskRecord } from "@offdesk/shared";
 import { useI18n } from "@/lib/i18n";
@@ -18,11 +18,18 @@ import {
 import { AgentAvatarBadge } from "./PrecisionAgentDialogs.web";
 import { ChatMenuItems, hasChatMenuItems } from "./PrecisionChatMenuItems.web";
 import {
+  Button,
+  Dialog,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
   IconButton,
   Input,
   Menu as DropdownMenu,
   MenuItem,
   MenuPopup,
+  MenuSeparator,
   MenuTrigger,
   SegmentedControl,
   SegmentedControlItem,
@@ -74,6 +81,10 @@ export interface PrecisionLiveChatHeaderProps {
   onCreateAgentSession?: () => void;
   /** True while creating a new sub-session for the active Agent. */
   creatingAgentSession?: boolean;
+  /** Delete / close a plain conversation or a Bot sub-session (confirmed via dialog). */
+  onDeleteThread?: (record: LocalAgentTaskRecord) => void;
+  /** Archive / remove the currently active Agent (confirmed via dialog). */
+  onArchiveAgent?: (agent: PrecisionAgentMember) => Promise<void> | void;
   /**
    * What the main column shows (desktop, conversation with a live terminal).
    * When set, the header shows an icon-only 终端 / 对话 switch instead of the open-terminal button;
@@ -123,6 +134,8 @@ export function PrecisionLiveChatHeader({
   botSettingsOpen = false,
   onCreateAgentSession,
   creatingAgentSession = false,
+  onDeleteThread,
+  onArchiveAgent,
   mainView,
   onSelectMainView,
 }: PrecisionLiveChatHeaderProps) {
@@ -131,6 +144,10 @@ export function PrecisionLiveChatHeader({
   const tauriDesktop = isTauri() && !isTauriMobile();
   const [editingTitle, setEditingTitle] = useState(false);
   const [titleDraft, setTitleDraft] = useState("");
+  const [confirmDeleteThread, setConfirmDeleteThread] =
+    useState<LocalAgentTaskRecord | null>(null);
+  const [confirmArchiveAgent, setConfirmArchiveAgent] =
+    useState<PrecisionAgentMember | null>(null);
 
   useEffect(() => {
     setEditingTitle(false);
@@ -499,7 +516,13 @@ export function PrecisionLiveChatHeader({
               </IconButton>
             ) : null}
 
-            {activeThread && (onTogglePinThread || canAdopt || canHandoff || hasSharedMenuItems) ? (
+            {activeThread &&
+            (onTogglePinThread ||
+              canAdopt ||
+              canHandoff ||
+              hasSharedMenuItems ||
+              Boolean(onDeleteThread) ||
+              Boolean(activeAgent && onArchiveAgent)) ? (
               <DropdownMenu>
                 <MenuTrigger
                   render={
@@ -559,6 +582,41 @@ export function PrecisionLiveChatHeader({
                       </span>
                     </MenuItem>
                   ) : null}
+                  {onDeleteThread &&
+                  (!activeAgent || activeThread.id !== activeAgent.terminalId) ? (
+                    <>
+                      <MenuSeparator />
+                      <MenuItem
+                        variant="destructive"
+                        data-testid="precision-header-delete-thread-item"
+                        onClick={() => setConfirmDeleteThread(activeThread)}
+                      >
+                        <Trash2 size={14} />
+                        <span>
+                          {activeAgent
+                            ? isZh
+                              ? "删除当前子会话"
+                              : "Delete this sub-chat"
+                            : isZh
+                              ? "删除会话"
+                              : "Delete chat"}
+                        </span>
+                      </MenuItem>
+                    </>
+                  ) : null}
+                  {activeAgent && onArchiveAgent ? (
+                    <>
+                      <MenuSeparator />
+                      <MenuItem
+                        variant="destructive"
+                        data-testid="precision-header-archive-agent-item"
+                        onClick={() => setConfirmArchiveAgent(activeAgent)}
+                      >
+                        <Trash2 size={14} />
+                        <span>{isZh ? "移除智能体" : "Remove Agent"}</span>
+                      </MenuItem>
+                    </>
+                  ) : null}
                 </MenuPopup>
               </DropdownMenu>
             ) : null}
@@ -602,6 +660,100 @@ export function PrecisionLiveChatHeader({
           </div>
         </div>
       ) : null}
+
+      <Dialog
+        open={Boolean(confirmDeleteThread)}
+        onOpenChange={(open) => {
+          if (!open) setConfirmDeleteThread(null);
+        }}
+        className="max-w-[400px]"
+        data-testid="precision-header-delete-thread-dialog"
+      >
+        <DialogHeader>
+          <DialogTitle>
+            {activeAgent
+              ? isZh
+                ? "删除子会话"
+                : "Delete sub-chat"
+              : isZh
+                ? "删除会话"
+                : "Delete conversation"}
+          </DialogTitle>
+          <DialogDescription>
+            {isZh
+              ? `确定要删除「${cleanConversationTitle(confirmDeleteThread?.title ?? "") || confirmDeleteThread?.ref || ""}」吗？删除后将结束并移除此会话，无法撤销。`
+              : `Delete "${cleanConversationTitle(confirmDeleteThread?.title ?? "") || confirmDeleteThread?.ref || ""}"? This ends and removes the conversation and cannot be undone.`}
+          </DialogDescription>
+        </DialogHeader>
+        <DialogFooter>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={() => setConfirmDeleteThread(null)}
+          >
+            {isZh ? "取消" : "Cancel"}
+          </Button>
+          <Button
+            type="button"
+            variant="destructive"
+            size="sm"
+            autoFocus
+            data-testid="precision-header-delete-thread-confirm"
+            onClick={() => {
+              if (!confirmDeleteThread) return;
+              const target = confirmDeleteThread;
+              setConfirmDeleteThread(null);
+              onDeleteThread?.(target);
+            }}
+          >
+            {isZh ? "确认删除" : "Delete"}
+          </Button>
+        </DialogFooter>
+      </Dialog>
+
+      <Dialog
+        open={Boolean(confirmArchiveAgent)}
+        onOpenChange={(open) => {
+          if (!open) setConfirmArchiveAgent(null);
+        }}
+        className="max-w-[400px]"
+        data-testid="precision-header-archive-agent-dialog"
+      >
+        <DialogHeader>
+          <DialogTitle>{isZh ? "移除智能体" : "Remove Agent"}</DialogTitle>
+          <DialogDescription>
+            {isZh
+              ? `确定要将智能体「${confirmArchiveAgent?.name ?? ""}」从当前团队移除（归档）吗？`
+              : `Remove (archive) agent "${confirmArchiveAgent?.name ?? ""}" from your team?`}
+          </DialogDescription>
+        </DialogHeader>
+        <DialogFooter>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={() => setConfirmArchiveAgent(null)}
+          >
+            {isZh ? "取消" : "Cancel"}
+          </Button>
+          <Button
+            type="button"
+            variant="destructive"
+            size="sm"
+            autoFocus
+            data-testid="precision-header-archive-agent-confirm"
+            onClick={() => {
+              if (!confirmArchiveAgent) return;
+              const target = confirmArchiveAgent;
+              setConfirmArchiveAgent(null);
+              void onArchiveAgent?.(target);
+            }}
+          >
+            {isZh ? "确认移除" : "Remove"}
+          </Button>
+        </DialogFooter>
+      </Dialog>
     </>
   );
 }
