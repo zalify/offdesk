@@ -53,6 +53,8 @@ pub struct EmbedSessionRow {
     pub updated_at: i64,
     pub turn_count: i64,
     pub last_turn_at: Option<i64>,
+    pub is_debug: bool,
+    pub debug_context: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -185,6 +187,8 @@ pub fn init_schema(conn: &Connection) -> rusqlite::Result<()> {
             last_dossier_version INTEGER NOT NULL DEFAULT -1,
             last_context_hash TEXT NOT NULL DEFAULT '',
             archived INTEGER NOT NULL DEFAULT 0,
+            is_debug INTEGER NOT NULL DEFAULT 0,
+            debug_context TEXT,
             created_at INTEGER NOT NULL,
             updated_at INTEGER NOT NULL
         );
@@ -294,6 +298,18 @@ pub fn init_schema(conn: &Connection) -> rusqlite::Result<()> {
             [],
         )?;
     }
+    if !super::column_exists(conn, "embed_sessions", "is_debug")? {
+        conn.execute(
+            "ALTER TABLE embed_sessions ADD COLUMN is_debug INTEGER NOT NULL DEFAULT 0",
+            [],
+        )?;
+    }
+    if !super::column_exists(conn, "embed_sessions", "debug_context")? {
+        conn.execute(
+            "ALTER TABLE embed_sessions ADD COLUMN debug_context TEXT",
+            [],
+        )?;
+    }
 
     conn.execute(
         "CREATE INDEX IF NOT EXISTS idx_embed_sessions_customer_peers
@@ -369,7 +385,8 @@ pub fn consume_sso_code(conn: &Connection, id: &str) -> rusqlite::Result<bool> {
 
 const SESSION_COLUMNS: &str = "id, owner_user_id, embed_user_id, tenant_id, external_user_id, \
      customer_id, customer_name, thread_id, channel, bot_id, machine_id, member_root, \
-     last_dossier_version, last_context_hash, archived, created_at, updated_at, turn_count, last_turn_at";
+     last_dossier_version, last_context_hash, archived, created_at, updated_at, turn_count, last_turn_at, \
+     is_debug, debug_context";
 
 fn map_session_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<EmbedSessionRow> {
     Ok(EmbedSessionRow {
@@ -392,6 +409,8 @@ fn map_session_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<EmbedSessionRow>
         updated_at: row.get(16)?,
         turn_count: row.get(17)?,
         last_turn_at: row.get(18)?,
+        is_debug: row.get::<_, i64>(19)? != 0,
+        debug_context: row.get(20)?,
     })
 }
 
@@ -402,6 +421,22 @@ pub fn find_session_by_id(
     conn.query_row(
         &format!("SELECT {SESSION_COLUMNS} FROM embed_sessions WHERE id = ?1"),
         params![session_id],
+        map_session_row,
+    )
+    .optional()
+}
+
+pub fn find_debug_session_for_owner(
+    conn: &Connection,
+    session_id: &str,
+    owner_user_id: &str,
+) -> rusqlite::Result<Option<EmbedSessionRow>> {
+    conn.query_row(
+        &format!(
+            "SELECT {SESSION_COLUMNS} FROM embed_sessions
+             WHERE id = ?1 AND owner_user_id = ?2 AND is_debug = 1"
+        ),
+        params![session_id, owner_user_id],
         map_session_row,
     )
     .optional()
@@ -418,7 +453,7 @@ pub fn find_active_session(
         &format!(
             "SELECT {SESSION_COLUMNS} FROM embed_sessions
              WHERE tenant_id = ?1 AND external_user_id = ?2 AND bot_id = ?3
-               AND customer_id = ?4 AND archived = 0
+               AND customer_id = ?4 AND archived = 0 AND is_debug = 0
              ORDER BY updated_at DESC, rowid DESC LIMIT 1"
         ),
         params![tenant_id, external_user_id, bot_id, customer_id],
@@ -455,22 +490,25 @@ pub fn archive_active_sessions(
     conn.execute(
         "UPDATE embed_sessions SET archived = 1, updated_at = ?1
          WHERE tenant_id = ?2 AND external_user_id = ?3 AND bot_id = ?4
-           AND customer_id = ?5 AND archived = 0",
+           AND customer_id = ?5 AND archived = 0 AND is_debug = 0",
         params![now, tenant_id, external_user_id, bot_id, customer_id],
     )
 }
 
-pub fn insert_embed_session(
+fn insert_embed_session_inner(
     conn: &Connection,
     session: &NewEmbedSession<'_>,
+    is_debug: bool,
+    debug_context: Option<&str>,
 ) -> rusqlite::Result<EmbedSessionRow> {
     let now = now_ms();
     conn.execute(
         "INSERT INTO embed_sessions
             (id, owner_user_id, embed_user_id, tenant_id, external_user_id,
              customer_id, customer_name, thread_id, channel, bot_id, machine_id,
-             member_root, last_dossier_version, last_context_hash, archived, created_at, updated_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, -1, '', 0, ?13, ?13)",
+             member_root, last_dossier_version, last_context_hash, archived,
+             is_debug, debug_context, created_at, updated_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, -1, '', 0, ?13, ?14, ?15, ?15)",
         params![
             session.id,
             session.owner_user_id,
@@ -484,6 +522,8 @@ pub fn insert_embed_session(
             session.bot_id,
             session.machine_id,
             session.member_root,
+            is_debug as i64,
+            debug_context,
             now
         ],
     )?;
@@ -507,7 +547,24 @@ pub fn insert_embed_session(
         updated_at: now,
         turn_count: 0,
         last_turn_at: None,
+        is_debug,
+        debug_context: debug_context.map(str::to_string),
     })
+}
+
+pub fn insert_embed_session(
+    conn: &Connection,
+    session: &NewEmbedSession<'_>,
+) -> rusqlite::Result<EmbedSessionRow> {
+    insert_embed_session_inner(conn, session, false, None)
+}
+
+pub fn insert_debug_embed_session(
+    conn: &Connection,
+    session: &NewEmbedSession<'_>,
+    debug_context: Option<&str>,
+) -> rusqlite::Result<EmbedSessionRow> {
+    insert_embed_session_inner(conn, session, true, debug_context)
 }
 
 pub fn update_session_context(
@@ -645,6 +702,7 @@ pub fn list_peer_sessions(
            AND e.customer_id = ?3
            AND e.external_user_id != ?4
            AND e.turn_count > 0
+           AND e.is_debug = 0
          ORDER BY COALESCE(e.last_turn_at, e.updated_at) DESC, e.updated_at DESC, e.rowid DESC
          LIMIT ?5",
     )?;
@@ -720,6 +778,9 @@ pub fn verify_active_customer_binding(
     {
         return Ok(false);
     }
+    if session.is_debug {
+        return Ok(true);
+    }
     let active: Option<(String, String)> = conn
         .query_row(
             "SELECT active_session_id, active_customer_id
@@ -776,7 +837,7 @@ pub fn revoke_customer_access(
     let tx = conn.unchecked_transaction()?;
     let archived = tx.execute(
         "UPDATE embed_sessions SET archived = 1, updated_at = ?1
-         WHERE tenant_id = ?2 AND external_user_id = ?3 AND customer_id = ?4 AND archived = 0",
+         WHERE tenant_id = ?2 AND external_user_id = ?3 AND customer_id = ?4 AND archived = 0 AND is_debug = 0",
         params![now, tenant_id, external_user_id, customer_id],
     )?;
     let provider_id = format!("{tenant_id}:{external_user_id}");
@@ -1138,5 +1199,52 @@ pub fn list_auto_reply_events(
             let rows = stmt.query_map(params![owner_user_id], map_row)?;
             rows.collect()
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn init_schema_idempotently_migrates_legacy_embed_sessions_with_is_debug() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE users (id TEXT PRIMARY KEY);
+             CREATE TABLE agent_sessions (id TEXT PRIMARY KEY);
+             CREATE TABLE terminal_bots (id TEXT PRIMARY KEY);
+             CREATE TABLE embed_sessions (
+                id TEXT PRIMARY KEY,
+                owner_user_id TEXT NOT NULL,
+                embed_user_id TEXT NOT NULL,
+                tenant_id TEXT NOT NULL,
+                external_user_id TEXT NOT NULL,
+                customer_id TEXT NOT NULL,
+                customer_name TEXT NOT NULL DEFAULT '',
+                thread_id TEXT,
+                channel TEXT,
+                bot_id TEXT NOT NULL,
+                machine_id TEXT NOT NULL,
+                member_root TEXT NOT NULL,
+                last_dossier_version INTEGER NOT NULL DEFAULT -1,
+                last_context_hash TEXT NOT NULL DEFAULT '',
+                archived INTEGER NOT NULL DEFAULT 0,
+                created_at INTEGER NOT NULL,
+                updated_at INTEGER NOT NULL
+             );
+             INSERT INTO embed_sessions
+                (id, owner_user_id, embed_user_id, tenant_id, external_user_id,
+                 customer_id, bot_id, machine_id, member_root, created_at, updated_at)
+             VALUES ('legacy-1', 'u1', 'u2', 't1', 'mary', 'c1', 'b1', 'm1', '/root', 1, 1);",
+        )
+        .unwrap();
+
+        // Calling init_schema twice must succeed idempotently and default legacy rows to is_debug = false.
+        init_schema(&conn).unwrap();
+        init_schema(&conn).unwrap();
+
+        let row = find_session_by_id(&conn, "legacy-1").unwrap().unwrap();
+        assert!(!row.is_debug);
+        assert!(row.debug_context.is_none());
     }
 }

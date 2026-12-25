@@ -6,35 +6,45 @@
 //! promotion to work items / Bot rules / Space `team_rules`, session quality review
 //! transcripts (with consultations + customer Memory v2), and customer revocation.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
+use std::convert::Infallible;
 use std::path::PathBuf;
+use std::time::Duration;
 
 use axum::{
     extract::{Path, Query, State},
     http::{HeaderMap, StatusCode},
-    response::Json,
+    response::{
+        sse::{Event, KeepAlive, Sse},
+        IntoResponse, Json, Response,
+    },
     routing::{get, post},
     Router,
 };
 use base64::Engine as _;
 use chrono::{TimeZone, Utc};
+use futures::stream;
+use offdesk_protocol::{AgentKind, AgentSessionStatus, HeadlessSandboxConfig, HubToMachine};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
+use tokio::sync::broadcast;
 
 use super::embed::{
     self, consult_denylist_handles, default_consult_whitelist_handles, is_handle_denylisted,
-    EmbedConsultationDto,
+    EmbedConsultationDto, EmbedEventEntry,
 };
 use super::terminal_bots::actor_from_headers;
-use crate::auth::{self, AuthUser};
+use crate::auth::{self, AuthUser, EmbedAuthContext, SandboxAuthContext};
 use crate::db;
 use crate::db::agent_sessions;
 use crate::db::bot_dossier::{self, MemoryRow};
+use crate::db::bot_messages::{self, SendInput};
 use crate::db::bot_work_items::{self, NewItem};
 use crate::db::embed_sessions::{
-    self, EmbedAutoReplyEventRow, EmbedGapActionRow, NewEmbedAutoReplyEvent,
+    self, EmbedAutoReplyEventRow, EmbedGapActionRow, NewEmbedAutoReplyEvent, NewEmbedSession,
 };
 use crate::db::terminal_bots::{self, Actor, BotError, SpaceScope, TerminalBotRow};
+use crate::machine_manager::AgentSessionLiveEvent;
 use crate::AppState;
 
 type ApiErr = (StatusCode, Json<serde_json::Value>);
@@ -284,7 +294,8 @@ async fn get_overview(
                  FROM embed_sessions es
                  LEFT JOIN agent_sessions a ON a.id = es.id
                  LEFT JOIN users u ON u.id = es.embed_user_id
-                 WHERE es.owner_user_id = ?1",
+                 WHERE es.owner_user_id = ?1
+                   AND es.is_debug = 0",
             )
             .map_err(|e| err_json(StatusCode::INTERNAL_SERVER_ERROR, format!("DB error: {e}")))?;
         let rows = stmt
@@ -316,7 +327,10 @@ async fn get_overview(
             .prepare(
                 "SELECT tenant_id, external_user_id, display_name, status, created_at, space_id, mother_bot_id
                  FROM embed_consultations
-                 WHERE owner_user_id = ?1",
+                 WHERE owner_user_id = ?1
+                   AND session_id NOT IN (
+                     SELECT id FROM embed_sessions WHERE owner_user_id = ?1 AND is_debug = 1
+                   )",
             )
             .map_err(|e| err_json(StatusCode::INTERNAL_SERVER_ERROR, format!("DB error: {e}")))?;
         let rows = stmt
@@ -826,7 +840,7 @@ async fn list_gaps(
                 let latest_tenant: Option<String> = conn
                     .query_row(
                         "SELECT tenant_id FROM embed_sessions
-                         WHERE owner_user_id = ?1
+                         WHERE owner_user_id = ?1 AND is_debug = 0
                          ORDER BY updated_at DESC LIMIT 1",
                         params![auth_user.user_id],
                         |r| r.get(0),
@@ -1267,10 +1281,13 @@ async fn promote_gap_to_rule(
 
 #[derive(Deserialize)]
 struct SessionsQuery {
+    #[serde(default, alias = "spaceId")]
     space_id: Option<String>,
     member: Option<String>,
     customer: Option<String>,
     limit: Option<usize>,
+    #[serde(default, alias = "includeDebug")]
+    include_debug: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -1294,6 +1311,7 @@ struct EmbedOpsSessionSummary {
     created_at: i64,
     updated_at: i64,
     last_turn_at: Option<i64>,
+    is_debug: bool,
     last_user_preview: Option<String>,
     last_assistant_preview: Option<String>,
 }
@@ -1387,9 +1405,17 @@ fn map_session_summary(
         created_at: r.get(15)?,
         updated_at: r.get(16)?,
         last_turn_at: r.get(17)?,
+        is_debug: r.get::<_, i64>(18)? != 0,
         last_user_preview,
         last_assistant_preview,
     })
+}
+
+fn parse_bool_flag(raw: Option<&str>) -> bool {
+    matches!(
+        raw.map(str::trim),
+        Some("1" | "true" | "TRUE" | "True" | "yes" | "YES")
+    )
 }
 
 async fn list_sessions(
@@ -1408,6 +1434,11 @@ async fn list_sessions(
     let member_filter = clean_opt(query.member.as_deref()).map(str::to_ascii_lowercase);
     let customer_filter = clean_opt(query.customer.as_deref()).map(str::to_ascii_lowercase);
     let limit = query.limit.unwrap_or(50).clamp(1, 200);
+    let include_debug = if parse_bool_flag(query.include_debug.as_deref()) {
+        1i64
+    } else {
+        0i64
+    };
 
     let mut stmt = conn
         .prepare(
@@ -1418,19 +1449,20 @@ async fn list_sessions(
                     COALESCE(a.status, 'disconnected'), es.turn_count,
                     (SELECT COUNT(*) FROM embed_consultations c WHERE c.session_id = es.id),
                     es.last_dossier_version, es.created_at, es.updated_at, es.last_turn_at,
-                    b.space_id
+                    es.is_debug
              FROM embed_sessions es
              LEFT JOIN terminal_bots b ON b.id = es.bot_id
              LEFT JOIN agent_sessions a ON a.id = es.id
              LEFT JOIN users u ON u.id = es.embed_user_id
              WHERE es.owner_user_id = ?1
                AND (?2 IS NULL OR b.space_id = ?2)
+               AND (?3 = 1 OR es.is_debug = 0)
              ORDER BY COALESCE(es.last_turn_at, es.updated_at) DESC, es.created_at DESC",
         )
         .map_err(|e| err_json(StatusCode::INTERNAL_SERVER_ERROR, format!("DB error: {e}")))?;
 
     let raw_rows = stmt
-        .query_map(params![auth_user.user_id, space_id], |r| {
+        .query_map(params![auth_user.user_id, space_id, include_debug], |r| {
             map_session_summary(&conn, r)
         })
         .map_err(|e| err_json(StatusCode::INTERNAL_SERVER_ERROR, format!("DB error: {e}")))?
@@ -1481,7 +1513,8 @@ async fn get_session_transcript(
                     es.bot_id, COALESCE(b.handle, ''), COALESCE(b.name, ''),
                     COALESCE(a.status, 'disconnected'), es.turn_count,
                     (SELECT COUNT(*) FROM embed_consultations c WHERE c.session_id = es.id),
-                    es.last_dossier_version, es.created_at, es.updated_at, es.last_turn_at
+                    es.last_dossier_version, es.created_at, es.updated_at, es.last_turn_at,
+                    es.is_debug
              FROM embed_sessions es
              LEFT JOIN terminal_bots b ON b.id = es.bot_id
              LEFT JOIN agent_sessions a ON a.id = es.id
@@ -1828,6 +1861,7 @@ fn query_active_locks(
              LEFT JOIN users u ON u.id = es.embed_user_id
              WHERE es.owner_user_id = ?1
                AND es.archived = 0
+               AND es.is_debug = 0
                AND b.archived_at IS NULL
                AND (?2 IS NULL OR es.tenant_id = ?2)
                AND (?3 IS NULL OR es.customer_id = ?3)
@@ -1999,6 +2033,7 @@ fn resolve_space_mother_bot(
              FROM embed_sessions es
              JOIN terminal_bots b ON b.id = es.bot_id
              WHERE es.owner_user_id = ?1
+               AND es.is_debug = 0
                AND b.archived_at IS NULL
                AND COALESCE(b.space_id, '') = COALESCE(?2, '')
              ORDER BY es.updated_at DESC
@@ -2182,6 +2217,1213 @@ async fn customer_memory_handoff(
     ))
 }
 
+// ── Owner-Only Ops Debug Console (`/api/embed-ops/debug/*`) ──
+
+#[derive(Debug, Clone, Deserialize, Serialize, Default)]
+#[serde(rename_all = "camelCase")]
+struct DebugScenarioInput {
+    #[serde(default)]
+    brand: Option<String>,
+    #[serde(default)]
+    country: Option<String>,
+    #[serde(default)]
+    stage: Option<String>,
+    #[serde(default)]
+    notes: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct DebugSessionMeta {
+    mode: String,
+    #[serde(default)]
+    scenario: Option<DebugScenarioInput>,
+    #[serde(default)]
+    kitik_config_dir: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct DebugCustomersQuery {
+    #[serde(default, alias = "spaceId")]
+    space_id: Option<String>,
+    #[serde(default, alias = "botId")]
+    bot_id: Option<String>,
+    #[serde(default)]
+    q: Option<String>,
+    #[serde(default)]
+    limit: Option<usize>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct DebugCustomerItem {
+    customer_id: String,
+    customer_name: Option<String>,
+    thread_id: Option<String>,
+    channel: Option<String>,
+    last_turn_at: i64,
+    session_count: usize,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct DebugCustomersResponse {
+    customers: Vec<DebugCustomerItem>,
+}
+
+async fn list_debug_customers(
+    State(state): State<AppState>,
+    auth_user: AuthUser,
+    Query(query): Query<DebugCustomersQuery>,
+) -> Result<Json<DebugCustomersResponse>, ApiErr> {
+    require_owner(&auth_user)?;
+    let conn = state
+        .db
+        .get()
+        .map_err(|e| err_json(StatusCode::INTERNAL_SERVER_ERROR, format!("DB error: {e}")))?;
+    let space_id = clean_opt(query.space_id.as_deref());
+    verify_optional_space(&conn, &auth_user.user_id, space_id)?;
+
+    let bot_id = match clean_opt(query.bot_id.as_deref()) {
+        Some(raw_bid) => {
+            let bot = terminal_bots::get_bot(&conn, &auth_user.user_id, raw_bid)
+                .map_err(|e| err_json(StatusCode::INTERNAL_SERVER_ERROR, format!("DB error: {e}")))?
+                .or_else(|| {
+                    terminal_bots::find_active_bot_by_handle(
+                        &conn,
+                        &auth_user.user_id,
+                        raw_bid.trim_start_matches('@'),
+                    )
+                    .ok()
+                    .flatten()
+                })
+                .ok_or_else(|| err_json(StatusCode::NOT_FOUND, "Bot not found"))?;
+            Some(bot.id)
+        }
+        None => None,
+    };
+
+    let q_filter = clean_opt(query.q.as_deref()).map(str::to_ascii_lowercase);
+    let limit = query.limit.unwrap_or(30).clamp(1, 200);
+
+    let mut stmt = conn
+        .prepare(
+            "SELECT es.customer_id, es.customer_name, es.thread_id, es.channel,
+                    COALESCE(es.last_turn_at, es.updated_at) AS activity_ts
+             FROM embed_sessions es
+             LEFT JOIN terminal_bots b ON b.id = es.bot_id
+             WHERE es.owner_user_id = ?1
+               AND es.is_debug = 0
+               AND TRIM(es.customer_id) != ''
+               AND (?2 IS NULL OR b.space_id = ?2)
+               AND (?3 IS NULL OR es.bot_id = ?3)
+             ORDER BY activity_ts DESC, es.updated_at DESC, es.rowid DESC",
+        )
+        .map_err(|e| err_json(StatusCode::INTERNAL_SERVER_ERROR, format!("DB error: {e}")))?;
+
+    struct CustomerAgg {
+        customer_name: Option<String>,
+        thread_id: Option<String>,
+        channel: Option<String>,
+        last_turn_at: i64,
+        session_count: usize,
+    }
+
+    let rows = stmt
+        .query_map(params![auth_user.user_id, space_id, bot_id.as_deref()], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, Option<String>>(2)?,
+                r.get::<_, Option<String>>(3)?,
+                r.get::<_, i64>(4)?,
+            ))
+        })
+        .map_err(|e| err_json(StatusCode::INTERNAL_SERVER_ERROR, format!("DB error: {e}")))?
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .map_err(|e| err_json(StatusCode::INTERNAL_SERVER_ERROR, format!("DB error: {e}")))?;
+
+    let mut agg: HashMap<String, CustomerAgg> = HashMap::new();
+    for (cid_raw, cname_raw, thread_raw, channel_raw, activity_ts) in rows {
+        let cid = cid_raw.trim().to_string();
+        if cid.is_empty() {
+            continue;
+        }
+        let cname = clean_opt(Some(cname_raw.as_str())).map(str::to_string);
+        let thread = clean_opt(thread_raw.as_deref()).map(str::to_string);
+        let channel = clean_opt(channel_raw.as_deref()).map(str::to_string);
+
+        let entry = agg.entry(cid).or_insert_with(|| CustomerAgg {
+            customer_name: None,
+            thread_id: None,
+            channel: None,
+            last_turn_at: activity_ts,
+            session_count: 0,
+        });
+        entry.session_count += 1;
+        if activity_ts > entry.last_turn_at {
+            entry.last_turn_at = activity_ts;
+        }
+        // Rows arrive newest-first, so fill first non-empty value seen.
+        if entry.customer_name.is_none() && cname.is_some() {
+            entry.customer_name = cname;
+        }
+        if entry.thread_id.is_none() && thread.is_some() {
+            entry.thread_id = thread;
+        }
+        if entry.channel.is_none() && channel.is_some() {
+            entry.channel = channel;
+        }
+    }
+
+    let mut customers: Vec<DebugCustomerItem> = agg
+        .into_iter()
+        .map(|(customer_id, a)| DebugCustomerItem {
+            customer_id,
+            customer_name: a.customer_name,
+            thread_id: a.thread_id,
+            channel: a.channel,
+            last_turn_at: a.last_turn_at,
+            session_count: a.session_count,
+        })
+        .filter(|c| match q_filter.as_deref() {
+            Some(q) => {
+                let id_match = c.customer_id.to_ascii_lowercase().contains(q);
+                let name_match = c
+                    .customer_name
+                    .as_deref()
+                    .is_some_and(|n| n.to_ascii_lowercase().contains(q));
+                id_match || name_match
+            }
+            None => true,
+        })
+        .collect();
+
+    customers.sort_by(|a, b| {
+        b.last_turn_at
+            .cmp(&a.last_turn_at)
+            .then_with(|| a.customer_id.cmp(&b.customer_id))
+    });
+    customers.truncate(limit);
+
+    Ok(Json(DebugCustomersResponse { customers }))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CreateDebugSessionRequest {
+    #[serde(default, alias = "bot_id")]
+    bot_id: Option<String>,
+    #[serde(default, alias = "space_id")]
+    space_id: Option<String>,
+    mode: String,
+    #[serde(default)]
+    scenario: Option<DebugScenarioInput>,
+    #[serde(default, alias = "customer_id")]
+    customer_id: Option<String>,
+    #[serde(default, alias = "customer_name")]
+    customer_name: Option<String>,
+    #[serde(default, alias = "thread_id")]
+    thread_id: Option<String>,
+    #[serde(default)]
+    channel: Option<String>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct CreateDebugSessionResponse {
+    session_id: String,
+    bot_id: String,
+    bot_name: String,
+    bot_handle: String,
+    mode: String,
+    customer_id: String,
+    customer_name: String,
+    thread_id: Option<String>,
+    channel: Option<String>,
+    is_debug: bool,
+    last_seq: u64,
+}
+
+fn resolve_debug_target_bot(
+    conn: &Connection,
+    owner_user_id: &str,
+    bot_id: Option<&str>,
+    space_id: Option<&str>,
+) -> Result<TerminalBotRow, ApiErr> {
+    if let Some(raw_bid) = clean_opt(bot_id) {
+        let found = terminal_bots::get_bot(conn, owner_user_id, raw_bid)
+            .map_err(|e| err_json(StatusCode::INTERNAL_SERVER_ERROR, format!("DB error: {e}")))?
+            .filter(|b| b.archived_at.is_none())
+            .or_else(|| {
+                terminal_bots::find_active_bot_by_handle(
+                    conn,
+                    owner_user_id,
+                    raw_bid.trim_start_matches('@'),
+                )
+                .ok()
+                .flatten()
+            })
+            .ok_or_else(|| err_json(StatusCode::NOT_FOUND, "Target bot not found"))?;
+        return Ok(found);
+    }
+
+    if let Some(sid) = clean_opt(space_id) {
+        verify_optional_space(conn, owner_user_id, Some(sid))?;
+        return resolve_space_mother_bot(conn, owner_user_id, Some(sid), None);
+    }
+
+    // No botId and no spaceId: prefer live bot with recent non-debug embed sessions,
+    // else prefer bot-6867, else first non-denylisted live bot.
+    let from_sessions: Option<String> = conn
+        .query_row(
+            "SELECT b.id
+             FROM embed_sessions es
+             JOIN terminal_bots b ON b.id = es.bot_id
+             WHERE es.owner_user_id = ?1
+               AND es.is_debug = 0
+               AND b.archived_at IS NULL
+             ORDER BY COALESCE(es.last_turn_at, es.updated_at) DESC
+             LIMIT 1",
+            params![owner_user_id],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(|e| err_json(StatusCode::INTERNAL_SERVER_ERROR, format!("DB error: {e}")))?;
+    if let Some(bid) = from_sessions {
+        if let Some(bot) = terminal_bots::get_bot(conn, owner_user_id, &bid)
+            .map_err(|e| err_json(StatusCode::INTERNAL_SERVER_ERROR, format!("DB error: {e}")))?
+        {
+            return Ok(bot);
+        }
+    }
+
+    let bots = terminal_bots::list_bots(conn, owner_user_id, SpaceScope::All).map_err(map_bot_err)?;
+    if let Some(b) = bots.iter().find(|b| b.handle.eq_ignore_ascii_case("bot-6867")) {
+        return Ok(b.clone());
+    }
+    if let Some(b) = bots.iter().find(|b| !is_handle_denylisted(&b.handle)) {
+        return Ok(b.clone());
+    }
+    bots.into_iter()
+        .next()
+        .ok_or_else(|| err_json(StatusCode::NOT_FOUND, "No available bot found for debugging"))
+}
+
+fn find_donor_sandbox(
+    conn: &Connection,
+    owner_user_id: &str,
+    bot: &TerminalBotRow,
+    customer_id: Option<&str>,
+) -> Option<(String, String)> {
+    // 1. Exact customer + bot match
+    if let Some(cid) = customer_id {
+        if let Ok(Some(pair)) = conn
+            .query_row(
+                "SELECT tenant_id, member_root
+                 FROM embed_sessions
+                 WHERE owner_user_id = ?1 AND bot_id = ?2 AND customer_id = ?3 AND is_debug = 0
+                 ORDER BY COALESCE(last_turn_at, updated_at) DESC, rowid DESC
+                 LIMIT 1",
+                params![owner_user_id, bot.id, cid],
+                |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
+            )
+            .optional()
+        {
+            return Some(pair);
+        }
+    }
+    // 2. Most recent active member sandbox for the same bot
+    if let Ok(Some(pair)) = conn
+        .query_row(
+            "SELECT tenant_id, member_root
+             FROM embed_sessions
+             WHERE owner_user_id = ?1 AND bot_id = ?2 AND is_debug = 0
+             ORDER BY COALESCE(last_turn_at, updated_at) DESC, rowid DESC
+             LIMIT 1",
+            params![owner_user_id, bot.id],
+            |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
+        )
+        .optional()
+    {
+        return Some(pair);
+    }
+    // 3. Most recent active member sandbox in the same space
+    if let Some(ref sid) = bot.space_id {
+        if let Ok(Some(pair)) = conn
+            .query_row(
+                "SELECT es.tenant_id, es.member_root
+                 FROM embed_sessions es
+                 JOIN terminal_bots b ON b.id = es.bot_id
+                 WHERE es.owner_user_id = ?1 AND b.space_id = ?2 AND es.is_debug = 0
+                 ORDER BY COALESCE(es.last_turn_at, es.updated_at) DESC, es.rowid DESC
+                 LIMIT 1",
+                params![owner_user_id, sid],
+                |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
+            )
+            .optional()
+        {
+            return Some(pair);
+        }
+    }
+    // 4. Most recent non-debug session for this owner
+    conn.query_row(
+        "SELECT tenant_id, member_root
+         FROM embed_sessions
+         WHERE owner_user_id = ?1 AND is_debug = 0
+         ORDER BY COALESCE(last_turn_at, updated_at) DESC, rowid DESC
+         LIMIT 1",
+        params![owner_user_id],
+        |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
+    )
+    .optional()
+    .ok()
+    .flatten()
+}
+
+fn format_synthetic_scenario_label(scenario: Option<&DebugScenarioInput>) -> String {
+    let mut parts: Vec<&str> = Vec::new();
+    if let Some(sc) = scenario {
+        if let Some(brand) = clean_opt(sc.brand.as_deref()) {
+            parts.push(brand);
+        }
+        if let Some(country) = clean_opt(sc.country.as_deref()) {
+            parts.push(country);
+        }
+        if let Some(stage) = clean_opt(sc.stage.as_deref()) {
+            parts.push(stage);
+        }
+    }
+    if parts.is_empty() {
+        "模拟场景".to_string()
+    } else {
+        format!("模拟场景 · {}", parts.join(" / "))
+    }
+}
+
+fn build_debug_system_prompt_addendum(
+    meta: &DebugSessionMeta,
+    customer_id: &str,
+    customer_name: &str,
+) -> String {
+    let mut lines = vec![
+        "## [只读调试模式：严禁外发任何消息、严禁写入客户记忆]".to_string(),
+    ];
+    if meta.mode == "synthetic" {
+        lines.push(
+            "当前会话为老板/管理员发起的**模拟场景调试沙盒**（is_debug=1），无真实 CRM 客户档案：".to_string(),
+        );
+        lines.push(format!("- 模拟场景标签：{customer_name}"));
+        if let Some(sc) = &meta.scenario {
+            if let Some(brand) = clean_opt(sc.brand.as_deref()) {
+                lines.push(format!("- 品牌：{brand}"));
+            }
+            if let Some(country) = clean_opt(sc.country.as_deref()) {
+                lines.push(format!("- 国家/地区：{country}"));
+            }
+            if let Some(stage) = clean_opt(sc.stage.as_deref()) {
+                lines.push(format!("- 沟通阶段：{stage}"));
+            }
+            if let Some(notes) = clean_opt(sc.notes.as_deref()) {
+                lines.push(format!("- 补充场景说明：{notes}"));
+            }
+        }
+        lines.push(
+            "- **严禁**外发任何消息、**严禁**写入或删除客户记忆（后端已强制 403 拦截）、**不要**尝试在真实 CRM 中查询模拟客户 ID；请基于上述模拟场景上下文 + 最新 Mother Bot 规矩 + Space Team Rules + shared-readonly 知识库正常作答。".to_string(),
+        );
+    } else {
+        lines.push(format!(
+            "当前会话为老板/管理员发起的**真实客户只读调试沙盒**（is_debug=1，目标客户：{} ({})）：",
+            if customer_name.is_empty() {
+                customer_id
+            } else {
+                customer_name
+            },
+            customer_id
+        ));
+        lines.push(
+            "- 允许使用 `kitik` CLI 只读查询该真实客户的消息、订单、PI 及客户长期记忆（`offdesk-embed-tool memory list/search`）。".to_string(),
+        );
+        lines.push(
+            "- **严禁**外发任何消息给客户、**严禁**修改任何 CRM 数据、**严禁**写入或删除客户记忆（任何记忆写/删接口已由后端强制 403 拦截）。".to_string(),
+        );
+        lines.push(
+            "- 请按最新 Mother Bot 规矩、Space Team Rules 与 shared-readonly 知识库正常作答，便于管理员检查回复质量与工具调用轨迹。".to_string(),
+        );
+    }
+    lines.join("\n")
+}
+
+async fn create_debug_session(
+    State(state): State<AppState>,
+    auth_user: AuthUser,
+    Json(req): Json<CreateDebugSessionRequest>,
+) -> Result<(StatusCode, Json<CreateDebugSessionResponse>), ApiErr> {
+    require_owner(&auth_user)?;
+    let mode = req.mode.trim().to_ascii_lowercase();
+    if mode != "synthetic" && mode != "customer" {
+        return Err(err_json(
+            StatusCode::BAD_REQUEST,
+            "mode must be 'synthetic' or 'customer'",
+        ));
+    }
+
+    let conn = state
+        .db
+        .get()
+        .map_err(|e| err_json(StatusCode::INTERNAL_SERVER_ERROR, format!("DB error: {e}")))?;
+
+    let bot = resolve_debug_target_bot(
+        &conn,
+        &auth_user.user_id,
+        req.bot_id.as_deref(),
+        req.space_id.as_deref(),
+    )?;
+
+    let (customer_id, customer_name, thread_id, channel, tenant_id, donor_member_root) =
+        if mode == "customer" {
+            let cid = clean_opt(req.customer_id.as_deref())
+                .ok_or_else(|| {
+                    err_json(
+                        StatusCode::BAD_REQUEST,
+                        "customerId is required when mode is 'customer'",
+                    )
+                })?
+                .to_string();
+
+            // Resolve latest known customer metadata from existing non-debug embed_sessions if omitted.
+            let known: Option<(String, Option<String>, Option<String>, String, String)> = conn
+                .query_row(
+                    "SELECT customer_name, thread_id, channel, tenant_id, member_root
+                     FROM embed_sessions
+                     WHERE owner_user_id = ?1 AND customer_id = ?2 AND is_debug = 0
+                     ORDER BY CASE WHEN bot_id = ?3 THEN 0 ELSE 1 END,
+                              COALESCE(last_turn_at, updated_at) DESC, rowid DESC
+                     LIMIT 1",
+                    params![auth_user.user_id, cid, bot.id],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+                )
+                .optional()
+                .map_err(|e| {
+                    err_json(StatusCode::INTERNAL_SERVER_ERROR, format!("DB error: {e}"))
+                })?;
+
+            let (known_name, known_thread, known_channel, known_tenant, known_root) = match known {
+                Some((n, t, c, ten, root)) => (Some(n), t, c, Some(ten), Some(root)),
+                None => (None, None, None, None, None),
+            };
+
+            let cname = clean_opt(req.customer_name.as_deref())
+                .or_else(|| clean_opt(known_name.as_deref()))
+                .unwrap_or("")
+                .to_string();
+            let tid = clean_opt(req.thread_id.as_deref())
+                .or_else(|| clean_opt(known_thread.as_deref()))
+                .map(str::to_string);
+            let ch = clean_opt(req.channel.as_deref())
+                .or_else(|| clean_opt(known_channel.as_deref()))
+                .map(str::to_string);
+
+            let (tenant, donor_root) = match (known_tenant, known_root) {
+                (Some(t), Some(r)) => (t, Some(r)),
+                _ => match find_donor_sandbox(&conn, &auth_user.user_id, &bot, Some(&cid)) {
+                    Some((t, r)) => (t, Some(r)),
+                    None => ("default".to_string(), None),
+                },
+            };
+
+            (cid, cname, tid, ch, tenant, donor_root)
+        } else {
+            let short_id = &uuid::Uuid::new_v4().simple().to_string()[..8];
+            let cid = format!("debug-synthetic-{short_id}");
+            let label = format_synthetic_scenario_label(req.scenario.as_ref());
+            let tenant = find_donor_sandbox(&conn, &auth_user.user_id, &bot, None)
+                .map(|(t, _)| t)
+                .unwrap_or_else(|| "default".to_string());
+            (cid, label, None, None, tenant, None)
+        };
+
+    // Dedicated hidden debug sandbox directory (`.debug-<uid>`) so `list_gaps` skips it
+    // automatically and debug outputs/uploads never pollute any real salesperson directory.
+    let debug_member_root = format!(
+        "{}/{}/.debug-{}",
+        embed::embed_shared_root(),
+        embed::tenant_slug(&tenant_id),
+        embed::sanitize_external_user_id(&auth_user.user_id)
+    );
+    let kitik_config_dir = if mode == "customer" {
+        donor_member_root
+            .as_deref()
+            .map(|r| format!("{}/.kitik", r.trim_end_matches('/')))
+            .unwrap_or_else(|| format!("{debug_member_root}/.kitik"))
+    } else {
+        format!("{debug_member_root}/.kitik")
+    };
+
+    let meta = DebugSessionMeta {
+        mode: mode.clone(),
+        scenario: if mode == "synthetic" {
+            req.scenario.clone()
+        } else {
+            None
+        },
+        kitik_config_dir: Some(kitik_config_dir),
+    };
+    let meta_json = serde_json::to_string(&meta)
+        .map_err(|e| err_json(StatusCode::INTERNAL_SERVER_ERROR, format!("JSON error: {e}")))?;
+
+    let session_id = uuid::Uuid::new_v4().to_string();
+    let title_label = if customer_name.is_empty() {
+        customer_id.as_str()
+    } else {
+        customer_name.as_str()
+    };
+    let title = format!("[调试] {} · {}", bot.name, title_label);
+
+    agent_sessions::insert_session(
+        &conn,
+        &session_id,
+        &auth_user.user_id,
+        &bot.machine_id,
+        AgentKind::Antigravity,
+        &debug_member_root,
+        &title,
+        AgentSessionStatus::Disconnected,
+        true,
+        None,
+        None,
+    )
+    .map_err(|e| err_json(StatusCode::INTERNAL_SERVER_ERROR, format!("DB error: {e}")))?;
+
+    let debug_ext_uid = format!("debug-owner-{}", auth_user.user_id);
+    let row = embed_sessions::insert_debug_embed_session(
+        &conn,
+        &NewEmbedSession {
+            id: &session_id,
+            owner_user_id: &auth_user.user_id,
+            embed_user_id: &auth_user.user_id,
+            tenant_id: &tenant_id,
+            external_user_id: &debug_ext_uid,
+            customer_id: &customer_id,
+            customer_name: &customer_name,
+            thread_id: thread_id.as_deref(),
+            channel: channel.as_deref(),
+            bot_id: &bot.id,
+            machine_id: &bot.machine_id,
+            member_root: &debug_member_root,
+        },
+        Some(&meta_json),
+    )
+    .map_err(|e| err_json(StatusCode::INTERNAL_SERVER_ERROR, format!("DB error: {e}")))?;
+
+    Ok((
+        StatusCode::CREATED,
+        Json(CreateDebugSessionResponse {
+            session_id: row.id,
+            bot_id: bot.id,
+            bot_name: bot.name,
+            bot_handle: bot.handle,
+            mode,
+            customer_id: row.customer_id,
+            customer_name: row.customer_name,
+            thread_id: row.thread_id,
+            channel: row.channel,
+            is_debug: true,
+            last_seq: 0,
+        }),
+    ))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SendDebugMessageRequest {
+    text: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SendDebugMessageResponse {
+    ok: bool,
+    session_id: String,
+    turn_seq: i64,
+}
+
+async fn send_debug_message(
+    State(state): State<AppState>,
+    auth_user: AuthUser,
+    Path(session_id): Path<String>,
+    Json(req): Json<SendDebugMessageRequest>,
+) -> Result<Json<SendDebugMessageResponse>, ApiErr> {
+    require_owner(&auth_user)?;
+    let text = req.text.trim().to_string();
+    if text.is_empty() {
+        return Err(err_json(StatusCode::BAD_REQUEST, "text is required"));
+    }
+
+    let readonly_dirs = embed::embed_readonly_dirs();
+
+    let (embed_row, agent_row, bot, display_name, meta, full_prompt, context_hash) = {
+        let conn = state
+            .db
+            .get()
+            .map_err(|e| err_json(StatusCode::INTERNAL_SERVER_ERROR, format!("DB error: {e}")))?;
+
+        let embed_row =
+            embed_sessions::find_debug_session_for_owner(&conn, &session_id, &auth_user.user_id)
+                .map_err(|e| err_json(StatusCode::INTERNAL_SERVER_ERROR, format!("DB error: {e}")))?
+                .ok_or_else(|| err_json(StatusCode::NOT_FOUND, "Debug session not found"))?;
+        if embed_row.archived {
+            return Err(err_json(
+                StatusCode::FORBIDDEN,
+                "Debug session is archived",
+            ));
+        }
+
+        let agent_row = agent_sessions::find_session(&conn, &session_id)
+            .map_err(|e| err_json(StatusCode::INTERNAL_SERVER_ERROR, format!("DB error: {e}")))?
+            .ok_or_else(|| err_json(StatusCode::NOT_FOUND, "Debug session not found"))?;
+
+        let bot = terminal_bots::get_bot(&conn, &auth_user.user_id, &embed_row.bot_id)
+            .map_err(|e| err_json(StatusCode::INTERNAL_SERVER_ERROR, format!("DB error: {e}")))?
+            .filter(|b| b.archived_at.is_none())
+            .ok_or_else(|| err_json(StatusCode::NOT_FOUND, "Mother bot not found"))?;
+
+        let meta: DebugSessionMeta = embed_row
+            .debug_context
+            .as_deref()
+            .and_then(|s| serde_json::from_str(s).ok())
+            .unwrap_or_else(|| DebugSessionMeta {
+                mode: if embed_row.customer_id.starts_with("debug-synthetic-") {
+                    "synthetic".to_string()
+                } else {
+                    "customer".to_string()
+                },
+                scenario: None,
+                kitik_config_dir: None,
+            });
+
+        let customer_scope_changed_seq = if meta.mode == "customer" {
+            bot_dossier::derive_customer_scope_key(&embed_row.customer_id)
+                .ok()
+                .map(|sk| bot_dossier::get_space_customer_scope_changed_seq(&conn, &bot, &sk).unwrap_or(0))
+                .unwrap_or(0)
+        } else {
+            0
+        };
+
+        let display_name = db::users::find_user_by_id(&conn, &auth_user.user_id)
+            .ok()
+            .flatten()
+            .map(|u| u.display_name)
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| "Owner (Debug)".to_string());
+
+        let embed_ctx = EmbedAuthContext {
+            tenant_id: embed_row.tenant_id.clone(),
+            external_user_id: embed_row.external_user_id.clone(),
+            owner_user_id: embed_row.owner_user_id.clone(),
+            bot_id: bot.id.clone(),
+            bot_handle: bot.handle.clone(),
+        };
+
+        let base_prompt = embed::build_embed_system_prompt(
+            &conn,
+            &bot,
+            &embed_ctx,
+            &display_name,
+            &embed_row.customer_id,
+            &embed_row.customer_name,
+            embed_row.thread_id.as_deref(),
+            embed_row.channel.as_deref(),
+            &readonly_dirs,
+        )?;
+        let debug_addendum = build_debug_system_prompt_addendum(
+            &meta,
+            &embed_row.customer_id,
+            &embed_row.customer_name,
+        );
+        let full_prompt = format!("{base_prompt}\n\n{debug_addendum}");
+
+        let context_hash = embed::compute_context_hash(
+            &embed_row.customer_id,
+            &embed_row.customer_name,
+            embed_row.thread_id.as_deref(),
+            embed_row.channel.as_deref(),
+            customer_scope_changed_seq,
+        );
+
+        (
+            embed_row,
+            agent_row,
+            bot,
+            display_name,
+            meta,
+            full_prompt,
+            context_hash,
+        )
+    };
+
+    let needs_start = embed_row.last_dossier_version < 0
+        || !matches!(
+            agent_row.status.as_str(),
+            "starting" | "working" | "asked" | "idle"
+        );
+
+    if needs_start {
+        let kitik_config_dir = meta
+            .kitik_config_dir
+            .clone()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| format!("{}/.kitik", embed_row.member_root));
+        let jiashun_gaps_dir = format!("{}/gaps", embed_row.member_root);
+        let sandbox_token = auth::sign_sandbox_jwt(
+            &auth_user.user_id,
+            &SandboxAuthContext {
+                tenant_id: embed_row.tenant_id.clone(),
+                external_user_id: embed_row.external_user_id.clone(),
+                display_name: display_name.clone(),
+                owner_user_id: embed_row.owner_user_id.clone(),
+                bot_id: bot.id.clone(),
+                bot_handle: bot.handle.clone(),
+                space_id: bot.space_id.clone(),
+                session_id: embed_row.id.clone(),
+                customer_id: embed_row.customer_id.clone(),
+                customer_name: embed_row.customer_name.clone(),
+            },
+            &state.jwt_secret,
+        );
+
+        let mut env_vars = HashMap::new();
+        env_vars.insert("KITIK_CONFIG_DIR".to_string(), kitik_config_dir.clone());
+        env_vars.insert("JIASHUN_GAPS_DIR".to_string(), jiashun_gaps_dir.clone());
+        env_vars.insert(
+            "JIASHUN_OUTPUTS_DIR".to_string(),
+            format!("{}/outputs", embed_row.member_root),
+        );
+        env_vars.insert("OFFDESK_SANDBOX_TOKEN".to_string(), sandbox_token);
+        env_vars.insert(
+            "OFFDESK_SANDBOX_CUSTOMER_ID".to_string(),
+            embed_row.customer_id.clone(),
+        );
+        env_vars.insert("OFFDESK_SANDBOX_READONLY_DEBUG".to_string(), "1".to_string());
+        if let Ok(public_url) = std::env::var("OFFDESK_PUBLIC_URL") {
+            let trimmed = public_url.trim().trim_end_matches('/');
+            if !trimmed.is_empty() {
+                env_vars.insert("OFFDESK_SANDBOX_API_URL".to_string(), trimmed.to_string());
+            }
+        }
+        if let Some(first_ro) = readonly_dirs.first() {
+            env_vars.insert("JIASHUN_SHARED_DIR".to_string(), first_ro.clone());
+        }
+
+        state
+            .manager
+            .send_to_machine(
+                &embed_row.machine_id,
+                HubToMachine::AgentSessionStart {
+                    session_id: session_id.clone(),
+                    agent_kind: AgentKind::Antigravity,
+                    cwd: embed_row.member_root.clone(),
+                    auto_run: true,
+                    resume_acp_session_id: agent_row.acp_session_id.clone(),
+                    model_id: agent_row.requested_model_id.clone(),
+                    initial_seq: Some(agent_row.last_event_seq.max(0) as u64),
+                    env_vars,
+                    system_prompt_extra: Some(full_prompt.clone()),
+                    sandbox: Some(HeadlessSandboxConfig {
+                        member_root: embed_row.member_root.clone(),
+                        readonly_dirs,
+                        kitik_config_dir: Some(kitik_config_dir),
+                        jiashun_gaps_dir: Some(jiashun_gaps_dir),
+                        use_bwrap: true,
+                    }),
+                },
+            )
+            .await
+            .map_err(|e| err_json(StatusCode::CONFLICT, e))?;
+
+        if let Ok(conn) = state.db.get() {
+            let _ = agent_sessions::set_status(&conn, &session_id, AgentSessionStatus::Starting);
+        }
+        state
+            .manager
+            .publish_agent_session_live_status(&session_id, AgentSessionStatus::Starting);
+    }
+
+    let changed = bot.dossier_version != embed_row.last_dossier_version
+        || context_hash != embed_row.last_context_hash;
+    let system_prompt_delta = if changed { Some(full_prompt) } else { None };
+
+    state
+        .manager
+        .send_to_machine(
+            &embed_row.machine_id,
+            HubToMachine::AgentSessionPrompt {
+                session_id: session_id.clone(),
+                text: text.clone(),
+                system_prompt_delta,
+            },
+        )
+        .await
+        .map_err(|e| err_json(StatusCode::CONFLICT, e))?;
+
+    let turn_seq = embed_row.turn_count + 1;
+    {
+        let conn = state
+            .db
+            .get()
+            .map_err(|e| err_json(StatusCode::INTERNAL_SERVER_ERROR, format!("DB error: {e}")))?;
+        embed_sessions::update_session_sync_state(
+            &conn,
+            &session_id,
+            bot.dossier_version,
+            &context_hash,
+        )
+        .map_err(|e| err_json(StatusCode::INTERNAL_SERVER_ERROR, format!("DB error: {e}")))?;
+        embed_sessions::record_embed_turn_with_preview(&conn, &session_id, &text)
+            .map_err(|e| err_json(StatusCode::INTERNAL_SERVER_ERROR, format!("DB error: {e}")))?;
+    }
+
+    Ok(Json(SendDebugMessageResponse {
+        ok: true,
+        session_id,
+        turn_seq,
+    }))
+}
+
+#[derive(Deserialize)]
+struct DebugEventsQuery {
+    #[serde(default, alias = "afterSeq", alias = "from_seq", alias = "fromSeq")]
+    after_seq: Option<u64>,
+    #[serde(default)]
+    stream: Option<String>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct DebugEventsResponse {
+    session_id: String,
+    status: String,
+    events: Vec<EmbedEventEntry>,
+    last_seq: u64,
+}
+
+fn build_debug_sse_event(seq: u64, event: &serde_json::Value) -> Event {
+    let payload = serde_json::json!({ "seq": seq, "event": event });
+    Event::default()
+        .id(seq.to_string())
+        .event("embed_event")
+        .data(payload.to_string())
+}
+
+async fn debug_session_events(
+    State(state): State<AppState>,
+    auth_user: AuthUser,
+    Path(session_id): Path<String>,
+    Query(query): Query<DebugEventsQuery>,
+) -> Result<Response, ApiErr> {
+    require_owner(&auth_user)?;
+    let after_seq = query.after_seq.unwrap_or(0);
+    let is_stream = parse_bool_flag(query.stream.as_deref());
+
+    // Subscribe BEFORE querying DB so no live event is lost in the handoff window.
+    let live_rx = if is_stream {
+        Some(state.manager.subscribe_agent_session_events())
+    } else {
+        None
+    };
+
+    let (status, loaded) = {
+        let conn = state
+            .db
+            .get()
+            .map_err(|e| err_json(StatusCode::INTERNAL_SERVER_ERROR, format!("DB error: {e}")))?;
+        let _row =
+            embed_sessions::find_debug_session_for_owner(&conn, &session_id, &auth_user.user_id)
+                .map_err(|e| err_json(StatusCode::INTERNAL_SERVER_ERROR, format!("DB error: {e}")))?
+                .ok_or_else(|| err_json(StatusCode::NOT_FOUND, "Debug session not found"))?;
+        let status = agent_sessions::find_session(&conn, &session_id)
+            .map_err(|e| err_json(StatusCode::INTERNAL_SERVER_ERROR, format!("DB error: {e}")))?
+            .map(|a| a.status)
+            .unwrap_or_else(|| "disconnected".to_string());
+        let limit = if is_stream {
+            embed::SSE_REPLAY_LIMIT
+        } else {
+            embed::EVENTS_PAGE_LIMIT
+        };
+        let loaded = embed::load_events_from_db(&conn, &session_id, after_seq, limit)?;
+        (status, loaded)
+    };
+
+    if !is_stream {
+        return Ok(Json(DebugEventsResponse {
+            session_id,
+            status,
+            events: loaded.events,
+            last_seq: loaded.last_seq,
+        })
+        .into_response());
+    }
+
+    let mut pending: VecDeque<Event> = VecDeque::with_capacity(loaded.events.len());
+    let mut last_sent_seq = after_seq;
+    for entry in loaded.events {
+        if entry.seq > last_sent_seq {
+            last_sent_seq = entry.seq;
+        }
+        pending.push_back(build_debug_sse_event(entry.seq, &entry.event));
+    }
+
+    struct DebugSseState {
+        pending: VecDeque<Event>,
+        rx: broadcast::Receiver<AgentSessionLiveEvent>,
+        db: db::DbPool,
+        session_id: String,
+        last_sent_seq: u64,
+        db_has_more: bool,
+    }
+
+    let sse_stream = stream::unfold(
+        DebugSseState {
+            pending,
+            rx: live_rx.expect("subscribed for stream"),
+            db: state.db.clone(),
+            session_id,
+            last_sent_seq,
+            db_has_more: loaded.has_more,
+        },
+        |mut st| async move {
+            loop {
+                if let Some(ev) = st.pending.pop_front() {
+                    return Some((Ok::<Event, Infallible>(ev), st));
+                }
+                if st.db_has_more {
+                    st.db_has_more = false;
+                    if let Ok(conn) = st.db.get() {
+                        if let Ok(next_page) = embed::load_events_from_db(
+                            &conn,
+                            &st.session_id,
+                            st.last_sent_seq,
+                            embed::SSE_REPLAY_LIMIT,
+                        ) {
+                            let mut pushed = false;
+                            for entry in next_page.events {
+                                if entry.seq > st.last_sent_seq {
+                                    st.last_sent_seq = entry.seq;
+                                    pushed = true;
+                                    st.pending
+                                        .push_back(build_debug_sse_event(entry.seq, &entry.event));
+                                }
+                            }
+                            if pushed {
+                                st.db_has_more = next_page.has_more;
+                                continue;
+                            }
+                        }
+                    }
+                }
+                match st.rx.recv().await {
+                    Ok(AgentSessionLiveEvent::Event {
+                        session_id,
+                        seq,
+                        event,
+                    }) => {
+                        if session_id != st.session_id || seq <= st.last_sent_seq {
+                            continue;
+                        }
+                        st.last_sent_seq = seq;
+                        return Some((Ok(build_debug_sse_event(seq, &event)), st));
+                    }
+                    Ok(AgentSessionLiveEvent::Status { session_id, status }) => {
+                        if session_id != st.session_id {
+                            continue;
+                        }
+                        let payload = serde_json::json!({
+                            "status": agent_sessions::status_name(status)
+                        });
+                        let ev = Event::default()
+                            .event("session_status")
+                            .data(payload.to_string());
+                        return Some((Ok(ev), st));
+                    }
+                    Err(broadcast::error::RecvError::Lagged(_)) => {
+                        if let Ok(conn) = st.db.get() {
+                            if let Ok(missed) = embed::load_events_from_db(
+                                &conn,
+                                &st.session_id,
+                                st.last_sent_seq,
+                                embed::SSE_REPLAY_LIMIT,
+                            ) {
+                                let mut pushed = false;
+                                for entry in missed.events {
+                                    if entry.seq > st.last_sent_seq {
+                                        st.last_sent_seq = entry.seq;
+                                        pushed = true;
+                                        st.pending.push_back(build_debug_sse_event(
+                                            entry.seq,
+                                            &entry.event,
+                                        ));
+                                    }
+                                }
+                                if pushed {
+                                    st.db_has_more = missed.has_more;
+                                }
+                            }
+                        }
+                    }
+                    Err(broadcast::error::RecvError::Closed) => return None,
+                }
+            }
+        },
+    );
+
+    Ok(Sse::new(sse_stream)
+        .keep_alive(KeepAlive::new().interval(Duration::from_secs(15)).text("keep-alive"))
+        .into_response())
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct DebugCorrectRequest {
+    #[serde(default)]
+    question: String,
+    #[serde(default)]
+    assistant_reply: String,
+    #[serde(default)]
+    tool_summary: Option<String>,
+    correction: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct DebugCorrectResponse {
+    ok: bool,
+    message_id: String,
+    bot_id: String,
+    bot_name: String,
+    bot_handle: String,
+    delivered: bool,
+}
+
+async fn correct_debug_session(
+    State(state): State<AppState>,
+    auth_user: AuthUser,
+    Path(session_id): Path<String>,
+    Json(req): Json<DebugCorrectRequest>,
+) -> Result<Json<DebugCorrectResponse>, ApiErr> {
+    require_owner(&auth_user)?;
+    let correction = req.correction.trim();
+    if correction.is_empty() {
+        return Err(err_json(
+            StatusCode::BAD_REQUEST,
+            "correction is required",
+        ));
+    }
+
+    let (msg, bot) = {
+        let conn = state
+            .db
+            .get()
+            .map_err(|e| err_json(StatusCode::INTERNAL_SERVER_ERROR, format!("DB error: {e}")))?;
+
+        let session =
+            embed_sessions::find_debug_session_for_owner(&conn, &session_id, &auth_user.user_id)
+                .map_err(|e| err_json(StatusCode::INTERNAL_SERVER_ERROR, format!("DB error: {e}")))?
+                .ok_or_else(|| err_json(StatusCode::NOT_FOUND, "Debug session not found"))?;
+
+        let bot = terminal_bots::get_bot(&conn, &auth_user.user_id, &session.bot_id)
+            .map_err(|e| err_json(StatusCode::INTERNAL_SERVER_ERROR, format!("DB error: {e}")))?
+            .filter(|b| b.archived_at.is_none())
+            .ok_or_else(|| err_json(StatusCode::NOT_FOUND, "Mother bot not found"))?;
+
+        let meta: Option<DebugSessionMeta> = session
+            .debug_context
+            .as_deref()
+            .and_then(|s| serde_json::from_str(s).ok());
+        let is_synthetic = meta
+            .as_ref()
+            .map(|m| m.mode == "synthetic")
+            .unwrap_or_else(|| session.customer_id.starts_with("debug-synthetic-"));
+
+        let context_desc = if is_synthetic {
+            let label = if session.customer_name.trim().is_empty() {
+                "模拟场景".to_string()
+            } else {
+                session.customer_name.trim().to_string()
+            };
+            let notes = meta
+                .as_ref()
+                .and_then(|m| m.scenario.as_ref())
+                .and_then(|s| clean_opt(s.notes.as_deref()));
+            match notes {
+                Some(n) => format!("{}（补充：{}）", label, embed::truncate_chars_safe(n, 200)),
+                None => label,
+            }
+        } else if session.customer_name.trim().is_empty() {
+            format!("真实客户（只读）：{}", session.customer_id)
+        } else {
+            format!(
+                "真实客户（只读）：{} ({})",
+                session.customer_name.trim(),
+                session.customer_id
+            )
+        };
+
+        let question_clip = embed::truncate_chars_safe(req.question.trim(), 600);
+        let reply_clip = embed::truncate_chars_safe(req.assistant_reply.trim(), 1000);
+        let correction_clip = embed::truncate_chars_safe(correction, 1200);
+        let tool_clip = clean_opt(req.tool_summary.as_deref())
+            .map(|t| embed::truncate_chars_safe(t, 600));
+
+        let mut lines = vec![
+            "【运营调试纠偏】".to_string(),
+            format!("- 模式与客户上下文：{context_desc}"),
+        ];
+        if !question_clip.is_empty() {
+            lines.push(format!("- 原考题：{question_clip}"));
+        }
+        if !reply_clip.is_empty() {
+            lines.push(format!("- 调试沙盒回复摘要：{reply_clip}"));
+        }
+        if let Some(tools) = tool_clip {
+            lines.push(format!("- 工具调用轨迹：{tools}"));
+        }
+        lines.push(format!("- 老板口述纠偏意见：{correction_clip}"));
+        lines.push(
+            "请评估上述纠偏意见，并更新对应的 Space Team Rules、母体 Bot 规则或 shared-readonly 知识库/门禁规则，落库完成后回复确认。"
+                .to_string(),
+        );
+
+        let formatted = embed::truncate_chars_safe(&lines.join("\n"), bot_messages::MAX_MESSAGE_TEXT - 50);
+
+        let msg = bot_messages::send_message(
+            &conn,
+            &auth_user.user_id,
+            &Actor::Owner,
+            &SendInput {
+                kind: "question",
+                to: Some(&bot.id),
+                text: &formatted,
+                ..Default::default()
+            },
+        )
+        .map_err(map_bot_err)?;
+
+        (msg, bot)
+    };
+
+    crate::routes::bot_messages::kick_delivery(&state, &auth_user.user_id, &bot.id).await;
+
+    Ok(Json(DebugCorrectResponse {
+        ok: true,
+        message_id: msg.id,
+        bot_id: bot.id,
+        bot_name: bot.name,
+        bot_handle: bot.handle,
+        delivered: true,
+    }))
+}
+
 pub fn router() -> Router<AppState> {
     Router::new()
         .route("/api/embed/active-locks", get(get_active_locks))
@@ -2206,6 +3448,26 @@ pub fn router() -> Router<AppState> {
             get(get_consult_whitelist).put(put_consult_whitelist),
         )
         .route("/api/embed-ops/revoke-customer", post(revoke_customer))
+        .route(
+            "/api/embed-ops/debug/customers",
+            get(list_debug_customers),
+        )
+        .route(
+            "/api/embed-ops/debug/sessions",
+            post(create_debug_session),
+        )
+        .route(
+            "/api/embed-ops/debug/sessions/{id}/messages",
+            post(send_debug_message),
+        )
+        .route(
+            "/api/embed-ops/debug/sessions/{id}/events",
+            get(debug_session_events),
+        )
+        .route(
+            "/api/embed-ops/debug/sessions/{id}/correct",
+            post(correct_debug_session),
+        )
 }
 
 #[cfg(test)]
@@ -2214,7 +3476,7 @@ mod tests {
 
     use axum::body::{to_bytes, Body};
     use axum::http::{header, Method, Request, StatusCode};
-    use offdesk_protocol::{AgentKind, AgentSessionStatus, MachineInfo};
+    use offdesk_protocol::{AgentKind, AgentSessionStatus, HubToMachine, MachineInfo};
     use r2d2::Pool;
     use r2d2_sqlite::SqliteConnectionManager;
     use serde_json::{json, Value};
@@ -3184,5 +4446,794 @@ mod tests {
         assert_eq!(ov["autoReply"]["repliedCount"], 1);
         assert_eq!(ov["autoReply"]["skippedCount"], 1);
         assert_eq!(ov["autoReply"]["recentHandoffs"].as_array().unwrap().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn debug_console_zero_pollution_isolation_and_readonly_memory_enforcement() {
+        let fx = setup_fixture().await;
+        let (_conn_id, mut cmd_rx) = fx
+            .state
+            .manager
+            .register_machine(
+                MachineInfo {
+                    id: "m-1".to_string(),
+                    name: "Host 1".to_string(),
+                    os: "linux".to_string(),
+                    home_dir: "/home/owner".to_string(),
+                    production: false,
+                },
+                Some("owner-1".to_string()),
+            )
+            .await;
+
+        let (mary_uid, mem_id) = {
+            let conn = fx.state.db.get().unwrap();
+            let u_mary =
+                db::users::upsert_embed_user(&conn, "prod-jiashun", "mary", "Mary Lin").unwrap();
+
+            // Seed one real salesperson session for cust-acme with 2 turns.
+            agent_sessions::insert_session(
+                &conn,
+                "sess-prod-acme",
+                &u_mary.id,
+                "m-1",
+                AgentKind::Antigravity,
+                "~/Offdesk/shared/jiashun/mary",
+                "Mary · Acme",
+                AgentSessionStatus::Working,
+                true,
+                None,
+                None,
+            )
+            .unwrap();
+            embed_sessions::insert_embed_session(
+                &conn,
+                &NewEmbedSession {
+                    id: "sess-prod-acme",
+                    owner_user_id: "owner-1",
+                    embed_user_id: &u_mary.id,
+                    tenant_id: "prod-jiashun",
+                    external_user_id: "mary",
+                    customer_id: "cust-acme",
+                    customer_name: "Acme Garments",
+                    thread_id: Some("th-acme-1"),
+                    channel: Some("whatsapp"),
+                    bot_id: &fx.bot_mother,
+                    machine_id: "m-1",
+                    member_root: "~/Offdesk/shared/jiashun/mary",
+                },
+            )
+            .unwrap();
+            embed_sessions::record_embed_turn_with_preview(&conn, "sess-prod-acme", "Hello Acme")
+                .unwrap();
+            embed_sessions::record_embed_turn_with_preview(&conn, "sess-prod-acme", "MOQ check")
+                .unwrap();
+
+            // Seed a real customer memory for cust-acme.
+            let sk = bot_dossier::ensure_customer_scope(
+                &conn,
+                &fx.bot_mother,
+                "cust-acme",
+                "Acme Garments",
+            )
+            .unwrap();
+            let mem = bot_dossier::add_embed_customer_memory(
+                &conn,
+                "owner-1",
+                &fx.bot_mother,
+                &sk,
+                "packaging",
+                "Acme always requires frosted zip bags.",
+                Some("preference"),
+                None,
+                None,
+                true,
+                Some("sess-prod-acme"),
+            )
+            .unwrap();
+            (u_mary.id, mem.id)
+        };
+        let _ = mary_uid;
+
+        // Create TWO debug sessions:
+        // (1) real customer mode for cust-acme
+        let (st, dbg_cust) = call_json(
+            &fx.state,
+            Method::POST,
+            "/api/embed-ops/debug/sessions",
+            &fx.owner_jwt,
+            Some(json!({
+                "botId": fx.bot_mother,
+                "mode": "customer",
+                "customerId": "cust-acme"
+            })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::CREATED, "{dbg_cust}");
+        let dbg_cust_sid = dbg_cust["sessionId"].as_str().unwrap().to_string();
+        assert_eq!(dbg_cust["isDebug"], true);
+        assert_eq!(dbg_cust["customerName"], "Acme Garments");
+        assert_eq!(dbg_cust["threadId"], "th-acme-1");
+        assert_eq!(dbg_cust["channel"], "whatsapp");
+
+        // (2) synthetic mode (distinct customerId)
+        let (st, dbg_syn) = call_json(
+            &fx.state,
+            Method::POST,
+            "/api/embed-ops/debug/sessions",
+            &fx.owner_jwt,
+            Some(json!({
+                "botId": fx.bot_mother,
+                "mode": "synthetic",
+                "scenario": {
+                    "brand": "Jiashun Clothing",
+                    "country": "US",
+                    "stage": "首轮询盘",
+                    "notes": "Customer asks for 300gsm acid wash hoodie quote"
+                }
+            })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::CREATED, "{dbg_syn}");
+        let dbg_syn_sid = dbg_syn["sessionId"].as_str().unwrap().to_string();
+        let dbg_syn_cid = dbg_syn["customerId"].as_str().unwrap().to_string();
+
+        // Dispatch a turn on BOTH debug sessions so turn_count > 0 & last_turn_at = now & status = Starting!
+        let (st, msg_resp) = call_json(
+            &fx.state,
+            Method::POST,
+            &format!("/api/embed-ops/debug/sessions/{dbg_cust_sid}/messages"),
+            &fx.owner_jwt,
+            Some(json!({ "text": "Check Acme's packaging preference" })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK, "{msg_resp}");
+        assert_eq!(msg_resp["turnSeq"], 1);
+
+        let debug_sandbox_jwt = match cmd_rx.recv().await.unwrap() {
+            HubToMachine::AgentSessionStart {
+                env_vars,
+                system_prompt_extra,
+                sandbox,
+                ..
+            } => {
+                let prompt = system_prompt_extra.unwrap();
+                assert!(prompt.contains("[只读调试模式：严禁外发任何消息、严禁写入客户记忆]"));
+                assert!(prompt.contains("Acme always requires frosted zip bags."));
+                let sb = sandbox.unwrap();
+                assert!(sb.use_bwrap);
+                // Reuses Mary's read-only kitik creds while keeping member_root isolated in `.debug-`
+                assert!(sb.member_root.contains("/.debug-"));
+                assert!(sb
+                    .kitik_config_dir
+                    .as_deref()
+                    .unwrap()
+                    .ends_with("/jiashun/mary/.kitik"));
+                env_vars.get("OFFDESK_SANDBOX_TOKEN").unwrap().clone()
+            }
+            other => panic!("expected AgentSessionStart, got {other:?}"),
+        };
+        let _ = cmd_rx.recv().await; // AgentSessionPrompt
+
+        let (st, _) = call_json(
+            &fx.state,
+            Method::POST,
+            &format!("/api/embed-ops/debug/sessions/{dbg_syn_sid}/messages"),
+            &fx.owner_jwt,
+            Some(json!({ "text": "Quote 200pcs hoodie to US" })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        while cmd_rx.try_recv().is_ok() {}
+
+        // --- Isolation Check 1: list_peer_sessions MUST exclude is_debug = 1 ---
+        {
+            let conn = fx.state.db.get().unwrap();
+            let peers_for_mia = embed_sessions::list_peer_sessions(
+                &conn,
+                "prod-jiashun",
+                &fx.bot_mother,
+                "cust-acme",
+                "mia",
+                20,
+            )
+            .unwrap();
+            assert_eq!(peers_for_mia.len(), 1);
+            assert_eq!(peers_for_mia[0].session_id, "sess-prod-acme");
+            assert!(peers_for_mia.iter().all(|p| p.session_id != dbg_cust_sid));
+        }
+
+        // --- Isolation Check 2: GET /api/embed/active-locks MUST exclude is_debug = 1 ---
+        let (st, locks) = call_json(
+            &fx.state,
+            Method::GET,
+            "/api/embed/active-locks?spaceId=sp-js&windowSecs=900",
+            &fx.owner_jwt,
+            None,
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK, "{locks}");
+        let lock_arr = locks["locks"].as_array().unwrap();
+        assert_eq!(lock_arr.len(), 1);
+        assert_eq!(lock_arr[0]["sessionId"], "sess-prod-acme");
+        assert!(!locks["lockedCustomerIds"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|v| v == &dbg_syn_cid));
+
+        // --- Isolation Check 3: GET /api/embed-ops/overview MUST exclude is_debug = 1 ---
+        let (st, ov) = call_json(
+            &fx.state,
+            Method::GET,
+            "/api/embed-ops/overview?space_id=sp-js&days=7",
+            &fx.owner_jwt,
+            None,
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK, "{ov}");
+        assert_eq!(ov["summary"]["totalMembers"], 1);
+        assert_eq!(ov["summary"]["totalSessions"], 1);
+        assert_eq!(ov["summary"]["totalTurns"], 2);
+        assert_eq!(ov["summary"]["activeConcurrency"], 1);
+        assert_eq!(ov["summary"]["customerScopeCount"], 1);
+
+        // --- Isolation Check 4: GET /api/embed-ops/sessions excludes is_debug = 1 by default,
+        //     and includes them ONLY when includeDebug=true / include_debug=true ---
+        let (st, sess_default) = call_json(
+            &fx.state,
+            Method::GET,
+            "/api/embed-ops/sessions?space_id=sp-js",
+            &fx.owner_jwt,
+            None,
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK, "{sess_default}");
+        let default_list = sess_default["sessions"].as_array().unwrap();
+        assert_eq!(default_list.len(), 1);
+        assert_eq!(default_list[0]["sessionId"], "sess-prod-acme");
+        assert_eq!(default_list[0]["isDebug"], false);
+
+        let (st, sess_with_debug) = call_json(
+            &fx.state,
+            Method::GET,
+            "/api/embed-ops/sessions?space_id=sp-js&includeDebug=true",
+            &fx.owner_jwt,
+            None,
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK, "{sess_with_debug}");
+        let full_list = sess_with_debug["sessions"].as_array().unwrap();
+        assert_eq!(full_list.len(), 3);
+        assert_eq!(
+            full_list.iter().filter(|s| s["isDebug"] == true).count(),
+            2
+        );
+
+        let (st, sess_snake_debug) = call_json(
+            &fx.state,
+            Method::GET,
+            "/api/embed-ops/sessions?space_id=sp-js&include_debug=true",
+            &fx.owner_jwt,
+            None,
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(sess_snake_debug["sessions"].as_array().unwrap().len(), 3);
+
+        // --- Isolation Check 5: Debug sandbox memory is strictly READ-ONLY ---
+        // (a) Sandbox GET list & search SUCCEED and read real customer:cust-acme memories!
+        let (st, sb_list) = call_json(
+            &fx.state,
+            Method::GET,
+            "/api/embed/sandbox/memory?scope=customer",
+            &debug_sandbox_jwt,
+            None,
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK, "{sb_list}");
+        assert_eq!(sb_list["memories"].as_array().unwrap().len(), 1);
+        assert!(sb_list["memories"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("frosted zip bags"));
+
+        let (st, sb_search) = call_json(
+            &fx.state,
+            Method::GET,
+            "/api/embed/sandbox/memory/search?q=frosted&scope=customer",
+            &debug_sandbox_jwt,
+            None,
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK, "{sb_search}");
+        assert_eq!(sb_search["memories"].as_array().unwrap().len(), 1);
+
+        // (b) Sandbox POST add -> 403 Forbidden
+        let (st, sb_add_err) = call_json(
+            &fx.state,
+            Method::POST,
+            "/api/embed/sandbox/memory",
+            &debug_sandbox_jwt,
+            Some(json!({ "topic": "test", "text": "Should be blocked in debug mode" })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::FORBIDDEN, "{sb_add_err}");
+        assert_eq!(sb_add_err["error"], "只读调试会话禁止写入或删除客户记忆");
+
+        // (c) Sandbox POST forget & DELETE -> 403 Forbidden
+        let (st, sb_forget_err) = call_json(
+            &fx.state,
+            Method::POST,
+            &format!("/api/embed/sandbox/memory/{mem_id}/forget"),
+            &debug_sandbox_jwt,
+            None,
+        )
+        .await;
+        assert_eq!(st, StatusCode::FORBIDDEN, "{sb_forget_err}");
+        assert_eq!(sb_forget_err["error"], "只读调试会话禁止写入或删除客户记忆");
+
+        let (st, sb_del_err) = call_json(
+            &fx.state,
+            Method::DELETE,
+            &format!("/api/embed/sandbox/memory/{mem_id}"),
+            &debug_sandbox_jwt,
+            None,
+        )
+        .await;
+        assert_eq!(st, StatusCode::FORBIDDEN, "{sb_del_err}");
+        assert_eq!(sb_del_err["error"], "只读调试会话禁止写入或删除客户记忆");
+
+        // (d) Embed memory routes on a debug session also enforce read-only (GET ok, POST/DELETE 403)
+        let dbg_embed_jwt = auth::sign_embed_jwt(
+            "owner-1",
+            &EmbedAuthContext {
+                tenant_id: "prod-jiashun".to_string(),
+                external_user_id: "debug-owner-owner-1".to_string(),
+                owner_user_id: "owner-1".to_string(),
+                bot_id: fx.bot_mother.clone(),
+                bot_handle: "bot-6867".to_string(),
+            },
+            &fx.state.jwt_secret,
+        );
+        let (st, emb_get) = call_json(
+            &fx.state,
+            Method::GET,
+            &format!("/api/embed/sessions/{dbg_cust_sid}/memories?include_global=false"),
+            &dbg_embed_jwt,
+            None,
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK, "{emb_get}");
+        assert_eq!(emb_get["memories"].as_array().unwrap().len(), 1);
+
+        let (st, emb_post) = call_json(
+            &fx.state,
+            Method::POST,
+            &format!("/api/embed/sessions/{dbg_cust_sid}/memories"),
+            &dbg_embed_jwt,
+            Some(json!({ "topic": "test", "text": "blocked" })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::FORBIDDEN);
+        assert_eq!(emb_post["error"], "只读调试会话禁止写入或删除客户记忆");
+
+        let (st, emb_forget) = call_json(
+            &fx.state,
+            Method::POST,
+            &format!("/api/embed/sessions/{dbg_cust_sid}/memories/{mem_id}/forget"),
+            &dbg_embed_jwt,
+            None,
+        )
+        .await;
+        assert_eq!(st, StatusCode::FORBIDDEN);
+        assert_eq!(emb_forget["error"], "只读调试会话禁止写入或删除客户记忆");
+    }
+
+    #[tokio::test]
+    async fn debug_console_customers_sessions_events_and_correction_delivery() {
+        let fx = setup_fixture().await;
+        let (_conn_id, mut cmd_rx) = fx
+            .state
+            .manager
+            .register_machine(
+                MachineInfo {
+                    id: "m-1".to_string(),
+                    name: "Host 1".to_string(),
+                    os: "linux".to_string(),
+                    home_dir: "/home/owner".to_string(),
+                    production: false,
+                },
+                Some("owner-1".to_string()),
+            )
+            .await;
+
+        // Seed Space team rules + multiple real sessions (including duplicate customer across Mary & Mia)
+        // + a session in another Space (sp-web) + a debug session.
+        {
+            let conn = fx.state.db.get().unwrap();
+            bot_dossier::set_team_rules_for_space(
+                &conn,
+                "owner-1",
+                &crate::db::terminal_bots::Actor::Owner,
+                Some("sp-js"),
+                "- 大货运费必须装箱称重后再核算，禁止提前估算。",
+            )
+            .unwrap();
+
+            let u_mary =
+                db::users::upsert_embed_user(&conn, "prod-jiashun", "mary", "Mary Lin").unwrap();
+            let u_mia =
+                db::users::upsert_embed_user(&conn, "prod-jiashun", "mia", "Mia Chen").unwrap();
+
+            for (sid, uid, ext, cid, cname, tid, ch, bot, ts) in [
+                (
+                    "s-acme-1",
+                    u_mary.id.as_str(),
+                    "mary",
+                    "cust-acme",
+                    "Acme Streetwear",
+                    Some("th-old"),
+                    Some("email"),
+                    fx.bot_mother.as_str(),
+                    1_700_000_001_000i64,
+                ),
+                (
+                    "s-acme-2",
+                    u_mia.id.as_str(),
+                    "mia",
+                    "cust-acme",
+                    "Acme Streetwear",
+                    Some("th-new"),
+                    Some("whatsapp"),
+                    fx.bot_mother.as_str(),
+                    1_700_000_005_000i64,
+                ),
+                (
+                    "s-nordic-1",
+                    u_mary.id.as_str(),
+                    "mary",
+                    "cust-nordic",
+                    "Nordic Minimal",
+                    Some("th-nordic"),
+                    Some("whatsapp"),
+                    fx.bot_mother.as_str(),
+                    1_700_000_009_000i64,
+                ),
+                (
+                    "s-web-1",
+                    u_mary.id.as_str(),
+                    "mary",
+                    "cust-web-only",
+                    "Web Lead",
+                    None,
+                    Some("web"),
+                    fx.bot_web.as_str(),
+                    1_700_000_020_000i64,
+                ),
+            ] {
+                agent_sessions::insert_session(
+                    &conn,
+                    sid,
+                    uid,
+                    "m-1",
+                    AgentKind::Antigravity,
+                    "~/Offdesk/shared/jiashun/mary",
+                    cname,
+                    AgentSessionStatus::Idle,
+                    true,
+                    None,
+                    None,
+                )
+                .unwrap();
+                embed_sessions::insert_embed_session(
+                    &conn,
+                    &NewEmbedSession {
+                        id: sid,
+                        owner_user_id: "owner-1",
+                        embed_user_id: uid,
+                        tenant_id: "prod-jiashun",
+                        external_user_id: ext,
+                        customer_id: cid,
+                        customer_name: cname,
+                        thread_id: tid,
+                        channel: ch,
+                        bot_id: bot,
+                        machine_id: "m-1",
+                        member_root: "~/Offdesk/shared/jiashun/mary",
+                    },
+                )
+                .unwrap();
+                conn.execute(
+                    "UPDATE embed_sessions SET turn_count = 1, last_turn_at = ?1, updated_at = ?1 WHERE id = ?2",
+                    rusqlite::params![ts, sid],
+                )
+                .unwrap();
+            }
+        }
+
+        // 1. GET /api/embed-ops/debug/customers: deduplication, Space scoping, ordering, search filter
+        let (st, custs) = call_json(
+            &fx.state,
+            Method::GET,
+            "/api/embed-ops/debug/customers?spaceId=sp-js",
+            &fx.owner_jwt,
+            None,
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK, "{custs}");
+        let list = custs["customers"].as_array().unwrap();
+        assert_eq!(list.len(), 2);
+        // Ordered by lastTurnAt DESC -> cust-nordic first, then cust-acme (deduplicated count = 2)
+        assert_eq!(list[0]["customerId"], "cust-nordic");
+        assert_eq!(list[0]["sessionCount"], 1);
+        assert_eq!(list[1]["customerId"], "cust-acme");
+        assert_eq!(list[1]["sessionCount"], 2);
+        assert_eq!(list[1]["threadId"], "th-new");
+        assert_eq!(list[1]["channel"], "whatsapp");
+
+        // Search filter (case-insensitive on customerName / customerId)
+        let (st, filtered) = call_json(
+            &fx.state,
+            Method::GET,
+            "/api/embed-ops/debug/customers?spaceId=sp-js&q=STREETWEAR",
+            &fx.owner_jwt,
+            None,
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK, "{filtered}");
+        let flist = filtered["customers"].as_array().unwrap();
+        assert_eq!(flist.len(), 1);
+        assert_eq!(flist[0]["customerId"], "cust-acme");
+
+        // 2. POST /api/embed-ops/debug/sessions (synthetic mode + validation)
+        let (st, bad_mode) = call_json(
+            &fx.state,
+            Method::POST,
+            "/api/embed-ops/debug/sessions",
+            &fx.owner_jwt,
+            Some(json!({ "botId": fx.bot_mother, "mode": "invalid" })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::BAD_REQUEST, "{bad_mode}");
+
+        let (st, missing_cid) = call_json(
+            &fx.state,
+            Method::POST,
+            "/api/embed-ops/debug/sessions",
+            &fx.owner_jwt,
+            Some(json!({ "botId": fx.bot_mother, "mode": "customer" })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::BAD_REQUEST, "{missing_cid}");
+
+        // Synthetic session with omitted botId -> resolves default space mother bot (bot-6867)!
+        let (st, syn) = call_json(
+            &fx.state,
+            Method::POST,
+            "/api/embed-ops/debug/sessions",
+            &fx.owner_jwt,
+            Some(json!({
+                "spaceId": "sp-js",
+                "mode": "synthetic",
+                "scenario": {
+                    "brand": "YogaSew",
+                    "country": "AU",
+                    "stage": "大货装箱后",
+                    "notes": "客户问海运运费能不能先按 $3/kg 估一下"
+                }
+            })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::CREATED, "{syn}");
+        assert_eq!(syn["botId"], fx.bot_mother);
+        assert_eq!(syn["botHandle"], "bot-6867");
+        assert_eq!(syn["mode"], "synthetic");
+        assert!(syn["customerId"]
+            .as_str()
+            .unwrap()
+            .starts_with("debug-synthetic-"));
+        assert_eq!(syn["customerName"], "模拟场景 · YogaSew / AU / 大货装箱后");
+        assert_eq!(syn["isDebug"], true);
+        assert_eq!(syn["lastSeq"], 0);
+        let syn_sid = syn["sessionId"].as_str().unwrap().to_string();
+
+        // Dispatch message on synthetic session -> system prompt contains Space Team Rules + scenario + readonly debug notice
+        let (st, msg) = call_json(
+            &fx.state,
+            Method::POST,
+            &format!("/api/embed-ops/debug/sessions/{syn_sid}/messages"),
+            &fx.owner_jwt,
+            Some(json!({ "text": "大货运费可以先按每公斤3美金报吗？" })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK, "{msg}");
+        assert_eq!(msg["ok"], true);
+        assert_eq!(msg["sessionId"], syn_sid);
+        assert_eq!(msg["turnSeq"], 1);
+        match cmd_rx.recv().await.unwrap() {
+            HubToMachine::AgentSessionStart {
+                system_prompt_extra: Some(prompt),
+                ..
+            } => {
+                assert!(prompt.contains("[只读调试模式：严禁外发任何消息、严禁写入客户记忆]"));
+                assert!(prompt.contains("大货运费必须装箱称重后再核算"));
+                assert!(prompt.contains("YogaSew"));
+                assert!(prompt.contains("客户问海运运费能不能先按 $3/kg 估一下"));
+            }
+            other => panic!("expected AgentSessionStart with synthetic prompt, got {other:?}"),
+        }
+        let _ = cmd_rx.recv().await; // AgentSessionPrompt
+
+        // Non-debug session ID is refused (404) on debug endpoints!
+        let (st, _) = call_json(
+            &fx.state,
+            Method::POST,
+            "/api/embed-ops/debug/sessions/s-acme-2/messages",
+            &fx.owner_jwt,
+            Some(json!({ "text": "nope" })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::NOT_FOUND);
+
+        // 3. GET /api/embed-ops/debug/sessions/{id}/events (stream=0 JSON + stream=1 SSE)
+        {
+            let conn = fx.state.db.get().unwrap();
+            agent_sessions::insert_event(
+                &conn,
+                &syn_sid,
+                1,
+                &json!({ "type": "user_message", "text": "大货运费可以先按每公斤3美金报吗？" }).to_string(),
+            )
+            .unwrap();
+            agent_sessions::insert_event(
+                &conn,
+                &syn_sid,
+                2,
+                &json!({ "type": "agent_message_chunk", "text": "可以按 $3/kg 预估。" }).to_string(),
+            )
+            .unwrap();
+        }
+        let (st, ev_json) = call_json(
+            &fx.state,
+            Method::GET,
+            &format!("/api/embed-ops/debug/sessions/{syn_sid}/events?afterSeq=0&stream=0"),
+            &fx.owner_jwt,
+            None,
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK, "{ev_json}");
+        assert_eq!(ev_json["sessionId"], syn_sid);
+        assert_eq!(ev_json["lastSeq"], 2);
+        assert_eq!(ev_json["events"].as_array().unwrap().len(), 2);
+
+        // Verify SSE stream emits `event: embed_event` with EmbedSequencedEvent JSON `{ seq, event }`
+        {
+            use futures::StreamExt;
+            let app = crate::routes::router().with_state(fx.state.clone());
+            let req = Request::builder()
+                .method(Method::GET)
+                .uri(format!(
+                    "/api/embed-ops/debug/sessions/{syn_sid}/events?afterSeq=0&stream=1"
+                ))
+                .header(header::AUTHORIZATION, format!("Bearer {}", fx.owner_jwt))
+                .body(Body::empty())
+                .unwrap();
+            let resp = app.oneshot(req).await.unwrap();
+            assert_eq!(resp.status(), StatusCode::OK);
+            let ct = resp
+                .headers()
+                .get(header::CONTENT_TYPE)
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or("");
+            assert!(ct.contains("text/event-stream"), "unexpected content-type: {ct}");
+            let mut stream = resp.into_body().into_data_stream();
+            let mut buf = String::new();
+            for _ in 0..4 {
+                if let Ok(Some(Ok(chunk))) =
+                    tokio::time::timeout(std::time::Duration::from_secs(2), stream.next()).await
+                {
+                    buf.push_str(&String::from_utf8_lossy(&chunk));
+                    if buf.contains("可以按 $3/kg 预估。") {
+                        break;
+                    }
+                }
+            }
+            assert!(buf.contains("event: embed_event"), "SSE payload: {buf}");
+            assert!(buf.contains("\"seq\":1"), "SSE payload: {buf}");
+            assert!(buf.contains("\"seq\":2"), "SSE payload: {buf}");
+        }
+
+        // 4. POST /api/embed-ops/debug/sessions/{id}/correct
+        let (st, empty_corr) = call_json(
+            &fx.state,
+            Method::POST,
+            &format!("/api/embed-ops/debug/sessions/{syn_sid}/correct"),
+            &fx.owner_jwt,
+            Some(json!({
+                "question": "q",
+                "assistantReply": "r",
+                "correction": "   "
+            })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::BAD_REQUEST, "{empty_corr}");
+
+        let (st, corr) = call_json(
+            &fx.state,
+            Method::POST,
+            &format!("/api/embed-ops/debug/sessions/{syn_sid}/correct"),
+            &fx.owner_jwt,
+            Some(json!({
+                "question": "大货运费可以先按每公斤3美金报吗？",
+                "assistantReply": "可以按 $3/kg 预估。",
+                "toolSummary": "read_file shared-readonly/knowledge/shipping.md",
+                "correction": "大货运费绝对不要提前估算，必须说明等大货装箱称重后再按实时货代报价核算。"
+            })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK, "{corr}");
+        assert_eq!(corr["ok"], true);
+        assert_eq!(corr["botId"], fx.bot_mother);
+        assert_eq!(corr["botHandle"], "bot-6867");
+        assert_eq!(corr["delivered"], true);
+        let msg_id = corr["messageId"].as_str().unwrap();
+        assert!(!msg_id.is_empty());
+
+        // Verify the message was enqueued in bot_messages targeting the mother Bot!
+        {
+            let conn = fx.state.db.get().unwrap();
+            let row = crate::db::bot_messages::find_message(&conn, "owner-1", msg_id)
+                .unwrap()
+                .expect("correction message should exist in bot_messages");
+            assert_eq!(row.to_bot_id, fx.bot_mother);
+            assert!(row.from_bot_id.is_none());
+            assert_eq!(row.kind, "question");
+            assert!(row.text.contains("模拟场景 · YogaSew / AU / 大货装箱后"));
+            assert!(row.text.contains("大货运费可以先按每公斤3美金报吗？"));
+            assert!(row.text.contains("可以按 $3/kg 预估。"));
+            assert!(row.text.contains("shared-readonly/knowledge/shipping.md"));
+            assert!(row.text.contains("等大货装箱称重后再按实时货代报价核算"));
+            assert!(row.text.contains("Space Team Rules"));
+        }
+
+        // Embed JWT MUST get 403 on debug endpoints!
+        let embed_jwt = auth::sign_embed_jwt(
+            "embed-u",
+            &EmbedAuthContext {
+                tenant_id: "prod-jiashun".to_string(),
+                external_user_id: "mary".to_string(),
+                owner_user_id: "owner-1".to_string(),
+                bot_id: fx.bot_mother.clone(),
+                bot_handle: "bot-6867".to_string(),
+            },
+            &fx.state.jwt_secret,
+        );
+        for (method, uri, body) in [
+            (Method::GET, "/api/embed-ops/debug/customers".to_string(), None),
+            (
+                Method::POST,
+                "/api/embed-ops/debug/sessions".to_string(),
+                Some(json!({ "botId": fx.bot_mother, "mode": "synthetic" })),
+            ),
+            (
+                Method::POST,
+                format!("/api/embed-ops/debug/sessions/{syn_sid}/messages"),
+                Some(json!({ "text": "hi" })),
+            ),
+            (
+                Method::GET,
+                format!("/api/embed-ops/debug/sessions/{syn_sid}/events"),
+                None,
+            ),
+            (
+                Method::POST,
+                format!("/api/embed-ops/debug/sessions/{syn_sid}/correct"),
+                Some(json!({ "question": "q", "assistantReply": "r", "correction": "c" })),
+            ),
+        ] {
+            let (st_forbid, _) = call_json(&fx.state, method, &uri, &embed_jwt, body).await;
+            assert_eq!(st_forbid, StatusCode::FORBIDDEN, "expected 403 for {uri}");
+        }
     }
 }

@@ -251,4 +251,40 @@ describe("PrecisionTeamOpsDashboard SSR rendering", () => {
     expect(html).toContain("当前 Space：嘉顺外贸");
     expect(html).toContain("所有报价均按 EXW 美元计价。");
   });
+
+  it("renders the 「调试」 (Debug) tab beside existing Ops tabs with read-only sandbox controls", () => {
+    const html = renderToStaticMarkup(
+      createElement(PrecisionTeamOpsDashboard, {
+        spaceId: "space-sales",
+        spaceName: "嘉顺外贸",
+        isZh: true,
+        initialTab: "debug",
+        initialData: {
+          overview: SAMPLE_OVERVIEW,
+          debug: {
+            mode: "synthetic",
+            events: [
+              { seq: 1, event: { type: "user_message", text: "打样多久出货？" } },
+              {
+                seq: 2,
+                event: {
+                  type: "agent_message_chunk",
+                  text: "常规打样 7-10 天左右。",
+                },
+              },
+            ],
+          },
+        },
+      }),
+    );
+
+    expect(html).toContain('data-testid="team-ops-tab-debug"');
+    expect(html).toContain("调试");
+    expect(html).toContain('data-testid="team-ops-panel-debug"');
+    expect(html).toContain('data-testid="ops-debug-safety-banner"');
+    expect(html).toContain("只读试考 · 仅本人可见 · 不写入客户记忆 · 不外发任何客户消息");
+    expect(html).toContain('data-testid="ops-debug-correct-btn"');
+    expect(html).toContain('data-testid="ops-debug-rerun-btn"');
+    expect(html).toContain('data-testid="ops-debug-save-prompt-btn"');
+  });
 });

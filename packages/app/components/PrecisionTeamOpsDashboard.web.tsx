@@ -12,6 +12,7 @@ import {
   CheckCircle2,
   ClipboardCheck,
   FileWarning,
+  FlaskConical,
   Loader2,
   Lock,
   MessageSquare,
@@ -71,8 +72,12 @@ import {
 } from "@/lib/embedOpsApi";
 import { buildEmbedChatItems } from "@/lib/embedTranscript";
 import { odkQueryClient, odkQueryKeys } from "@/lib/queryClient";
+import {
+  PrecisionOpsDebugTab,
+  type PrecisionOpsDebugInitialState,
+} from "./PrecisionOpsDebugTab.web";
 
-export type TeamOpsTab = "usage" | "gaps" | "quality" | "rules";
+export type TeamOpsTab = "usage" | "gaps" | "quality" | "rules" | "debug";
 
 export interface PrecisionTeamOpsBotOption {
   id: string;
@@ -88,6 +93,7 @@ export interface PrecisionTeamOpsDashboardInitialData {
   gaps?: EmbedOpsGapsResponse | null;
   sessions?: EmbedOpsSessionSummary[];
   teamRules?: TeamRules | null;
+  debug?: PrecisionOpsDebugInitialState | null;
 }
 
 export interface PrecisionTeamOpsDashboardProps {
@@ -96,6 +102,7 @@ export interface PrecisionTeamOpsDashboardProps {
   bots?: readonly PrecisionTeamOpsBotOption[];
   isZh?: boolean;
   onBack?: () => void;
+  onOpenBotChat?: (botId: string) => void;
   initialTab?: TeamOpsTab;
   initialData?: PrecisionTeamOpsDashboardInitialData;
   className?: string;
@@ -230,6 +237,7 @@ export function PrecisionTeamOpsDashboard({
   bots = [],
   isZh = true,
   onBack,
+  onOpenBotChat,
   initialTab = "usage",
   initialData,
   className,
@@ -289,7 +297,7 @@ export function PrecisionTeamOpsDashboard({
   const overviewQuery = useQuery<EmbedOpsOverviewResponse>(
     {
       queryKey: odkQueryKeys.embedOpsOverview(spaceId, days),
-      enabled: tab === "usage" || tab === "gaps",
+      enabled: tab === "usage" || tab === "gaps" || tab === "debug",
       initialData: initialData?.overview ?? undefined,
       queryFn: ({ signal }) => getEmbedOpsOverview({ spaceId, days }, signal),
     },
@@ -420,6 +428,11 @@ export function PrecisionTeamOpsDashboard({
       if (activeSessionId) void transcriptQuery.refetch();
     } else if (tab === "rules") {
       void teamRulesQuery.refetch();
+    } else if (tab === "debug") {
+      void overviewQuery.refetch();
+      void odkQueryClient.invalidateQueries({
+        queryKey: ["odk", "hub", "embed-ops-debug-customers"],
+      });
     }
   };
 
@@ -683,6 +696,11 @@ export function PrecisionTeamOpsDashboard({
                   label: isZh ? "Space 规矩" : "Team Rules",
                   icon: BookOpen,
                 },
+                {
+                  id: "debug",
+                  label: isZh ? "调试" : "Debug",
+                  icon: FlaskConical,
+                },
               ] as const
             ).map(({ id, label, icon: Icon }) => {
               const active = tab === id;
@@ -716,7 +734,12 @@ export function PrecisionTeamOpsDashboard({
       </header>
 
       {/* Main Scrollable Body */}
-      <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto p-4">
+      <div
+        className={cn(
+          "flex min-h-0 flex-1 flex-col gap-4 p-4",
+          tab === "debug" ? "overflow-hidden" : "overflow-y-auto",
+        )}
+      >
         {actionBanner ? (
           <NoticeBanner
             data-testid="team-ops-action-banner"
@@ -1696,6 +1719,23 @@ export function PrecisionTeamOpsDashboard({
                 </div>
               )}
             </SectionCard>
+          </div>
+        ) : null}
+
+        {/* ── Tab 5: Ops Debug Console (Read-Only Sandbox) ── */}
+        {tab === "debug" ? (
+          <div
+            className="flex min-h-0 flex-1 flex-col"
+            data-testid="team-ops-panel-debug"
+          >
+            <PrecisionOpsDebugTab
+              spaceId={spaceId}
+              spaceName={spaceName}
+              bots={availableBots}
+              isZh={isZh}
+              onOpenBotChat={onOpenBotChat}
+              initialState={initialData?.debug ?? undefined}
+            />
           </div>
         ) : null}
       </div>
