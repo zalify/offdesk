@@ -769,6 +769,8 @@ export function PrecisionWorkbench({
       ? { machineName: "Mac Studio", mode: "direct" as const, latencyMs: 12 }
       : { machineName: "Offline", mode: "offline" as const, latencyMs: null });
 
+  const focusedDossierTab = useOdkUiStore((s) => s.focusedDossierTab);
+
   const sharedSlots = {
     renderChat,
     renderAgentDossier: wrapLazySlot(({
@@ -782,6 +784,8 @@ export function PrecisionWorkbench({
         agent={agent}
         activeTerminalId={activeThread?.id ?? null}
         activeThreadTitle={activeThread?.title ?? null}
+        initialTab={focusedDossierTab?.tab}
+        initialTabSeq={focusedDossierTab?.seq}
         onEditProfile={() => setEditingDossierAgent(agent)}
       />
     )),

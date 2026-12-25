@@ -15,6 +15,7 @@ pub mod bot_groups;
 pub mod bot_item_cloud;
 pub mod bot_item_progress;
 pub mod bot_items;
+pub mod bot_learning;
 pub mod bot_memory_extract;
 pub mod bot_memory_relevance;
 pub mod bot_memory_search;
@@ -945,6 +946,7 @@ pub fn init_db(conn: &Connection) -> rusqlite::Result<()> {
     bot_item_progress::init_schema(conn)?;
     bot_item_cloud::init_schema(conn)?;
     bot_dossier::init_schema(conn)?;
+    bot_learning::init_schema(conn)?;
     bot_messages::init_schema(conn)?;
     bot_groups::init_schema(conn)?;
     bot_previews::init_schema(conn)?;

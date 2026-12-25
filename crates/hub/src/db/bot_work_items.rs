@@ -932,6 +932,17 @@ pub fn accept_item(
         item.clone(),
         &ItemPatch { status: Some("done"), note: Some(&note), ..Default::default() },
     )?;
+    if let Err(error) = super::bot_learning::record_work_item_outcome(
+        conn,
+        &item.bot_id,
+        &item.task_ref,
+        &item.title,
+        &item.body,
+        true,
+        &note,
+    ) {
+        tracing::warn!("bot_learning outcome hook (accept) for {}: {error}", item.task_ref);
+    }
     notify_worker(conn, user_id, actor, &item, &format!("[Offdesk] {} 已通过审核", item.task_ref));
     Ok(done)
 }
@@ -952,6 +963,17 @@ pub fn reject_item(
         item.clone(),
         &ItemPatch { status: Some("working"), note: Some(&note), ..Default::default() },
     )?;
+    if let Err(error) = super::bot_learning::record_work_item_outcome(
+        conn,
+        &item.bot_id,
+        &item.task_ref,
+        &item.title,
+        &item.body,
+        false,
+        &note,
+    ) {
+        tracing::warn!("bot_learning outcome hook (reject) for {}: {error}", item.task_ref);
+    }
     let text = format!(
         "[Offdesk] {n} 被退回，需要修改：{}。改完用 offdesk item review {n} 再次交回。",
         clip(&note, NOTICE_CLIP),
@@ -1463,5 +1485,94 @@ mod tests {
         // The view serializes the derived fields next to the row.
         let json = serde_json::to_value(&items[0]).unwrap();
         assert!(json.get("stale").is_some() && json.get("waited_days").is_some() && json.get("title").is_some());
+    }
+
+    #[test]
+    fn accept_and_reject_work_items_update_matching_bot_lessons() {
+        let conn = test_conn();
+        let worker = bot(&conn, "t1", "Worker");
+        let lesson = crate::db::bot_learning::create_lesson(
+            &conn,
+            "u1",
+            &Actor::Bot(worker.clone()),
+            &worker,
+            &crate::db::bot_learning::NewLesson {
+                topic: "sqlite",
+                title: "Check migration columns idempotently",
+                summary: "Use column_exists before ALTER TABLE",
+                source_kind: Some("study"),
+                source_url: None,
+                source_title: None,
+                confidence: Some(0.5),
+                supersedes_id: None,
+            },
+        )
+        .unwrap();
+        let initial_score = lesson.score;
+
+        // Item 1: review -> accept triggers helpful feedback on the matching lesson.
+        let i1 = create_item(
+            &conn,
+            "u1",
+            &Actor::Owner,
+            Some(&worker),
+            &NewItem {
+                title: "Add SQLite migration for bot lessons",
+                body: "Ensure column_exists guard",
+                done_means: "tests pass",
+                status: None,
+            },
+        )
+        .unwrap();
+        review_item(
+            &conn,
+            "u1",
+            &Actor::Bot(worker.clone()),
+            &i1.id,
+            &ReviewInput { note: Some("ready"), ..Default::default() },
+        )
+        .unwrap();
+        accept_item(&conn, "u1", &Actor::Owner, &i1.id, "looks solid").unwrap();
+
+        let after_accept =
+            crate::db::bot_learning::get_lesson(&conn, "u1", &Actor::Owner, &worker, &lesson.id).unwrap();
+        assert_eq!(after_accept.lesson.helpful_count, 1);
+        assert!(after_accept.lesson.score > initial_score);
+        assert!(after_accept
+            .events
+            .iter()
+            .any(|e| e.kind == "work_item_accepted" && e.ref_id.as_deref() == Some(i1.task_ref.as_str())));
+
+        // Item 2: review -> reject triggers unhelpful feedback on the matching lesson.
+        let i2 = create_item(
+            &conn,
+            "u1",
+            &Actor::Owner,
+            Some(&worker),
+            &NewItem {
+                title: "Fix SQLite migration index",
+                body: "",
+                done_means: "tests pass",
+                status: None,
+            },
+        )
+        .unwrap();
+        review_item(
+            &conn,
+            "u1",
+            &Actor::Bot(worker.clone()),
+            &i2.id,
+            &ReviewInput { note: Some("ready"), ..Default::default() },
+        )
+        .unwrap();
+        reject_item(&conn, "u1", &Actor::Owner, &i2.id, "missing composite index").unwrap();
+
+        let after_reject =
+            crate::db::bot_learning::get_lesson(&conn, "u1", &Actor::Owner, &worker, &lesson.id).unwrap();
+        assert_eq!(after_reject.lesson.unhelpful_count, 1);
+        assert!(after_reject
+            .events
+            .iter()
+            .any(|e| e.kind == "work_item_rejected" && e.ref_id.as_deref() == Some(i2.task_ref.as_str())));
     }
 }

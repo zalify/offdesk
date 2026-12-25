@@ -10,6 +10,7 @@ import {
   Brain,
   CalendarClock,
   ChevronRight,
+  GraduationCap,
   Laptop,
   Moon,
   Plus,
@@ -84,6 +85,10 @@ import {
   resolveRuntimeSwitchForce,
   type BotRuntimeEngine,
 } from "./PrecisionAgentDialogs.web";
+import {
+  fetchBotLearningSnapshot,
+  type BotLearningCache,
+} from "./PrecisionBotLearningTab.web";
 import type { PrecisionAgentMember } from "./PrecisionDesktopShell.web";
 
 interface AgentDossierSummary {
@@ -113,8 +118,8 @@ export interface PrecisionBotSettingsDrawerProps {
   ) => Promise<void> | void;
   /** Optional custom callback when clicking "Switch Engine" (falls back to built-in dialog when `onSwitchRuntime` is set). */
   onSwitchEngine?: () => void;
-  /** Opens the Dossier panel focused on Soul or Memory v2. */
-  onOpenDossier?: (section: "soul" | "memory") => void;
+  /** Opens the Dossier panel focused on Soul, Memory v2, or Self-Learning. */
+  onOpenDossier?: (section: "soul" | "memory" | "learning") => void;
   /** Opens the Edit Agent dialog for full profile/avatar editing. */
   onEditProfile?: () => void;
   /** Archives/deletes the Bot after user confirmation. */
@@ -362,7 +367,20 @@ export function PrecisionBotSettingsDrawer({
     odkQueryClient,
   );
 
+  const learningQuery = useQuery<BotLearningCache>(
+    {
+      queryKey: odkQueryKeys.botLearning(agentId),
+      enabled: open && Boolean(agentId),
+      staleTime: 20_000,
+      queryFn: ({ signal }) => fetchBotLearningSnapshot(agentId, signal),
+    },
+    odkQueryClient,
+  );
+
   const routines = routinesQuery.data ?? [];
+  const activeLessonCount = learningQuery.data?.supported
+    ? learningQuery.data.counts.active
+    : null;
   const activeMemoryCount = useMemo(
     () =>
       (dossierQuery.data?.memories ?? []).filter((m) => !m.forgotten_at).length,
@@ -839,6 +857,27 @@ export function PrecisionBotSettingsDrawer({
                   onClick={() => {
                     onOpenChange(false);
                     onOpenDossier?.("memory");
+                  }}
+                />
+                <DrawerRow
+                  icon={<GraduationCap size={14} />}
+                  title={isZh ? "自主学习与经验" : "Self-Learning & Lessons"}
+                  subtitle={
+                    isZh
+                      ? "学习方向与自主沉淀经验"
+                      : "Study topics & self-learned lessons"
+                  }
+                  value={
+                    activeLessonCount !== null
+                      ? isZh
+                        ? `${activeLessonCount} 条生效`
+                        : `${activeLessonCount} active`
+                      : undefined
+                  }
+                  testId="bot-drawer-open-learning"
+                  onClick={() => {
+                    onOpenChange(false);
+                    onOpenDossier?.("learning");
                   }}
                 />
               </DrawerGroup>

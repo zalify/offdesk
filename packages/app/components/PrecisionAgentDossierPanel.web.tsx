@@ -6,6 +6,7 @@ import {
   ChevronDown,
   ChevronRight,
   Crown,
+  GraduationCap,
   Loader2,
   MessageSquare,
   Pencil,
@@ -66,9 +67,16 @@ import {
   Switch,
 } from "@/components/odk-ui";
 import { AgentAvatarBadge } from "./PrecisionAgentDialogs.web";
+import {
+  fetchBotLearningSnapshot,
+  PrecisionBotLearningTab,
+  type BotLearningCache,
+} from "./PrecisionBotLearningTab.web";
 import { PrecisionBotSharesSection } from "./PrecisionBotShareDialog.web";
 import { PrecisionBotSkillsSection } from "./PrecisionBotSkillsSection.web";
 import type { PrecisionAgentMember } from "./PrecisionDesktopShell.web";
+
+export type DossierSubTab = "soul" | "rules" | "memory" | "learning";
 
 export interface PrecisionAgentDossierPanelProps {
   agent: PrecisionAgentMember;
@@ -76,13 +84,16 @@ export interface PrecisionAgentDossierPanelProps {
   activeTerminalId?: string | null;
   /** Optional title of the currently focused thread. */
   activeThreadTitle?: string | null;
+  /** Optional initial/requested sub-tab to focus (e.g. from Bot Settings Drawer). */
+  initialTab?: DossierSubTab;
+  /** Optional monotonic focus sequence to re-focus the same `initialTab`. */
+  initialTabSeq?: number;
   /** Sends a conversational prompt to this Bot so it interviews the user and updates its own dossier via CLI/MCP. */
   onPromptBot?: (prompt: string) => void;
   /** Opens the Edit Agent dialog for name, avatar, role, space, and sleep settings. */
   onEditProfile?: () => void;
 }
 
-type DossierSubTab = "soul" | "rules" | "memory";
 type MemoryScopeFilter = "all" | "global" | string;
 
 interface AgentDossierCache {
@@ -168,14 +179,25 @@ export function PrecisionAgentDossierPanel({
   agent,
   activeTerminalId,
   activeThreadTitle,
+  initialTab,
+  initialTabSeq,
   onPromptBot,
   onEditProfile,
 }: PrecisionAgentDossierPanelProps) {
   const { locale } = useI18n();
   const isZh = locale === "zh-CN";
 
-  const [subTab, setSubTab] = useState<DossierSubTab>("soul");
+  const [subTab, setSubTab] = useState<DossierSubTab>(initialTab ?? "soul");
+  const [learningCountOverride, setLearningCountOverride] = useState<number | null>(
+    null,
+  );
   const [notice, setNotice] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (initialTab) {
+      setSubTab(initialTab);
+    }
+  }, [initialTab, initialTabSeq]);
   const [scopeFilter, setScopeFilter] = useState<MemoryScopeFilter>("all");
   const [searchQuery, setSearchQuery] = useState("");
   const [serverSearchResults, setServerSearchResults] = useState<MemoryRow[] | null>(null);
@@ -217,6 +239,19 @@ export function PrecisionAgentDossierPanel({
   const rules = dossierQuery.data?.rules ?? EMPTY_DOSSIER.rules;
   const memories = dossierQuery.data?.memories ?? EMPTY_DOSSIER.memories;
   const scopes = dossierQuery.data?.scopes ?? EMPTY_DOSSIER.scopes;
+
+  const learningSummaryQuery = useQuery<BotLearningCache>(
+    {
+      queryKey: odkQueryKeys.botLearning(agent.id),
+      staleTime: 20_000,
+      queryFn: ({ signal }) => fetchBotLearningSnapshot(agent.id, signal),
+    },
+    odkQueryClient,
+  );
+  const learningActiveCount =
+    learningSummaryQuery.data?.supported
+      ? (learningCountOverride ?? learningSummaryQuery.data.counts.active)
+      : null;
 
   const setSoul = useCallback(
     (next: SoulRow | null) => {
@@ -282,6 +317,7 @@ export function PrecisionAgentDossierPanel({
     setExpandedEvidenceIds({});
     setNewScopeLabel("");
     setScopePopoverOpen(false);
+    setLearningCountOverride(null);
   }, [agent.id]);
 
   const activeMemories = useMemo(
@@ -590,7 +626,7 @@ export function PrecisionAgentDossierPanel({
         {/* Per-Bot independent skills management & instant workspace sync */}
         <PrecisionBotSkillsSection botId={agent.id} machineId={agent.machineId} />
 
-        {/* Sub-tab switcher: Soul / Rules / Memory */}
+        {/* Sub-tab switcher: Soul / Rules / Memory / Learning */}
         <SegmentedControl size="sm" className="self-start">
           {(
             [
@@ -607,6 +643,18 @@ export function PrecisionAgentDossierPanel({
                   ? `记忆 (${activeMemories.length})`
                   : `Memory (${activeMemories.length})`,
               },
+              {
+                id: "learning",
+                icon: GraduationCap,
+                label:
+                  learningActiveCount !== null
+                    ? isZh
+                      ? `学习 (${learningActiveCount})`
+                      : `Learning (${learningActiveCount})`
+                    : isZh
+                      ? "学习"
+                      : "Learning",
+              },
             ] as const
           ).map(({ id, icon: Icon, label }) => {
             const active = subTab === id;
@@ -614,6 +662,7 @@ export function PrecisionAgentDossierPanel({
               <SegmentedControlItem
                 key={id}
                 data-checked={active ? "" : undefined}
+                data-testid={`dossier-tab-${id}`}
                 onClick={() => setSubTab(id)}
                 className="text-[12.5px]"
               >
@@ -624,7 +673,13 @@ export function PrecisionAgentDossierPanel({
           })}
         </SegmentedControl>
 
-        {loading ? (
+        {subTab === "learning" ? (
+          <PrecisionBotLearningTab
+            agent={agent}
+            onFlashNotice={flashNotice}
+            onCountChange={setLearningCountOverride}
+          />
+        ) : loading ? (
           <div className="flex items-center gap-2 px-1 py-4 text-[13px] text-foreground-muted">
             <Loader2 size={14} className="animate-spin" />
             <span>

@@ -157,6 +157,13 @@ export type OdkStageTab =
   | "files"
   | "terminal";
 
+export type OdkDossierSubTab = "soul" | "rules" | "memory" | "learning";
+
+export interface FocusedDossierTab {
+  tab: OdkDossierSubTab;
+  seq: number;
+}
+
 /**
  * A tapped banner / inline action: running, or how its last run ended. Kept here (not
  * in the button's own state) so it survives the banner re-rendering or remounting, and
@@ -225,6 +232,7 @@ export interface OdkUiState {
   focusedFileTarget: FocusedFileTarget | null;
   focusedTaskTarget: FocusedTaskTarget | null;
   focusedDocTarget: FocusedDocTarget | null;
+  focusedDossierTab: FocusedDossierTab | null;
   focusedWorkItemNumber: number | null;
   composerDraftsByThread: Record<string, string>;
   /**
@@ -282,6 +290,8 @@ export interface OdkUiState {
   clearFocusedTask: () => void;
   focusDoc: (docId: string, listKey?: string) => void;
   clearFocusedDoc: () => void;
+  focusDossierTab: (tab: OdkDossierSubTab) => void;
+  clearFocusedDossierTab: () => void;
   setFocusedWorkItemNumber: (num: number | null) => void;
   setComposerDraft: (
     threadKey: string,
@@ -343,6 +353,7 @@ function createInitialDataState() {
     focusedFileTarget: null as FocusedFileTarget | null,
     focusedTaskTarget: null as FocusedTaskTarget | null,
     focusedDocTarget: null as FocusedDocTarget | null,
+    focusedDossierTab: null as FocusedDossierTab | null,
     focusedWorkItemNumber: null as number | null,
     composerDraftsByThread: {} as Record<string, string>,
     subtaskGroupsExpanded: {} as Record<string, boolean>,
@@ -596,6 +607,16 @@ export const useOdkUiStore = create<OdkUiState>((set, get) => ({
 
   clearFocusedDoc: () => set({ focusedDocTarget: null }),
 
+  focusDossierTab: (tab) =>
+    set((state) => ({
+      focusedDossierTab: {
+        tab,
+        seq: (state.focusedDossierTab?.seq ?? 0) + 1,
+      },
+    })),
+
+  clearFocusedDossierTab: () => set({ focusedDossierTab: null }),
+
   setFocusedWorkItemNumber: (num) =>
     set((state) =>
       state.focusedWorkItemNumber === num
@@ -699,6 +720,8 @@ export const useOdkUiStore = create<OdkUiState>((set, get) => ({
       customOrgName: null,
       focusedFileTarget: null,
       focusedTaskTarget: null,
+      focusedDocTarget: null,
+      focusedDossierTab: null,
       focusedWorkItemNumber: null,
       composerDraftsByThread: {},
       actionStates: {},

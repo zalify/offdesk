@@ -4518,8 +4518,9 @@ export function PrecisionLiveBridge({
               useOdkUiStore.getState().setActiveNav("bots");
             }}
             onSwitchRuntime={handleSwitchAgentRuntime}
-            onOpenDossier={() => {
+            onOpenDossier={(section) => {
               const ui = useOdkUiStore.getState();
+              ui.focusDossierTab(section);
               ui.setActiveStageTab("agent");
               ui.setStageOpen(true);
             }}
