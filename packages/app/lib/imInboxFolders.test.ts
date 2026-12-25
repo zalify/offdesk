@@ -295,6 +295,24 @@ describe("buildImInboxSections", () => {
     ]);
   });
 
+  it("keeps finished side chats at the end, folded, unless they are pinned, grouped or have news", () => {
+    const doneIds = new Set(["t-pin", "t-growth-2", "t-ops-1", "t-adhoc"]);
+    const sections = buildImInboxSections({ rows, customFolders, doneIds, isZh: true });
+    expect(sections.map((s) => s.id)).toEqual([
+      "__approval__",
+      "__pinned__",
+      "custom:vip",
+      "custom:empty-f",
+      "__recent__",
+      "__done__",
+    ]);
+    const done = sections[sections.length - 1];
+    expect(done.rows.map((r) => r.id)).toEqual(["t-adhoc"]);
+    expect(isImInboxSectionCollapsed({ section: done, collapsedMap: {} })).toBe(true);
+    expect(isImInboxSectionCollapsed({ section: done, collapsedMap: { __done__: false } })).toBe(false);
+    expect(isImInboxSectionCollapsed({ section: done, collapsedMap: {}, query: "脚本" })).toBe(false);
+  });
+
   it("folds only the user's own groups, and opens them while searching", () => {
     const collapsedMap = { "custom:vip": true, __pinned__: true };
     const vip = { id: "custom:vip", kind: "custom" as const };

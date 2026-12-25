@@ -55,18 +55,26 @@ Every card in Settings is a `SectionCard` from `odk-ui`; new cards elsewhere sho
 
 ## Page Layouts
 
-A page is built from the named parts in `odk-ui/layout.tsx`. The shell says how its screen is laid out, once, with `PageFrameProvider`; the parts take their sizes, the way back and "over the list or beside it" from that. **A page fills slots and never asks which device it is on**: no `isPhone`, no `density` prop, no own header row. What a page needs and no part has is added to the part, for every end at once.
+A page is built from the named parts in `odk-ui/layout.tsx` and `odk-ui/actions.tsx`. The shell says how its screen is laid out, once, with `PageFrameProvider`; the parts take their sizes, the way back and "over the list or beside it" from that. **A page fills slots and never asks which device it is on**: no `isPhone`, no `density` prop, no own header row. What a page needs and no part has is added to the part, for every end at once.
 
 | Part | What it is |
 | --- | --- |
 | `ListDetailPage` | A list and what is picked in it: beside it on the foldable and the desktop, a full page over it on a phone |
-| `ListHeader` | The one row over the list: avatar, name (or a menu, or segments), search, then `ListHeaderAction`s with + last |
+| `ListPane` | Only the list's side of that, where the shell itself holds what is open (the chats); `hidden` keeps its scroll and search |
+| `ListHeader` | The one row over the list: avatar, name (or a menu, or segments), search (with one `filter` beside it), then `ListHeaderAction`s with + last |
+| `ListSegments` | Two or three lists that share a page, in `ListHeader`'s `title`: 消息 and 智能体 |
 | `ListTitleMenu` | The page's name as a menu, in `ListHeader`'s `title`: which computer, which list |
 | `FilterChips` | One row of kinds or states, one of them on |
 | `ListBody`, `ListSectionHeading` | The scrolling part; the line over a group, which folds it when it gets `onToggle` |
-| `ListRow` | One thing: `icon`, `title`, `meta` (who and when), `trailing` (a count, a state) |
+| `ListSection` | A heading with its rows: folds, says what to do while `empty`, and keeps `unread` in sight while folded |
+| `ListRow` | One thing: `icon` or `picture`, `title`, `time`, `meta` (who and when, in a `metaTone`), `trailing` (a count, a state) |
+| `ListAvatar`, `ListState`, `ListCount` | A row's `picture`, ringed while it works; a word on how it is doing; how many are new |
+| `ActionsMenu` | What can be done with a row, written once: `onOpenActions` gives it a place, and it is a bottom sheet after a long press on touch, a menu after a right click or ⋯ on the desktop |
+| `ActionsItem`, `ActionsGroup`, `ActionsDivider` | An icon and a verb; more of them behind one line (移入分组); a line between kinds |
+| `NameDialog` | Asks for one name: a new group, a rename |
 | `ListRowMenu` | The state in front of a `ListRow` as a menu of its own, in its `control` |
 | `ListLinks`, `ListLink` | A short, fixed set of places to go (the parts of a computer, its folders), each with how it is doing |
+| `ListNotice` | A banner at the top of the rows: the computer is away |
 | `ListEmpty` | In place of the rows: loading, nothing there yet, or what went wrong, and what to do |
 | `DetailBar` | The row over what is open. Back, expand and close come by themselves; the page gives the name (`DetailTitle`) or segments, `actions` and `menu` |
 | `DetailBarAction`, `DetailBarButton`, `DetailBarMenu` | An icon; a button with text (at most one is `primary`); ⋯, with Delete last |

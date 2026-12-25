@@ -33,7 +33,7 @@ describe("decideMobileBackAction", () => {
     expect(
       decideMobileBackAction(
         baseSnapshot({
-          openShellModal: "delete_confirm",
+          openShellModal: "edit_space",
           hasOpenChildOverlay: true,
           hasSubViewHandler: true,
           stageOpen: true,
@@ -41,7 +41,7 @@ describe("decideMobileBackAction", () => {
           botChatOpen: true,
         }),
       ),
-    ).toEqual({ type: "close_shell_modal", modal: "delete_confirm" });
+    ).toEqual({ type: "close_shell_modal", modal: "edit_space" });
 
     expect(
       decideMobileBackAction(

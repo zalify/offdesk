@@ -819,9 +819,10 @@ async function auditLayout(page: Page, stateLabel: string): Promise<LayoutFindin
         const aDock = a.el.closest(dockSel);
         const bDock = b.el.closest(dockSel);
         if (aDock !== bDock && (aDock ? b.el : a.el).closest("[data-dock-pad]")) continue;
-        // A message row's own ⋯ shows over the end of the row
-        const aRow = a.el.closest("[data-inbox-row]");
-        if (aRow && aRow === b.el.closest("[data-inbox-row]")) continue;
+        // A row's own ⋯ shows over the end of the row
+        const aRow = a.el.closest("[role='listitem']");
+        const isMore = (el: Element) => (el.getAttribute("data-testid") ?? "").endsWith("-more");
+        if (aRow && aRow === b.el.closest("[role='listitem']") && (isMore(a.el) || isMore(b.el))) continue;
         const ox = Math.min(a.vr.right, b.vr.right) - Math.max(a.vr.left, b.vr.left);
         const oy = Math.min(a.vr.bottom, b.vr.bottom) - Math.max(a.vr.top, b.vr.top);
         if (ox > 6 && oy > 6) {
@@ -864,7 +865,7 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
     await setupApiMocks(page);
     await page.goto(`${baseUrl}/?token=layout-guard`, { waitUntil: "networkidle" });
     // The page is up: a script of its own still on the way would be cut off below
-    await expect(page.locator('[data-testid^="mobile-im-row-"]').first()).toBeVisible();
+    await expect(page.locator('[data-testid^="message-row-"]').first()).toBeVisible();
     await page.waitForTimeout(800);
     // Nothing may load before the dialog shows
     let scripts = 0;
@@ -910,8 +911,8 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
     allFindings.push(...(await auditLayout(page, "phone/chat-initial")));
 
     // Visit primary bottom tabs
-    for (const id of ["seg-bots", "nav-tasks", "nav-files"]) {
-      await page.locator(`[data-testid="precision-${id}"]`).click();
+    for (const id of ["messages-segment-bots", "precision-nav-tasks", "precision-nav-files"]) {
+      await page.locator(`[data-testid="${id}"]`).click();
       await page.waitForTimeout(400);
       allFindings.push(...(await auditLayout(page, `phone/${id}`)));
     }
@@ -1000,7 +1001,7 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
     await page.waitForTimeout(800);
 
     // Phone lands on the WeChat/Feishu IM Inbox first; open the non-agent conversation (`term-11`)
-    const inboxNonAgentRow = page.locator('[data-testid="mobile-im-row-term-11"]');
+    const inboxNonAgentRow = page.locator('[data-testid="message-row-term-11"]');
     if (await inboxNonAgentRow.isVisible().catch(() => false)) {
       await inboxNonAgentRow.click();
     }
@@ -1035,7 +1036,7 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
     if (await backBtn.isVisible().catch(() => false)) {
       await backBtn.click();
     }
-    await page.locator('[data-testid="precision-seg-bots"]').click();
+    await page.locator('[data-testid="messages-segment-bots"]').click();
     await page.getByText("ODK开发", { exact: true }).first().click();
     await expect(headerButtons).toHaveCount(2);
     await moreBtn.click();
@@ -1085,7 +1086,7 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
       const menu = page.locator('[data-testid="precision-chat-title-menu"]');
 
       // The Agent's own chat, right under the header: no bar between them
-      await page.locator('[data-testid="precision-seg-bots"]').click();
+      await page.locator('[data-testid="messages-segment-bots"]').click();
       await page.getByText("ODK开发", { exact: true }).first().click();
       await expect(title).toContainText("ODK开发");
       const headerBox = (await header.boundingBox())!;
@@ -1174,7 +1175,7 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
       }
       expect(await auditLayout(page, `${scr.name}/stream-${name}`)).toEqual([]);
     };
-    await page.locator('[data-testid$="-im-row-term-2"] button').first().click();
+    await page.locator('[data-testid="message-row-term-2"] button').first().click();
 
     // Time lines only at the start and after the pause; one card for a document named twice
     const times = page.locator('[data-testid="precision-chat-time"]');
@@ -1226,7 +1227,7 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
     await setupLongChat(page);
     await hideFeedbackHint(page);
     await page.goto(`${baseUrl}/?token=layout-guard`, { waitUntil: "networkidle" });
-    await page.locator('[data-testid="mobile-im-row-term-14"] button').click();
+    await page.locator('[data-testid="message-row-term-14"] button').click();
     const card = page.locator('[data-slot="composer-card"]');
     const box = page.locator('[data-testid="precision-chat-composer"]');
     const model = page.locator('[data-testid="composer-model-trigger"]');
@@ -1250,7 +1251,7 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
 
     // Another chat starts folded, and shows its model once the box is in use
     await page.locator('[data-testid="precision-mobile-phone"] > header button').first().tap();
-    await page.locator('[data-testid="mobile-im-row-term-2"] button').click();
+    await page.locator('[data-testid="message-row-term-2"] button').click();
     await expect(card).toHaveAttribute("data-compact", "");
     await expect(model).toBeHidden();
     await box.tap();
@@ -1393,13 +1394,13 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
     const more = page.locator('[data-testid="precision-header-more-menu"]');
     const move = page.locator('[data-testid="precision-chat-menu-unnest"]');
     // A conversation of its own has nothing to move out of
-    await page.locator('[data-testid="desktop-im-row-term-3"] button').first().click();
+    await page.locator('[data-testid="message-row-term-3"] button').first().click();
     await more.click();
     await expect(page.locator('[data-testid="precision-chat-menu-toggle-pin"]')).toBeVisible();
     await expect(move).toHaveCount(0);
     await page.keyboard.press("Escape");
 
-    await page.locator('[data-testid="desktop-im-row-term-14"] button').first().click();
+    await page.locator('[data-testid="message-row-term-14"] button').first().click();
     await more.click();
     await expect(move).toBeVisible();
     if (process.env.LAYOUT_SHOTS) {
@@ -1496,7 +1497,7 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
       const openTitle = (await title.innerText()).trim();
       /** Longer than every hover delay (180 ms at most) */
       const dwell = () => page.waitForTimeout(400);
-      const row = page.locator('[data-testid^="desktop-im-row-"][data-active="false"]').nth(1);
+      const row = page.locator('[data-testid^="message-row-"]:not(button):not([data-active])').nth(1);
       const rowTitle = (await row.locator("button").first().getAttribute("title"))!.split(" · ")[0];
 
       await row.hover();
@@ -1558,7 +1559,7 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
           });
 
         // Rows, and the sheet a long press on one opens
-        const row = page.locator('[data-testid="mobile-im-row-term-3"] button');
+        const row = page.locator('[data-testid="message-row-term-3"] button');
         await expect(row).toBeVisible();
         expect(await selects(row.locator("span"))).toBe("none");
         const box = (await row.boundingBox())!;
@@ -1566,7 +1567,7 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
         await row.dispatchEvent("pointerdown", at);
         await page.waitForTimeout(600);
         await row.dispatchEvent("pointerup", at);
-        const sheet = page.locator('[data-testid="precision-mobile-thread-actions-sheet"]');
+        const sheet = page.locator('[data-testid="message-actions"]');
         await expect(sheet).toBeVisible();
         for (const text of await sheet.locator("h2, span, button").all()) expect(await selects(text)).toBe("none");
         await page.keyboard.press("Escape");
@@ -1604,10 +1605,10 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
       await setupApiMocks(page);
       await hideFeedbackHint(page);
       await page.goto(`${baseUrl}/?token=layout-guard`, { waitUntil: "networkidle" });
-      const inbox = page.locator('[data-testid="precision-mobile-inbox"]');
+      const inbox = page.locator('[data-testid="message-list"]');
       await expect(inbox).toBeVisible();
-      const row = page.locator('[data-testid="mobile-im-row-term-3"]');
-      const sheet = page.locator('[data-testid="precision-mobile-thread-actions-sheet"]');
+      const row = page.locator('[data-testid="message-row-term-3"]');
+      const sheet = page.locator('[data-testid="message-actions"]');
       const press = async (ms: number) => {
         const target = row.locator("button").first();
         const box = (await target.boundingBox())!;
@@ -1632,7 +1633,7 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
       await press(600);
       await expect(sheet).toBeVisible();
       await expect(inbox).toBeVisible();
-      await expect(sheet.locator('[data-testid="precision-mobile-sheet-delete-thread-btn"]')).toBeVisible();
+      await expect(sheet.locator('[data-testid="message-delete"]')).toBeVisible();
       await shot("sheet");
       // Nothing looks chosen when it opens, and on a wide screen it is a card
       await expect(sheet).toBeFocused();
@@ -1645,29 +1646,29 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
       const from = { x: sheetBox.x + sheetBox.width / 2, y: sheetBox.y + 14 };
       await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [from] });
       for (let i = 1; i <= 8; i++) {
-        await cdp.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ x: from.x, y: from.y + i * 25 }] });
+        await cdp.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ x: from.x, y: from.y + (i * sheetBox.height) / 11 }] });
         await page.waitForTimeout(16);
       }
       await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
       await expect(sheet).toHaveCount(0);
       await press(600);
       await expect(sheet).toBeVisible();
-      await sheet.locator('[data-testid="precision-mobile-sheet-pin-thread-btn"]').click();
+      await sheet.locator('[data-testid="message-pin"]').click();
       await expect(sheet).toHaveCount(0);
-      await expect(row).toHaveAttribute("data-pinned", "");
+      await expect(page.locator('[data-testid="message-section-__pinned__"]').locator(row)).toBeVisible();
 
       // A new folder, then the row's folder shows in the sheet
       await press(600);
-      await expect(sheet.locator('[data-testid="precision-mobile-sheet-pin-thread-btn"]')).toHaveText("取消置顶");
-      await sheet.locator('[data-testid="precision-mobile-sheet-folder-btn"]').click();
+      await expect(sheet.locator('[data-testid="message-pin"]')).toHaveText("取消置顶");
+      await sheet.locator('[data-testid="message-move"]').click();
       await sheet.getByRole("button", { name: /^新建分组/ }).click();
-      const dialog = page.locator('[data-testid="mobile-im-folder-dialog"]');
+      const dialog = page.locator('[data-testid="message-name"]');
       await dialog.locator("input").fill("重点客户");
       await dialog.locator('button[type="submit"]').click();
       await expect(dialog).toHaveCount(0);
       await press(600);
-      await expect(sheet.locator('[data-testid="precision-mobile-sheet-folder-btn"]')).toContainText("重点客户");
-      await sheet.locator('[data-testid="precision-mobile-sheet-folder-btn"]').click();
+      await expect(sheet.locator('[data-testid="message-move"]')).toContainText("重点客户");
+      await sheet.locator('[data-testid="message-move"]').click();
       await expect(sheet.getByRole("button", { name: "重点客户" })).toHaveAttribute("aria-pressed", "true");
       await shot("folders");
       await sheet.getByRole("button", { name: /^移出.*分组$/ }).click();
@@ -1676,11 +1677,101 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
       // A tap still opens the chat
       await press(50);
       await expect(sheet).toHaveCount(0);
-      if (screen.name === "phone") await expect(inbox).toHaveCount(0);
+      if (screen.name === "phone") await expect(inbox).toBeHidden();
       else await expect(row).toHaveAttribute("data-active", "");
       await context.close();
     });
   }
+
+  test("A right click on a message or an agent opens its actions on desktop", async ({ browser }) => {
+    const context = await browser.newContext({ viewport: { width: 1280, height: 800 }, locale: "zh-CN" });
+    const page = await context.newPage();
+    await setupApiMocks(page);
+    await page.goto(`${baseUrl}/?token=layout-guard`, { waitUntil: "networkidle" });
+    const row = page.getByTestId("message-row-term-3");
+    const menu = page.getByTestId("message-actions");
+    const rightClick = () => row.click({ button: "right", position: { x: 90, y: 24 } });
+    const name = page.getByTestId("message-name-input");
+
+    // At the pointer, and not the browser's own menu
+    await rightClick();
+    const at = (await row.boundingBox())!;
+    const box = (await menu.boundingBox())!;
+    expect(Math.abs(box.x - (at.x + 90))).toBeLessThanOrEqual(8);
+    expect(await auditLayout(page, "desktop/message-actions")).toEqual([]);
+
+    // A new group: its name can be typed at once, and the chat is in it
+    await page.getByTestId("message-move").click();
+    await page.getByTestId("message-move-new").click();
+    await expect(name).toBeFocused();
+    await page.keyboard.type("本周");
+    await page.keyboard.press("Enter");
+    const group = page.locator('[data-testid^="message-section-custom:"]').filter({ has: row });
+    await expect(group).toContainText("本周");
+    await rightClick();
+    await page.getByTestId("message-move").click();
+    await expect(page.getByRole("menuitem", { name: "本周" })).toHaveAttribute("aria-current", "true");
+    await page.keyboard.press("Escape");
+    await page.keyboard.press("Escape");
+    await expect(menu).toHaveCount(0);
+
+    // Deleting the group brings the chat back among the others
+    await group.locator('[data-testid$="-heading"]').click({ button: "right" });
+    await page.getByTestId("message-folder-delete").click();
+    await page.getByTestId("message-folder-delete-confirm").click();
+    await expect(page.getByTestId("message-section-__recent__").locator(row)).toBeVisible();
+
+    // An agent's conversation can be closed there, but the agent itself can't be archived
+    await page.getByTestId("message-row-term-14").click({ button: "right", position: { x: 90, y: 24 } });
+    await expect(menu).toBeVisible();
+    await expect(menu).not.toContainText("归档");
+    await page.keyboard.press("Escape");
+    await page.getByTestId("messages-segment-bots").click();
+    await page.locator('[data-testid^="agent-row-"]').first().click({ button: "right", position: { x: 90, y: 24 } });
+    await expect(page.getByTestId("agent-archive")).toBeVisible();
+    expect(await auditLayout(page, "desktop/agent-actions")).toEqual([]);
+    await context.close();
+  });
+
+  test("A phone's message list is where it was after a chat", async ({ browser }) => {
+    const context = await browser.newContext({
+      viewport: { width: 390, height: 600 },
+      hasTouch: true,
+      isMobile: true,
+      locale: "zh-CN",
+    });
+    const page = await context.newPage();
+    await setupApiMocks(page);
+    await hideFeedbackHint(page);
+    await page.goto(`${baseUrl}/?token=layout-guard`, { waitUntil: "networkidle" });
+    const list = page.getByTestId("message-list");
+    const search = page.getByTestId("messages-search");
+    await expect(list).toBeVisible();
+    // Nor is what was searched for lost: Back closes the panel over the chat, then the chat
+    await page.getByTestId("messages-search-toggle").tap();
+    await search.fill("方案");
+    await page.getByTestId("message-row-term-3").tap();
+    await page.getByTestId("precision-mobile-header-more-menu").tap();
+    await page.getByTestId("precision-mobile-header-terminal-item").tap();
+    const panel = page.getByTestId("precision-mobile-stage-sheet");
+    await expect(panel).toBeVisible();
+    await page.goBack();
+    await expect(panel).toBeHidden();
+    await expect(list).toBeHidden();
+    await page.goBack();
+    await expect(search).toHaveValue("方案");
+    await page.goBack();
+    await expect(search).toHaveCount(0);
+    await list.evaluate((el) => el.scrollTo(0, 240));
+    const top = await list.evaluate((el) => el.scrollTop);
+    expect(top).toBeGreaterThan(100);
+    await page.getByTestId("message-row-term-3").tap();
+    await expect(list).toBeHidden();
+    await page.getByTestId("precision-mobile-inbox-back-btn").tap();
+    await expect(list).toBeVisible();
+    expect(await list.evaluate((el) => el.scrollTop)).toBe(top);
+    await context.close();
+  });
 
   test("Menus use the same font as the page, whatever interface font an old version saved", async ({ browser }) => {
     const context = await browser.newContext({
@@ -1699,7 +1790,7 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
     // The saved size applies, so the saved preferences have arrived
     await expect.poll(() => page.evaluate(() => document.documentElement.style.fontSize)).toMatch(/^107\./);
 
-    const firstRow = page.locator('[data-testid^="mobile-im-row-"]').first();
+    const firstRow = page.locator('[data-testid^="message-row-"]').first();
     if (await firstRow.isVisible().catch(() => false)) {
       await firstRow.click();
     }
@@ -1741,14 +1832,14 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
       }, visible);
 
     // Searching the list
-    await page.locator('[data-testid="precision-list-search-toggle"]').click();
+    await page.locator('[data-testid="messages-search-toggle"]').click();
     await keyboard(true);
     await expect(dock).toHaveCount(0);
     await keyboard(false);
     await expect(dock).toBeVisible();
 
     // A chat has the whole screen
-    await page.locator('[data-testid="mobile-im-row-term-11"]').click();
+    await page.locator('[data-testid="message-row-term-11"]').click();
     await expect(composer).toBeVisible();
     await expect(dock).toHaveCount(0);
     await keyboard(true);
@@ -1815,7 +1906,7 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
       ]);
       await page.goto(`${baseUrl}/?token=layout-guard`, { waitUntil: "networkidle" });
       await page.waitForTimeout(800);
-      await page.locator('[data-testid="mobile-im-row-term-11"]').click();
+      await page.locator('[data-testid="message-row-term-11"]').click();
 
       const stage = page.locator('[data-testid="draft-artifact-stage"]');
       const openFromChat = async (title: string) => {
@@ -1944,7 +2035,7 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
       await hideFeedbackHint(page);
       await page.goto(`${baseUrl}/?token=layout-guard`, { waitUntil: "networkidle" });
       await page.waitForTimeout(800);
-      const term11Row = page.locator('[data-testid="mobile-im-row-term-11"], [data-testid="desktop-im-row-term-11"]');
+      const term11Row = page.locator('[data-testid="message-row-term-11"]');
       if (await term11Row.isVisible().catch(() => false)) {
         await term11Row.click();
       }
@@ -2047,7 +2138,7 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
       await hideFeedbackHint(page);
       await page.goto(`${baseUrl}/?token=layout-guard`, { waitUntil: "networkidle" });
       await page.waitForTimeout(800);
-      const term11Row = page.locator('[data-testid="mobile-im-row-term-11"], [data-testid="desktop-im-row-term-11"]');
+      const term11Row = page.locator('[data-testid="message-row-term-11"]');
       if (await term11Row.isVisible().catch(() => false)) {
         await term11Row.click();
       }
@@ -2131,7 +2222,7 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
     allFindings.push(...(await auditLayout(page, "foldable/chat-initial")));
 
     // Beside the list the header is the title, 展开 and ⋯, so the title keeps its room
-    await page.locator('[data-testid="mobile-im-row-term-2"] button').click();
+    await page.locator('[data-testid="message-row-term-2"] button').click();
     const chatTitle = page.locator('[data-testid="precision-chat-title"]');
     await expect(chatTitle).toContainText("ODK重构");
     const headerText = page.locator('[data-testid="precision-header-thread-title"]').first();
@@ -2247,8 +2338,8 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
     await shot("foldable-redesign-chats");
 
     // 2. Switch left master pane to Agents — stays 2-pane with live Chat on the right
-    await page.locator('[data-testid="precision-seg-bots"]').click();
-    await expect(page.locator('[data-testid="precision-agent-list"]')).toBeVisible();
+    await page.locator('[data-testid="messages-segment-bots"]').click();
+    await expect(page.locator('[data-testid="agent-list"]')).toBeVisible();
     await expect(detailPane).toBeVisible();
     expect(await auditLayout(page, "foldable-redesign/agents-master-detail")).toEqual([]);
     await shot("foldable-redesign-agents");
@@ -2300,7 +2391,7 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
           }),
         });
         await page.goto(`${baseUrl}/?token=layout-guard`, { waitUntil: "networkidle" });
-        const list = page.locator('[data-testid="precision-mobile-inbox"], [data-testid="desktop-im-inbox"]');
+        const list = page.locator('[data-testid="message-list"]');
         const audit = async (label: string) => {
           await page.waitForTimeout(350);
           if (process.env.LAYOUT_SHOTS) {
@@ -2310,12 +2401,12 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
         };
         await expect(list).toBeVisible();
         // A group kept in the Hub shows on every end
-        const group = page.locator('[data-testid$="-im-section-custom:f1"]');
+        const group = page.locator('[data-testid="message-section-custom:f1"]');
         await expect(group).toContainText("Acme");
-        await expect(group.locator("[data-inbox-row]")).toHaveCount(2);
+        await expect(group.locator('[data-testid^="message-row-"]:not(button)')).toHaveCount(2);
         await audit("messages");
         await group.locator("button").first().click();
-        await expect(group.locator("[data-inbox-row]")).toHaveCount(0);
+        await expect(group.locator('[data-testid^="message-row-"]:not(button)')).toHaveCount(0);
 
         // Four pages, the same everywhere; the left column alone holds them on a foldable
         const nav = page.locator('[data-testid^="precision-nav-"][aria-current], [data-testid="precision-nav-chat"], [data-testid="precision-nav-tasks"], [data-testid="precision-nav-docs"], [data-testid="precision-nav-files"]');
@@ -2336,8 +2427,8 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
         await page.keyboard.press("Escape");
         await expect(page.locator('[data-testid="precision-org-space-popover"]')).toHaveCount(0);
 
-        await page.locator('[data-testid="precision-seg-bots"]').click();
-        await expect(page.locator('[data-testid="precision-agent-list"]')).toContainText("ODK开发");
+        await page.locator('[data-testid="messages-segment-bots"]').click();
+        await expect(page.locator('[data-testid="agent-list"]')).toContainText("ODK开发");
         await audit("agents");
 
         for (const id of ["tasks", "docs", "files"]) {
@@ -2711,7 +2802,7 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
     // A subtask: its title's menu says where it came from, and nothing sits between it and the chat
     const chatTitle = page.locator('[data-testid="precision-chat-title"]');
     const titleMenu = page.locator('[data-testid="precision-chat-title-menu"]');
-    await page.locator('[data-testid="desktop-im-row-term-12"] button').first().click();
+    await page.locator('[data-testid="message-row-term-12"] button').first().click();
     await page.waitForTimeout(300);
     allFindings.push(...(await auditLayout(page, "desktop/derived-chat")));
     await shot("desktop-derived-chat");
@@ -2749,15 +2840,15 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
     await page.waitForTimeout(200);
 
     // What a row's ⋯ offers
-    const chatRow = page.locator('[data-testid="desktop-im-row-term-3"]');
+    const chatRow = page.locator('[data-testid="message-row-term-3"]');
     await chatRow.hover();
-    await page.locator('[data-testid="desktop-im-more-term-3"]').click();
-    await expect(page.locator('[data-testid="desktop-im-context-menu"]')).toBeVisible();
+    await page.locator('[data-testid="message-row-term-3-more"]').click();
+    await expect(page.locator('[data-testid="message-actions"]')).toBeVisible();
     allFindings.push(...(await auditLayout(page, "desktop/row-menu")));
     await shot("desktop-row-menu");
     await page.keyboard.press("Escape");
 
-    await page.locator('[data-testid="precision-seg-bots"]').click();
+    await page.locator('[data-testid="messages-segment-bots"]').click();
     await page.locator('[data-testid="precision-nav-bots"]').click();
     await page.waitForTimeout(400);
     allFindings.push(...(await auditLayout(page, "desktop/nav-bots")));
@@ -3484,7 +3575,7 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
       await page.goto(`${baseUrl}/?token=layout-guard`, { waitUntil: "domcontentloaded" });
       await page.waitForTimeout(1200);
 
-      const row = page.locator('[data-testid="mobile-im-row-term-11"], [data-testid="desktop-im-row-term-11"]');
+      const row = page.locator('[data-testid="message-row-term-11"]');
       if (await row.isVisible().catch(() => false)) await row.click();
       const stage = page.locator('[data-testid="draft-artifact-stage"]');
       await expect(async () => {

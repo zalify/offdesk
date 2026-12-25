@@ -283,7 +283,7 @@ test('UI updates defer auto-reload while editing an unsaved note and resume once
   );
 
   // On mobile IM inbox mode, open the first conversation if we landed on the inbox list
-  const firstInboxRow = page.locator('[data-testid^="mobile-im-row-"]').first();
+  const firstInboxRow = page.locator('[data-testid^="message-row-"]').first();
   if (await firstInboxRow.isVisible().catch(() => false)) {
     await firstInboxRow.click();
   }

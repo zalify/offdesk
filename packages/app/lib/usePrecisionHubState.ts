@@ -1254,7 +1254,6 @@ export function usePrecisionHubState({
   const hubArchivedBots = hubArchivedBotsQuery.data ?? EMPTY_ARCHIVED_BOTS;
   const hubSpaces = hubSpacesQuery.data ?? EMPTY_SPACES;
   const hubBotAsks = hubBotAsksQuery.data ?? EMPTY_BOT_ASKS;
-  const [archivedAgentsLoading, setArchivedAgentsLoading] = useState(false);
   const archivedAgentsLoadedRef = useRef(false);
   const archivedAgents = useMemo(
     () => deriveArchivedAgentMembers(hubArchivedBots),
@@ -2111,15 +2110,12 @@ export function usePrecisionHubState({
   }, [adoptDialog, isZh, setActiveThreadId]);
 
   const refreshArchivedAgents = useCallback(async () => {
-    setArchivedAgentsLoading(true);
     try {
       const archived = await listArchivedTerminalBots({ kind: "all" });
       archivedAgentsLoadedRef.current = true;
       setHubArchivedBots(Array.isArray(archived) ? archived : []);
     } catch {
       // Non-fatal: older Hub without /archived route or offline
-    } finally {
-      setArchivedAgentsLoading(false);
     }
   }, [setHubArchivedBots]);
 
@@ -2774,7 +2770,6 @@ export function usePrecisionHubState({
     setHubDrafts,
     hubBots,
     archivedAgents,
-    archivedAgentsLoading,
     refreshArchivedAgents,
     restoreAgent,
     forkSessionToBot,

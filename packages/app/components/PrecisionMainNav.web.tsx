@@ -1,9 +1,8 @@
 import React from "react";
 import { MessageSquare, Monitor, Shapes, SquareCheckBig } from "lucide-react";
-import { UnstyledAction } from "@/components/odk-ui";
+import { ListCount, UnstyledAction } from "@/components/odk-ui";
 import { cn } from "@/lib/cn";
 import { useI18n } from "@/lib/i18n";
-import { InboxCountBadge } from "./PrecisionInboxParts.web";
 import type { PrecisionPrimaryView } from "./PrecisionDesktopShell.web";
 
 export interface MainNavItem {
@@ -65,12 +64,14 @@ export function MainNavButton({
     >
       <span className={cn("relative flex items-center justify-center", active && "text-brand")}>
         <Icon size={look === "rail" ? 18 : 20} strokeWidth={1.8} />
-        <InboxCountBadge
-          count={badge}
-          data-testid={`precision-nav-${id}-badge`}
-          aria-label={isZh ? `${badge} 个对话有新消息` : `${badge} chats need you`}
-          className="absolute -top-1.5 left-[calc(100%-9px)] h-4 min-w-4 text-[10px]"
-        />
+        <span className="absolute -top-1.5 left-[calc(100%-9px)] flex">
+          <ListCount
+            small
+            count={badge}
+            testId={`precision-nav-${id}-badge`}
+            label={isZh ? `${badge} 个对话有新消息` : `${badge} chats need you`}
+          />
+        </span>
       </span>
       <span className="max-w-full truncate">{isZh ? item.zh : item.en}</span>
     </UnstyledAction>

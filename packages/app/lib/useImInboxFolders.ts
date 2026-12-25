@@ -21,12 +21,15 @@ import { useHubPref } from "./useHubPref";
 /** Which groups are folded, in the message list and in the agent list (`team:<group>`). */
 export function useImInboxCollapsed(initial?: ImInboxCollapsedMap): {
   collapsedMap: ImInboxCollapsedMap;
-  toggleCollapsed: (sectionId: string) => void;
+  /** `collapsed`: whether it is folded now, for one that starts out folded. */
+  toggleCollapsed: (sectionId: string, collapsed?: boolean) => void;
 } {
   const [raw] = useHubPref(IM_INBOX_COLLAPSED_STORAGE_KEY);
   const saved = useMemo(() => (raw === null ? {} : loadImInboxCollapsedMap()), [raw]);
-  const toggleCollapsed = useCallback((sectionId: string) => {
-    saveImInboxCollapsedMap(toggleImInboxCollapsed(loadImInboxCollapsedMap(), sectionId));
+  const toggleCollapsed = useCallback((sectionId: string, collapsed?: boolean) => {
+    saveImInboxCollapsedMap(
+      toggleImInboxCollapsed(loadImInboxCollapsedMap(), sectionId, collapsed),
+    );
   }, []);
   return { collapsedMap: raw === null && initial ? initial : saved, toggleCollapsed };
 }

@@ -12,6 +12,7 @@ import {
   ActionSheet,
   Badge,
   IconButton,
+  ListCount,
   MenuPopoverPopup,
   Popover,
   PopoverTrigger,
@@ -25,7 +26,6 @@ import { openFeedback } from "@/lib/feedbackOpen";
 import { useI18n } from "@/lib/i18n";
 import { ORG_OVERVIEW_SCOPE_ID, type UnifiedSpace } from "@/lib/unifiedSpaces";
 import { useUiUpdateAction } from "@/lib/useUiUpdateAction";
-import { InboxCountBadge } from "./PrecisionInboxParts.web";
 import { PrecisionCreateSpaceDialog } from "./PrecisionCreateSpaceDialog.web";
 import { WorkspaceSquareLogo } from "./PrecisionWorkspaceLogo.web";
 import type { PrecisionAgentMember } from "./PrecisionDesktopShell.web";
@@ -265,7 +265,7 @@ export function PrecisionAccountMenu({
                     {isZh ? "受邀" : "Shared"}
                   </Badge>
                 ) : null}
-                {selected ? check : <InboxCountBadge count={unreadIn(sp)} />}
+                {selected ? check : <ListCount count={unreadIn(sp)} />}
               </UnstyledAction>
               {selected && onOpenSpaceMembers && sp.localSpaceId ? (
                 <IconButton

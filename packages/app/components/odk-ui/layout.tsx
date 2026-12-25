@@ -26,8 +26,19 @@ import { cn } from "@/lib/cn";
 import { useVisualViewport } from "@/lib/hooks";
 import { useI18n } from "@/lib/i18n";
 import { isImeComposingEvent } from "@/lib/imeGuard";
+import { useMobileBackHandler } from "@/lib/mobileBackNavigation";
+import { useDialogOpenInit } from "@/lib/useDialogOpenInit";
+import { useLongPress } from "@/lib/useLongPress";
 import { nativePadsSafeArea } from "@/lib/usePhoneKeyboardOpen";
-import { Button, IconButton, Input, SearchInput, type ButtonProps } from "./controls";
+import {
+  Button,
+  IconButton,
+  Input,
+  SearchInput,
+  SegmentedControl,
+  SegmentedControlItem,
+  type ButtonProps,
+} from "./controls";
 import {
   Dialog,
   DialogBody,
@@ -40,7 +51,7 @@ import {
   Sheet,
   SheetPopup,
 } from "./overlays";
-import { UnstyledAction } from "./patterns";
+import { NoticeBanner, UnstyledAction } from "./patterns";
 
 // ── What the shell says about its screen ────────────────────────────────────
 
@@ -199,6 +210,50 @@ export function PhonePage({
   );
 }
 
+/** Whether the list is out of sight, so that it leaves the back button alone. */
+const ListHiddenContext = React.createContext(false);
+
+/**
+ * Where a list stands: a column with the navigation under it on the foldable and the desktop, the
+ * whole screen on a phone. `ListDetailPage` has one; use it alone where the shell itself holds
+ * what is picked, like the chats.
+ */
+export function ListPane({
+  testId,
+  label,
+  hidden = false,
+  children,
+}: {
+  testId?: string;
+  /** For screen readers, where no page around it says so. */
+  label?: string;
+  /** Out of sight, but it keeps its place for when it comes back. */
+  hidden?: boolean;
+  children?: React.ReactNode;
+}) {
+  const { split, navigation, listWidthClassName } = usePageFrame();
+  return (
+    <div
+      role={label ? "region" : undefined}
+      aria-label={label}
+      data-testid={testId}
+      className={cn(
+        "min-h-0 min-w-0 flex-col overflow-hidden",
+        hidden ? "hidden" : "flex",
+        split
+          ? cn(
+              "shrink-0 border-r border-border-outline/80 bg-sidebar/95",
+              listWidthClassName ?? "w-[296px]",
+            )
+          : "flex-1 bg-surface",
+      )}
+    >
+      <ListHiddenContext.Provider value={hidden}>{children}</ListHiddenContext.Provider>
+      {navigation}
+    </div>
+  );
+}
+
 /**
  * A list, and what is picked in it: beside the list on the foldable and the desktop, over the
  * whole screen on a phone. The way back and the button that gives the detail the list's room
@@ -226,7 +281,7 @@ export function ListDetailPage({
   /** The detail was opened from another one: it also needs a way back beside the list. */
   alwaysBack?: boolean;
 }) {
-  const { density, split, navigation, listWidthClassName } = usePageFrame();
+  const { density, split } = usePageFrame();
   const [expanded, setExpanded] = React.useState(false);
   const hasDetail = Boolean(detail);
   if (expanded && !hasDetail) setExpanded(false);
@@ -244,21 +299,7 @@ export function ListDetailPage({
       aria-label={label}
       className="relative flex h-full min-h-0 min-w-0 flex-1 overflow-hidden bg-background-secondary font-sans text-foreground"
     >
-      <div
-        className={cn(
-          "min-h-0 min-w-0 flex-col",
-          split && expanded && hasDetail ? "hidden" : "flex",
-          split
-            ? cn(
-                "shrink-0 border-r border-border-outline/80 bg-sidebar/95",
-                listWidthClassName ?? "w-[296px]",
-              )
-            : "flex-1 bg-surface",
-        )}
-      >
-        {list}
-        {navigation}
-      </div>
+      <ListPane hidden={split && expanded && hasDetail}>{list}</ListPane>
       <DetailFrameContext.Provider value={frame}>
         {split ? (
           <div
@@ -300,17 +341,29 @@ export function ListHeader({
   title: React.ReactNode;
   busy?: boolean;
   /** The magnifier opens a field under the row; Escape or a second press closes and clears it. */
-  search?: { label: string; query: string; onQueryChange: (next: string) => void };
+  search?: {
+    label: string;
+    query: string;
+    onQueryChange: (next: string) => void;
+    /** Beside the field, a way to narrow the list further: 只看未读. */
+    filter?: { label: string; on: boolean; onChange: (next: boolean) => void };
+  };
   children?: React.ReactNode;
 }) {
   const { density, account } = usePageFrame();
   const { locale } = useI18n();
   const touch = density === "touch";
-  const [searchOpen, setSearchOpen] = React.useState(false);
+  // Coming back to a list that was searched shows what was found
+  const [searchOpen, setSearchOpen] = React.useState(
+    Boolean(search?.query || search?.filter?.on),
+  );
   const closeSearch = () => {
     setSearchOpen(false);
     search?.onQueryChange("");
+    search?.filter?.onChange(false);
   };
+  const hidden = React.useContext(ListHiddenContext);
+  useMobileBackHandler(searchOpen && !hidden, closeSearch);
   return (
     <div data-testid={`${testId}-list-header`} className="shrink-0">
       <div
@@ -357,8 +410,9 @@ export function ListHeader({
         {children}
       </div>
       {search && searchOpen ? (
-        <div className={cn("pb-2", touch ? "px-3.5 pt-0.5" : "px-2.5")}>
+        <div className={cn("flex items-center gap-2 pb-2", touch ? "px-3.5 pt-0.5" : "px-2.5")}>
           <SearchInput
+            groupClassName="min-w-0 flex-1"
             size={touch ? undefined : "sm"}
             value={search.query}
             onChange={(e) => search.onQueryChange(e.target.value)}
@@ -370,6 +424,15 @@ export function ListHeader({
             autoFocus
             data-testid={`${testId}-search`}
           />
+          {search.filter ? (
+            <Chip
+              on={search.filter.on}
+              testId={`${testId}-search-filter`}
+              onClick={() => search.filter?.onChange(!search.filter.on)}
+            >
+              {search.filter.label}
+            </Chip>
+          ) : null}
         </div>
       ) : null}
     </div>
@@ -465,6 +528,73 @@ export function ListTitleMenu({
   );
 }
 
+function Chip({
+  on,
+  testId,
+  onClick,
+  children,
+}: {
+  on: boolean;
+  testId: string;
+  onClick: () => void;
+  children: string;
+}) {
+  const touch = usePageFrame().density === "touch";
+  return (
+    <UnstyledAction
+      aria-pressed={on}
+      data-testid={testId}
+      onClick={onClick}
+      className={cn(
+        "inline-flex shrink-0 items-center justify-center rounded-full transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+        touch ? "h-8 px-3.5 text-[13px] max-[379px]:px-2.5" : "h-[26px] px-2.5 text-xs",
+        on
+          ? "bg-foreground font-medium text-background"
+          : "bg-accent text-muted-foreground hover:text-foreground",
+      )}
+    >
+      {children}
+    </UnstyledAction>
+  );
+}
+
+export interface ListSegment<Id extends string> {
+  id: Id;
+  label: string;
+}
+
+/** Two or three lists that share one place, for the `title` of a `ListHeader`: 消息 | 智能体. */
+export function ListSegments<Id extends string>({
+  label,
+  testId,
+  items,
+  value,
+  onChange,
+}: {
+  /** What they choose between, for screen readers. */
+  label: string;
+  /** Prefix: `<testId>-segment-<id>`. */
+  testId: string;
+  items: readonly ListSegment<Id>[];
+  value: Id;
+  onChange: (next: Id) => void;
+}) {
+  return (
+    <SegmentedControl aria-label={label}>
+      {items.map((item) => (
+        <SegmentedControlItem
+          key={item.id}
+          aria-pressed={item.id === value}
+          data-testid={`${testId}-segment-${item.id}`}
+          onClick={() => onChange(item.id)}
+        >
+          {item.label}
+        </SegmentedControlItem>
+      ))}
+    </SegmentedControl>
+  );
+}
+
 export interface FilterChip<Id extends string> {
   id: Id;
   label: string;
@@ -498,34 +628,34 @@ export function FilterChips<Id extends string>({
         touch ? "gap-1.5 px-4 pt-0.5 pb-2.5 max-[379px]:gap-1" : "gap-1 px-3 pb-2",
       )}
     >
-      {items.map((item) => {
-        const on = item.id === value;
-        return (
-          <UnstyledAction
-            key={item.id}
-            aria-pressed={on}
-            data-testid={`${testId}-filter-${item.id}`}
-            onClick={() => onChange(item.id)}
-            className={cn(
-              "inline-flex shrink-0 items-center justify-center rounded-full transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
-              touch ? "h-8 px-3.5 text-[13px] max-[379px]:px-2.5" : "h-[26px] px-2.5 text-xs",
-              on
-                ? "bg-foreground font-medium text-background"
-                : "bg-accent text-muted-foreground hover:text-foreground",
-            )}
-          >
-            {item.label}
-          </UnstyledAction>
-        );
-      })}
+      {items.map((item) => (
+        <Chip
+          key={item.id}
+          on={item.id === value}
+          testId={`${testId}-filter-${item.id}`}
+          onClick={() => onChange(item.id)}
+        >
+          {item.label}
+        </Chip>
+      ))}
     </div>
   );
 }
 
 /** The scrolling part of a list. */
-export function ListBody({ testId, children }: { testId?: string; children?: React.ReactNode }) {
+export function ListBody({
+  ref,
+  testId,
+  children,
+}: {
+  /** To scroll to a row. */
+  ref?: React.Ref<HTMLDivElement>;
+  testId?: string;
+  children?: React.ReactNode;
+}) {
   return (
     <div
+      ref={ref}
       role="list"
       data-testid={testId}
       className="flex min-h-0 flex-1 flex-col overflow-x-hidden overflow-y-auto overscroll-contain pb-2"
@@ -535,23 +665,111 @@ export function ListBody({ testId, children }: { testId?: string; children?: Rea
   );
 }
 
-/** The line over a group of rows; with `onToggle` it folds them and says how many there are. */
+/** At the top of a `ListBody`: what the rows can't say themselves, and what to do about it. */
+export function ListNotice(props: React.ComponentProps<typeof NoticeBanner>) {
+  const touch = usePageFrame().density === "touch";
+  return (
+    <div className={cn("shrink-0 py-1", touch ? "px-3.5" : "px-2.5")}>
+      <NoticeBanner {...props} />
+    </div>
+  );
+}
+
+/** How many are new, in red; nothing at 0. */
+export function ListCount({
+  count,
+  small = false,
+  label,
+  testId,
+}: {
+  count: number;
+  /** On the corner of an icon. */
+  small?: boolean;
+  /** For screen readers: 3 条未读. */
+  label?: string;
+  testId?: string;
+}) {
+  if (count <= 0) return null;
+  return (
+    <span
+      data-testid={testId}
+      role={label ? "img" : undefined}
+      aria-label={label}
+      className={cn(
+        "inline-flex shrink-0 items-center justify-center rounded-full bg-danger px-1 font-semibold leading-none tabular-nums text-white",
+        small ? "h-4 min-w-4 text-[10px]" : "h-[18px] min-w-[18px] text-[11px]",
+      )}
+    >
+      {count > 99 ? "99+" : count}
+    </span>
+  );
+}
+
+/**
+ * Handlers for a row or a heading that opens on a press and shows its actions after a long
+ * press or a right click, at the pointer.
+ */
+function useActionsPress(
+  onPress: () => void,
+  onOpenActions: ((at: { x: number; y: number }) => void) | undefined,
+) {
+  const touch = usePageFrame().density === "touch";
+  const at = React.useRef({ x: 0, y: 0 });
+  const bind = useLongPress<null>(() => onOpenActions?.(at.current));
+  if (!onOpenActions) return { onClick: onPress };
+  if (!touch) {
+    return {
+      onClick: onPress,
+      onContextMenu: (e: React.MouseEvent) => {
+        e.preventDefault();
+        onOpenActions({ x: e.clientX, y: e.clientY });
+      },
+    };
+  }
+  const press = bind(null, onPress);
+  return {
+    ...press,
+    onPointerDown: (e: React.PointerEvent) => {
+      at.current = { x: e.clientX, y: e.clientY };
+      press.onPointerDown(e);
+    },
+    onContextMenu: (e: React.MouseEvent) => {
+      at.current = { x: e.clientX, y: e.clientY };
+      press.onContextMenu(e);
+    },
+  };
+}
+
+/**
+ * The line over a group of rows. With `onToggle` it folds them and says how many there are; with
+ * `onOpenActions` a long press (right click) on it shows what can be done with the group.
+ */
 export function ListSectionHeading({
   label,
   count,
+  unread = 0,
   tone = "default",
+  named = false,
   collapsed = false,
   onToggle,
+  onOpenActions,
   testId,
 }: {
   label: string;
   count?: number;
+  /** While it is folded: how many of its rows have something new. */
+  unread?: number;
   tone?: "default" | "danger";
+  /** A name the person gave, so it stands out from 最近 and 已完成. */
+  named?: boolean;
   collapsed?: boolean;
   onToggle?: () => void;
+  onOpenActions?: (at: { x: number; y: number }) => void;
   testId?: string;
 }) {
+  const { locale } = useI18n();
   const touch = usePageFrame().density === "touch";
+  const press = useActionsPress(onToggle ?? (() => {}), onOpenActions);
   if (!onToggle) {
     return (
       <h3
@@ -571,20 +789,114 @@ export function ListSectionHeading({
     <UnstyledAction
       data-testid={testId}
       aria-expanded={!collapsed}
-      onClick={onToggle}
+      {...press}
       className={cn(
         "flex shrink-0 items-center text-left text-muted-foreground transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
         touch
           ? "mx-2 mt-1.5 min-h-11 gap-1.5 rounded-xl px-2.5 text-[13px]"
           : "mx-1.5 mt-1.5 min-h-8 gap-1.5 rounded-[10px] px-2 text-xs",
+        onOpenActions && "select-none [-webkit-touch-callout:none]",
       )}
     >
       <Chevron size={touch ? 15 : 13} strokeWidth={2} aria-hidden="true" className="shrink-0" />
-      <span className="min-w-0 truncate">{label}</span>
+      <span
+        className={cn(
+          "min-w-0 truncate",
+          named && "font-semibold text-foreground",
+          named && (touch ? "text-sm" : "text-[12.5px]"),
+        )}
+      >
+        {label}
+      </span>
       {count === undefined ? null : <span className="tabular-nums">{count}</span>}
+      {collapsed && unread > 0 ? (
+        <span className="flex flex-1 justify-end">
+          <ListCount
+            count={unread}
+            label={locale === "zh-CN" ? `${unread} 条未读` : `${unread} unread`}
+            testId={testId ? `${testId}-unread` : undefined}
+          />
+        </span>
+      ) : null}
     </UnstyledAction>
   );
 }
+
+/** A group of rows under its `ListSectionHeading`; folded, only the heading stays. */
+export function ListSection({
+  testId,
+  empty,
+  children,
+  ...heading
+}: Omit<React.ComponentProps<typeof ListSectionHeading>, "testId"> & {
+  /** On the section; its heading is `<testId>-heading`. */
+  testId?: string;
+  /** In place of the rows when it has none: how something gets here. */
+  empty?: string;
+  children?: React.ReactNode;
+}) {
+  const touch = usePageFrame().density === "touch";
+  const collapsed = Boolean(heading.onToggle && heading.collapsed);
+  return (
+    <section
+      aria-label={heading.label}
+      data-testid={testId}
+      data-collapsed={collapsed ? "" : undefined}
+      className="flex shrink-0 flex-col"
+    >
+      <ListSectionHeading {...heading} testId={testId ? `${testId}-heading` : undefined} />
+      {collapsed ? null : React.Children.count(children) > 0 ? (
+        children
+      ) : empty ? (
+        <p
+          className={cn(
+            "m-0 text-muted-foreground",
+            touch ? "px-[18px] py-2 text-[13px]" : "px-3.5 py-1.5 text-xs",
+          )}
+        >
+          {empty}
+        </p>
+      ) : null}
+    </section>
+  );
+}
+
+/** Who a row is about, for `ListRow`'s `picture`: a portrait, with a blue ring while they work. */
+export function ListAvatar({
+  working = false,
+  plain = false,
+  children,
+}: {
+  working?: boolean;
+  /** An icon in place of a portrait, on grey. */
+  plain?: boolean;
+  children: React.ReactNode;
+}) {
+  const touch = usePageFrame().density === "touch";
+  return (
+    <span
+      data-working={working ? "" : undefined}
+      className={cn(
+        "flex shrink-0 items-center justify-center overflow-hidden",
+        touch ? "size-11 rounded-xl" : "size-9 rounded-[10px]",
+        plain && "bg-muted text-muted-foreground [&_svg]:stroke-[1.8]",
+        plain && (touch ? "[&_svg]:size-5" : "[&_svg]:size-[17px]"),
+        working && "outline-2 outline-offset-2 outline-info/70",
+      )}
+    >
+      {children}
+    </span>
+  );
+}
+
+export type ListTone = "default" | "live" | "attention" | "danger";
+
+const LIST_TONE: Record<ListTone, string> = {
+  default: "text-muted-foreground",
+  live: "text-info-foreground",
+  attention: "text-amber-700 dark:text-amber-400",
+  danger: "text-danger",
+};
 
 /**
  * One thing in a list: a picture or a control, its name, and a second line about it. Its text
@@ -593,55 +905,96 @@ export function ListSectionHeading({
 export function ListRow({
   testId,
   icon,
+  picture,
   control,
   title,
   badge,
+  time,
   meta,
+  metaTone = "default",
   metaEnd,
   trailing,
+  action,
+  hint,
   ended = false,
   active = false,
+  marked = false,
   onOpen,
+  onOpenActions,
+  onHover,
+  onHoverEnd,
 }: {
   testId?: string;
   /** An icon; it gets a tile of its own. */
   icon?: React.ReactNode;
+  /** In place of the icon, who it is about: a `ListAvatar`. */
+  picture?: React.ReactNode;
   /** In place of the icon, something with a press of its own: a `ListRowMenu`. */
   control?: React.ReactNode;
   title: string;
   /** Right after the name: what is being done to it now. */
   badge?: React.ReactNode;
+  /** At the end of the first line: when it last changed. */
+  time?: string;
   /** Who and when, or what is happening. */
   meta?: React.ReactNode;
-  /** At the end of the second line: when it is due. */
-  metaEnd?: { label: string; hint?: string; tone?: "default" | "danger" };
+  /** `live`: it is happening now. `attention`: it waits for the person. */
+  metaTone?: ListTone;
+  /** At the end of the second line: when it is due, or a `ListCount`. */
+  metaEnd?: { label: string; hint?: string; tone?: "default" | "danger" } | React.ReactElement;
   /** At the end of the row: a count, a state. */
   trailing?: React.ReactNode;
+  /** At the end of the row, a `Button` of its own: 恢复. */
+  action?: React.ReactNode;
+  /** Shown on hover: what the row has no room for. */
+  hint?: string;
   /** Nothing is left to do about it. */
   ended?: boolean;
   /** It is the one shown beside the list; never marked where it opens over the list. */
   active?: boolean;
-  onOpen: () => void;
+  /** Stands out for a moment (it was scrolled to), or while its actions are open. */
+  marked?: boolean;
+  /** Without it the row only says something, next to its `action`. */
+  onOpen?: () => void;
+  /**
+   * Shows what can be done with it, in an `ActionsMenu`: after a long press on touch; on the
+   * desktop after a right click, or with the ⋯ the row gets under the pointer.
+   */
+  onOpenActions?: (at: { x: number; y: number }) => void;
+  /** The pointer came over it, with these buttons held. */
+  onHover?: (buttons: number) => void;
+  onHoverEnd?: () => void;
 }) {
   const { density, split } = usePageFrame();
+  const { locale } = useI18n();
   const touch = density === "touch";
   const on = split && active;
+  const press = useActionsPress(onOpen ?? (() => {}), onOpenActions);
+  const Body = onOpen ? UnstyledAction : "div";
+  const more = Boolean(onOpenActions) && !touch;
+  // What ⋯ takes the place of
+  const underMore = more && "group-hover/listrow:invisible group-focus-within/listrow:invisible";
   return (
     <div
       role="listitem"
       data-testid={testId}
       data-active={on ? "" : undefined}
+      onMouseEnter={onHover ? (e) => onHover(e.buttons) : undefined}
+      onMouseLeave={onHoverEnd}
       className={cn(
-        "flex shrink-0 items-start transition-colors",
+        "group/listrow relative flex shrink-0 items-start transition-colors",
         touch ? "mx-2 rounded-xl" : "mx-1.5 rounded-[10px]",
-        on ? "bg-brand/10" : "hover:bg-accent active:bg-accent",
+        on ? "bg-brand/10" : onOpen && "hover:bg-accent active:bg-accent",
+        marked && !on && "bg-accent",
+        onOpenActions && "select-none [-webkit-touch-callout:none]",
       )}
     >
       {control ? (
         <span className={cn("flex shrink-0 pt-[3px]", touch ? "pl-1" : "pl-0.5")}>{control}</span>
       ) : null}
-      <UnstyledAction
-        onClick={onOpen}
+      <Body
+        {...(onOpen ? press : {})}
+        title={hint}
         aria-current={on ? "true" : undefined}
         className={cn(
           "flex min-w-0 flex-1 items-center rounded-[inherit] text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
@@ -649,12 +1002,18 @@ export function ListRow({
             ? touch
               ? "gap-3 py-[9px] pr-2.5 pl-1"
               : "gap-2.5 py-2 pr-2 pl-0.5"
-            : touch
-              ? "gap-3 px-2.5 py-2.5"
-              : "gap-2.5 px-2 py-[7px]",
+            : picture
+              ? touch
+                ? "gap-3 px-2.5 py-[9px]"
+                : "gap-2.5 px-2 py-2"
+              : touch
+                ? "gap-3 px-2.5 py-2.5"
+                : "gap-2.5 px-2 py-[7px]",
         )}
       >
-        {icon && !control ? (
+        {control ? null : picture ? (
+          picture
+        ) : icon ? (
           <span
             aria-hidden="true"
             className={cn(
@@ -680,32 +1039,94 @@ export function ListRow({
               {title}
             </span>
             {badge}
+            {time ? (
+              <span
+                className={cn(
+                  "ml-auto shrink-0 pl-0.5 leading-tight tabular-nums text-muted-foreground",
+                  touch ? "text-xs" : "text-[11.5px]",
+                  underMore,
+                )}
+              >
+                {time}
+              </span>
+            ) : null}
           </span>
           {meta || metaEnd ? (
             <span
               className={cn(
-                "flex min-w-0 items-center gap-2 leading-tight text-muted-foreground",
+                "flex min-w-0 items-center gap-2 leading-tight",
+                // As tall with a `ListCount` as without
+                picture && "min-h-[18px]",
                 touch ? "text-[13px]" : "text-xs",
+                LIST_TONE[metaTone],
               )}
             >
               <span className="min-w-0 flex-1 truncate">{meta}</span>
-              {metaEnd ? (
+              {!metaEnd ? null : React.isValidElement(metaEnd) ? (
+                metaEnd
+              ) : (
                 <span
                   title={metaEnd.hint}
                   className={cn(
                     "shrink-0 tabular-nums",
-                    metaEnd.tone === "danger" && "text-danger",
+                    metaEnd.tone === "danger" ? "text-danger" : "text-muted-foreground",
                   )}
                 >
                   {metaEnd.label}
                 </span>
-              ) : null}
+              )}
             </span>
           ) : null}
         </span>
-        {trailing}
-      </UnstyledAction>
+        {trailing && more && !time ? (
+          <span className={cn("flex shrink-0 items-center", underMore)}>{trailing}</span>
+        ) : (
+          trailing
+        )}
+      </Body>
+      {action ? (
+        <span className={cn("flex shrink-0 self-center", touch ? "pr-2.5" : "pr-2")}>{action}</span>
+      ) : null}
+      {more ? (
+        <IconButton
+          variant="ghost"
+          size="icon-xs"
+          data-testid={testId ? `${testId}-more` : undefined}
+          aria-label={locale === "zh-CN" ? `${title} 更多操作` : `More actions for ${title}`}
+          onClick={(e) => {
+            const box = e.currentTarget.getBoundingClientRect();
+            onOpenActions?.({ x: box.left, y: box.bottom });
+          }}
+          className={cn(
+            "absolute right-1.5 text-muted-foreground opacity-0 hover:text-foreground focus-visible:opacity-100 group-hover/listrow:opacity-100",
+            time ? "top-1" : "top-1/2 -translate-y-1/2",
+          )}
+        >
+          <MoreHorizontal />
+        </IconButton>
+      ) : null}
     </div>
+  );
+}
+
+/** At the end of a row or its second line, in few words: how it is doing. */
+export function ListState({
+  tone = "default",
+  testId,
+  children,
+}: {
+  tone?: ListTone;
+  testId?: string;
+  children: string;
+}) {
+  const touch = usePageFrame().density === "touch";
+  return (
+    <span
+      data-testid={testId}
+      className={cn("shrink-0", touch ? "text-[13px]" : "text-xs", LIST_TONE[tone])}
+    >
+      {children}
+    </span>
   );
 }
 
@@ -1206,6 +1627,91 @@ export function DetailMessage({
   );
 }
 
+/** Asks for one name: a new group's, or a new one for a chat. */
+export function NameDialog({
+  title,
+  label,
+  placeholder,
+  value = "",
+  action,
+  open,
+  onClose,
+  onSubmit,
+  testId = "name-dialog",
+}: {
+  /** 重命名对话 */
+  title: string;
+  /** What the field is, for screen readers: 分组名称. */
+  label: string;
+  /** An example: 例如：本周发版. */
+  placeholder?: string;
+  /** What it is called now. */
+  value?: string;
+  /** The verb on the button: 创建, 保存. */
+  action: string;
+  open: boolean;
+  onClose: () => void;
+  onSubmit: (name: string) => void;
+  /** Prefix: `<testId>-input`, `<testId>-submit`. */
+  testId?: string;
+}) {
+  const { locale } = useI18n();
+  const [name, setName] = React.useState(value);
+  useDialogOpenInit(open, title, () => setName(value));
+  // The words stay while the dialog closes
+  const shown = React.useRef({ title, action });
+  if (open) shown.current = { title, action };
+  return (
+    <Dialog
+      open={open}
+      onOpenChange={(next) => !next && onClose()}
+      className="max-w-sm"
+      data-testid={testId}
+    >
+      <form
+        className="flex min-h-0 flex-1 flex-col"
+        onSubmit={(e) => {
+          e.preventDefault();
+          if (!name.trim()) return;
+          onSubmit(name.trim());
+          onClose();
+        }}
+      >
+        <DialogHeader>
+          <DialogTitle>{shown.current.title}</DialogTitle>
+        </DialogHeader>
+        <DialogBody>
+          <Input
+            value={name}
+            onChange={(e) => setName(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" && isImeComposingEvent(e)) e.preventDefault();
+            }}
+            onFocus={(e) => e.currentTarget.select()}
+            placeholder={placeholder}
+            aria-label={label}
+            autoFocus
+            data-testid={`${testId}-input`}
+          />
+        </DialogBody>
+        <DialogFooter>
+          <Button type="button" variant="outline" onClick={onClose}>
+            {locale === "zh-CN" ? "取消" : "Cancel"}
+          </Button>
+          <Button
+            type="submit"
+            variant="default"
+            disabled={!name.trim()}
+            data-testid={`${testId}-submit`}
+          >
+            {shown.current.action}
+          </Button>
+        </DialogFooter>
+      </form>
+    </Dialog>
+  );
+}
+
 /** Asks once before something that can't be undone. */
 export function ConfirmDialog({
   title,
@@ -1231,8 +1737,8 @@ export function ConfirmDialog({
   const { locale } = useI18n();
   const [busy, setBusy] = React.useState(false);
   // The words stay while the dialog closes
-  const shown = React.useRef({ title, description });
-  if (open) shown.current = { title, description };
+  const shown = React.useRef({ title, description, action });
+  if (open) shown.current = { title, description, action };
   return (
     <Dialog open={open} onOpenChange={(next) => !next && onClose()} className="max-w-sm">
       <DialogHeader>
@@ -1258,7 +1764,7 @@ export function ConfirmDialog({
             });
           }}
         >
-          {action}
+          {shown.current.action}
         </Button>
       </DialogFooter>
     </Dialog>

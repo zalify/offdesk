@@ -133,11 +133,11 @@ describe("PrecisionMobileShell lists", () => {
   it("puts search and 新建 over the phone's agent list, 新建 only where an agent can be made", () => {
     useOdkUiStore.setState({ activeNav: "bots", pinnedThreadIds: ["t-pin"] });
     const html = renderShell({ viewportWidth: 390, onNewAgent: () => {} });
-    expect(html).toContain('data-testid="precision-list-header"');
-    expect(html).toContain('data-testid="precision-list-search-toggle"');
+    expect(html).toContain('data-testid="messages-list-header"');
+    expect(html).toContain('data-testid="messages-search-toggle"');
     expect(html).toContain('aria-label="新建智能体"');
-    expect(html).toContain('data-testid="precision-agent-list-agent-a-pin"');
-    expect(html).toContain('data-testid="precision-agent-list-agent-a-calm"');
+    expect(html).toContain('data-testid="agent-row-a-pin"');
+    expect(html).toContain('data-testid="agent-row-a-calm"');
     expect(renderShell({ viewportWidth: 390 })).not.toContain('aria-label="新建智能体"');
   });
 
@@ -149,7 +149,9 @@ describe("PrecisionMobileShell lists", () => {
 
     useOdkUiStore.setState({ stageOpen: true });
     const withPanel = renderShell({ viewportWidth: 840 });
-    expect(withPanel).not.toContain('data-testid="foldable-master-pane"');
+    // Out of sight, but still there with its scroll and search
+    expect(withPanel).toMatch(/data-testid="foldable-master-pane" class="[^"]* hidden[ "]/);
+    expect(beside).not.toMatch(/data-testid="foldable-master-pane" class="[^"]* hidden[ "]/);
     expect(withPanel).toContain('data-testid="foldable-detail-pane"');
   });
 });
