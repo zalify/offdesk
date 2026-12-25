@@ -215,7 +215,7 @@ describe("PrecisionMobileInbox", () => {
           botGroups: [group],
           pinnedThreadIds: ["t-pin"],
           threadLiveActivityById: liveActivity,
-          onTogglePinThread: () => {},
+          onOpenRowActions: () => {},
           nowMs: NOW_MS,
         }),
       }),
@@ -390,6 +390,7 @@ describe("PrecisionMobileInbox", () => {
       'data-testid="mobile-im-section-approval-botgroup:核心中台"',
     );
     expect(html).toContain('data-testid="mobile-im-row-t-plain"');
-    expect(html).toContain('data-testid="mobile-im-folder-menu-t-plain"');
+    // Pinning and folders are in the long-press sheet, not on the row
+    expect(html).not.toContain("移入分组");
   });
 });

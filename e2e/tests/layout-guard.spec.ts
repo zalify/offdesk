@@ -1349,6 +1349,82 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
     }
   }
 
+  for (const screen of [
+    { name: "phone", width: 390, height: 844 },
+    { name: "foldable", width: 768, height: 960 },
+  ]) {
+    test(`A long press on a message row pins it and moves it to a folder, on ${screen.name}`, async ({ browser }) => {
+      const context = await browser.newContext({
+        viewport: { width: screen.width, height: screen.height },
+        hasTouch: true,
+        isMobile: true,
+        locale: "zh-CN",
+      });
+      const page = await context.newPage();
+      await setupApiMocks(page);
+      await hideFeedbackHint(page);
+      await page.goto(`${baseUrl}/?token=layout-guard`, { waitUntil: "networkidle" });
+      const inbox = page.locator('[data-testid="precision-mobile-inbox"]');
+      if (!(await inbox.isVisible())) await page.locator('[data-testid="mobile-im-mode-toggle"]').click();
+      await expect(inbox).toBeVisible();
+      const row = page.locator('[data-testid="mobile-im-row-term-3"]');
+      const sheet = page.locator('[data-testid="precision-mobile-thread-actions-sheet"]');
+      const press = async (ms: number) => {
+        const target = row.locator("button").first();
+        const box = (await target.boundingBox())!;
+        const at = { clientX: box.x + 80, clientY: box.y + box.height / 2, pointerId: 7, pointerType: "touch", isPrimary: true, bubbles: true };
+        await target.dispatchEvent("pointerdown", at);
+        await page.waitForTimeout(ms);
+        await target.dispatchEvent("pointerup", at);
+        await target.dispatchEvent("click", at);
+      };
+      const shot = async (label: string) => {
+        await page.waitForTimeout(350);
+        if (process.env.LAYOUT_SHOTS) {
+          await page.screenshot({ path: path.join(process.env.LAYOUT_SHOTS, `row-press-${screen.name}-${label}.png`) });
+        }
+      };
+
+      // The row is one button, up to its right edge
+      await expect(row.locator("button")).toHaveCount(1);
+      await shot("list");
+
+      // Letting go after a long press leaves the sheet open and doesn't open the chat
+      await press(600);
+      await expect(sheet).toBeVisible();
+      await expect(inbox).toBeVisible();
+      await expect(sheet.locator('[data-testid="precision-mobile-sheet-delete-thread-btn"]')).toBeVisible();
+      await shot("sheet");
+      await sheet.locator('[data-testid="precision-mobile-sheet-pin-thread-btn"]').click();
+      await expect(sheet).toHaveCount(0);
+      await expect(row).toHaveAttribute("data-pinned", "");
+
+      // A new folder, then the row's folder shows in the sheet
+      await press(600);
+      await expect(sheet.locator('[data-testid="precision-mobile-sheet-pin-thread-btn"]')).toHaveText("取消置顶");
+      await sheet.locator('[data-testid="precision-mobile-sheet-folder-btn"]').click();
+      await sheet.getByRole("button", { name: "新建分组并移入…" }).click();
+      const dialog = page.locator('[data-testid="mobile-im-folder-dialog"]');
+      await dialog.locator("input").fill("重点客户");
+      await dialog.locator('button[type="submit"]').click();
+      await expect(dialog).toHaveCount(0);
+      await press(600);
+      await expect(sheet.locator('[data-testid="precision-mobile-sheet-folder-btn"]')).toContainText("重点客户");
+      await sheet.locator('[data-testid="precision-mobile-sheet-folder-btn"]').click();
+      await expect(sheet.getByRole("button", { name: "重点客户" })).toHaveAttribute("aria-pressed", "true");
+      await shot("folders");
+      await sheet.getByRole("button", { name: "移出当前分组" }).click();
+      await expect(sheet).toHaveCount(0);
+
+      // A tap still opens the chat
+      await press(50);
+      await expect(sheet).toHaveCount(0);
+      if (screen.name === "phone") await expect(inbox).toHaveCount(0);
+      else await expect(row).toHaveAttribute("data-active", "");
+      await context.close();
+    });
+  }
+
   test("Menus use the same font as the page, whatever interface font an old version saved", async ({ browser }) => {
     const context = await browser.newContext({
       viewport: { width: 390, height: 844 },
