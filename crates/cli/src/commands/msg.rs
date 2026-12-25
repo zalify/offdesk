@@ -109,10 +109,12 @@ pub async fn send(
 
     let from_id = current_terminal_id();
 
-    // If `--to` targets another Bot (by `@handle`, handle, name, bot id, or any of its
-    // primary/sub-session terminal ids — even while hibernated!), automatically route via
-    // `offdesk question @handle` so the Hub wakes the hibernated Bot and delivers reliably
-    // instead of silently dropping the message into the unpolled `agent_messages` inbox.
+    // If the caller is an active Bot terminal and `--to` targets another Bot (by `@handle`,
+    // handle, name, bot id, or any of its primary/sub-session terminal ids — even while
+    // hibernated!), automatically route via `offdesk question @handle` so the Hub wakes the
+    // hibernated Bot and delivers reliably instead of silently dropping the message into the
+    // unpolled `agent_messages` inbox. Plain non-Bot terminals and archived Bots return `None`
+    // here and fall through to `POST /api/messages` (preserving `--thread` / `--wake`).
     if from_id.is_some() {
         if let Ok(bots) = terminal_bots::list_bots_raw(client, None).await {
             if let Some(handle) =
@@ -391,6 +393,11 @@ fn terminal_id_matches(candidate: &str, query: &str) -> bool {
 /// Resolve an `offdesk msg send --to <target>` value to a Bot's `@handle` when it
 /// matches an active Bot (by `@handle`, handle, name, bot id, or any primary/sub-session
 /// terminal id/prefix), excluding the caller's own Bot so self-messages never loop.
+///
+/// When `self_terminal_id` is `Some(tid)`, only auto-routes if `tid` belongs to an active
+/// (non-archived) Bot in `bots`. Plain non-Bot terminals and archived Bots return `None`
+/// so `offdesk msg send` falls through to `POST /api/messages` instead of failing with
+/// `400 not a bot terminal` from `POST /api/bot-messages`.
 pub(crate) fn match_bot_handle_for_msg_target(
     to: &str,
     bots: &[Value],
@@ -403,6 +410,15 @@ pub(crate) fn match_bot_handle_for_msg_target(
     let clean = raw.trim_start_matches('@');
     if clean.is_empty() {
         return None;
+    }
+
+    if let Some(self_tid) = self_terminal_id {
+        let sender_is_active_bot = bots.iter().any(|b| {
+            b.get("archived_at").is_none_or(Value::is_null) && bot_owns_terminal(b, self_tid)
+        });
+        if !sender_is_active_bot {
+            return None;
+        }
     }
 
     let is_eligible = |bot: &Value| -> bool {
@@ -532,6 +548,86 @@ mod tests {
         assert_eq!(
             match_bot_handle_for_msg_target("plain-term-9999", &bots, Some("self-term-0001")),
             None
+        );
+    }
+
+    #[test]
+    fn match_bot_handle_skips_auto_route_for_non_bot_and_archived_bot_senders() {
+        let bots = vec![
+            json!({
+                "id": "bot-yunjiu",
+                "handle": "yunjiu",
+                "name": "运久运营",
+                "terminal_id": "1748472c-c6e6-4f22-bf19-13119eb8cb51",
+                "sleep_state": "hibernated",
+                "archived_at": null,
+                "sessions": [
+                    { "terminal_id": "1748472c-c6e6-4f22-bf19-13119eb8cb51" }
+                ]
+            }),
+            json!({
+                "id": "bot-active",
+                "handle": "kitik",
+                "name": "Kitik",
+                "terminal_id": "30aaff34-1111-2222-3333-444455556666",
+                "archived_at": null,
+                "sessions": [
+                    { "terminal_id": "30aaff34-1111-2222-3333-444455556666" },
+                    { "terminal_id": "sub-kitik-9999" }
+                ]
+            }),
+            json!({
+                "id": "bot-archived",
+                "handle": "oldbot",
+                "name": "Archived Bot",
+                "terminal_id": "archived-sender-term",
+                "archived_at": "2026-01-01T00:00:00Z",
+                "sessions": []
+            }),
+        ];
+
+        // Plain non-Bot terminal sender must NOT auto-route to /api/bot-messages
+        assert_eq!(
+            match_bot_handle_for_msg_target("@yunjiu", &bots, Some("plain-sender-term")),
+            None
+        );
+        assert_eq!(
+            match_bot_handle_for_msg_target("1748472c", &bots, Some("plain-sender-term")),
+            None
+        );
+        assert_eq!(
+            match_bot_handle_for_msg_target("30aaff34", &bots, Some("ce517d96-plain-term")),
+            None
+        );
+
+        // Archived Bot sender must NOT auto-route to /api/bot-messages
+        assert_eq!(
+            match_bot_handle_for_msg_target("@yunjiu", &bots, Some("archived-sender-term")),
+            None
+        );
+        assert_eq!(
+            match_bot_handle_for_msg_target("1748472c", &bots, Some("archived-sender-term")),
+            None
+        );
+
+        // Active Bot sender (primary or sub-session terminal) targeting another active/hibernated Bot still routes
+        assert_eq!(
+            match_bot_handle_for_msg_target(
+                "@yunjiu",
+                &bots,
+                Some("30aaff34-1111-2222-3333-444455556666")
+            ),
+            Some("yunjiu".to_string())
+        );
+        assert_eq!(
+            match_bot_handle_for_msg_target("1748472c", &bots, Some("sub-kitik-9999")),
+            Some("yunjiu".to_string())
+        );
+
+        // Unbound caller (self_terminal_id == None) still resolves active target Bots
+        assert_eq!(
+            match_bot_handle_for_msg_target("@yunjiu", &bots, None),
+            Some("yunjiu".to_string())
         );
     }
 }
