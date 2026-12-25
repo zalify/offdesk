@@ -3621,6 +3621,11 @@ export function PrecisionLiveBridge({
                 : undefined
             }
             onDeleteThread={handleDeleteThread}
+            onStartAgentThread={(agent) => {
+              void handleStartAgentSession(agent).catch((err) =>
+                showNotice(err instanceof Error ? err.message : String(err)),
+              );
+            }}
             onForkThreadToBot={(record, sourceAgent) =>
               setForkBotTarget({ thread: record, sourceAgent })
             }

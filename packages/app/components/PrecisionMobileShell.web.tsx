@@ -10,6 +10,7 @@ import {
   ChevronLeft,
   ChevronRight,
   Clock,
+  CopyPlus,
   Folder,
   FolderTree,
   GitBranch,
@@ -2486,17 +2487,23 @@ export function PrecisionMobileShell({
               {isZh ? "移入分组" : "Move to group"}
             </ActionSheetItem>
           ) : null}
-          {threadActionTarget && onBranchThread && canBranch(threadActionTarget) ? (
+          {threadActionTarget &&
+          ((threadActionOwner && onStartAgentThread) ||
+            (onBranchThread && canBranch(threadActionTarget))) ? (
             <ActionSheetItem
               data-testid="precision-mobile-sheet-branch-thread-btn"
-              icon={<GitBranch strokeWidth={1.8} />}
+              icon={<CopyPlus strokeWidth={1.8} />}
               onClick={() => {
                 closeThreadActionSheet();
                 setDrawerOpen(false);
-                onBranchThread(threadActionTarget);
+                if (threadActionOwner && onStartAgentThread) {
+                  void handleStartAgentSession(threadActionOwner);
+                } else if (onBranchThread) {
+                  onBranchThread(threadActionTarget);
+                }
               }}
             >
-              {isZh ? "开支线对话" : "Open side chat"}
+              {isZh ? "新建分身" : "New clone"}
             </ActionSheetItem>
           ) : null}
           {threadActionTarget &&
@@ -4522,6 +4529,13 @@ export function PrecisionMobileShell({
                       onReloadThread={onReloadThread}
                       reloadAvailabilityFor={reloadAvailabilityFor}
                       onBranchThread={onBranchThread}
+                      onNewClone={
+                        activeAgent && onStartAgentThread
+                          ? () => {
+                              void handleStartAgentSession(activeAgent);
+                            }
+                          : undefined
+                      }
                     />
                     {onUnnestThread && threadForks?.has(activeThread.id) && !threadForks.get(activeThread.id)?.fromRun ? (
                       <MenuItem

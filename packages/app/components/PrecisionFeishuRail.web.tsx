@@ -7,6 +7,7 @@ import {
   CheckSquare,
   ChevronDown,
   ChevronRight,
+  CopyPlus,
   FolderInput,
   ListFilter,
   MessageSquarePlus,
@@ -663,8 +664,8 @@ export function PrecisionFeishuStreamColumn({
                   onStartAgentThread(target);
                 }}
               >
-                <MessageSquarePlus strokeWidth={1.75} />
-                <span>{isZh ? "新对话" : "New chat"}</span>
+                <CopyPlus strokeWidth={1.75} />
+                <span>{isZh ? "新建分身" : "New clone"}</span>
               </FloatingMenuItem>
             ) : null}
 

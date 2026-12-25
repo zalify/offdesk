@@ -3,10 +3,10 @@
 import React, { useEffect, useState } from "react";
 import {
   Check,
+  CopyPlus,
   FolderMinus,
   FolderPlus,
   GitFork,
-  MessageSquarePlus,
   MoreHorizontal,
   Pencil,
   Pin,
@@ -397,8 +397,8 @@ export function PrecisionSidebarInbox({
                   onStartAgentThread(target);
                 }}
               >
-                <MessageSquarePlus strokeWidth={1.75} />
-                <span>{isZh ? "新对话" : "New chat"}</span>
+                <CopyPlus strokeWidth={1.75} />
+                <span>{isZh ? "新建分身" : "New clone"}</span>
               </FloatingMenuItem>
             ) : null}
 

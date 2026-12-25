@@ -1,6 +1,7 @@
 import React, { useState } from "react";
 import {
   Columns2,
+  CopyPlus,
   GitFork,
   Globe,
   MessageSquare,
@@ -78,6 +79,8 @@ export interface PrecisionLiveChatHeaderProps {
   onOpenSideBySide?: () => void;
   /** Delete / close a plain conversation or a Bot clone session (confirmed via dialog). */
   onDeleteThread?: (record: LocalAgentTaskRecord) => void;
+  /** Spawn a fresh equal clone session for this Bot (1-click header button + menu). */
+  onStartAgentThread?: (agent: PrecisionAgentMember) => void;
   /** Fork a Bot's clone session into a brand-new independent Agent (Bot). */
   onForkThreadToBot?: (
     record: LocalAgentTaskRecord,
@@ -118,6 +121,7 @@ export function PrecisionLiveChatHeader({
   onToggleBotSettings,
   onOpenSideBySide,
   onDeleteThread,
+  onStartAgentThread,
   onForkThreadToBot,
   mainView,
   onSelectMainView,
@@ -204,6 +208,24 @@ export function PrecisionLiveChatHeader({
                   <Terminal size={14} strokeWidth={1.8} />
                 </SegmentedControlItem>
               </SegmentedControl>
+            ) : null}
+
+            {!expandControl && activeAgent && onStartAgentThread ? (
+              <IconButton
+                variant="ghost"
+                size="icon-sm"
+                data-testid="precision-header-new-clone"
+                onClick={() => onStartAgentThread(activeAgent)}
+                aria-label={isZh ? "新建分身" : "New clone"}
+                title={
+                  isZh
+                    ? `给「${activeAgent.name}」派一个新分身（共享档案与记忆，独立上下文）`
+                    : `Spawn a new clone of "${activeAgent.name}" (shared profile & memory, independent chat)`
+                }
+                style={{ WebkitAppRegion: "no-drag" } as React.CSSProperties}
+              >
+                <CopyPlus size={16} strokeWidth={1.75} />
+              </IconButton>
             ) : null}
 
             {expandControl ??
@@ -297,6 +319,11 @@ export function PrecisionLiveChatHeader({
                     onReloadThread={onReloadThread}
                     reloadAvailabilityFor={reloadAvailabilityFor}
                     onBranchThread={onBranchThread}
+                    onNewClone={
+                      activeAgent && onStartAgentThread
+                        ? () => onStartAgentThread(activeAgent)
+                        : undefined
+                    }
                   />
                   {canAdopt ? (
                     <MenuItem

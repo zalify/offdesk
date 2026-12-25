@@ -3646,7 +3646,7 @@ export function PrecisionSidebar({
                   }}
                 >
                   <GitBranch strokeWidth={1.75} />
-                  <span>{isZh ? "开支线对话" : "Open side chat"}</span>
+                  <span>{isZh ? "新建分身" : "New clone"}</span>
                 </FloatingMenuItem>
               ) : null}
 

@@ -1,5 +1,5 @@
 import React from "react";
-import { ArrowLeftRight, GitBranch, Pin, PinOff, RotateCw } from "lucide-react";
+import { ArrowLeftRight, CopyPlus, Pin, PinOff, RotateCw } from "lucide-react";
 import type { LocalAgentTaskRecord } from "@offdesk/shared";
 import { chatReloadActionKey, type ChatReloadAvailability } from "@/lib/chatReload";
 import { formatRuntimeDisplayName } from "@/lib/conversationRuntimeSwitch";
@@ -16,6 +16,8 @@ export interface ChatMenuItemsProps {
   onReloadThread?: (record: LocalAgentTaskRecord) => void;
   reloadAvailabilityFor?: (record: LocalAgentTaskRecord) => ChatReloadAvailability;
   onBranchThread?: (record: LocalAgentTaskRecord) => void;
+  /** Spawn a fresh equal clone session for the owning Bot (replaces side chat for Bot threads). */
+  onNewClone?: () => void;
 }
 
 /** The conversation actions in the chat header's ⋯ menu, on phone, foldable and desktop. */
@@ -27,6 +29,7 @@ export function ChatMenuItems({
   onReloadThread,
   reloadAvailabilityFor,
   onBranchThread,
+  onNewClone,
 }: ChatMenuItemsProps) {
   const storeIsPinned = useOdkUiStore((s) => s.pinnedThreadIds.includes(thread.id));
   const isPinned = controlledIsPinned ?? storeIsPinned;
@@ -88,13 +91,19 @@ export function ChatMenuItems({
           ) : null}
         </MenuItem>
       ) : null}
-      {onBranchThread && canBranch(thread) ? (
+      {onNewClone || (onBranchThread && canBranch(thread)) ? (
         <MenuItem
           data-testid="precision-chat-menu-branch"
-          onClick={() => onBranchThread(thread)}
+          onClick={() => {
+            if (onNewClone) {
+              onNewClone();
+            } else if (onBranchThread) {
+              onBranchThread(thread);
+            }
+          }}
         >
-          <GitBranch size={14} />
-          <span>{isZh ? "开支线对话" : "Open side chat"}</span>
+          <CopyPlus size={14} />
+          <span>{isZh ? "新建分身" : "New clone"}</span>
         </MenuItem>
       ) : null}
     </>
