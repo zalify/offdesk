@@ -61,6 +61,16 @@ export interface EmbedOutputFile {
   mime: string;
 }
 
+export interface PeerSessionSummary {
+  sessionId: string;
+  externalUserId: string;
+  displayName: string;
+  status: string;
+  turnCount: number;
+  lastTurnAt: number | null;
+  lastUserPreview?: string | null;
+}
+
 export interface ResolveEmbedSessionRequest {
   customerId: string;
   customerName?: string;
@@ -80,6 +90,15 @@ export interface ResolveEmbedSessionResponse {
   lastSeq: number;
   hasMore?: boolean;
   outputs: EmbedOutputFile[];
+  peerSessions?: PeerSessionSummary[];
+  lastTurnAt?: number | null;
+  customerAccessExpired?: boolean;
+}
+
+export interface EmbedSessionEventsResponse {
+  events: EmbedSequencedEvent[];
+  lastSeq: number;
+  hasMore?: boolean;
 }
 
 export interface SendEmbedTurnRequest {
@@ -87,6 +106,12 @@ export interface SendEmbedTurnRequest {
   customerName?: string;
   threadId?: string;
   channel?: string;
+  continueFromSessionId?: string;
+}
+
+export interface EmbedCustomerTokenOptions {
+  apiBase?: string;
+  customerAccessToken?: string | null;
 }
 
 export interface SendEmbedTurnResponse {
@@ -160,14 +185,27 @@ export interface AddEmbedMemoryRequest {
   pinned?: boolean;
 }
 
+export const CUSTOMER_ACCESS_TOKEN_HEADER = "X-Offdesk-Customer-Token";
+export const CUSTOMER_ACCESS_EXPIRED_CODE = "customer_access_expired";
+
 export class EmbedApiError extends Error {
   readonly status: number;
+  readonly code?: string;
 
-  constructor(status: number, message: string) {
+  constructor(status: number, message: string, code?: string) {
     super(message);
     this.name = "EmbedApiError";
     this.status = status;
+    this.code = code;
   }
+}
+
+export function isCustomerAccessExpiredError(err: unknown): boolean {
+  return (
+    err instanceof EmbedApiError &&
+    err.status === 401 &&
+    err.code === CUSTOMER_ACCESS_EXPIRED_CODE
+  );
 }
 
 // ---------------------------------------------------------------------------
@@ -261,24 +299,67 @@ function normalizeApiBase(apiBase?: string): string {
   return apiBase.replace(/\/+$/, "");
 }
 
-async function readErrorMessage(response: Response): Promise<string> {
+function normalizeCustomerAccessToken(
+  token?: string | null,
+): string | null {
+  if (typeof token !== "string") return null;
+  const trimmed = token.trim();
+  return trimmed.length > 0 ? trimmed : null;
+}
+
+function resolveApiAndCustomerToken(
+  apiBaseOrOptions?: string | EmbedCustomerTokenOptions,
+  customerAccessToken?: string | null,
+): { apiBase?: string; customerAccessToken: string | null } {
+  if (typeof apiBaseOrOptions === "string") {
+    return {
+      apiBase: apiBaseOrOptions,
+      customerAccessToken: normalizeCustomerAccessToken(customerAccessToken),
+    };
+  }
+  if (apiBaseOrOptions && typeof apiBaseOrOptions === "object") {
+    return {
+      apiBase: apiBaseOrOptions.apiBase,
+      customerAccessToken: normalizeCustomerAccessToken(
+        apiBaseOrOptions.customerAccessToken ?? customerAccessToken,
+      ),
+    };
+  }
+  return {
+    apiBase: undefined,
+    customerAccessToken: normalizeCustomerAccessToken(customerAccessToken),
+  };
+}
+
+async function readErrorPayload(
+  response: Response,
+): Promise<{ message: string; code?: string }> {
   try {
     const text = await response.text();
-    if (!text) return `HTTP ${response.status}`;
+    if (!text) return { message: `HTTP ${response.status}` };
     try {
-      const parsed = JSON.parse(text) as { error?: unknown; message?: unknown };
+      const parsed = JSON.parse(text) as {
+        error?: unknown;
+        message?: unknown;
+        code?: unknown;
+      };
+      const code =
+        typeof parsed.code === "string" && parsed.code.trim()
+          ? parsed.code.trim()
+          : undefined;
       if (typeof parsed.error === "string" && parsed.error.trim()) {
-        return parsed.error.trim();
+        return { message: parsed.error.trim(), code };
       }
       if (typeof parsed.message === "string" && parsed.message.trim()) {
-        return parsed.message.trim();
+        return { message: parsed.message.trim(), code };
       }
+      return { message: `HTTP ${response.status}`, code };
     } catch {
       // Plain text error body
     }
-    return text.slice(0, 300);
+    return { message: text.slice(0, 300) };
   } catch {
-    return `HTTP ${response.status}`;
+    return { message: `HTTP ${response.status}` };
   }
 }
 
@@ -287,6 +368,7 @@ interface EmbedFetchOptions {
   body?: unknown;
   auth?: boolean;
   apiBase?: string;
+  customerAccessToken?: string | null;
   signal?: AbortSignal;
 }
 
@@ -294,7 +376,14 @@ async function embedFetchRaw(
   path: string,
   options: EmbedFetchOptions = {},
 ): Promise<Response> {
-  const { method = "GET", body, auth = true, apiBase, signal } = options;
+  const {
+    method = "GET",
+    body,
+    auth = true,
+    apiBase,
+    customerAccessToken,
+    signal,
+  } = options;
   const headers: Record<string, string> = {};
   if (body !== undefined) {
     headers["Content-Type"] = "application/json";
@@ -305,6 +394,11 @@ async function embedFetchRaw(
       headers.Authorization = `Bearer ${token}`;
     }
   }
+  const normalizedCustomerToken =
+    normalizeCustomerAccessToken(customerAccessToken);
+  if (normalizedCustomerToken) {
+    headers[CUSTOMER_ACCESS_TOKEN_HEADER] = normalizedCustomerToken;
+  }
 
   const response = await fetch(`${normalizeApiBase(apiBase)}${path}`, {
     method,
@@ -314,14 +408,16 @@ async function embedFetchRaw(
   });
 
   if (response.status === 401) {
-    notifyEmbedAuthExpired();
-    const message = await readErrorMessage(response);
-    throw new EmbedApiError(401, message || "Unauthorized");
+    const { message, code } = await readErrorPayload(response);
+    if (code !== CUSTOMER_ACCESS_EXPIRED_CODE) {
+      notifyEmbedAuthExpired();
+    }
+    throw new EmbedApiError(401, message || "Unauthorized", code);
   }
 
   if (!response.ok) {
-    const message = await readErrorMessage(response);
-    throw new EmbedApiError(response.status, message);
+    const { message, code } = await readErrorPayload(response);
+    throw new EmbedApiError(response.status, message, code);
   }
 
   return response;
@@ -355,31 +451,113 @@ export async function redeemEmbedSsoCode(
 
 export async function resolveEmbedSession(
   req: ResolveEmbedSessionRequest,
-  apiBase?: string,
+  apiBaseOrOptions?: string | EmbedCustomerTokenOptions,
+  customerAccessToken?: string | null,
 ): Promise<ResolveEmbedSessionResponse> {
-  return embedFetchJson<ResolveEmbedSessionResponse>("/api/embed/sessions/resolve", {
-    method: "POST",
-    body: req,
-    auth: true,
-    apiBase,
-  });
-}
-
-export async function sendEmbedTurn(
-  sessionId: string,
-  req: SendEmbedTurnRequest,
-  apiBase?: string,
-): Promise<SendEmbedTurnResponse> {
-  return embedFetchJson<SendEmbedTurnResponse>(
-    `/api/embed/sessions/${encodeURIComponent(sessionId)}/turns`,
+  const { apiBase, customerAccessToken: token } = resolveApiAndCustomerToken(
+    apiBaseOrOptions,
+    customerAccessToken,
+  );
+  const data = await embedFetchJson<ResolveEmbedSessionResponse>(
+    "/api/embed/sessions/resolve",
     {
       method: "POST",
       body: req,
       auth: true,
       apiBase,
+      customerAccessToken: token,
+    },
+  );
+  return {
+    ...data,
+    peerSessions: Array.isArray(data.peerSessions) ? data.peerSessions : [],
+  };
+}
+
+export function buildEmbedSessionEventsUrl(
+  sessionId: string,
+  options: {
+    apiBase?: string;
+    fromSeq?: number;
+    stream?: boolean;
+    customerAccessToken?: string | null;
+  } = {},
+): string {
+  const { apiBase, fromSeq, stream, customerAccessToken } = options;
+  const queryParts: string[] = [];
+  if (fromSeq !== undefined && Number.isFinite(fromSeq) && fromSeq >= 0) {
+    queryParts.push(`from_seq=${encodeURIComponent(String(Math.floor(fromSeq)))}`);
+  }
+  if (stream) {
+    queryParts.push("stream=1");
+  }
+  const normalizedToken = normalizeCustomerAccessToken(customerAccessToken);
+  if (normalizedToken) {
+    queryParts.push(
+      `customerAccessToken=${encodeURIComponent(normalizedToken)}`,
+    );
+  }
+  const qs = queryParts.length > 0 ? `?${queryParts.join("&")}` : "";
+  return `${normalizeApiBase(apiBase)}/api/embed/sessions/${encodeURIComponent(sessionId)}/events${qs}`;
+}
+
+export async function fetchEmbedSessionEvents(
+  sessionId: string,
+  options: {
+    fromSeq?: number;
+    apiBase?: string;
+    customerAccessToken?: string | null;
+    signal?: AbortSignal;
+  } = {},
+): Promise<EmbedSessionEventsResponse> {
+  const { fromSeq, apiBase, customerAccessToken, signal } = options;
+  const qs =
+    fromSeq !== undefined && Number.isFinite(fromSeq) && fromSeq >= 0
+      ? `?from_seq=${encodeURIComponent(String(Math.floor(fromSeq)))}`
+      : "";
+  return embedFetchJson<EmbedSessionEventsResponse>(
+    `/api/embed/sessions/${encodeURIComponent(sessionId)}/events${qs}`,
+    {
+      method: "GET",
+      auth: true,
+      apiBase,
+      customerAccessToken,
+      signal,
     },
   );
 }
+
+export async function sendEmbedTurn(
+  sessionId: string,
+  req: SendEmbedTurnRequest,
+  apiBaseOrOptions?: string | EmbedCustomerTokenOptions,
+  customerAccessToken?: string | null,
+): Promise<SendEmbedTurnResponse> {
+  const { apiBase, customerAccessToken: token } = resolveApiAndCustomerToken(
+    apiBaseOrOptions,
+    customerAccessToken,
+  );
+  const trimmedContinueFrom = req.continueFromSessionId?.trim();
+  const body: SendEmbedTurnRequest = {
+    text: req.text,
+    ...(req.customerName !== undefined ? { customerName: req.customerName } : {}),
+    ...(req.threadId !== undefined ? { threadId: req.threadId } : {}),
+    ...(req.channel !== undefined ? { channel: req.channel } : {}),
+    ...(trimmedContinueFrom ? { continueFromSessionId: trimmedContinueFrom } : {}),
+  };
+  return embedFetchJson<SendEmbedTurnResponse>(
+    `/api/embed/sessions/${encodeURIComponent(sessionId)}/turns`,
+    {
+      method: "POST",
+      body,
+      auth: true,
+      apiBase,
+      customerAccessToken: trimmedContinueFrom ? token : undefined,
+    },
+  );
+}
+
+export const sendEmbedMessage = sendEmbedTurn;
 
 export async function cancelEmbedSession(
   sessionId: string,
@@ -413,16 +591,40 @@ export async function uploadEmbedFile(
 
 export async function listEmbedOutputs(
   sessionId: string,
-  apiBase?: string,
+  apiBaseOrOptions?: string | EmbedCustomerTokenOptions,
+  customerAccessToken?: string | null,
 ): Promise<{ files: EmbedOutputFile[] }> {
+  const { apiBase, customerAccessToken: token } = resolveApiAndCustomerToken(
+    apiBaseOrOptions,
+    customerAccessToken,
+  );
   return embedFetchJson<{ files: EmbedOutputFile[] }>(
     `/api/embed/sessions/${encodeURIComponent(sessionId)}/outputs`,
     {
       method: "GET",
       auth: true,
       apiBase,
+      customerAccessToken: token,
     },
   );
+}
+
+export const fetchEmbedOutputs = listEmbedOutputs;
+
+export function buildEmbedOutputFileUrl(
+  sessionId: string,
+  filename: string,
+  options: {
+    apiBase?: string;
+    customerAccessToken?: string | null;
+  } = {},
+): string {
+  const { apiBase, customerAccessToken } = options;
+  const normalizedToken = normalizeCustomerAccessToken(customerAccessToken);
+  const qs = normalizedToken
+    ? `?customerAccessToken=${encodeURIComponent(normalizedToken)}`
+    : "";
+  return `${normalizeApiBase(apiBase)}/api/embed/sessions/${encodeURIComponent(sessionId)}/outputs/${encodeURIComponent(filename)}${qs}`;
 }
 
 export interface EmbedOutputBlobResult {
@@ -434,14 +636,20 @@ export interface EmbedOutputBlobResult {
 export async function fetchEmbedOutputBlob(
   sessionId: string,
   filename: string,
-  apiBase?: string,
+  apiBaseOrOptions?: string | EmbedCustomerTokenOptions,
+  customerAccessToken?: string | null,
 ): Promise<EmbedOutputBlobResult> {
+  const { apiBase, customerAccessToken: token } = resolveApiAndCustomerToken(
+    apiBaseOrOptions,
+    customerAccessToken,
+  );
   const response = await embedFetchRaw(
     `/api/embed/sessions/${encodeURIComponent(sessionId)}/outputs/${encodeURIComponent(filename)}`,
     {
       method: "GET",
       auth: true,
       apiBase,
+      customerAccessToken: token,
     },
   );
   const blob = await response.blob();
@@ -752,12 +960,14 @@ export interface SubscribeEmbedEventsCallbacks {
   onStatus?: (status: string) => void;
   onError?: (error: Error) => void;
   onAuthExpired?: () => void;
+  onCustomerAccessExpired?: () => void;
 }
 
 export interface SubscribeEmbedEventsOptions {
   apiBase?: string;
   reconnect?: boolean;
   reconnectDelayMs?: number;
+  customerAccessToken?: string | null;
 }
 
 /**
@@ -771,7 +981,14 @@ export function subscribeEmbedEvents(
   callbacks: SubscribeEmbedEventsCallbacks,
   options: SubscribeEmbedEventsOptions = {},
 ): () => void {
-  const { apiBase, reconnect = true, reconnectDelayMs = 1500 } = options;
+  const {
+    apiBase,
+    reconnect = true,
+    reconnectDelayMs = 1500,
+    customerAccessToken,
+  } = options;
+  const normalizedCustomerToken =
+    normalizeCustomerAccessToken(customerAccessToken);
   let closed = false;
   let currentSeq = Number.isFinite(fromSeq) && fromSeq >= 0 ? fromSeq : 0;
   let activeController: AbortController | null = null;
@@ -827,10 +1044,16 @@ export function subscribeEmbedEvents(
     if (token) {
       headers.Authorization = `Bearer ${token}`;
     }
+    if (normalizedCustomerToken) {
+      headers[CUSTOMER_ACCESS_TOKEN_HEADER] = normalizedCustomerToken;
+    }
 
-    const url =
-      `${normalizeApiBase(apiBase)}/api/embed/sessions/${encodeURIComponent(sessionId)}/events` +
-      `?from_seq=${encodeURIComponent(String(currentSeq))}&stream=1`;
+    const url = buildEmbedSessionEventsUrl(sessionId, {
+      apiBase,
+      fromSeq: currentSeq,
+      stream: true,
+      customerAccessToken: normalizedCustomerToken,
+    });
 
     try {
       const response = await fetch(url, {
@@ -841,14 +1064,26 @@ export function subscribeEmbedEvents(
 
       if (response.status === 401) {
         closed = true;
+        const { message, code } = await readErrorPayload(response);
+        if (code === CUSTOMER_ACCESS_EXPIRED_CODE) {
+          callbacks.onCustomerAccessExpired?.();
+          callbacks.onError?.(
+            new EmbedApiError(
+              401,
+              message || "Customer access token expired",
+              code,
+            ),
+          );
+          return;
+        }
         notifyEmbedAuthExpired();
         callbacks.onAuthExpired?.();
         return;
       }
 
       if (!response.ok) {
-        const msg = await readErrorMessage(response);
-        throw new EmbedApiError(response.status, msg);
+        const { message, code } = await readErrorPayload(response);
+        throw new EmbedApiError(response.status, message, code);
       }
 
       const body = response.body;

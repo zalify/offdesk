@@ -1,15 +1,22 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  CUSTOMER_ACCESS_EXPIRED_CODE,
+  CUSTOMER_ACCESS_TOKEN_HEADER,
   EmbedApiError,
   addEmbedMemory,
+  buildEmbedOutputFileUrl,
+  buildEmbedSessionEventsUrl,
   clearEmbedToken,
   createEmbedConsult,
   createSseParser,
   fetchEmbedOutputBlob,
+  fetchEmbedOutputs,
+  fetchEmbedSessionEvents,
   fileToBase64,
   forgetEmbedMemory,
   getEmbedConsult,
   getEmbedToken,
+  isCustomerAccessExpiredError,
   listEmbedConsultTargets,
   listEmbedConsults,
   listEmbedMemories,
@@ -18,6 +25,8 @@ import {
   resetEmbedAuthStateForTests,
   resolveEmbedSession,
   searchEmbedMemories,
+  sendEmbedMessage,
+  sendEmbedTurn,
   setEmbedToken,
   subscribeEmbedEvents,
   triggerBlobDownload,
@@ -552,5 +561,276 @@ describe("embedChatApi consult & customer Memory v2 endpoints", () => {
     expect(fetchMock.mock.calls[3][0]).toBe(
       "/api/embed/sessions/sess_1/memories/m1/forget",
     );
+  });
+});
+
+describe("embedChatApi ODK-366 customerAccessToken & peer session helpers", () => {
+  beforeEach(() => {
+    resetEmbedAuthStateForTests();
+    setEmbedToken("jwt-embed-peer");
+  });
+
+  afterEach(() => {
+    resetEmbedAuthStateForTests();
+    vi.restoreAllMocks();
+  });
+
+  it("propagates X-Offdesk-Customer-Token on resolve and defaults peerSessions to []", async () => {
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            sessionId: "own_1",
+            customerId: "cust_1",
+            status: "idle",
+            events: [],
+            lastSeq: 0,
+            outputs: [],
+            peerSessions: [
+              {
+                sessionId: "peer_mia",
+                externalUserId: "ext_mia",
+                displayName: "Mia",
+                status: "idle",
+                turnCount: 3,
+                lastTurnAt: 1700000000000,
+                lastUserPreview: "请发色卡",
+              },
+            ],
+          }),
+          { status: 200 },
+        ),
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            sessionId: "own_2",
+            customerId: "cust_2",
+            status: "idle",
+            events: [],
+            lastSeq: 0,
+            outputs: [],
+          }),
+          { status: 200 },
+        ),
+      );
+    vi.stubGlobal("fetch", fetchMock);
+
+    const resWithPeers = await resolveEmbedSession(
+      { customerId: "cust_1" },
+      { customerAccessToken: "cat_tok+1/2=" },
+    );
+    expect(resWithPeers.peerSessions).toHaveLength(1);
+    expect(resWithPeers.peerSessions?.[0].displayName).toBe("Mia");
+    const firstHeaders = fetchMock.mock.calls[0][1]?.headers as Record<
+      string,
+      string
+    >;
+    expect(firstHeaders[CUSTOMER_ACCESS_TOKEN_HEADER]).toBe("cat_tok+1/2=");
+
+    const resLegacy = await resolveEmbedSession({ customerId: "cust_2" });
+    expect(resLegacy.peerSessions).toEqual([]);
+    const secondHeaders = fetchMock.mock.calls[1][1]?.headers as Record<
+      string,
+      string
+    >;
+    expect(secondHeaders[CUSTOMER_ACCESS_TOKEN_HEADER]).toBeUndefined();
+  });
+
+  it("builds encoded URLs and sends header/query for peer events, SSE, and outputs", async () => {
+    const rawTok = "tok+a/b=c";
+    expect(
+      buildEmbedSessionEventsUrl("peer_1", {
+        apiBase: "https://hub.example.com/",
+        fromSeq: 12,
+        stream: true,
+        customerAccessToken: rawTok,
+      }),
+    ).toBe(
+      `https://hub.example.com/api/embed/sessions/peer_1/events?from_seq=12&stream=1&customerAccessToken=${encodeURIComponent(rawTok)}`,
+    );
+
+    expect(
+      buildEmbedOutputFileUrl("peer_1", "swatch 1.png", {
+        apiBase: "https://hub.example.com/",
+        customerAccessToken: rawTok,
+      }),
+    ).toBe(
+      `https://hub.example.com/api/embed/sessions/peer_1/outputs/swatch%201.png?customerAccessToken=${encodeURIComponent(rawTok)}`,
+    );
+
+    expect(buildEmbedOutputFileUrl("peer_1", "quote.pdf")).toBe(
+      "/api/embed/sessions/peer_1/outputs/quote.pdf",
+    );
+
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({ events: [], lastSeq: 0, hasMore: false }),
+          { status: 200 },
+        ),
+      )
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ files: [] }), { status: 200 }),
+      )
+      .mockResolvedValueOnce(
+        new Response(new Uint8Array([1, 2]), {
+          status: 200,
+          headers: { "Content-Type": "image/png" },
+        }),
+      );
+    vi.stubGlobal("fetch", fetchMock);
+    vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:peer-img");
+
+    await fetchEmbedSessionEvents("peer_1", {
+      fromSeq: 5,
+      customerAccessToken: rawTok,
+    });
+    expect(fetchMock.mock.calls[0][0]).toBe(
+      "/api/embed/sessions/peer_1/events?from_seq=5",
+    );
+    expect(
+      (fetchMock.mock.calls[0][1]?.headers as Record<string, string>)[
+        CUSTOMER_ACCESS_TOKEN_HEADER
+      ],
+    ).toBe(rawTok);
+
+    await fetchEmbedOutputs("peer_1", { customerAccessToken: rawTok });
+    expect(fetchMock.mock.calls[1][0]).toBe(
+      "/api/embed/sessions/peer_1/outputs",
+    );
+    expect(
+      (fetchMock.mock.calls[1][1]?.headers as Record<string, string>)[
+        CUSTOMER_ACCESS_TOKEN_HEADER
+      ],
+    ).toBe(rawTok);
+
+    await fetchEmbedOutputBlob("peer_1", "swatch.png", {
+      customerAccessToken: rawTok,
+    });
+    expect(
+      (fetchMock.mock.calls[2][1]?.headers as Record<string, string>)[
+        CUSTOMER_ACCESS_TOKEN_HEADER
+      ],
+    ).toBe(rawTok);
+  });
+
+  it("propagates continueFromSessionId in JSON body and X-Offdesk-Customer-Token header on sendEmbedTurn", async () => {
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ ok: true, sessionId: "own_1" }), {
+          status: 200,
+        }),
+      )
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ ok: true, sessionId: "own_1" }), {
+          status: 200,
+        }),
+      );
+    vi.stubGlobal("fetch", fetchMock);
+
+    await sendEmbedMessage(
+      "own_1",
+      { text: "请接着上次报个大货价", continueFromSessionId: "peer_mia" },
+      { customerAccessToken: "cat_continue_1" },
+    );
+
+    const [url1, init1] = fetchMock.mock.calls[0];
+    expect(url1).toBe("/api/embed/sessions/own_1/turns");
+    expect(JSON.parse(String(init1?.body))).toEqual({
+      text: "请接着上次报个大货价",
+      continueFromSessionId: "peer_mia",
+    });
+    expect(
+      (init1?.headers as Record<string, string>)[CUSTOMER_ACCESS_TOKEN_HEADER],
+    ).toBe("cat_continue_1");
+
+    // Without continueFromSessionId, no continueFromSessionId field or customer token header is sent
+    await sendEmbedTurn(
+      "own_1",
+      { text: "普通消息" },
+      { customerAccessToken: "cat_unused" },
+    );
+    const [, init2] = fetchMock.mock.calls[1];
+    expect(JSON.parse(String(init2?.body))).toEqual({ text: "普通消息" });
+    expect(
+      (init2?.headers as Record<string, string>)[CUSTOMER_ACCESS_TOKEN_HEADER],
+    ).toBeUndefined();
+  });
+
+  it("detects 401 customer_access_expired without triggering global embed JWT expiration", async () => {
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            error: "customer access token expired",
+            code: CUSTOMER_ACCESS_EXPIRED_CODE,
+          }),
+          { status: 401, headers: { "Content-Type": "application/json" } },
+        ),
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            error: "customer access token expired",
+            code: CUSTOMER_ACCESS_EXPIRED_CODE,
+          }),
+          { status: 401, headers: { "Content-Type": "application/json" } },
+        ),
+      );
+    vi.stubGlobal("fetch", fetchMock);
+
+    const globalAuthExpired = vi.fn();
+    onEmbedAuthExpired(globalAuthExpired);
+
+    let caught: unknown = null;
+    try {
+      await fetchEmbedSessionEvents("peer_mia", {
+        customerAccessToken: "expired_tok",
+      });
+    } catch (err) {
+      caught = err;
+    }
+
+    expect(caught).toBeInstanceOf(EmbedApiError);
+    expect(isCustomerAccessExpiredError(caught)).toBe(true);
+    expect((caught as EmbedApiError).status).toBe(401);
+    expect((caught as EmbedApiError).code).toBe("customer_access_expired");
+    expect(isCustomerAccessExpiredError(new EmbedApiError(401, "jwt expired"))).toBe(
+      false,
+    );
+    // Global embed JWT expiration MUST NOT fire for customer_access_expired
+    expect(globalAuthExpired).not.toHaveBeenCalled();
+
+    // SSE stream 401 with customer_access_expired triggers onCustomerAccessExpired (not onAuthExpired)
+    const onAuthExpired = vi.fn();
+    const onCustomerAccessExpired = vi.fn();
+    const onError = vi.fn();
+    const unsub = subscribeEmbedEvents(
+      "peer_mia",
+      0,
+      { onAuthExpired, onCustomerAccessExpired, onError },
+      { customerAccessToken: "expired_tok" },
+    );
+
+    await vi.waitFor(() => {
+      expect(onCustomerAccessExpired).toHaveBeenCalledTimes(1);
+    });
+    expect(onAuthExpired).not.toHaveBeenCalled();
+    expect(globalAuthExpired).not.toHaveBeenCalled();
+    expect(isCustomerAccessExpiredError(onError.mock.calls[0]?.[0])).toBe(true);
+    expect(fetchMock.mock.calls[1][0]).toContain(
+      "customerAccessToken=expired_tok",
+    );
+    expect(
+      (fetchMock.mock.calls[1][1]?.headers as Record<string, string>)[
+        CUSTOMER_ACCESS_TOKEN_HEADER
+      ],
+    ).toBe("expired_tok");
+    unsub();
   });
 });

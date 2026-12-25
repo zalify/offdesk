@@ -141,8 +141,9 @@ fn err_json(status: StatusCode, msg: impl Into<String>) -> (StatusCode, Json<ser
     (status, Json(serde_json::json!({ "error": msg.into() })))
 }
 
-/// Authenticate `POST /api/auth/sso/mint` and resolve the owner user_id.
-fn authorize_sso_mint(
+/// Authenticate S2S embed endpoints (`POST /api/auth/sso/mint`, `POST /api/embed/customer-access/grant`, etc.)
+/// and resolve the owner user_id.
+pub(crate) fn authorize_sso_mint(
     headers: &HeaderMap,
     state: &AppState,
 ) -> Result<String, (StatusCode, Json<serde_json::Value>)> {

@@ -1,9 +1,22 @@
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import { buildEmbedChatItems } from "@/lib/embedTranscript";
-import type { EmbedSequencedEvent } from "@/lib/embedChatApi";
+import type {
+  EmbedSequencedEvent,
+  PeerSessionSummary,
+} from "@/lib/embedChatApi";
 import {
   computeHighestLoadedSeq,
+  computeOwnTurnCount,
+  ContinueContextChip,
   EMBED_ASSISTANT_MESSAGE_CLASS,
+  isPeerSessionNewer,
+  isPeerSessionWorking,
+  PeerReadOnlyBanner,
+  PeerReadOnlyFooter,
+  PeerSessionSwitcherBar,
+  resolveDefaultActiveView,
   resolveStatusIndicator,
 } from "./EmbedChatShell.web";
 
@@ -113,5 +126,150 @@ describe("EmbedChatShell >500 chunk replay integrity (ODK-322)", () => {
       { seq: 540, event: { type: "turn_ended", stop_reason: "end_turn" } },
     ];
     expect(computeHighestLoadedSeq(coalesced)).toBe(540);
+  });
+});
+
+describe("EmbedChatShell ODK-366 colleague peer sessions", () => {
+  const peerMia: PeerSessionSummary = {
+    sessionId: "sess_mia",
+    externalUserId: "ext_mia",
+    displayName: "Mia",
+    status: "working",
+    turnCount: 3,
+    lastTurnAt: 2000,
+    lastUserPreview: "发一份色卡",
+  };
+
+  const peerLeo: PeerSessionSummary = {
+    sessionId: "sess_leo",
+    externalUserId: "ext_leo",
+    displayName: "Leo",
+    status: "idle",
+    turnCount: 2,
+    lastTurnAt: 1500,
+    lastUserPreview: "确认交期",
+  };
+
+  const ownEvent: EmbedSequencedEvent = {
+    seq: 1,
+    event: { type: "user_message", text: "查一下历史报价" },
+  };
+
+  it("auto-opens most recently active peer session when own session is empty", () => {
+    expect(resolveDefaultActiveView([], [peerMia, peerLeo])).toEqual({
+      mode: "peer",
+      peerSessionId: "sess_mia",
+    });
+  });
+
+  it("stays on own chat when own session already has messages, when forceNew is set, or with zero peers", () => {
+    expect(resolveDefaultActiveView([ownEvent], [peerMia, peerLeo])).toEqual({
+      mode: "own",
+    });
+    expect(
+      resolveDefaultActiveView([], [peerMia, peerLeo], { forceNew: true }),
+    ).toEqual({
+      mode: "own",
+    });
+    expect(resolveDefaultActiveView([], [])).toEqual({
+      mode: "own",
+    });
+  });
+
+  it("computes own turn count, working status, and newer-activity dot accurately", () => {
+    expect(
+      computeOwnTurnCount([
+        ownEvent,
+        { seq: 2, event: { type: "agent_message_chunk", text: "reply" } },
+        { seq: 3, event: { type: "user_message", text: "follow up" } },
+      ]),
+    ).toBe(2);
+
+    expect(isPeerSessionWorking(peerMia)).toBe(true);
+    expect(isPeerSessionWorking(peerLeo)).toBe(false);
+
+    expect(isPeerSessionNewer(peerLeo, 1000)).toBe(true);
+    expect(isPeerSessionNewer(peerLeo, 1500)).toBe(false);
+    expect(isPeerSessionNewer(peerLeo, 1000, 1600)).toBe(false);
+    expect(isPeerSessionNewer({ lastTurnAt: null }, 1000)).toBe(false);
+  });
+
+  it("renders nothing for PeerSessionSwitcherBar when peerSessions is empty (backward compatibility)", () => {
+    const html = renderToStaticMarkup(
+      createElement(PeerSessionSwitcherBar, {
+        peerSessions: [],
+        activePeerSessionId: null,
+        ownTurnCount: 0,
+        ownLastActivityAt: null,
+        onSelectOwn: () => {},
+        onSelectPeer: () => {},
+      }),
+    );
+    expect(html).toBe("");
+  });
+
+  it("renders 320px-safe horizontal switcher capsules with working and newer indicators", () => {
+    const html = renderToStaticMarkup(
+      createElement(PeerSessionSwitcherBar, {
+        peerSessions: [peerMia, peerLeo],
+        activePeerSessionId: null,
+        ownTurnCount: 1,
+        ownLastActivityAt: 1000,
+        onSelectOwn: () => {},
+        onSelectPeer: () => {},
+      }),
+    );
+    expect(html).toContain('data-testid="embed-peer-switcher"');
+    expect(html).toContain("overflow-x-auto");
+    expect(html).toContain("scrollbar-hidden");
+    expect(html).toContain("我的对话");
+    expect(html).toContain("Mia");
+    expect(html).toContain("3轮");
+    expect(html).toContain("Leo");
+    expect(html).toContain("2轮");
+    expect(html).toContain('data-testid="embed-peer-working-dot-sess_mia"');
+    expect(html).toContain('data-testid="embed-peer-newer-dot-sess_leo"');
+  });
+
+  it("renders read-only peer banner, read-only footer without textarea, and dismissible continue chip", () => {
+    const bannerHtml = renderToStaticMarkup(
+      createElement(PeerReadOnlyBanner, {
+        peer: peerMia,
+        accessExpired: false,
+        onContinue: () => {},
+      }),
+    );
+    expect(bannerHtml).toContain('data-testid="embed-peer-readonly-banner"');
+    expect(bannerHtml).toContain("正在查看 Mia 的对话（只读）");
+    expect(bannerHtml).toContain("基于此对话继续");
+
+    const expiredBannerHtml = renderToStaticMarkup(
+      createElement(PeerReadOnlyBanner, {
+        peer: peerMia,
+        accessExpired: true,
+        onContinue: () => {},
+      }),
+    );
+    expect(expiredBannerHtml).toContain("凭证已过期");
+
+    const footerHtml = renderToStaticMarkup(
+      createElement(PeerReadOnlyFooter, {
+        onSwitchToOwn: () => {},
+        onContinue: () => {},
+      }),
+    );
+    expect(footerHtml).toContain('data-testid="embed-peer-readonly-footer"');
+    expect(footerHtml).toContain("切回我的对话");
+    expect(footerHtml).toContain("基于此对话继续");
+    expect(footerHtml).not.toContain("<textarea");
+
+    const chipHtml = renderToStaticMarkup(
+      createElement(ContinueContextChip, {
+        pending: { sessionId: "sess_mia", displayName: "Mia" },
+        onDismiss: () => {},
+      }),
+    );
+    expect(chipHtml).toContain('data-testid="embed-continue-context-chip"');
+    expect(chipHtml).toContain("将附带 Mia 的最近 3 轮对话作为参考");
   });
 });
