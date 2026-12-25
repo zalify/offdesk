@@ -14,6 +14,7 @@ import { ORG_OVERVIEW_SCOPE_ID } from "@/lib/unifiedSpaces";
 import {
   cleanConversationTitle,
   isRawCliOrPathTitle,
+  resolveConversationAgent,
 } from "@/components/PrecisionAgentIcon.web";
 import type { PrecisionAgentMember } from "@/components/PrecisionDesktopShell.web";
 
@@ -201,6 +202,23 @@ export function humanizeImStatus(input: {
   };
 }
 
+const RUNTIME_NAMES: Record<ReturnType<typeof resolveConversationAgent>, string | null> = {
+  claude: "Claude Code",
+  codex: "Codex",
+  gemini: "Gemini",
+  antigravity: "Antigravity",
+  terminal: null,
+};
+
+/** With nothing said yet: what runs there and in which folder, which beats a bare "Ready". */
+function threadPlaceLine(thread: LocalAgentTaskRecord, isZh: boolean): string {
+  const runtime = RUNTIME_NAMES[resolveConversationAgent(thread)] ?? (isZh ? "终端" : "Terminal");
+  const parts = (thread.cwd ?? "").split("/").filter(Boolean);
+  const inHome = parts.length === 2 && (parts[0] === "Users" || parts[0] === "home");
+  const folder = inHome ? "~" : parts[parts.length - 1];
+  return folder ? `${runtime} · ${folder}` : runtime;
+}
+
 /** What an agent is doing, without the command it typed: that belongs in the chat. */
 function plainLiveSummary(raw: string, isZh: boolean): string {
   if (raw.startsWith("正在执行 ") || raw.startsWith("Running ")) {
@@ -354,7 +372,7 @@ export function buildImInboxRows(params: {
       statusText ||
       (isActiveTone
         ? status.label
-        : (isPrimaryForAgent && agentRole) || subtitle || status.label);
+        : (isPrimaryForAgent && agentRole) || subtitle || threadPlaceLine(thread, isZh));
 
     const pinIndex = pinOrder.get(id) ?? Number.POSITIVE_INFINITY;
     const lastActivityMs = Math.max(

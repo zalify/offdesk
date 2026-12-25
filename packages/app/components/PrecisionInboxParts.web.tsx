@@ -1,6 +1,8 @@
 import React, { useEffect, useState } from "react";
 import { ChevronDown, ChevronRight, Pencil, Trash2, Users, WifiOff } from "lucide-react";
 import {
+  ActionSheet,
+  ActionSheetItem,
   Button,
   Dialog,
   DialogBody,
@@ -14,8 +16,6 @@ import {
   NoticeBanner,
   SegmentedControl,
   SegmentedControlItem,
-  Sheet,
-  SheetPopup,
   UnstyledAction,
 } from "@/components/odk-ui";
 import { cn } from "@/lib/cn";
@@ -379,7 +379,11 @@ type FolderMenu = { folderId: string; name: string; x: number; y: number } | nul
  * Making, renaming and deleting the user's groups: the menu on a group's name and the
  * dialogs behind it. `ui` goes next to the list.
  */
-export function useInboxFolderUi(folders: ImInboxFoldersApi, density: InboxDensity) {
+export function useInboxFolderUi(
+  folders: ImInboxFoldersApi,
+  density: InboxDensity,
+  safeArea = true,
+) {
   const { locale } = useI18n();
   const isZh = locale === "zh-CN";
   const [dialog, setDialog] = useState<FolderDialog>(null);
@@ -440,36 +444,29 @@ export function useInboxFolderUi(folders: ImInboxFoldersApi, density: InboxDensi
   const ui = (
     <>
       {density === "touch" ? (
-        <Sheet open={menu !== null} onOpenChange={(open) => !open && setMenu(null)}>
-          <SheetPopup
-            side="bottom"
-            showCloseButton={false}
-            data-testid={`${prefix}-folder-actions`}
-            aria-label={lastMenuName}
-            className="flex w-full flex-col items-stretch rounded-t-3xl bg-background px-3 pt-2 pb-[max(16px,env(safe-area-inset-bottom))]"
+        <ActionSheet
+          open={menu !== null}
+          onOpenChange={(open) => !open && setMenu(null)}
+          title={lastMenuName}
+          safeArea={safeArea}
+          data-testid={`${prefix}-folder-actions`}
+        >
+          <ActionSheetItem
+            icon={<Pencil strokeWidth={1.8} />}
+            data-testid={`${prefix}-folder-rename`}
+            onClick={rename}
           >
-            <span aria-hidden="true" className="mx-auto mb-2 h-1 w-9 shrink-0 rounded-full bg-border" />
-            <p className="truncate px-2.5 pt-1 pb-2 text-base font-semibold text-foreground">
-              {lastMenuName}
-            </p>
-            <UnstyledAction
-              data-testid={`${prefix}-folder-rename`}
-              onClick={rename}
-              className="flex min-h-[46px] items-center gap-3.5 rounded-xl px-2.5 text-left text-[15px] text-foreground active:bg-accent"
-            >
-              <Pencil size={18} strokeWidth={1.8} />
-              {renameLabel}
-            </UnstyledAction>
-            <UnstyledAction
-              data-testid={`${prefix}-folder-delete`}
-              onClick={askDelete}
-              className="flex min-h-[46px] items-center gap-3.5 rounded-xl px-2.5 text-left text-[15px] text-danger active:bg-danger/8"
-            >
-              <Trash2 size={18} strokeWidth={1.8} />
-              {deleteLabel}
-            </UnstyledAction>
-          </SheetPopup>
-        </Sheet>
+            {renameLabel}
+          </ActionSheetItem>
+          <ActionSheetItem
+            destructive
+            icon={<Trash2 strokeWidth={1.8} />}
+            data-testid={`${prefix}-folder-delete`}
+            onClick={askDelete}
+          >
+            {deleteLabel}
+          </ActionSheetItem>
+        </ActionSheet>
       ) : menu ? (
         <FloatingMenuSurface
           data-testid={`${prefix}-folder-actions`}

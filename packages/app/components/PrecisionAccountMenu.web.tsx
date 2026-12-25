@@ -10,14 +10,13 @@ import {
   Users,
 } from "lucide-react";
 import {
+  ActionSheet,
   Badge,
   IconButton,
   MenuPopoverPopup,
   Popover,
   PopoverTrigger,
   Separator,
-  Sheet,
-  SheetPopup,
   StatusDot,
   UnstyledAction,
 } from "@/components/odk-ui";
@@ -386,21 +385,15 @@ export function PrecisionAccountMenu({
       {touch ? (
         <>
           {trigger}
-          <Sheet open={open} onOpenChange={setOpen}>
-            <SheetPopup
-              side="bottom"
-              showCloseButton={false}
-              data-testid="precision-org-space-popover"
-              aria-label={isZh ? "空间和设置" : "Spaces and settings"}
-              className={cn(
-                "flex max-h-[85dvh] w-full flex-col items-stretch overflow-y-auto overscroll-contain rounded-t-3xl bg-background px-3 pt-2 pb-4",
-                safeArea && "pb-[max(16px,env(safe-area-inset-bottom))]",
-              )}
-            >
-              <span aria-hidden="true" className="mx-auto mb-2 h-1 w-9 shrink-0 rounded-full bg-border" />
-              {body}
-            </SheetPopup>
-          </Sheet>
+          <ActionSheet
+            open={open}
+            onOpenChange={setOpen}
+            safeArea={safeArea}
+            data-testid="precision-org-space-popover"
+            aria-label={isZh ? "空间和设置" : "Spaces and settings"}
+          >
+            {body}
+          </ActionSheet>
         </>
       ) : (
         <Popover open={open} onOpenChange={setOpen}>

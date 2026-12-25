@@ -24,6 +24,7 @@ import {
   Terminal,
   Pencil,
   Pin,
+  PinOff,
   Monitor,
   Plus,
   RefreshCw,
@@ -142,6 +143,8 @@ import {
 } from "./PrecisionDesktopShell.web";
 import {
   ActionChip,
+  ActionSheet,
+  ActionSheetItem,
   Badge,
   Button,
   Dialog,
@@ -754,6 +757,14 @@ export function PrecisionMobileShell({
     }
     return resolved;
   }, [activeNav, activeThreadId, botChatOpen, selectedAgentRecord, sortedThreads]);
+  const threadActionOwner = threadActionTarget
+    ? (agentByTerminalId.get(threadActionTarget.id) ?? null)
+    : null;
+  const threadActionPinId = threadActionTarget?.id ?? inboxRowActions?.pinId ?? null;
+  const threadActionFolders = inboxRowActions?.folders ?? null;
+  const threadActionFolderName = threadActionFolders?.items.find(
+    (f) => f.id === threadActionFolders.assignedId,
+  )?.name;
 
   const attentionSummary = useMemo(
     () =>
@@ -2337,261 +2348,185 @@ export function PrecisionMobileShell({
     </Sheet>
 
     {/* Long-press / context action sheet for inbox rows and sidebar threads (prevents accidental delete) */}
-    <Sheet
+    <ActionSheet
       open={threadActionsOpen}
       onOpenChange={(nextOpen) => {
         if (!nextOpen) closeThreadActionSheet();
       }}
+      safeArea={!nativeSafeAreaHandled}
+      title={
+        threadActionTarget
+          ? cleanConversationTitle(threadActionTarget.title)
+          : inboxRowActions?.title
+      }
+      description={
+        pickingFolder
+          ? isZh
+            ? "移入哪个分组？"
+            : "Move to which group?"
+          : (threadActionOwner?.name ?? threadActionTarget?.ref)
+      }
+      data-testid="precision-mobile-thread-actions-sheet"
     >
-      <SheetPopup
-        side="bottom"
-        showCloseButton={false}
-        data-testid="precision-mobile-thread-actions-sheet"
-        className={cn(
-          "flex w-full flex-col gap-2 rounded-t-2xl border-t border-border-outline bg-background p-4",
-          !nativeSafeAreaHandled &&
-            "pb-[max(16px,env(safe-area-inset-bottom))]",
-        )}
-      >
-        {threadActionsOpen ? (() => {
-          const targetOwner = threadActionTarget
-            ? (agentByTerminalId.get(threadActionTarget.id) ?? null)
-            : null;
-          const targetTitle = threadActionTarget
-            ? cleanConversationTitle(threadActionTarget.title)
-            : inboxRowActions?.title;
-          const pinId = threadActionTarget?.id ?? inboxRowActions?.pinId ?? null;
-          const folders = inboxRowActions?.folders ?? null;
-          const folderName = folders?.items.find((f) => f.id === folders.assignedId)?.name;
-          return (
-            <>
-              <div className="flex items-center justify-between gap-2 pb-1">
-                <div className="min-w-0 flex-1">
-                  <div className="truncate text-sm font-semibold text-foreground">
-                    {targetTitle}
-                  </div>
-                  {threadActionTarget ? (
-                    <div className="truncate font-mono text-[11px] text-foreground-muted">
-                      {threadActionTarget.ref}
-                    </div>
-                  ) : null}
-                </div>
-                <IconButton
-                  variant="ghost"
-                  size="icon-xs"
-                  onClick={closeThreadActionSheet}
-                  aria-label={isZh ? "关闭" : "Close"}
-                >
-                  <X size={15} />
-                </IconButton>
-              </div>
-
-              {pickingFolder && folders ? (
-              <div
-                className="flex max-h-[60dvh] flex-col gap-1.5 overflow-y-auto"
-                data-testid="precision-mobile-sheet-folders"
+      {pickingFolder && threadActionFolders ? (
+        <div className="flex flex-col" data-testid="precision-mobile-sheet-folders">
+          {threadActionFolders.items.map((folder) => {
+            const chosen = folder.id === threadActionFolders.assignedId;
+            return (
+              <ActionSheetItem
+                key={folder.id}
+                aria-pressed={chosen}
+                icon={<Folder strokeWidth={1.8} />}
+                trailing={chosen ? <Check size={17} strokeWidth={2} /> : null}
+                onClick={() => {
+                  closeThreadActionSheet();
+                  threadActionFolders.assign(folder.id);
+                }}
               >
-                {folders.items.map((folder) => (
-                  <Button
-                    key={folder.id}
-                    variant="outline"
-                    size="sm"
-                    aria-pressed={folder.id === folders.assignedId}
-                    className="h-10 w-full shrink-0 justify-start gap-2.5"
-                    onClick={() => {
-                      closeThreadActionSheet();
-                      folders.assign(folder.id);
-                    }}
-                  >
-                    <Folder size={15} strokeWidth={1.8} />
-                    <span className="min-w-0 flex-1 truncate text-left">{folder.name}</span>
-                    {folder.id === folders.assignedId ? (
-                      <Check size={15} className="shrink-0 text-brand" />
-                    ) : null}
-                  </Button>
-                ))}
-                {folders.assignedId ? (
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    className="h-10 w-full shrink-0 justify-start gap-2.5"
-                    onClick={() => {
-                      closeThreadActionSheet();
-                      folders.assign(null);
-                    }}
-                  >
-                    <FolderMinus size={15} strokeWidth={1.8} />
-                    <span>{isZh ? "移出当前分组" : "Remove from folder"}</span>
-                  </Button>
-                ) : null}
-                <Button
-                  variant="outline"
-                  size="sm"
-                  className="h-10 w-full shrink-0 justify-start gap-2.5"
-                  onClick={() => {
-                    closeThreadActionSheet();
-                    folders.createAndAssign();
-                  }}
-                >
-                  <FolderPlus size={15} strokeWidth={1.8} />
-                  <span>{isZh ? "新建分组并移入…" : "New folder & move…"}</span>
-                </Button>
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  className="h-10 w-full shrink-0"
-                  onClick={() => setPickingFolder(false)}
-                >
-                  {isZh ? "返回" : "Back"}
-                </Button>
-              </div>
-              ) : (
-              <div className="flex flex-col gap-1.5">
-                {pinId ? (
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    data-testid="precision-mobile-sheet-pin-thread-btn"
-                    className="h-10 w-full justify-start gap-2.5"
-                    onClick={() => {
-                      closeThreadActionSheet();
-                      togglePinThread(pinId);
-                    }}
-                  >
-                    <Pin size={15} strokeWidth={1.8} />
-                    <span>
-                      {pinnedThreadSet.has(pinId)
-                        ? isZh
-                          ? "取消置顶"
-                          : "Unpin"
-                        : isZh
-                          ? "置顶"
-                          : "Pin"}
-                    </span>
-                  </Button>
-                ) : null}
-                {folders ? (
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    data-testid="precision-mobile-sheet-folder-btn"
-                    className="h-10 w-full justify-start gap-2.5"
-                    onClick={() => setPickingFolder(true)}
-                  >
-                    <FolderInput size={15} strokeWidth={1.8} />
-                    <span className="flex-1 text-left">{isZh ? "移入分组" : "Move to folder"}</span>
-                    {folderName ? (
-                      <span className="min-w-0 truncate text-foreground-muted">
-                        {folderName}
-                      </span>
-                    ) : null}
-                    <ChevronRight size={14} className="shrink-0 text-foreground-muted" />
-                  </Button>
-                ) : null}
-                {threadActionTarget && onBranchThread && canBranch(threadActionTarget) ? (
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    data-testid="precision-mobile-sheet-branch-thread-btn"
-                    className="h-10 w-full justify-start gap-2.5"
-                    onClick={() => {
-                      const target = threadActionTarget;
-                      closeThreadActionSheet();
-                      setDrawerOpen(false);
-                      onBranchThread(target);
-                    }}
-                  >
-                    <GitBranch size={15} strokeWidth={1.8} />
-                    <span>{isZh ? "开支线对话" : "Open side chat"}</span>
-                  </Button>
-                ) : null}
-
-                {threadActionTarget && onUnnestThread && threadForks?.has(threadActionTarget.id) && !threadForks.get(threadActionTarget.id)?.fromRun ? (
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    data-testid="precision-mobile-sheet-unnest-thread-btn"
-                    className="h-10 w-full justify-start gap-2.5"
-                    onClick={() => {
-                      const target = threadActionTarget;
-                      closeThreadActionSheet();
-                      onUnnestThread(target);
-                    }}
-                  >
-                    <CornerLeftUp size={15} strokeWidth={1.8} />
-                    <span>{isZh ? "转为主对话" : "Move to main list"}</span>
-                  </Button>
-                ) : null}
-
-                {threadActionTarget && !targetOwner && onAdoptThread ? (
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    data-testid="precision-mobile-sheet-adopt-thread-btn"
-                    className="h-10 w-full justify-start gap-2.5"
-                    onClick={() => {
-                      const target = threadActionTarget;
-                      closeThreadActionSheet();
-                      setDrawerOpen(false);
-                      onAdoptThread(target);
-                    }}
-                  >
-                    <UserPlus size={15} strokeWidth={1.8} />
-                    <span>{isZh ? "升格为智能体" : "Promote to Agent"}</span>
-                  </Button>
-                ) : null}
-
-                {threadActionTarget && !targetOwner && onHandoffThread ? (
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    className="h-10 w-full justify-start gap-2.5"
-                    onClick={() => {
-                      const target = threadActionTarget;
-                      closeThreadActionSheet();
-                      setDrawerOpen(false);
-                      onHandoffThread(target);
-                    }}
-                  >
-                    <UserCheck size={15} strokeWidth={1.8} />
-                    <span>{isZh ? "交给 Agent 接管" : "Hand off to Agent"}</span>
-                  </Button>
-                ) : null}
-
-                {threadActionTarget && onDeleteThread ? (
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    data-testid="precision-mobile-sheet-delete-thread-btn"
-                    className="h-10 w-full justify-start gap-2.5 border-danger/30 text-danger hover:bg-danger/10"
-                    onClick={() => {
-                      const target = threadActionTarget;
-                      closeThreadActionSheet();
-                      setDeleteConfirmThread(target);
-                    }}
-                  >
-                    <Trash2 size={15} strokeWidth={1.8} />
-                    <span>
-                      {isZh ? "关闭并删除对话" : "Close & delete conversation"}
-                    </span>
-                  </Button>
-                ) : null}
-
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  className="h-10 w-full"
-                  onClick={closeThreadActionSheet}
-                >
-                  {isZh ? "取消" : "Cancel"}
-                </Button>
-              </div>
-              )}
-            </>
-          );
-        })() : null}
-      </SheetPopup>
-    </Sheet>
+                {folder.name}
+              </ActionSheetItem>
+            );
+          })}
+          <ActionSheetItem
+            icon={<FolderPlus strokeWidth={1.8} />}
+            onClick={() => {
+              closeThreadActionSheet();
+              threadActionFolders.createAndAssign();
+            }}
+          >
+            {isZh ? "新建分组" : "New group"}
+          </ActionSheetItem>
+          {threadActionFolders.assignedId ? (
+            <ActionSheetItem
+              icon={<FolderMinus strokeWidth={1.8} />}
+              onClick={() => {
+                closeThreadActionSheet();
+                threadActionFolders.assign(null);
+              }}
+            >
+              {isZh ? "移出当前分组" : "Remove from group"}
+            </ActionSheetItem>
+          ) : null}
+          <ActionSheetItem
+            icon={<ChevronLeft strokeWidth={1.8} />}
+            onClick={() => setPickingFolder(false)}
+            className="text-muted-foreground"
+          >
+            {isZh ? "返回" : "Back"}
+          </ActionSheetItem>
+        </div>
+      ) : (
+        <>
+          {threadActionPinId ? (
+            <ActionSheetItem
+              data-testid="precision-mobile-sheet-pin-thread-btn"
+              icon={
+                pinnedThreadSet.has(threadActionPinId) ? (
+                  <PinOff strokeWidth={1.8} />
+                ) : (
+                  <Pin strokeWidth={1.8} />
+                )
+              }
+              onClick={() => {
+                closeThreadActionSheet();
+                togglePinThread(threadActionPinId);
+              }}
+            >
+              {pinnedThreadSet.has(threadActionPinId)
+                ? isZh
+                  ? "取消置顶"
+                  : "Unpin"
+                : isZh
+                  ? "置顶"
+                  : "Pin"}
+            </ActionSheetItem>
+          ) : null}
+          {threadActionFolders ? (
+            <ActionSheetItem
+              data-testid="precision-mobile-sheet-folder-btn"
+              icon={<FolderInput strokeWidth={1.8} />}
+              trailing={
+                <>
+                  {threadActionFolderName ? (
+                    <span className="min-w-0 truncate">{threadActionFolderName}</span>
+                  ) : null}
+                  <ChevronRight size={16} strokeWidth={1.8} className="shrink-0" />
+                </>
+              }
+              onClick={() => setPickingFolder(true)}
+            >
+              {isZh ? "移入分组" : "Move to group"}
+            </ActionSheetItem>
+          ) : null}
+          {threadActionTarget && onBranchThread && canBranch(threadActionTarget) ? (
+            <ActionSheetItem
+              data-testid="precision-mobile-sheet-branch-thread-btn"
+              icon={<GitBranch strokeWidth={1.8} />}
+              onClick={() => {
+                closeThreadActionSheet();
+                setDrawerOpen(false);
+                onBranchThread(threadActionTarget);
+              }}
+            >
+              {isZh ? "开支线对话" : "Open side chat"}
+            </ActionSheetItem>
+          ) : null}
+          {threadActionTarget &&
+          onUnnestThread &&
+          threadForks?.has(threadActionTarget.id) &&
+          !threadForks.get(threadActionTarget.id)?.fromRun ? (
+            <ActionSheetItem
+              data-testid="precision-mobile-sheet-unnest-thread-btn"
+              icon={<CornerLeftUp strokeWidth={1.8} />}
+              onClick={() => {
+                closeThreadActionSheet();
+                onUnnestThread(threadActionTarget);
+              }}
+            >
+              {isZh ? "转为主对话" : "Move to main list"}
+            </ActionSheetItem>
+          ) : null}
+          {threadActionTarget && !threadActionOwner && onAdoptThread ? (
+            <ActionSheetItem
+              data-testid="precision-mobile-sheet-adopt-thread-btn"
+              icon={<UserPlus strokeWidth={1.8} />}
+              onClick={() => {
+                closeThreadActionSheet();
+                setDrawerOpen(false);
+                onAdoptThread(threadActionTarget);
+              }}
+            >
+              {isZh ? "升格为智能体" : "Promote to Agent"}
+            </ActionSheetItem>
+          ) : null}
+          {threadActionTarget && !threadActionOwner && onHandoffThread ? (
+            <ActionSheetItem
+              icon={<UserCheck strokeWidth={1.8} />}
+              onClick={() => {
+                closeThreadActionSheet();
+                setDrawerOpen(false);
+                onHandoffThread(threadActionTarget);
+              }}
+            >
+              {isZh ? "交给智能体接管" : "Hand off to Agent"}
+            </ActionSheetItem>
+          ) : null}
+          {threadActionTarget && onDeleteThread ? (
+            <ActionSheetItem
+              destructive
+              data-testid="precision-mobile-sheet-delete-thread-btn"
+              icon={<Trash2 strokeWidth={1.8} />}
+              onClick={() => {
+                closeThreadActionSheet();
+                setDeleteConfirmThread(threadActionTarget);
+              }}
+            >
+              {isZh ? "删除对话" : "Delete chat"}
+            </ActionSheetItem>
+          ) : null}
+        </>
+      )}
+    </ActionSheet>
 
     <Dialog
       open={Boolean(deleteConfirmThread)}
@@ -2903,6 +2838,7 @@ export function PrecisionMobileShell({
         onSelectBotGroup={onSelectBotGroup ? handleSelectInboxBotGroup : undefined}
         onOpenRowActions={openInboxRowActionSheet}
         searchOpen={listSearchOpen}
+        safeArea={!nativeSafeAreaHandled}
         connection={connection}
         onOpenConnection={onRelayClick}
         nowMs={nowMs}
@@ -2910,64 +2846,51 @@ export function PrecisionMobileShell({
     );
 
   const agentActionSheet = (
-    <Sheet
+    <ActionSheet
       open={agentActionTarget !== null}
       onOpenChange={(open) => {
         if (!open) setAgentActionTarget(null);
       }}
+      safeArea={!nativeSafeAreaHandled}
+      title={agentActionTarget?.name}
+      description={agentActionTarget?.role?.trim() || undefined}
+      data-testid="precision-agent-action-sheet"
     >
-      <SheetPopup
-        side="bottom"
-        showCloseButton={false}
-        data-testid="precision-agent-action-sheet"
-        aria-label={agentActionTarget?.name}
-        className={cn(
-          "flex w-full flex-col items-stretch rounded-t-3xl bg-background px-3 pt-2 pb-4",
-          !nativeSafeAreaHandled && "pb-[max(16px,env(safe-area-inset-bottom))]",
-        )}
-      >
-        <span aria-hidden="true" className="mx-auto mb-2 h-1 w-9 shrink-0 rounded-full bg-border" />
-        <p className="truncate px-2.5 pt-1 pb-2 text-base font-semibold text-foreground">
-          {agentActionTarget?.name}
-        </p>
-        {onStartAgentThread ? (
-          <UnstyledAction
-            data-testid="precision-agent-action-new-chat"
-            onClick={() => {
-              const target = agentActionTarget;
-              setAgentActionTarget(null);
-              if (target) void handleStartAgentSession(target);
-            }}
-            className="flex min-h-[46px] items-center gap-3.5 rounded-xl px-2.5 text-left text-[15px] text-foreground active:bg-accent"
-          >
-            <Plus size={18} strokeWidth={1.8} />
-            {isZh ? "新对话" : "New chat"}
-          </UnstyledAction>
-        ) : null}
-        {(isFoldable ? renderAgentDossier : renderAgentWorkspace) ? (
-          <UnstyledAction
-            data-testid="precision-agent-action-profile"
-            onClick={() => {
-              const target = agentActionTarget;
-              setAgentActionTarget(null);
-              if (!target) return;
-              if (isFoldable) {
-                openAgentFromList(target);
-                handleOpenStageTab("agent");
-              } else {
-                setSelectedAgentId(target.id);
-                setBotChatOpen(false);
-                setAgentWorkspaceOpen(true);
-              }
-            }}
-            className="flex min-h-[46px] items-center gap-3.5 rounded-xl px-2.5 text-left text-[15px] text-foreground active:bg-accent"
-          >
-            <SlidersHorizontal size={18} strokeWidth={1.8} />
-            {isZh ? "档案与记忆" : "Profile and memory"}
-          </UnstyledAction>
-        ) : null}
-      </SheetPopup>
-    </Sheet>
+      {onStartAgentThread ? (
+        <ActionSheetItem
+          data-testid="precision-agent-action-new-chat"
+          icon={<Plus strokeWidth={1.8} />}
+          onClick={() => {
+            const target = agentActionTarget;
+            setAgentActionTarget(null);
+            if (target) void handleStartAgentSession(target);
+          }}
+        >
+          {isZh ? "新对话" : "New chat"}
+        </ActionSheetItem>
+      ) : null}
+      {(isFoldable ? renderAgentDossier : renderAgentWorkspace) ? (
+        <ActionSheetItem
+          data-testid="precision-agent-action-profile"
+          icon={<SlidersHorizontal strokeWidth={1.8} />}
+          onClick={() => {
+            const target = agentActionTarget;
+            setAgentActionTarget(null);
+            if (!target) return;
+            if (isFoldable) {
+              openAgentFromList(target);
+              handleOpenStageTab("agent");
+            } else {
+              setSelectedAgentId(target.id);
+              setBotChatOpen(false);
+              setAgentWorkspaceOpen(true);
+            }
+          }}
+        >
+          {isZh ? "档案与记忆" : "Profile and memory"}
+        </ActionSheetItem>
+      ) : null}
+    </ActionSheet>
   );
 
   const mainNavButtons = (look: "dock" | "bar") =>
@@ -4622,7 +4545,7 @@ export function PrecisionMobileShell({
                     {!activeAgent && onHandoffThread ? (
                       <MenuItem onClick={() => onHandoffThread(activeThread)}>
                         <UserCheck size={14} />
-                        <span>{isZh ? "交给 Agent 接管" : "Hand off to Agent"}</span>
+                        <span>{isZh ? "交给智能体接管" : "Hand off to Agent"}</span>
                       </MenuItem>
                     ) : null}
                     {onDeleteThread ? (
@@ -4788,7 +4711,9 @@ export function PrecisionMobileShell({
           data-floating={dockFloats ? "" : undefined}
           className={cn(
             "shrink-0 px-3 pt-1.5",
-            dockFloats && "pointer-events-none absolute inset-x-0 bottom-0 z-20",
+            // The list fades out behind it, so no row shows through or below
+            dockFloats &&
+              "pointer-events-none absolute inset-x-0 bottom-0 z-20 bg-linear-to-t from-surface from-55% to-transparent pt-7",
             nativeSafeAreaHandled
               ? "pb-2.5"
               : "pb-[max(10px,env(safe-area-inset-bottom))]",
@@ -4799,7 +4724,7 @@ export function PrecisionMobileShell({
               {dockAccessory}
             </div>
           ) : null}
-          <div className="pointer-events-auto mx-auto grid max-w-md grid-cols-4 gap-0.5 rounded-full border bg-popover/88 p-1 not-dark:bg-clip-padding shadow-lg/5 backdrop-blur-xl dark:bg-input/32">
+          <div className="pointer-events-auto mx-auto grid max-w-md grid-cols-4 gap-0.5 rounded-full border bg-popover p-1 not-dark:bg-clip-padding shadow-lg/5">
             {mainNavButtons("dock")}
           </div>
         </nav>

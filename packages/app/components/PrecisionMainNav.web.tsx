@@ -52,7 +52,7 @@ export function MainNavButton({
       className={cn(
         "relative flex min-w-0 flex-col items-center justify-center font-medium leading-none transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
         look === "dock" && "h-[50px] gap-1 rounded-full text-[11px]",
-        look === "bar" && "h-[54px] flex-1 gap-[5px] text-[11.5px]",
+        look === "bar" && "h-[58px] flex-1 gap-[5px] text-[11.5px]",
         look === "rail" && "h-12 w-[54px] gap-1 rounded-xl text-[10.5px]",
         active && look !== "bar" && "bg-accent",
         active
@@ -69,7 +69,7 @@ export function MainNavButton({
           count={badge}
           data-testid={`precision-nav-${id}-badge`}
           aria-label={isZh ? `${badge} 个对话有新消息` : `${badge} chats need you`}
-          className="absolute -top-2 left-[calc(100%-9px)] h-4 min-w-4 text-[10px]"
+          className="absolute -top-1.5 left-[calc(100%-9px)] h-4 min-w-4 text-[10px]"
         />
       </span>
       <span className="max-w-full truncate">{isZh ? item.zh : item.en}</span>

@@ -3606,7 +3606,7 @@ export function PrecisionSidebar({
                 >
                   <UserCheck strokeWidth={1.75} />
                   <span>
-                    {isZh ? "交给 Agent 接管…" : "Hand off to Agent…"}
+                    {isZh ? "交给智能体接管…" : "Hand off to Agent…"}
                   </span>
                 </FloatingMenuItem>
               ) : null}

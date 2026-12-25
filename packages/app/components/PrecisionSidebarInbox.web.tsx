@@ -512,7 +512,7 @@ export function PrecisionSidebarInbox({
                     }}
                   >
                     <Sparkles strokeWidth={1.75} />
-                    <span>{isZh ? "提升为智能体" : "Promote to Agent"}</span>
+                    <span>{isZh ? "升格为智能体" : "Promote to Agent"}</span>
                   </FloatingMenuItem>
                 ) : null}
                 {onHandoffThread ? (
@@ -525,7 +525,7 @@ export function PrecisionSidebarInbox({
                     }}
                   >
                     <UserCheck strokeWidth={1.75} />
-                    <span>{isZh ? "交给 Agent 接管…" : "Hand off to Agent…"}</span>
+                    <span>{isZh ? "交给智能体接管…" : "Hand off to Agent…"}</span>
                   </FloatingMenuItem>
                 ) : null}
               </>

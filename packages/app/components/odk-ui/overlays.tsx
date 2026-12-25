@@ -45,6 +45,13 @@ import {
   SheetTrigger,
 } from "@/components/ui/sheet";
 import {
+  Drawer as CossDrawer,
+  DrawerContent,
+  DrawerDescription,
+  DrawerPopup,
+  DrawerTitle,
+} from "@/components/ui/drawer";
+import {
   Menu,
   MenuCheckboxItem,
   MenuGroup,
@@ -110,6 +117,7 @@ import {
   TooltipTrigger,
 } from "@/components/ui/tooltip";
 import { cn } from "@/lib/cn";
+import { UnstyledAction } from "./patterns";
 
 export interface DialogProps {
   open: boolean;
@@ -173,6 +181,123 @@ export function Sheet(
   props: React.ComponentProps<typeof CossSheet>,
 ): React.ReactElement {
   return <CossSheet {...props} />;
+}
+
+export interface ActionSheetProps {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  title?: React.ReactNode;
+  description?: React.ReactNode;
+  /** Off when the native app already keeps the page clear of the home indicator. */
+  safeArea?: boolean;
+  className?: string;
+  children: React.ReactNode;
+  "aria-label"?: string;
+  "data-testid"?: string;
+}
+
+/**
+ * The menu a touch screen opens: slides up from the bottom, closes on a swipe down, a tap
+ * outside or Escape. From a tablet's width up it is a card rather than the full width.
+ * Fill it with `ActionSheetItem`s.
+ */
+export function ActionSheet({
+  open,
+  onOpenChange,
+  title,
+  description,
+  safeArea = true,
+  className,
+  children,
+  "aria-label": ariaLabel,
+  "data-testid": dataTestId,
+}: ActionSheetProps): React.ReactElement {
+  const popupRef = React.useRef<HTMLDivElement | null>(null);
+  // Callers clear their target to close it; keep what was shown until it has slid away
+  const content = (
+    <>
+      {title ? (
+        <div className="flex shrink-0 flex-col gap-1 px-5 pt-1.5 pb-2">
+          <DrawerTitle className="truncate font-sans text-base font-semibold leading-snug">
+            {title}
+          </DrawerTitle>
+          {description ? (
+            <DrawerDescription className="truncate text-xs">{description}</DrawerDescription>
+          ) : null}
+        </div>
+      ) : null}
+      <DrawerContent
+        data-slot="action-sheet-items"
+        className="flex min-h-0 flex-col overflow-y-auto overscroll-contain px-2.5 touch-pan-y"
+      >
+        {children}
+      </DrawerContent>
+    </>
+  );
+  const shown = React.useRef(content);
+  if (open) shown.current = content;
+  return (
+    <CossDrawer open={open} onOpenChange={onOpenChange}>
+      <DrawerPopup
+        ref={popupRef}
+        // The sheet itself, so no item looks chosen when it opens
+        initialFocus={popupRef}
+        variant="inset"
+        showBar
+        // Only dimmed, so the row that was pressed can still be read
+        portalProps={{ className: "[&_[data-slot=drawer-backdrop]]:backdrop-blur-none" }}
+        aria-label={title ? undefined : ariaLabel}
+        data-testid={dataTestId}
+        className={cn(
+          "max-h-[85dvh] pt-5! pb-3 sm:mx-auto sm:max-w-[420px]",
+          safeArea && "pb-[max(12px,env(safe-area-inset-bottom))] sm:pb-3",
+          !open && "pointer-events-none",
+          className,
+        )}
+      >
+        {shown.current}
+      </DrawerPopup>
+    </CossDrawer>
+  );
+}
+
+export interface ActionSheetItemProps
+  extends Omit<React.ComponentProps<typeof UnstyledAction>, "children"> {
+  icon?: React.ReactNode;
+  /** The current value, or a mark, at the end of the row. */
+  trailing?: React.ReactNode;
+  destructive?: boolean;
+  children: React.ReactNode;
+}
+
+export function ActionSheetItem({
+  icon,
+  trailing,
+  destructive = false,
+  className,
+  children,
+  ...props
+}: ActionSheetItemProps): React.ReactElement {
+  return (
+    <UnstyledAction
+      className={cn(
+        "flex min-h-12 w-full shrink-0 items-center gap-3.5 rounded-xl px-2.5 text-left text-[15px] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-64 [&>svg]:size-[19px] [&>svg]:shrink-0",
+        destructive
+          ? "text-danger hover:bg-danger/8 active:bg-danger/8"
+          : "text-foreground hover:bg-accent active:bg-accent",
+        className,
+      )}
+      {...props}
+    >
+      {icon}
+      <span className="min-w-0 flex-1 truncate">{children}</span>
+      {trailing ? (
+        <span className="flex min-w-0 max-w-[45%] shrink-0 items-center gap-1.5 text-[13px] text-muted-foreground">
+          {trailing}
+        </span>
+      ) : null}
+    </UnstyledAction>
+  );
 }
 
 export function CommandDialog(

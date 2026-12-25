@@ -1377,6 +1377,24 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
       await expect(inbox).toBeVisible();
       await expect(sheet.locator('[data-testid="precision-mobile-sheet-delete-thread-btn"]')).toBeVisible();
       await shot("sheet");
+      // Nothing looks chosen when it opens, and on a wide screen it is a card
+      await expect(sheet).toBeFocused();
+      const sheetBox = (await sheet.boundingBox())!;
+      expect(sheetBox.width).toBeLessThanOrEqual(screen.width < 640 ? screen.width : 420);
+      expect(Math.abs(sheetBox.x + sheetBox.width / 2 - screen.width / 2)).toBeLessThanOrEqual(1);
+
+      // A swipe down puts it away
+      const cdp = await context.newCDPSession(page);
+      const from = { x: sheetBox.x + sheetBox.width / 2, y: sheetBox.y + 14 };
+      await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [from] });
+      for (let i = 1; i <= 8; i++) {
+        await cdp.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ x: from.x, y: from.y + i * 25 }] });
+        await page.waitForTimeout(16);
+      }
+      await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+      await expect(sheet).toHaveCount(0);
+      await press(600);
+      await expect(sheet).toBeVisible();
       await sheet.locator('[data-testid="precision-mobile-sheet-pin-thread-btn"]').click();
       await expect(sheet).toHaveCount(0);
       await expect(row).toHaveAttribute("data-pinned", "");
