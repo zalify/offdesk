@@ -15,6 +15,7 @@ import {
   ExternalLink,
   Eye,
   FileText,
+  FolderOpen,
   Image as ImageIcon,
   MessageSquareMore,
   Paperclip,
@@ -33,8 +34,6 @@ import {
   ActionChip,
   Badge,
   Button,
-  CardFrame,
-  CardPanel,
   Dialog,
   DialogBody,
   DialogDescription,
@@ -112,6 +111,15 @@ import {
   type EmbedChatItem,
   type EmbedToolStep,
 } from "@/lib/embedTranscript";
+import {
+  EmbedOutputBlobCache,
+  extractEmbedOutputImageNamesFromHtml,
+  replaceEmbedOutputImagesInHtml,
+  resolveEmbedOutputName,
+  splitProseWithEmbedOutputImages,
+  type EmbedOutputsImageResolver,
+  type ResolvedEmbedOutputImage,
+} from "@/lib/embedOutputImages";
 import { renderSafeMarkdownHtml } from "@/lib/precisionChatMarkdown";
 import { useTheme } from "@/lib/theme";
 import { parseTheme } from "@/lib/themes";
@@ -130,15 +138,9 @@ interface UploadedChip {
   size: number;
 }
 
-interface CachedOutputBlob {
-  key: string;
-  blob: Blob;
-  url: string;
-  mime: string;
-}
-
 interface LightboxPreview {
   name: string;
+  downloadName: string;
   url: string;
   blob: Blob;
 }
@@ -608,40 +610,490 @@ const CodeBlockCard = React.memo(function CodeBlockCard({
   );
 });
 
-const AssistantMarkdownContent = React.memo(function AssistantMarkdownContent({
-  text,
-}: {
+export interface AssistantMarkdownContentProps {
   text: string;
-}) {
-  const segments = React.useMemo(() => splitMarkdownCodeBlocks(text), [text]);
+  /** Optional embed outputs resolver for inline authenticated output images. */
+  embedOutputsResolver?: EmbedOutputsImageResolver;
+}
 
-  return (
-    <div className="flex min-w-0 flex-col gap-1">
-      {segments.map((segment, index) => {
-        if (segment.kind === "code") {
-          return (
-            <CodeBlockCard
-              key={`code-${index}`}
-              lang={segment.lang}
-              code={segment.code}
-            />
-          );
+export const EmbedInlineOutputImageCard = React.memo(
+  function EmbedInlineOutputImageCard({
+    outputName,
+    alt,
+    title,
+    state,
+    ensureLoaded,
+    onPreview,
+    onDownload,
+  }: {
+    outputName: string;
+    alt?: string;
+    title?: string;
+    state: ResolvedEmbedOutputImage;
+    ensureLoaded: (outputName: string, options?: { force?: boolean }) => void;
+    onPreview?: (outputName: string, label?: string) => void;
+    onDownload?: (outputName: string) => void;
+  }): React.ReactElement {
+    React.useEffect(() => {
+      ensureLoaded(outputName);
+    }, [ensureLoaded, outputName]);
+
+    const displayLabel = alt?.trim() || title?.trim() || outputName;
+
+    return (
+      <div
+        data-testid="embed-inline-output-image"
+        data-output-name={outputName}
+        className="my-1.5 flex w-full max-w-sm flex-col overflow-hidden rounded-lg border border-border-outline bg-surface"
+      >
+        <div className="relative flex min-h-[120px] max-h-72 w-full items-center justify-center bg-background-secondary">
+          {state.status === "ready" && state.url ? (
+            <UnstyledAction
+              className="group relative flex max-h-72 min-h-[120px] w-full items-center justify-center overflow-hidden"
+              aria-label={`放大预览 ${displayLabel}`}
+              data-testid="embed-inline-output-preview-btn"
+              onClick={() => onPreview?.(outputName, displayLabel)}
+            >
+              <img
+                src={state.url}
+                alt={displayLabel}
+                className="max-h-72 w-full object-contain transition-transform duration-150 group-hover:scale-[1.01]"
+              />
+              <span className="pointer-events-none absolute right-2 bottom-2 inline-flex items-center gap-1 rounded-md bg-background/85 px-1.5 py-0.5 text-[11px] font-medium text-foreground shadow-xs">
+                <ZoomIn className="size-3" />
+                <span>预览</span>
+              </span>
+            </UnstyledAction>
+          ) : state.status === "error" ? (
+            <div
+              data-testid="embed-inline-output-error"
+              className="flex w-full flex-col items-center justify-center gap-2 px-3 py-5 text-center text-xs text-foreground-muted"
+            >
+              <div className="flex items-center gap-1.5">
+                <ImageIcon className="size-4 shrink-0" />
+                <span className="max-w-full truncate">
+                  {state.error || "图片加载失败"}
+                </span>
+              </div>
+              <Button
+                type="button"
+                variant="outline"
+                size="xs"
+                data-testid="embed-inline-output-retry-btn"
+                onClick={() => ensureLoaded(outputName, { force: true })}
+                className="gap-1"
+              >
+                <RefreshCw className="size-3" />
+                <span>重试</span>
+              </Button>
+            </div>
+          ) : (
+            <div
+              data-testid="embed-inline-output-loading"
+              className="flex items-center gap-1.5 py-8 text-xs text-foreground-muted"
+            >
+              <Spinner className="size-3.5" />
+              <span>正在加载图片…</span>
+            </div>
+          )}
+        </div>
+        <div className="flex items-center justify-between gap-2 border-t border-border-outline px-2.5 py-1.5">
+          <div className="min-w-0 flex-1">
+            <div
+              className="truncate text-xs font-medium text-foreground"
+              title={displayLabel}
+            >
+              {displayLabel}
+            </div>
+            {displayLabel !== outputName ? (
+              <div
+                className="truncate font-mono text-[10px] text-foreground-muted"
+                title={outputName}
+              >
+                {outputName}
+              </div>
+            ) : null}
+          </div>
+          {onDownload ? (
+            <Button
+              type="button"
+              variant="outline"
+              size="xs"
+              data-testid="embed-inline-output-download-btn"
+              onClick={() => onDownload(outputName)}
+              className="shrink-0 gap-1"
+            >
+              <Download className="size-3" />
+              <span>下载</span>
+            </Button>
+          ) : null}
+        </div>
+      </div>
+    );
+  },
+);
+
+const MarkdownProseWithInlineOutputs = React.memo(
+  function MarkdownProseWithInlineOutputs({
+    content,
+    embedOutputsResolver,
+  }: {
+    content: string;
+    embedOutputsResolver?: EmbedOutputsImageResolver;
+  }): React.ReactElement | null {
+    const rawHtml = React.useMemo(
+      () => renderSafeMarkdownHtml(content, { simplifyLinks: true }),
+      [content],
+    );
+
+    const inlineOutputNames = React.useMemo(() => {
+      if (!rawHtml || !embedOutputsResolver) return [];
+      return extractEmbedOutputImageNamesFromHtml(
+        rawHtml,
+        embedOutputsResolver.matchOutputName,
+      );
+    }, [embedOutputsResolver, rawHtml]);
+
+    React.useEffect(() => {
+      if (!embedOutputsResolver || inlineOutputNames.length === 0) return;
+      for (const name of inlineOutputNames) {
+        embedOutputsResolver.ensureLoaded(name);
+      }
+    }, [embedOutputsResolver, inlineOutputNames]);
+
+    const finalHtml = React.useMemo(() => {
+      if (!rawHtml || !embedOutputsResolver || inlineOutputNames.length === 0) {
+        return rawHtml;
+      }
+      return replaceEmbedOutputImagesInHtml(
+        rawHtml,
+        embedOutputsResolver.matchOutputName,
+        embedOutputsResolver.getState,
+      );
+    }, [embedOutputsResolver, inlineOutputNames.length, rawHtml]);
+
+    const handleClick = React.useCallback(
+      (event: React.MouseEvent<HTMLDivElement>) => {
+        if (!embedOutputsResolver) return;
+        const target = event.target as HTMLElement | null;
+        const node = target?.closest?.("[data-embed-output]") as
+          | HTMLElement
+          | null;
+        if (!node) return;
+        const outputName = node.getAttribute("data-embed-output");
+        if (!outputName) return;
+        const stateAttr = node.getAttribute("data-embed-output-state");
+        if (stateAttr === "error") {
+          embedOutputsResolver.ensureLoaded(outputName, { force: true });
+          return;
         }
-        const html = renderSafeMarkdownHtml(segment.content, {
-          simplifyLinks: true,
-        });
-        if (!html) return null;
-        return (
-          <HtmlContent
-            key={`prose-${index}`}
-            className="coss-chat-prose text-sm"
-            html={html}
-          />
-        );
-      })}
+        const label = node.getAttribute("data-embed-label") || outputName;
+        embedOutputsResolver.onPreview?.(outputName, label);
+      },
+      [embedOutputsResolver],
+    );
+
+    if (!finalHtml) return null;
+    return (
+      <HtmlContent
+        className="coss-chat-prose text-sm"
+        html={finalHtml}
+        onClick={inlineOutputNames.length > 0 ? handleClick : undefined}
+      />
+    );
+  },
+);
+
+export const AssistantMarkdownContent = React.memo(
+  function AssistantMarkdownContent({
+    text,
+    embedOutputsResolver,
+  }: AssistantMarkdownContentProps) {
+    const segments = React.useMemo(() => splitMarkdownCodeBlocks(text), [text]);
+
+    return (
+      <div className="flex min-w-0 flex-col gap-1">
+        {segments.map((segment, index) => {
+          if (segment.kind === "code") {
+            return (
+              <CodeBlockCard
+                key={`code-${index}`}
+                lang={segment.lang}
+                code={segment.code}
+              />
+            );
+          }
+
+          if (!embedOutputsResolver) {
+            const html = renderSafeMarkdownHtml(segment.content, {
+              simplifyLinks: true,
+            });
+            if (!html) return null;
+            return (
+              <HtmlContent
+                key={`prose-${index}`}
+                className="coss-chat-prose text-sm"
+                html={html}
+              />
+            );
+          }
+
+          const subSegments = splitProseWithEmbedOutputImages(
+            segment.content,
+            embedOutputsResolver.matchOutputName,
+          );
+
+          return (
+            <React.Fragment key={`prose-group-${index}`}>
+              {subSegments.map((sub, subIndex) => {
+                if (sub.kind === "output-image") {
+                  return (
+                    <EmbedInlineOutputImageCard
+                      key={`img-${index}-${subIndex}-${sub.outputName}`}
+                      outputName={sub.outputName}
+                      alt={sub.alt}
+                      title={sub.title}
+                      state={embedOutputsResolver.getState(sub.outputName)}
+                      ensureLoaded={embedOutputsResolver.ensureLoaded}
+                      onPreview={embedOutputsResolver.onPreview}
+                      onDownload={embedOutputsResolver.onDownload}
+                    />
+                  );
+                }
+                return (
+                  <MarkdownProseWithInlineOutputs
+                    key={`prose-${index}-${subIndex}`}
+                    content={sub.content}
+                    embedOutputsResolver={embedOutputsResolver}
+                  />
+                );
+              })}
+            </React.Fragment>
+          );
+        })}
+      </div>
+    );
+  },
+);
+
+export function EmbedFilesButton({
+  count,
+  open,
+  onToggle,
+}: {
+  count: number;
+  open: boolean;
+  onToggle: () => void;
+}): React.ReactElement {
+  return (
+    <Button
+      type="button"
+      variant="outline"
+      size="xs"
+      onClick={onToggle}
+      aria-expanded={open}
+      data-testid="embed-files-btn"
+      className="gap-1 whitespace-nowrap"
+    >
+      <FolderOpen className="size-3" />
+      <span>文件</span>
+      {count > 0 ? (
+        <span
+          data-testid="embed-files-count"
+          className="tabular-nums text-[10px] text-foreground-muted"
+        >
+          ({count})
+        </span>
+      ) : null}
+    </Button>
+  );
+}
+
+export function EmbedFilesDrawerContent({
+  files,
+  refreshing,
+  downloadingName,
+  peerDisplayName,
+  getImageState,
+  onRefresh,
+  onRetryImage,
+  onPreviewImage,
+  onDownload,
+}: {
+  files: readonly EmbedOutputFile[];
+  refreshing: boolean;
+  downloadingName: string | null;
+  peerDisplayName?: string | null;
+  getImageState: (outputName: string) => ResolvedEmbedOutputImage;
+  onRefresh: () => void;
+  onRetryImage: (outputName: string) => void;
+  onPreviewImage: (file: EmbedOutputFile) => void;
+  onDownload: (file: EmbedOutputFile) => void;
+}): React.ReactElement {
+  return (
+    <div data-testid="embed-files-drawer-content" className="flex flex-col gap-3">
+      <div className="flex items-center justify-between gap-2">
+        <span className="min-w-0 truncate text-xs text-foreground-muted">
+          {peerDisplayName
+            ? `${peerDisplayName} 的输出文件（outputs · ${files.length}）`
+            : `当前会话输出文件（outputs · ${files.length}）`}
+        </span>
+        <Button
+          type="button"
+          variant="ghost"
+          size="xs"
+          disabled={refreshing}
+          onClick={onRefresh}
+          data-testid="embed-files-refresh-btn"
+          className="h-6 shrink-0 gap-1 px-2 text-[11px]"
+        >
+          {refreshing ? (
+            <Spinner className="size-3" />
+          ) : (
+            <RefreshCw className="size-3" />
+          )}
+          <span>刷新</span>
+        </Button>
+      </div>
+
+      {files.length === 0 ? (
+        <div
+          data-testid="embed-files-empty"
+          className="py-6 text-center text-xs text-foreground-muted"
+        >
+          当前会话暂无生成的文件。
+        </div>
+      ) : (
+        <div className="grid max-h-[60vh] grid-cols-1 gap-2.5 overflow-y-auto pr-0.5 sm:grid-cols-2">
+          {files.map((file) => {
+            const isImage = isEmbedImageOutput(file);
+            const isDownloading = downloadingName === file.name;
+
+            if (isImage) {
+              const imgState = getImageState(file.name);
+              return (
+                <div
+                  key={file.name}
+                  data-testid={`embed-files-item-${file.name}`}
+                  className="flex flex-col overflow-hidden rounded-lg border border-border-outline bg-background"
+                >
+                  <div className="relative flex h-36 items-center justify-center bg-background-secondary">
+                    {imgState.status === "ready" && imgState.url ? (
+                      <UnstyledAction
+                        className="group relative flex h-full w-full items-center justify-center overflow-hidden"
+                        aria-label={`放大预览 ${file.name}`}
+                        data-testid={`embed-files-preview-${file.name}`}
+                        onClick={() => onPreviewImage(file)}
+                      >
+                        <img
+                          src={imgState.url}
+                          alt={file.name}
+                          className="max-h-full max-w-full object-contain transition-transform duration-150 group-hover:scale-[1.02]"
+                        />
+                        <span className="pointer-events-none absolute right-2 bottom-2 inline-flex items-center gap-1 rounded-md bg-background/85 px-1.5 py-0.5 text-[11px] font-medium text-foreground shadow-xs">
+                          <ZoomIn className="size-3" />
+                          <span>预览</span>
+                        </span>
+                      </UnstyledAction>
+                    ) : imgState.status === "error" ? (
+                      <div className="flex flex-col items-center gap-1.5 px-2 text-center text-xs text-foreground-muted">
+                        <ImageIcon className="size-4" />
+                        <span>预览加载失败</span>
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="xs"
+                          onClick={() => onRetryImage(file.name)}
+                          className="gap-1"
+                        >
+                          <RefreshCw className="size-3" />
+                          <span>重试</span>
+                        </Button>
+                      </div>
+                    ) : (
+                      <div className="flex items-center gap-1.5 text-xs text-foreground-muted">
+                        <Spinner className="size-3.5" />
+                        <span>加载预览…</span>
+                      </div>
+                    )}
+                  </div>
+                  <div className="flex items-center justify-between gap-2 border-t border-border-outline px-2.5 py-1.5">
+                    <div className="min-w-0 flex-1">
+                      <div
+                        className="truncate text-xs font-medium text-foreground"
+                        title={file.name}
+                      >
+                        {file.name}
+                      </div>
+                      <div className="text-[11px] text-foreground-muted">
+                        {formatEmbedFileSize(file.size)}
+                      </div>
+                    </div>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="xs"
+                      disabled={isDownloading}
+                      data-testid={`embed-files-download-${file.name}`}
+                      onClick={() => onDownload(file)}
+                      className="shrink-0 gap-1"
+                    >
+                      {isDownloading ? (
+                        <Spinner className="size-3" />
+                      ) : (
+                        <Download className="size-3" />
+                      )}
+                      <span>下载</span>
+                    </Button>
+                  </div>
+                </div>
+              );
+            }
+
+            return (
+              <div
+                key={file.name}
+                data-testid={`embed-files-item-${file.name}`}
+                className="flex items-center gap-2.5 rounded-lg border border-border-outline bg-background px-2.5 py-2"
+              >
+                <div className="flex size-8 shrink-0 items-center justify-center rounded-md bg-background-secondary text-foreground-muted">
+                  <FileText className="size-4" />
+                </div>
+                <div className="min-w-0 flex-1">
+                  <div
+                    className="truncate text-xs font-medium text-foreground"
+                    title={file.name}
+                  >
+                    {file.name}
+                  </div>
+                  <div className="text-[11px] text-foreground-muted">
+                    {formatEmbedFileSize(file.size)}
+                  </div>
+                </div>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="xs"
+                  disabled={isDownloading}
+                  data-testid={`embed-files-download-${file.name}`}
+                  onClick={() => onDownload(file)}
+                  className="shrink-0 gap-1"
+                >
+                  {isDownloading ? (
+                    <Spinner className="size-3" />
+                  ) : (
+                    <Download className="size-3" />
+                  )}
+                  <span>下载</span>
+                </Button>
+              </div>
+            );
+          })}
+        </div>
+      )}
     </div>
   );
-});
+}
 
 const CollapsibleThoughtCard = React.memo(function CollapsibleThoughtCard({
   text,
@@ -821,10 +1273,10 @@ export function EmbedChatShell(): React.ReactElement {
   const [startingKitikAuth, setStartingKitikAuth] = React.useState(false);
   const [codeCopied, setCodeCopied] = React.useState(false);
 
-  // Outputs blob cache & lightbox
-  const [blobCache, setBlobCache] = React.useState<
-    Record<string, CachedOutputBlob>
-  >({});
+  // Outputs drawer, blob cache & lightbox
+  const [filesOpen, setFilesOpen] = React.useState(false);
+  const [filesRefreshing, setFilesRefreshing] = React.useState(false);
+  const [blobCacheVersion, setBlobCacheVersion] = React.useState(0);
   const [downloadingName, setDownloadingName] = React.useState<string | null>(
     null,
   );
@@ -878,7 +1330,10 @@ export function EmbedChatShell(): React.ReactElement {
   const userManuallySelectedViewRef = React.useRef(false);
   const draftRef = React.useRef("");
   const ownEventsLenRef = React.useRef(0);
-  const blobCacheRef = React.useRef<Record<string, CachedOutputBlob>>({});
+  const blobCacheRef = React.useRef<EmbedOutputBlobCache | null>(null);
+  if (blobCacheRef.current === null) {
+    blobCacheRef.current = new EmbedOutputBlobCache();
+  }
   const fileInputRef = React.useRef<HTMLInputElement | null>(null);
   const composerTextareaRef = React.useRef<HTMLTextAreaElement | null>(null);
   const streamEndRef = React.useRef<HTMLDivElement | null>(null);
@@ -891,10 +1346,17 @@ export function EmbedChatShell(): React.ReactElement {
     ownEventsLenRef.current = events.length;
   }, [events.length]);
 
-  // Keep blobCacheRef synced for safe cleanup
+  // Subscribe to authenticated blob cache updates & dispose on unmount
   React.useEffect(() => {
-    blobCacheRef.current = blobCache;
-  }, [blobCache]);
+    const cache = blobCacheRef.current;
+    if (!cache) return;
+    const unsub = cache.subscribe(() => {
+      setBlobCacheVersion((v) => v + 1);
+    });
+    return () => {
+      unsub();
+    };
+  }, []);
 
   const notifyCustomerAccessExpired = React.useCallback((cid: string) => {
     const currentTok = customerTokensRef.current[cid] ?? "";
@@ -909,16 +1371,7 @@ export function EmbedChatShell(): React.ReactElement {
   }, []);
 
   const revokeAllBlobs = React.useCallback(() => {
-    const current = blobCacheRef.current;
-    for (const entry of Object.values(current)) {
-      try {
-        URL.revokeObjectURL(entry.url);
-      } catch {
-        // ignore
-      }
-    }
-    blobCacheRef.current = {};
-    setBlobCache({});
+    blobCacheRef.current?.clear();
   }, []);
 
   React.useEffect(() => {
@@ -927,9 +1380,9 @@ export function EmbedChatShell(): React.ReactElement {
       unsubscribeRef.current = null;
       peerUnsubscribeRef.current?.();
       peerUnsubscribeRef.current = null;
-      revokeAllBlobs();
+      blobCacheRef.current?.dispose();
     };
-  }, [revokeAllBlobs]);
+  }, []);
 
   // Sync theme with initial ?theme= and live kitik:context.theme
   React.useEffect(() => {
@@ -1168,6 +1621,8 @@ export function EmbedChatShell(): React.ReactElement {
     userManuallySelectedViewRef.current = false;
     revokeAllBlobs();
     setLightbox(null);
+    setFilesOpen(false);
+    setFilesRefreshing(false);
     setPeerSessions([]);
     setActivePeerSessionId(null);
     setViewedPeerAt({});
@@ -1554,52 +2009,87 @@ export function EmbedChatShell(): React.ReactElement {
   const viewedLoading = isViewingPeer ? loadingPeerSession : loadingSession;
   const viewedCustomerAccessToken = isViewingPeer ? activeCustomerToken : null;
 
-  // Auto-fetch image output thumbnails with Bearer auth (and customerAccessToken for peer outputs)
+  // Close lightbox when switching between own and colleague peer sessions
   React.useEffect(() => {
-    if (!viewedSessionId || viewedOutputs.length === 0) return;
-    let cancelled = false;
-    const imageFiles = viewedOutputs.filter((file) => isEmbedImageOutput(file));
-    for (const file of imageFiles) {
-      const cacheKey = `${viewedSessionId}:${file.name}:${file.modifiedAt}`;
-      if (blobCacheRef.current[cacheKey]) continue;
-      void fetchEmbedOutputBlob(viewedSessionId, file.name, {
-        customerAccessToken: viewedCustomerAccessToken,
-      })
-        .then((result) => {
-          if (cancelled) {
-            URL.revokeObjectURL(result.url);
-            return;
-          }
-          setBlobCache((prev) => {
-            if (prev[cacheKey]) {
-              URL.revokeObjectURL(result.url);
-              return prev;
-            }
-            return {
-              ...prev,
-              [cacheKey]: {
-                key: cacheKey,
-                blob: result.blob,
-                url: result.url,
-                mime: result.mime,
-              },
-            };
-          });
-        })
-        .catch((err) => {
-          if (!cancelled && isCustomerAccessExpiredError(err) && customerId) {
-            setPeerAccessExpired(true);
-            notifyCustomerAccessExpired(customerId);
-          }
-          // Thumbnail load failure is non-fatal; user can still click Download
-        });
+    setLightbox(null);
+  }, [activePeerSessionId]);
+
+  const handleOutputBlobError = React.useCallback(
+    (err: unknown) => {
+      if (isCustomerAccessExpiredError(err) && customerId) {
+        setPeerAccessExpired(true);
+        notifyCustomerAccessExpired(customerId);
+      }
+    },
+    [customerId, notifyCustomerAccessExpired],
+  );
+
+  const outputModifiedByName = React.useMemo(() => {
+    const map = new Map<string, string | number>();
+    for (const file of viewedOutputs) {
+      map.set(file.name, file.modifiedAt);
     }
-    return () => {
-      cancelled = true;
-    };
+    return map;
+  }, [viewedOutputs]);
+
+  // Refresh outputs list when the Files drawer opens
+  const handleRefreshViewedOutputs = React.useCallback(async () => {
+    if (!viewedSessionId) return;
+    setFilesRefreshing(true);
+    try {
+      if (isViewingPeer && customerId) {
+        await refreshPeerOutputs(
+          viewedSessionId,
+          customerId,
+          viewedCustomerAccessToken,
+        );
+      } else {
+        await refreshOutputs(viewedSessionId);
+      }
+    } finally {
+      setFilesRefreshing(false);
+    }
   }, [
     customerId,
-    notifyCustomerAccessExpired,
+    isViewingPeer,
+    refreshOutputs,
+    refreshPeerOutputs,
+    viewedCustomerAccessToken,
+    viewedSessionId,
+  ]);
+
+  React.useEffect(() => {
+    if (!filesOpen || !viewedSessionId) return;
+    void handleRefreshViewedOutputs();
+  }, [filesOpen, handleRefreshViewedOutputs, viewedSessionId]);
+
+  // Load thumbnails when Files drawer is open, refresh stale cached images,
+  // and retry images that previously 404'd before the file appeared in viewedOutputs.
+  React.useEffect(() => {
+    const cache = blobCacheRef.current;
+    if (!cache || !viewedSessionId || viewedOutputs.length === 0) return;
+    const imageFiles = viewedOutputs.filter((file) => isEmbedImageOutput(file));
+    for (const file of imageFiles) {
+      const existing = cache.get(viewedSessionId, file.name);
+      const isStale =
+        existing !== null &&
+        existing.modifiedAt !== null &&
+        existing.modifiedAt !== file.modifiedAt;
+      const hadError =
+        !peerAccessExpired && cache.getError(viewedSessionId, file.name) !== null;
+      if (filesOpen || isStale || hadError) {
+        void cache.load(viewedSessionId, file.name, {
+          customerAccessToken: viewedCustomerAccessToken,
+          modifiedAt: file.modifiedAt,
+          force: hadError,
+          onError: handleOutputBlobError,
+        });
+      }
+    }
+  }, [
+    filesOpen,
+    handleOutputBlobError,
+    peerAccessExpired,
     viewedCustomerAccessToken,
     viewedOutputs,
     viewedSessionId,
@@ -1608,7 +2098,7 @@ export function EmbedChatShell(): React.ReactElement {
   // Auto-scroll stream to latest message
   React.useEffect(() => {
     streamEndRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
-  }, [viewedEvents.length, viewedOutputs.length, activePeerSessionId]);
+  }, [viewedEvents.length, activePeerSessionId]);
 
   const chatItems: EmbedChatItem[] = React.useMemo(
     () => buildEmbedChatItems(viewedEvents),
@@ -1923,21 +2413,21 @@ export function EmbedChatShell(): React.ReactElement {
     ],
   );
 
-  const handleDownloadOutput = React.useCallback(
-    async (file: EmbedOutputFile) => {
+  const handleDownloadOutputByName = React.useCallback(
+    async (outputName: string) => {
       if (!viewedSessionId) return;
-      const cacheKey = `${viewedSessionId}:${file.name}:${file.modifiedAt}`;
-      const cached = blobCacheRef.current[cacheKey];
+      const downloadName = outputName.split("/").pop() || outputName;
+      const cached = blobCacheRef.current?.get(viewedSessionId, outputName);
       if (cached) {
-        triggerBlobDownload(cached.blob, file.name);
+        triggerBlobDownload(cached.blob, downloadName);
         return;
       }
-      setDownloadingName(file.name);
+      setDownloadingName(outputName);
       try {
-        const result = await fetchEmbedOutputBlob(viewedSessionId, file.name, {
+        const result = await fetchEmbedOutputBlob(viewedSessionId, outputName, {
           customerAccessToken: viewedCustomerAccessToken,
         });
-        triggerBlobDownload(result.blob, file.name);
+        triggerBlobDownload(result.blob, downloadName);
         URL.revokeObjectURL(result.url);
       } catch (err) {
         if (isCustomerAccessExpiredError(err) && customerId) {
@@ -1951,7 +2441,7 @@ export function EmbedChatShell(): React.ReactElement {
           setComposerError(err instanceof Error ? err.message : "下载文件失败");
         }
       } finally {
-        setDownloadingName((curr) => (curr === file.name ? null : curr));
+        setDownloadingName((curr) => (curr === outputName ? null : curr));
       }
     },
     [
@@ -1962,6 +2452,94 @@ export function EmbedChatShell(): React.ReactElement {
       viewedSessionId,
     ],
   );
+
+  const handleDownloadOutput = React.useCallback(
+    async (file: EmbedOutputFile) => {
+      await handleDownloadOutputByName(file.name);
+    },
+    [handleDownloadOutputByName],
+  );
+
+  const handlePreviewOutputByName = React.useCallback(
+    (outputName: string, label?: string) => {
+      if (!viewedSessionId) return;
+      const cache = blobCacheRef.current;
+      if (!cache) return;
+      const downloadName = outputName.split("/").pop() || outputName;
+      const cached = cache.get(viewedSessionId, outputName);
+      if (cached) {
+        setLightbox({
+          name: label || outputName,
+          downloadName,
+          url: cached.url,
+          blob: cached.blob,
+        });
+        return;
+      }
+      void cache
+        .load(viewedSessionId, outputName, {
+          customerAccessToken: viewedCustomerAccessToken,
+          modifiedAt: outputModifiedByName.get(outputName) ?? null,
+          onError: handleOutputBlobError,
+        })
+        .then((loaded) => {
+          if (!loaded) return;
+          setLightbox({
+            name: label || outputName,
+            downloadName,
+            url: loaded.url,
+            blob: loaded.blob,
+          });
+        });
+    },
+    [
+      handleOutputBlobError,
+      outputModifiedByName,
+      viewedCustomerAccessToken,
+      viewedSessionId,
+    ],
+  );
+
+  const embedOutputsResolver = React.useMemo<
+    EmbedOutputsImageResolver | undefined
+  >(() => {
+    // Reference blobCacheVersion so AssistantMarkdownContent re-renders when cached blobs resolve
+    void blobCacheVersion;
+    if (!viewedSessionId) return undefined;
+    const cache = blobCacheRef.current;
+    if (!cache) return undefined;
+    return {
+      matchOutputName: (src: string) =>
+        resolveEmbedOutputName(src, viewedOutputs, {
+          sessionId: viewedSessionId,
+        }),
+      getState: (outputName: string) =>
+        cache.getState(viewedSessionId, outputName),
+      ensureLoaded: (outputName: string, opts?: { force?: boolean }) => {
+        void cache.load(viewedSessionId, outputName, {
+          customerAccessToken: viewedCustomerAccessToken,
+          modifiedAt: outputModifiedByName.get(outputName) ?? null,
+          force: opts?.force,
+          onError: handleOutputBlobError,
+        });
+      },
+      onPreview: (outputName: string, label?: string) => {
+        handlePreviewOutputByName(outputName, label);
+      },
+      onDownload: (outputName: string) => {
+        void handleDownloadOutputByName(outputName);
+      },
+    };
+  }, [
+    blobCacheVersion,
+    handleDownloadOutputByName,
+    handleOutputBlobError,
+    handlePreviewOutputByName,
+    outputModifiedByName,
+    viewedCustomerAccessToken,
+    viewedOutputs,
+    viewedSessionId,
+  ]);
 
   const handleComposerKeyDown = React.useCallback(
     (event: React.KeyboardEvent<HTMLTextAreaElement>) => {
@@ -2169,7 +2747,7 @@ export function EmbedChatShell(): React.ReactElement {
             {statusIndicator.label}
           </span>
         </div>
-        <div className="flex shrink-0 items-center gap-1.5">
+        <div className="flex shrink-0 items-center gap-1 min-[480px]:gap-1.5">
           {sessionId && !authExpired && consultTargets.length > 0 ? (
             <Button
               type="button"
@@ -2177,11 +2755,18 @@ export function EmbedChatShell(): React.ReactElement {
               size="xs"
               onClick={() => setConsultOpen(true)}
               data-testid="embed-consult-btn"
-              className="gap-1"
+              className="gap-1 whitespace-nowrap"
             >
               <MessageSquareMore className="size-3" />
               <span>协查</span>
             </Button>
+          ) : null}
+          {viewedSessionId && !authExpired ? (
+            <EmbedFilesButton
+              count={viewedOutputs.length}
+              open={filesOpen}
+              onToggle={() => setFilesOpen((v) => !v)}
+            />
           ) : null}
           {sessionId && !authExpired ? (
             <Button
@@ -2190,7 +2775,7 @@ export function EmbedChatShell(): React.ReactElement {
               size="xs"
               onClick={() => setMemoryOpen(true)}
               data-testid="embed-memory-btn"
-              className="gap-1"
+              className="gap-1 whitespace-nowrap"
             >
               <BookMarked className="size-3" />
               <span>记忆</span>
@@ -2207,7 +2792,7 @@ export function EmbedChatShell(): React.ReactElement {
               setPendingContinueFrom(null);
               setForceNewCounter((n) => n + 1);
             }}
-            className="gap-1"
+            className="gap-1 whitespace-nowrap"
           >
             <RefreshCw className="size-3" />
             <span>新对话</span>
@@ -2419,7 +3004,10 @@ export function EmbedChatShell(): React.ReactElement {
                       data-testid="embed-assistant-message"
                       className={EMBED_ASSISTANT_MESSAGE_CLASS}
                     >
-                      <AssistantMarkdownContent text={item.text} />
+                      <AssistantMarkdownContent
+                        text={item.text}
+                        embedOutputsResolver={embedOutputsResolver}
+                      />
                     </div>
                   );
                 case "error":
@@ -2497,148 +3085,6 @@ export function EmbedChatShell(): React.ReactElement {
                   ) : undefined
                 }
               />
-            ) : null}
-
-            {/* Inline ./outputs/ artifacts gallery/strip */}
-            {viewedOutputs.length > 0 ? (
-              <CardFrame className="mt-1">
-                <CardPanel className="flex flex-col gap-2.5 p-3">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-xs font-semibold text-foreground">
-                      生成的文件（outputs · {viewedOutputs.length}）
-                    </span>
-                    {viewedSessionId ? (
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="xs"
-                        onClick={() => {
-                          if (isViewingPeer && customerId) {
-                            void refreshPeerOutputs(
-                              viewedSessionId,
-                              customerId,
-                              viewedCustomerAccessToken,
-                            );
-                          } else {
-                            void refreshOutputs(viewedSessionId);
-                          }
-                        }}
-                        className="h-6 gap-1 px-2 text-[11px]"
-                      >
-                        <RefreshCw className="size-3" />
-                        <span>刷新</span>
-                      </Button>
-                    ) : null}
-                  </div>
-                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                    {viewedOutputs.map((file) => {
-                      const isImage = isEmbedImageOutput(file);
-                      const cacheKey = `${viewedSessionId ?? ""}:${file.name}:${file.modifiedAt}`;
-                      const cached = blobCache[cacheKey];
-                      const isDownloading = downloadingName === file.name;
-
-                      if (isImage) {
-                        return (
-                          <div
-                            key={file.name}
-                            className="flex flex-col overflow-hidden rounded-lg border border-border-outline bg-background"
-                          >
-                            <div className="relative flex h-36 items-center justify-center bg-background-secondary">
-                              {cached ? (
-                                <UnstyledAction
-                                  className="group relative flex h-full w-full items-center justify-center overflow-hidden"
-                                  aria-label={`放大预览 ${file.name}`}
-                                  onClick={() =>
-                                    setLightbox({
-                                      name: file.name,
-                                      url: cached.url,
-                                      blob: cached.blob,
-                                    })
-                                  }
-                                >
-                                  <img
-                                    src={cached.url}
-                                    alt={file.name}
-                                    className="max-h-full max-w-full object-contain transition-transform duration-150 group-hover:scale-[1.02]"
-                                  />
-                                  <span className="pointer-events-none absolute right-2 bottom-2 inline-flex items-center gap-1 rounded-md bg-background/85 px-1.5 py-0.5 text-[11px] font-medium text-foreground shadow-xs">
-                                    <ZoomIn className="size-3" />
-                                    <span>预览</span>
-                                  </span>
-                                </UnstyledAction>
-                              ) : (
-                                <div className="flex items-center gap-1.5 text-xs text-foreground-muted">
-                                  <ImageIcon className="size-4" />
-                                  <span>加载预览…</span>
-                                </div>
-                              )}
-                            </div>
-                            <div className="flex items-center justify-between gap-2 border-t border-border-outline px-2.5 py-1.5">
-                              <div className="min-w-0 flex-1">
-                                <div className="truncate text-xs font-medium text-foreground">
-                                  {file.name}
-                                </div>
-                                <div className="text-[11px] text-foreground-muted">
-                                  {formatEmbedFileSize(file.size)}
-                                </div>
-                              </div>
-                              <Button
-                                type="button"
-                                variant="outline"
-                                size="xs"
-                                disabled={isDownloading}
-                                onClick={() => void handleDownloadOutput(file)}
-                                className="shrink-0 gap-1"
-                              >
-                                {isDownloading ? (
-                                  <Spinner className="size-3" />
-                                ) : (
-                                  <Download className="size-3" />
-                                )}
-                                <span>下载</span>
-                              </Button>
-                            </div>
-                          </div>
-                        );
-                      }
-
-                      return (
-                        <div
-                          key={file.name}
-                          className="flex items-center gap-2.5 rounded-lg border border-border-outline bg-background px-2.5 py-2"
-                        >
-                          <div className="flex size-8 shrink-0 items-center justify-center rounded-md bg-background-secondary text-foreground-muted">
-                            <FileText className="size-4" />
-                          </div>
-                          <div className="min-w-0 flex-1">
-                            <div className="truncate text-xs font-medium text-foreground">
-                              {file.name}
-                            </div>
-                            <div className="text-[11px] text-foreground-muted">
-                              {formatEmbedFileSize(file.size)}
-                            </div>
-                          </div>
-                          <Button
-                            type="button"
-                            variant="outline"
-                            size="xs"
-                            disabled={isDownloading}
-                            onClick={() => void handleDownloadOutput(file)}
-                            className="shrink-0 gap-1"
-                          >
-                            {isDownloading ? (
-                              <Spinner className="size-3" />
-                            ) : (
-                              <Download className="size-3" />
-                            )}
-                            <span>下载</span>
-                          </Button>
-                        </div>
-                      );
-                    })}
-                  </div>
-                </CardPanel>
-              </CardFrame>
             ) : null}
 
             <div ref={streamEndRef} />
@@ -2803,50 +3249,68 @@ export function EmbedChatShell(): React.ReactElement {
         </footer>
       )}
 
-      {/* Image output click-to-zoom lightbox (backed by odk-ui Dialog) */}
+      {/* Session Output Files Drawer Dialog (same pattern as Memory dialog) */}
       <Dialog
-        open={Boolean(lightbox)}
-        onOpenChange={(open) => {
-          if (!open) setLightbox(null);
-        }}
-        maxWidth="xl"
-        aria-label="图片预览"
+        open={filesOpen}
+        onOpenChange={setFilesOpen}
+        maxWidth="md"
+        aria-label="生成的文件"
+        data-testid="embed-files-dialog"
       >
         <DialogHeader>
-          <DialogTitle className="truncate">{lightbox?.name}</DialogTitle>
+          <DialogTitle className="flex flex-wrap items-center gap-2">
+            <span>生成的文件</span>
+            <Badge variant="brand" size="sm">
+              {viewedOutputs.length}
+            </Badge>
+            {activePeerSession ? (
+              <Badge variant="neutral" size="sm">
+                {activePeerSession.displayName} · 只读
+              </Badge>
+            ) : null}
+          </DialogTitle>
+          <DialogDescription>
+            {activePeerSession
+              ? `查看 ${activePeerSession.displayName} 在当前客户会话中生成的输出文件（outputs，只读）。`
+              : "查看当前客户会话生成的输出文件（outputs），支持图片预览与原文件下载。"}
+          </DialogDescription>
         </DialogHeader>
         <DialogBody>
-          {lightbox ? (
-            <div className="flex max-h-[70vh] items-center justify-center overflow-auto rounded-lg bg-background-secondary p-2">
-              <img
-                src={lightbox.url}
-                alt={lightbox.name}
-                className="max-h-[65vh] max-w-full object-contain"
-              />
-            </div>
-          ) : null}
+          <EmbedFilesDrawerContent
+            files={viewedOutputs}
+            refreshing={filesRefreshing}
+            downloadingName={downloadingName}
+            peerDisplayName={activePeerSession?.displayName ?? null}
+            getImageState={(outputName) =>
+              viewedSessionId && blobCacheRef.current
+                ? blobCacheRef.current.getState(viewedSessionId, outputName)
+                : { outputName, status: "loading" }
+            }
+            onRefresh={() => void handleRefreshViewedOutputs()}
+            onRetryImage={(outputName) => {
+              if (!viewedSessionId || !blobCacheRef.current) return;
+              void blobCacheRef.current.load(viewedSessionId, outputName, {
+                customerAccessToken: viewedCustomerAccessToken,
+                modifiedAt: outputModifiedByName.get(outputName) ?? null,
+                force: true,
+                onError: handleOutputBlobError,
+              });
+            }}
+            onPreviewImage={(file) =>
+              handlePreviewOutputByName(file.name, file.name)
+            }
+            onDownload={(file) => void handleDownloadOutput(file)}
+          />
         </DialogBody>
         <DialogFooter>
           <Button
             type="button"
             variant="outline"
             size="sm"
-            onClick={() => setLightbox(null)}
+            onClick={() => setFilesOpen(false)}
           >
             关闭
           </Button>
-          {lightbox ? (
-            <Button
-              type="button"
-              variant="primary"
-              size="sm"
-              onClick={() => triggerBlobDownload(lightbox.blob, lightbox.name)}
-              className="gap-1.5"
-            >
-              <Download className="size-3.5" />
-              <span>下载原图</span>
-            </Button>
-          ) : null}
         </DialogFooter>
       </Dialog>
 
@@ -3149,6 +3613,56 @@ export function EmbedChatShell(): React.ReactElement {
           >
             关闭
           </Button>
+        </DialogFooter>
+      </Dialog>
+
+      {/* Image output click-to-zoom lightbox (rendered last so it stacks cleanly above Files dialog) */}
+      <Dialog
+        open={Boolean(lightbox)}
+        onOpenChange={(open) => {
+          if (!open) setLightbox(null);
+        }}
+        maxWidth="xl"
+        aria-label="图片预览"
+        data-testid="embed-lightbox-dialog"
+      >
+        <DialogHeader>
+          <DialogTitle className="truncate">{lightbox?.name}</DialogTitle>
+        </DialogHeader>
+        <DialogBody>
+          {lightbox ? (
+            <div className="flex max-h-[70vh] items-center justify-center overflow-auto rounded-lg bg-background-secondary p-2">
+              <img
+                src={lightbox.url}
+                alt={lightbox.name}
+                className="max-h-[65vh] max-w-full object-contain"
+              />
+            </div>
+          ) : null}
+        </DialogBody>
+        <DialogFooter>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={() => setLightbox(null)}
+          >
+            关闭
+          </Button>
+          {lightbox ? (
+            <Button
+              type="button"
+              variant="primary"
+              size="sm"
+              onClick={() =>
+                triggerBlobDownload(lightbox.blob, lightbox.downloadName)
+              }
+              className="gap-1.5"
+            >
+              <Download className="size-3.5" />
+              <span>下载原图</span>
+            </Button>
+          ) : null}
         </DialogFooter>
       </Dialog>
     </div>

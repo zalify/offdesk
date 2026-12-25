@@ -664,6 +664,10 @@ describe("embedChatApi ODK-366 customerAccessToken & peer session helpers", () =
       "/api/embed/sessions/peer_1/outputs/quote.pdf",
     );
 
+    expect(buildEmbedOutputFileUrl("peer_1", "charts/q1 2026.png")).toBe(
+      "/api/embed/sessions/peer_1/outputs/charts/q1%202026.png",
+    );
+
     const fetchMock = vi
       .fn<typeof fetch>()
       .mockResolvedValueOnce(
