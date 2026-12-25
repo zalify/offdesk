@@ -9,6 +9,28 @@ export type ConversationAgentBrand =
   | "terminal";
 
 const RAW_ENV_LAUNCH_RE = /^env(?:\s+[A-Z0-9_]+=\S+)+(?:\s+(.*))?$/i;
+const RAW_CLI_LAUNCH_RE =
+  /^(agy|claude|codex|gemini|antigravity|fish|zsh|bash|sh|node|python3?)(\s+|$)/i;
+const RAW_CLI_FLAG_RE =
+  /--conversation\b|--resume\b|--dangerously-skip-permissions\b/i;
+const RAW_PATH_TITLE_RE =
+  /^(~\/|\/[a-zA-Z0-9_.-]+\/|\.{1,2}\/|[A-Za-z]:\\)/;
+
+/**
+ * Returns true when a terminal title is just a raw CLI command launch,
+ * CLI session flag, or bare filesystem path (e.g. `agy --conversation 4 ~/p/webmux`,
+ * `~/p/webmux`, `/Users/me/repo`) rather than a human-meaningful conversation title.
+ */
+export function isRawCliOrPathTitle(raw?: string | null): boolean {
+  if (!raw) return false;
+  const trimmed = raw.trim();
+  if (!trimmed) return false;
+  return (
+    RAW_CLI_LAUNCH_RE.test(trimmed) ||
+    RAW_CLI_FLAG_RE.test(trimmed) ||
+    RAW_PATH_TITLE_RE.test(trimmed)
+  );
+}
 
 /**
  * Strip leading Claude Code status/brand glyphs (e.g. `✳ `, `✴ `, `* `,
@@ -24,6 +46,9 @@ export function cleanConversationTitle(title: string, fallback = ""): string {
     if (!cmd || /^(claude|codex|gemini|agy|antigravity)(\s+--.*)?$/i.test(cmd)) {
       return fallback;
     }
+    if (fallback && isRawCliOrPathTitle(cmd)) {
+      return fallback;
+    }
     return cmd;
   }
   const cleaned = trimmed
@@ -34,6 +59,9 @@ export function cleanConversationTitle(title: string, fallback = ""): string {
   if (!unwrapped) {
     // Pure system boilerplate (e.g. truncated "[Offdesk] 你是 Bot「...").
     // Never leak the raw system prefix back into the sidebar title.
+    return fallback;
+  }
+  if (fallback && isRawCliOrPathTitle(unwrapped)) {
     return fallback;
   }
   return unwrapped;

@@ -3,8 +3,18 @@ import type { BotGroupSummary } from "@/lib/botGroupsApi";
 import { formatBotDueCountdown } from "@/lib/botDueStatus";
 import { buildAgentByTerminalMap } from "@/lib/pinnedUnreadFocus";
 import type { ThreadLiveActivity } from "@/lib/threadLiveActivity";
+import {
+  plainPreview,
+  stripOwnerPrefix,
+  systemLead,
+  systemLineText,
+} from "@/lib/assistantModel";
+import { stripOffdeskSystemTitlePrefix } from "@/lib/threadTitleAndRecap";
 import { ORG_OVERVIEW_SCOPE_ID } from "@/lib/unifiedSpaces";
-import { cleanConversationTitle } from "@/components/PrecisionAgentIcon.web";
+import {
+  cleanConversationTitle,
+  isRawCliOrPathTitle,
+} from "@/components/PrecisionAgentIcon.web";
 import type { PrecisionAgentMember } from "@/components/PrecisionDesktopShell.web";
 
 export type ImInboxFilter = "all" | "unread" | "approval" | "pinned";
@@ -59,6 +69,7 @@ const GENERIC_THREAD_TITLES = new Set([
   "sh",
   "terminal",
   "offdesk",
+  "~",
 ]);
 
 function cleanSingleLine(raw?: string | null): string {
@@ -67,6 +78,43 @@ function cleanSingleLine(raw?: string | null): string {
     .replace(/[\r\n\t]+/g, " ")
     .replace(/\s{2,}/g, " ")
     .trim();
+}
+
+/**
+ * Format a Bot's latest Hub chat message (`last_text` / `last_role`) into a clean
+ * single-line IM preview: strips `[Offdesk]` system wrappers and markdown syntax,
+ * collapses whitespace, and prefixes `你：` / `You: ` when the user spoke last.
+ */
+export function formatLastMessagePreview(
+  lastText?: string | null,
+  lastRole?: string | null,
+  isZh = true,
+): string {
+  if (!lastText) return "";
+  const trimmed = lastText.trim();
+  if (!trimmed) return "";
+
+  const isOwnerWrapper = stripOwnerPrefix(trimmed) !== null;
+  const isSystemWrapper = !isOwnerWrapper && systemLineText(trimmed) !== null;
+
+  if (isSystemWrapper) {
+    const unwrapped = stripOffdeskSystemTitlePrefix(trimmed);
+    if (!unwrapped) return "";
+    const sys = systemLineText(unwrapped);
+    const cleaned = plainPreview(sys ?? unwrapped);
+    if (!cleaned) return "";
+    return cleanSingleLine(sys !== null ? systemLead(cleaned) : cleaned);
+  }
+
+  const cleaned = plainPreview(trimmed);
+  if (!cleaned) return "";
+  const body = cleanSingleLine(cleaned);
+  if (!body) return "";
+
+  if (lastRole === "user" || isOwnerWrapper) {
+    return isZh ? `你：${body}` : `You: ${body}`;
+  }
+  return body;
 }
 
 function normalizeSpaceId(raw?: string | null): string | null {
@@ -260,16 +308,27 @@ export function buildImInboxRows(params: {
       : 0;
 
     const rawCleanedTitle = cleanSingleLine(cleanConversationTitle(thread.title));
+    const isRawCliOrPath = isRawCliOrPathTitle(rawCleanedTitle);
     const isGenericTitle =
       !rawCleanedTitle ||
+      isRawCliOrPath ||
       GENERIC_THREAD_TITLES.has(rawCleanedTitle.toLowerCase());
 
     const agentName = cleanSingleLine(agent?.name);
     const agentRole = cleanSingleLine(agent?.role);
+    const taskRef = cleanSingleLine(agent?.sessionTaskRefs?.[id]);
     const title =
       agentName && isGenericTitle
-        ? agentName
-        : rawCleanedTitle || agentName || thread.ref || id;
+        ? !isPrimaryForAgent && taskRef
+          ? `${agentName} · ${taskRef}`
+          : !isPrimaryForAgent
+            ? `${agentName} · ${isZh ? "支线会话" : "Sub-chat"}`
+            : agentName
+        : (!isRawCliOrPath ? rawCleanedTitle : "") ||
+          agentName ||
+          thread.ref ||
+          rawCleanedTitle ||
+          id;
 
     let subtitle: string | undefined;
     if (agentName && !sameText(agentName, title)) {
@@ -279,6 +338,9 @@ export function buildImInboxRows(params: {
     }
 
     const liveSummary = cleanSingleLine(live?.summary);
+    const formattedLastMessage = isPrimaryForAgent
+      ? formatLastMessagePreview(agent?.lastText, agent?.lastRole, isZh)
+      : "";
     const statusText = isPrimaryForAgent ? cleanSingleLine(agent?.statusText) : "";
     const isActiveTone =
       status.tone === "approval" ||
@@ -288,6 +350,7 @@ export function buildImInboxRows(params: {
 
     const preview =
       liveSummary ||
+      formattedLastMessage ||
       statusText ||
       (isActiveTone
         ? status.label
@@ -298,6 +361,7 @@ export function buildImInboxRows(params: {
       thread.updatedAt || 0,
       thread.createdAt || 0,
       live?.startedAtMs || 0,
+      isPrimaryForAgent ? agent?.lastAt || 0 : 0,
     );
 
     entries.push({
@@ -370,6 +434,11 @@ export function buildImInboxRows(params: {
     const subtitle = role && !sameText(role, title) ? role : undefined;
 
     const liveSummary = cleanSingleLine(live?.summary);
+    const formattedLastMessage = formatLastMessagePreview(
+      agent.lastText,
+      agent.lastRole,
+      isZh,
+    );
     const statusText = cleanSingleLine(agent.statusText);
     const isActiveTone =
       status.tone === "approval" ||
@@ -379,6 +448,7 @@ export function buildImInboxRows(params: {
 
     const preview =
       liveSummary ||
+      formattedLastMessage ||
       statusText ||
       (isActiveTone ? status.label : role || status.label);
 
@@ -404,7 +474,7 @@ export function buildImInboxRows(params: {
         needsApproval,
         working: status.tone === "working",
         dueBadge: computeDueBadge(agent, isZh, now),
-        lastActivityMs: live?.startedAtMs || 0,
+        lastActivityMs: Math.max(live?.startedAtMs || 0, agent.lastAt || 0),
         spaceId: normalizeSpaceId(agent.spaceId),
       },
     });
