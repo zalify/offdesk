@@ -7,12 +7,13 @@ export const DEFAULT_EMBED_ALLOWED_ORIGINS: readonly string[] = [
 ];
 
 export interface KitikContextMessage {
-  type: "kitik:context";
+  type: "kitik:context" | "offdesk:context";
   customerId: string;
   customerName?: string;
   threadId?: string;
   channel?: string;
   theme?: EmbedThemePreference;
+  customerAccessToken?: string;
 }
 
 export interface EmbedReadyMessage {
@@ -23,7 +24,15 @@ export interface EmbedAuthExpiredMessage {
   type: "offdesk:auth_expired";
 }
 
-export type EmbedOutboundMessage = EmbedReadyMessage | EmbedAuthExpiredMessage;
+export interface EmbedCustomerAccessExpiredMessage {
+  type: "offdesk:customer_access_expired";
+  customerId: string;
+}
+
+export type EmbedOutboundMessage =
+  | EmbedReadyMessage
+  | EmbedAuthExpiredMessage
+  | EmbedCustomerAccessExpiredMessage;
 
 export interface EmbedUrlParams {
   embed: string | null;
@@ -133,14 +142,14 @@ export function parseEmbedTheme(value: unknown): EmbedThemePreference | null {
 }
 
 /**
- * Type-safe parser for inbound `Kitik -> Offdesk` `kitik:context` postMessages.
+ * Type-safe parser for inbound `Kitik -> Offdesk` `kitik:context` / `offdesk:context` postMessages.
  */
 export function parseKitikContextMessage(data: unknown): KitikContextMessage | null {
   if (!data || typeof data !== "object" || Array.isArray(data)) {
     return null;
   }
   const record = data as Record<string, unknown>;
-  if (record.type !== "kitik:context") {
+  if (record.type !== "kitik:context" && record.type !== "offdesk:context") {
     return null;
   }
   const customerId = parseOptionalNonEmptyString(record.customerId);
@@ -151,14 +160,18 @@ export function parseKitikContextMessage(data: unknown): KitikContextMessage | n
   const threadId = parseOptionalNonEmptyString(record.threadId);
   const channel = parseOptionalNonEmptyString(record.channel);
   const theme = parseEmbedTheme(record.theme) ?? undefined;
+  const customerAccessToken = parseOptionalNonEmptyString(
+    record.customerAccessToken,
+  );
 
   return {
-    type: "kitik:context",
+    type: record.type,
     customerId,
     ...(customerName !== undefined ? { customerName } : {}),
     ...(threadId !== undefined ? { threadId } : {}),
     ...(channel !== undefined ? { channel } : {}),
     ...(theme !== undefined ? { theme } : {}),
+    ...(customerAccessToken !== undefined ? { customerAccessToken } : {}),
   };
 }
 
@@ -216,6 +229,29 @@ export function sendEmbedAuthExpired(
 ): boolean {
   return postValidatedEmbedMessage(
     { type: "offdesk:auth_expired" },
+    targetOrigin,
+    allowedOrigins,
+    targetWindow,
+  );
+}
+
+/**
+ * Post `{ type: "offdesk:customer_access_expired", customerId }` to a strictly
+ * validated parent origin (never `"*"`) so the parent can refresh `customerAccessToken`.
+ */
+export function sendEmbedCustomerAccessExpired(
+  customerId: string,
+  targetOrigin: string | null | undefined,
+  allowedOrigins: readonly string[] = buildAllowedEmbedOrigins(),
+  targetWindow?: PostMessageTarget | null,
+): boolean {
+  const normalizedCustomerId = parseOptionalNonEmptyString(customerId);
+  if (!normalizedCustomerId) return false;
+  return postValidatedEmbedMessage(
+    {
+      type: "offdesk:customer_access_expired",
+      customerId: normalizedCustomerId,
+    },
     targetOrigin,
     allowedOrigins,
     targetWindow,

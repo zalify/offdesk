@@ -9,6 +9,7 @@ import {
   parseKitikContextMessage,
   resolveInitialParentOrigin,
   sendEmbedAuthExpired,
+  sendEmbedCustomerAccessExpired,
   sendEmbedReady,
   stripEmbedCodeFromUrl,
 } from "./embedBridge";
@@ -94,6 +95,18 @@ describe("embedBridge postMessage protocol", () => {
       type: "kitik:context",
       customerId: "cust_1",
     });
+
+    expect(
+      parseKitikContextMessage({
+        type: "offdesk:context",
+        customerId: " cust_99 ",
+        customerAccessToken: " cat_jwt_abc ",
+      }),
+    ).toEqual({
+      type: "offdesk:context",
+      customerId: "cust_99",
+      customerAccessToken: "cat_jwt_abc",
+    });
   });
 
   it("rejects malformed or unrelated postMessage payloads", () => {
@@ -129,6 +142,38 @@ describe("embedBridge postMessage protocol", () => {
     expect(postMessage).toHaveBeenLastCalledWith(
       { type: "offdesk:auth_expired" },
       "https://kitik-cn.yunzhua.cc",
+    );
+
+    expect(
+      sendEmbedCustomerAccessExpired("cust_42", "*", allowed, target),
+    ).toBe(false);
+    expect(
+      sendEmbedCustomerAccessExpired(
+        "cust_42",
+        "https://evil.example.com",
+        allowed,
+        target,
+      ),
+    ).toBe(false);
+    expect(
+      sendEmbedCustomerAccessExpired(
+        "   ",
+        "https://kitik.yunzhua.cc",
+        allowed,
+        target,
+      ),
+    ).toBe(false);
+    expect(
+      sendEmbedCustomerAccessExpired(
+        " cust_42 ",
+        "https://kitik.yunzhua.cc",
+        allowed,
+        target,
+      ),
+    ).toBe(true);
+    expect(postMessage).toHaveBeenLastCalledWith(
+      { type: "offdesk:customer_access_expired", customerId: "cust_42" },
+      "https://kitik.yunzhua.cc",
     );
   });
 });

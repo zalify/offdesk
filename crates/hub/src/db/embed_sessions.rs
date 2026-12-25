@@ -288,6 +288,18 @@ pub fn init_schema(conn: &Connection) -> rusqlite::Result<()> {
             [],
         )?;
     }
+    if !super::column_exists(conn, "embed_sessions", "last_user_preview")? {
+        conn.execute(
+            "ALTER TABLE embed_sessions ADD COLUMN last_user_preview TEXT NOT NULL DEFAULT ''",
+            [],
+        )?;
+    }
+
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_embed_sessions_customer_peers
+            ON embed_sessions(tenant_id, bot_id, customer_id, last_turn_at DESC)",
+        [],
+    )?;
 
     Ok(())
 }
@@ -543,6 +555,124 @@ pub fn record_embed_turn(conn: &Connection, session_id: &str) -> rusqlite::Resul
         params![now, session_id],
     )?;
     Ok(())
+}
+
+fn compact_preview(raw: &str, max_chars: usize) -> String {
+    let mut normalized = String::new();
+    for piece in raw.split_whitespace() {
+        if !normalized.is_empty() {
+            normalized.push(' ');
+        }
+        normalized.push_str(piece);
+    }
+    let mut chars = normalized.chars();
+    let taken: String = chars.by_ref().take(max_chars).collect();
+    if chars.next().is_some() && max_chars > 1 {
+        let mut out: String = taken.chars().take(max_chars - 1).collect();
+        out.push('…');
+        out
+    } else {
+        taken
+    }
+}
+
+pub fn record_embed_turn_with_preview(
+    conn: &Connection,
+    session_id: &str,
+    user_text: &str,
+) -> rusqlite::Result<()> {
+    let now = now_ms();
+    let preview = compact_preview(user_text, 160);
+    conn.execute(
+        "UPDATE embed_sessions
+         SET turn_count = turn_count + 1,
+             last_turn_at = ?1,
+             last_user_preview = ?2,
+             updated_at = ?1
+         WHERE id = ?3",
+        params![now, preview, session_id],
+    )?;
+    Ok(())
+}
+
+#[derive(Debug, Clone)]
+pub struct PeerSessionSummaryRow {
+    pub session_id: String,
+    pub external_user_id: String,
+    pub display_name: String,
+    pub status: String,
+    pub turn_count: i64,
+    pub last_turn_at: Option<i64>,
+    pub last_user_preview: Option<String>,
+}
+
+/// List colleague sessions for the exact same `(tenant_id, bot_id, customer_id)` excluding the
+/// caller (`external_user_id != exclude_external_user_id`), only including sessions with real
+/// conversation turns (`turn_count > 0`), ordered by `last_turn_at DESC`.
+/// Uses a single indexed query (no N+1).
+pub fn list_peer_sessions(
+    conn: &Connection,
+    tenant_id: &str,
+    bot_id: &str,
+    customer_id: &str,
+    exclude_external_user_id: &str,
+    limit: usize,
+) -> rusqlite::Result<Vec<PeerSessionSummaryRow>> {
+    let mut stmt = conn.prepare(
+        "SELECT
+            e.id,
+            e.external_user_id,
+            COALESCE(NULLIF(TRIM(u.display_name), ''), e.external_user_id) AS display_name,
+            COALESCE(a.status, 'disconnected') AS status,
+            e.turn_count,
+            e.last_turn_at,
+            COALESCE(
+                NULLIF(TRIM(e.last_user_preview), ''),
+                (
+                    SELECT json_extract(ev.event_json, '$.text')
+                    FROM agent_session_events ev
+                    WHERE ev.session_id = e.id
+                      AND json_extract(ev.event_json, '$.type') = 'user_message'
+                    ORDER BY ev.seq DESC
+                    LIMIT 1
+                )
+            ) AS last_user_preview
+         FROM embed_sessions e
+         LEFT JOIN users u ON u.id = e.embed_user_id
+         LEFT JOIN agent_sessions a ON a.id = e.id
+         WHERE e.tenant_id = ?1
+           AND e.bot_id = ?2
+           AND e.customer_id = ?3
+           AND e.external_user_id != ?4
+           AND e.turn_count > 0
+         ORDER BY COALESCE(e.last_turn_at, e.updated_at) DESC, e.updated_at DESC, e.rowid DESC
+         LIMIT ?5",
+    )?;
+    let rows = stmt.query_map(
+        params![
+            tenant_id,
+            bot_id,
+            customer_id,
+            exclude_external_user_id,
+            limit as i64
+        ],
+        |row| {
+            let raw_preview: Option<String> = row.get(6)?;
+            let last_user_preview = raw_preview
+                .map(|s| compact_preview(&s, 160))
+                .filter(|s| !s.is_empty());
+            Ok(PeerSessionSummaryRow {
+                session_id: row.get(0)?,
+                external_user_id: row.get(1)?,
+                display_name: row.get(2)?,
+                status: row.get(3)?,
+                turn_count: row.get(4)?,
+                last_turn_at: row.get(5)?,
+                last_user_preview,
+            })
+        },
+    )?;
+    rows.collect()
 }
 
 // --- Active context binding & revocation guardrails ----------------------------------------

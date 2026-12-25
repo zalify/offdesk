@@ -116,6 +116,31 @@ pub struct SandboxClaims {
     pub exp: i64,
 }
 
+/// Claims encoded in a short-lived Embed Customer Access JWT (900s TTL).
+/// Granted via S2S (`POST /api/embed/customer-access/grant`) after Kitik CRM
+/// verifies the salesperson has read access to `customer_id`.
+pub const CUSTOMER_ACCESS_JWT_KIND: &str = "embed_customer_access";
+pub const CUSTOMER_ACCESS_JWT_EXPIRY_SECS: i64 = 900;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CustomerAccessClaims {
+    pub kind: String,
+    pub owner_user_id: String,
+    pub bot_id: String,
+    pub tenant_id: String,
+    pub external_user_id: String,
+    pub customer_id: String,
+    pub iat: i64,
+    pub exp: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CustomerAccessVerifyError {
+    /// Signature and `kind == "embed_customer_access"` are valid, but `exp` is in the past.
+    Expired(CustomerAccessClaims),
+    Invalid,
+}
+
 /// Legacy JWT payload compatible with TypeScript server format: { userId }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -223,6 +248,101 @@ pub fn verify_embed_jwt(token: &str, secret: &str) -> Result<EmbedClaims, AuthEr
     }
 
     Ok(data.claims)
+}
+
+/// Create an HS256 Embed Customer Access JWT with a 900s TTL (`exp - iat == 900`).
+pub fn sign_customer_access_jwt(
+    owner_user_id: &str,
+    bot_id: &str,
+    tenant_id: &str,
+    external_user_id: &str,
+    customer_id: &str,
+    secret: &str,
+) -> String {
+    let now = Utc::now().timestamp();
+    sign_customer_access_jwt_with_timestamps(
+        owner_user_id,
+        bot_id,
+        tenant_id,
+        external_user_id,
+        customer_id,
+        now,
+        now + CUSTOMER_ACCESS_JWT_EXPIRY_SECS,
+        secret,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn sign_customer_access_jwt_with_timestamps(
+    owner_user_id: &str,
+    bot_id: &str,
+    tenant_id: &str,
+    external_user_id: &str,
+    customer_id: &str,
+    iat: i64,
+    exp: i64,
+    secret: &str,
+) -> String {
+    let claims = CustomerAccessClaims {
+        kind: CUSTOMER_ACCESS_JWT_KIND.to_string(),
+        owner_user_id: owner_user_id.to_string(),
+        bot_id: bot_id.to_string(),
+        tenant_id: tenant_id.to_string(),
+        external_user_id: external_user_id.to_string(),
+        customer_id: customer_id.to_string(),
+        iat,
+        exp,
+    };
+    jsonwebtoken::encode(
+        &Header::new(Algorithm::HS256),
+        &claims,
+        &EncodingKey::from_secret(secret.as_bytes()),
+    )
+    .expect("CustomerAccess JWT encoding should not fail")
+}
+
+/// Verify an HS256 Embed Customer Access JWT, distinguishing valid, expired, and invalid tokens.
+/// Uses `leeway = 0` so expiry boundaries are strictly enforced.
+pub fn verify_customer_access_jwt(
+    token: &str,
+    secret: &str,
+) -> Result<CustomerAccessClaims, CustomerAccessVerifyError> {
+    let mut validation = Validation::new(Algorithm::HS256);
+    validation.set_required_spec_claims(&["exp"]);
+    validation.leeway = 0;
+
+    match jsonwebtoken::decode::<CustomerAccessClaims>(
+        token,
+        &DecodingKey::from_secret(secret.as_bytes()),
+        &validation,
+    ) {
+        Ok(data) => {
+            if data.claims.kind != CUSTOMER_ACCESS_JWT_KIND {
+                return Err(CustomerAccessVerifyError::Invalid);
+            }
+            Ok(data.claims)
+        }
+        Err(err) => {
+            if matches!(
+                err.kind(),
+                jsonwebtoken::errors::ErrorKind::ExpiredSignature
+            ) {
+                let mut no_exp = Validation::new(Algorithm::HS256);
+                no_exp.validate_exp = false;
+                no_exp.required_spec_claims.clear();
+                if let Ok(data) = jsonwebtoken::decode::<CustomerAccessClaims>(
+                    token,
+                    &DecodingKey::from_secret(secret.as_bytes()),
+                    &no_exp,
+                ) {
+                    if data.claims.kind == CUSTOMER_ACCESS_JWT_KIND {
+                        return Err(CustomerAccessVerifyError::Expired(data.claims));
+                    }
+                }
+            }
+            Err(CustomerAccessVerifyError::Invalid)
+        }
+    }
 }
 
 /// Create an HS256 JWT that expires in 180 days.
@@ -854,5 +974,57 @@ mod tests {
             oauth_success_redirect_url("https://offdesk.example", "jwt.token", Some(&state)),
             "offdesk://auth?token=jwt.token"
         );
+    }
+
+    #[test]
+    fn customer_access_jwt_round_trip_expiry_and_isolation() {
+        let secret = "test-customer-access-secret";
+        let tok = sign_customer_access_jwt(
+            "owner-1",
+            "bot-1",
+            "tenant-1",
+            "mia",
+            "cust-1",
+            secret,
+        );
+        let claims = verify_customer_access_jwt(&tok, secret).expect("valid token");
+        assert_eq!(claims.kind, CUSTOMER_ACCESS_JWT_KIND);
+        assert_eq!(claims.owner_user_id, "owner-1");
+        assert_eq!(claims.bot_id, "bot-1");
+        assert_eq!(claims.tenant_id, "tenant-1");
+        assert_eq!(claims.external_user_id, "mia");
+        assert_eq!(claims.customer_id, "cust-1");
+        assert_eq!(claims.exp - claims.iat, CUSTOMER_ACCESS_JWT_EXPIRY_SECS);
+
+        // Must never be accepted as a regular, embed, or sandbox JWT.
+        assert!(verify_jwt(&tok, secret).is_err());
+        assert!(verify_embed_jwt(&tok, secret).is_err());
+        assert!(verify_sandbox_jwt(&tok, secret).is_err());
+
+        // Wrong secret -> Invalid
+        assert_eq!(
+            verify_customer_access_jwt(&tok, "wrong-secret"),
+            Err(CustomerAccessVerifyError::Invalid)
+        );
+
+        // Expired token -> Expired(claims)
+        let now = Utc::now().timestamp();
+        let expired = sign_customer_access_jwt_with_timestamps(
+            "owner-1",
+            "bot-1",
+            "tenant-1",
+            "mia",
+            "cust-1",
+            now - 1000,
+            now - 100,
+            secret,
+        );
+        match verify_customer_access_jwt(&expired, secret) {
+            Err(CustomerAccessVerifyError::Expired(c)) => {
+                assert_eq!(c.customer_id, "cust-1");
+                assert_eq!(c.external_user_id, "mia");
+            }
+            other => panic!("expected Expired, got {other:?}"),
+        }
     }
 }

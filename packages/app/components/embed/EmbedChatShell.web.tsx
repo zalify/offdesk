@@ -10,8 +10,10 @@ import {
   ChevronDown,
   ChevronRight,
   Copy,
+  CornerDownRight,
   Download,
   ExternalLink,
+  Eye,
   FileText,
   Image as ImageIcon,
   MessageSquareMore,
@@ -28,6 +30,7 @@ import {
   ZoomIn,
 } from "lucide-react";
 import {
+  ActionChip,
   Badge,
   Button,
   CardFrame,
@@ -64,6 +67,7 @@ import {
   parseKitikContextMessage,
   resolveInitialParentOrigin,
   sendEmbedAuthExpired,
+  sendEmbedCustomerAccessExpired,
   sendEmbedReady,
   stripEmbedCodeFromUrl,
   type EmbedThemePreference,
@@ -74,10 +78,12 @@ import {
   createEmbedConsult,
   EmbedApiError,
   fetchEmbedOutputBlob,
+  fetchEmbedSessionEvents,
   fileToBase64,
   forgetEmbedMemory,
   getEmbedToken,
   getKitikAuthStatus,
+  isCustomerAccessExpiredError,
   listEmbedConsults,
   listEmbedConsultTargets,
   listEmbedMemories,
@@ -96,6 +102,7 @@ import {
   type EmbedOutputFile,
   type EmbedSequencedEvent,
   type KitikAuthStatusResponse,
+  type PeerSessionSummary,
 } from "@/lib/embedChatApi";
 import {
   buildEmbedChatItems,
@@ -135,6 +142,15 @@ interface LightboxPreview {
   url: string;
   blob: Blob;
 }
+
+export interface PendingContinueFromPeer {
+  sessionId: string;
+  displayName: string;
+}
+
+export type ActiveEmbedSessionView =
+  | { mode: "own" }
+  | { mode: "peer"; peerSessionId: string };
 
 async function copyTextToClipboard(text: string): Promise<boolean> {
   try {
@@ -205,6 +221,255 @@ export function resolveStatusIndicator(
     default:
       return { tone: "idle", label: status || "等待客户上下文" };
   }
+}
+
+export function computeOwnTurnCount(
+  events: readonly EmbedSequencedEvent[],
+): number {
+  let count = 0;
+  for (const item of events) {
+    if (item.event.type === "user_message") {
+      count += 1;
+    }
+  }
+  return count;
+}
+
+export function resolveDefaultActiveView(
+  ownEvents: readonly EmbedSequencedEvent[],
+  peerSessions: readonly PeerSessionSummary[],
+  options: { forceNew?: boolean } = {},
+): ActiveEmbedSessionView {
+  if (options.forceNew) {
+    return { mode: "own" };
+  }
+  if (ownEvents.length === 0 && peerSessions.length > 0) {
+    return { mode: "peer", peerSessionId: peerSessions[0].sessionId };
+  }
+  return { mode: "own" };
+}
+
+export function isPeerSessionWorking(
+  peer: Pick<PeerSessionSummary, "status">,
+): boolean {
+  return (
+    peer.status === "working" ||
+    peer.status === "running" ||
+    peer.status === "thinking"
+  );
+}
+
+export function isPeerSessionNewer(
+  peer: Pick<PeerSessionSummary, "lastTurnAt">,
+  ownLastActivityAt: number | null,
+  viewedAt?: number | null,
+): boolean {
+  if (peer.lastTurnAt == null) return false;
+  if (viewedAt != null && peer.lastTurnAt <= viewedAt) return false;
+  if (ownLastActivityAt == null) return false;
+  return peer.lastTurnAt > ownLastActivityAt;
+}
+
+export function PeerSessionSwitcherBar({
+  peerSessions,
+  activePeerSessionId,
+  ownTurnCount,
+  ownLastActivityAt,
+  viewedPeerAt,
+  onSelectOwn,
+  onSelectPeer,
+}: {
+  peerSessions: readonly PeerSessionSummary[];
+  activePeerSessionId: string | null;
+  ownTurnCount: number;
+  ownLastActivityAt: number | null;
+  viewedPeerAt?: Readonly<Record<string, number>>;
+  onSelectOwn: () => void;
+  onSelectPeer: (peer: PeerSessionSummary) => void;
+}): React.ReactElement | null {
+  if (peerSessions.length === 0) return null;
+  const ownActive = activePeerSessionId === null;
+
+  return (
+    <div
+      data-testid="embed-peer-switcher"
+      role="tablist"
+      aria-label="客户会话切换"
+      className="scrollbar-hidden flex shrink-0 items-center gap-1.5 overflow-x-auto border-b border-border-outline bg-background-secondary/50 px-3 py-1.5"
+    >
+      <ActionChip
+        role="tab"
+        aria-selected={ownActive}
+        active={ownActive}
+        data-testid="embed-switcher-own"
+        onClick={onSelectOwn}
+        className="h-6 shrink-0 px-2.5 text-[11px] whitespace-nowrap"
+      >
+        <span>我的对话</span>
+        {ownTurnCount > 0 ? (
+          <span className="text-[10px] text-foreground-muted">
+            · {ownTurnCount}轮
+          </span>
+        ) : null}
+      </ActionChip>
+      {peerSessions.map((peer) => {
+        const selected = activePeerSessionId === peer.sessionId;
+        const working = isPeerSessionWorking(peer);
+        const hasNewer =
+          !selected &&
+          isPeerSessionNewer(
+            peer,
+            ownLastActivityAt,
+            viewedPeerAt?.[peer.sessionId],
+          );
+        return (
+          <ActionChip
+            key={peer.sessionId}
+            role="tab"
+            aria-selected={selected}
+            active={selected}
+            data-testid={`embed-switcher-peer-${peer.sessionId}`}
+            onClick={() => onSelectPeer(peer)}
+            className="h-6 shrink-0 px-2.5 text-[11px] whitespace-nowrap"
+          >
+            {working ? (
+              <span
+                data-testid={`embed-peer-working-dot-${peer.sessionId}`}
+                className="inline-block size-1.5 shrink-0 animate-pulse rounded-full bg-success"
+                aria-hidden="true"
+              />
+            ) : hasNewer ? (
+              <span
+                data-testid={`embed-peer-newer-dot-${peer.sessionId}`}
+                className="inline-block size-1.5 shrink-0 rounded-full bg-brand"
+                aria-hidden="true"
+              />
+            ) : null}
+            <span className="max-w-[110px] truncate">{peer.displayName}</span>
+            <span className="text-[10px] text-foreground-muted">
+              · {peer.turnCount}轮
+            </span>
+          </ActionChip>
+        );
+      })}
+    </div>
+  );
+}
+
+export function PeerReadOnlyBanner({
+  peer,
+  accessExpired,
+  onContinue,
+}: {
+  peer: Pick<PeerSessionSummary, "sessionId" | "displayName">;
+  accessExpired: boolean;
+  onContinue: () => void;
+}): React.ReactElement {
+  return (
+    <div className="shrink-0 px-3 pt-2">
+      <NoticeBanner
+        data-testid="embed-peer-readonly-banner"
+        tone={accessExpired ? "danger" : "neutral"}
+        icon={<Eye className="size-3.5 text-foreground-muted" />}
+        title={
+          accessExpired
+            ? `访问 ${peer.displayName} 的对话凭证已过期`
+            : `正在查看 ${peer.displayName} 的对话（只读）`
+        }
+        description={
+          accessExpired
+            ? "已通知父页面刷新访问凭证，刷新后将自动恢复查看。"
+            : undefined
+        }
+        actions={
+          <Button
+            type="button"
+            variant="primary"
+            size="xs"
+            data-testid="embed-peer-banner-continue-btn"
+            onClick={onContinue}
+            className="gap-1"
+          >
+            <CornerDownRight className="size-3" />
+            <span>基于此对话继续</span>
+          </Button>
+        }
+      />
+    </div>
+  );
+}
+
+export function PeerReadOnlyFooter({
+  onSwitchToOwn,
+  onContinue,
+}: {
+  onSwitchToOwn: () => void;
+  onContinue: () => void;
+}): React.ReactElement {
+  return (
+    <footer
+      data-testid="embed-peer-readonly-footer"
+      className="shrink-0 border-t border-border-outline bg-background-secondary/80 px-3 py-2.5"
+    >
+      <div className="mx-auto flex w-full max-w-3xl flex-wrap items-center justify-between gap-2">
+        <span className="text-xs text-foreground-muted">
+          同事会话仅限只读查看，继续跟进将在你的独立会话中进行
+        </span>
+        <div className="flex shrink-0 items-center gap-1.5">
+          <Button
+            type="button"
+            variant="outline"
+            size="xs"
+            data-testid="embed-peer-footer-back-btn"
+            onClick={onSwitchToOwn}
+          >
+            切回我的对话
+          </Button>
+          <Button
+            type="button"
+            variant="primary"
+            size="xs"
+            data-testid="embed-peer-footer-continue-btn"
+            onClick={onContinue}
+            className="gap-1"
+          >
+            <CornerDownRight className="size-3" />
+            <span>基于此对话继续</span>
+          </Button>
+        </div>
+      </div>
+    </footer>
+  );
+}
+
+export function ContinueContextChip({
+  pending,
+  onDismiss,
+}: {
+  pending: PendingContinueFromPeer;
+  onDismiss: () => void;
+}): React.ReactElement {
+  return (
+    <div
+      data-testid="embed-continue-context-chip"
+      className="flex max-w-full items-center gap-1.5 self-start rounded-full border border-border-outline bg-surface py-1 pr-1 pl-2.5 text-xs text-foreground"
+    >
+      <CornerDownRight className="size-3 shrink-0 text-brand" />
+      <span className="min-w-0 truncate">
+        将附带 {pending.displayName} 的最近 3 轮对话作为参考
+      </span>
+      <IconButton
+        aria-label="取消附带同事对话参考"
+        variant="ghost"
+        size="icon-xs"
+        data-testid="embed-continue-context-dismiss"
+        className="size-4 shrink-0"
+        onClick={onDismiss}
+      >
+        <X className="size-3" />
+      </IconButton>
+    </div>
+  );
 }
 
 const CodeBlockCard = React.memo(function CodeBlockCard({
@@ -431,9 +696,35 @@ export function EmbedChatShell(): React.ReactElement {
   const [sessionStatus, setSessionStatus] = React.useState<string>("idle");
   const [events, setEvents] = React.useState<EmbedSequencedEvent[]>([]);
   const [outputs, setOutputs] = React.useState<EmbedOutputFile[]>([]);
+  const [ownLastActivityAt, setOwnLastActivityAt] = React.useState<number | null>(
+    null,
+  );
   const [loadingSession, setLoadingSession] = React.useState(false);
   const [sessionError, setSessionError] = React.useState<string | null>(null);
   const [forceNewCounter, setForceNewCounter] = React.useState(0);
+
+  // Per-customer access tokens & colleague peer session state (ODK-366)
+  const [customerTokensByCustomer, setCustomerTokensByCustomer] =
+    React.useState<Record<string, string>>({});
+  const [peerSessions, setPeerSessions] = React.useState<PeerSessionSummary[]>(
+    [],
+  );
+  const [activePeerSessionId, setActivePeerSessionId] = React.useState<
+    string | null
+  >(null);
+  const [viewedPeerAt, setViewedPeerAt] = React.useState<
+    Record<string, number>
+  >({});
+  const [peerEvents, setPeerEvents] = React.useState<EmbedSequencedEvent[]>([]);
+  const [peerOutputs, setPeerOutputs] = React.useState<EmbedOutputFile[]>([]);
+  const [peerStatus, setPeerStatus] = React.useState<string>("idle");
+  const [loadingPeerSession, setLoadingPeerSession] = React.useState(false);
+  const [peerSessionError, setPeerSessionError] = React.useState<string | null>(
+    null,
+  );
+  const [peerAccessExpired, setPeerAccessExpired] = React.useState(false);
+  const [pendingContinueFrom, setPendingContinueFrom] =
+    React.useState<PendingContinueFromPeer | null>(null);
 
   // Kitik read-only device-flow onboarding banner
   const [kitikAuth, setKitikAuth] = React.useState<KitikAuthStatusResponse | null>(
@@ -490,14 +781,44 @@ export function EmbedChatShell(): React.ReactElement {
   const resolveReqIdRef = React.useRef(0);
   const maxSeqRef = React.useRef(0);
   const unsubscribeRef = React.useRef<(() => void) | null>(null);
+  const peerReqIdRef = React.useRef(0);
+  const peerMaxSeqRef = React.useRef(0);
+  const peerUnsubscribeRef = React.useRef<(() => void) | null>(null);
+  const customerTokensRef = React.useRef<Record<string, string>>({});
+  const lastResolvedTokenRef = React.useRef<Record<string, string | null>>({});
+  const lastExpiredNotifyKeyRef = React.useRef<string | null>(null);
+  const userManuallySelectedViewRef = React.useRef(false);
+  const draftRef = React.useRef("");
+  const ownEventsLenRef = React.useRef(0);
   const blobCacheRef = React.useRef<Record<string, CachedOutputBlob>>({});
   const fileInputRef = React.useRef<HTMLInputElement | null>(null);
+  const composerTextareaRef = React.useRef<HTMLTextAreaElement | null>(null);
   const streamEndRef = React.useRef<HTMLDivElement | null>(null);
+
+  React.useEffect(() => {
+    draftRef.current = draft;
+  }, [draft]);
+
+  React.useEffect(() => {
+    ownEventsLenRef.current = events.length;
+  }, [events.length]);
 
   // Keep blobCacheRef synced for safe cleanup
   React.useEffect(() => {
     blobCacheRef.current = blobCache;
   }, [blobCache]);
+
+  const notifyCustomerAccessExpired = React.useCallback((cid: string) => {
+    const currentTok = customerTokensRef.current[cid] ?? "";
+    const key = `${cid}:${currentTok}`;
+    if (lastExpiredNotifyKeyRef.current === key) return;
+    lastExpiredNotifyKeyRef.current = key;
+    sendEmbedCustomerAccessExpired(
+      cid,
+      parentOriginRef.current,
+      allowedOriginsRef.current,
+    );
+  }, []);
 
   const revokeAllBlobs = React.useCallback(() => {
     const current = blobCacheRef.current;
@@ -516,6 +837,8 @@ export function EmbedChatShell(): React.ReactElement {
     return () => {
       unsubscribeRef.current?.();
       unsubscribeRef.current = null;
+      peerUnsubscribeRef.current?.();
+      peerUnsubscribeRef.current = null;
       revokeAllBlobs();
     };
   }, [revokeAllBlobs]);
@@ -547,6 +870,29 @@ export function EmbedChatShell(): React.ReactElement {
 
       if (parsed.theme) {
         setEmbedTheme(parsed.theme);
+      }
+
+      if (parsed.customerAccessToken) {
+        const prevToken = customerTokensRef.current[parsed.customerId];
+        if (prevToken !== parsed.customerAccessToken) {
+          customerTokensRef.current[parsed.customerId] =
+            parsed.customerAccessToken;
+          if (
+            lastExpiredNotifyKeyRef.current?.startsWith(
+              `${parsed.customerId}:`,
+            )
+          ) {
+            lastExpiredNotifyKeyRef.current = null;
+          }
+          setCustomerTokensByCustomer((prev) =>
+            prev[parsed.customerId] === parsed.customerAccessToken
+              ? prev
+              : {
+                  ...prev,
+                  [parsed.customerId]: parsed.customerAccessToken!,
+                },
+          );
+        }
       }
 
       setContext((prev) => {
@@ -687,11 +1033,35 @@ export function EmbedChatShell(): React.ReactElement {
     }
   }, []);
 
+  const refreshPeerOutputs = React.useCallback(
+    async (
+      targetPeerSessionId: string,
+      activeCustomerId: string,
+      token: string | null,
+    ) => {
+      try {
+        const res = await listEmbedOutputs(targetPeerSessionId, {
+          customerAccessToken: token,
+        });
+        setPeerOutputs(res.files ?? []);
+      } catch (err) {
+        if (isCustomerAccessExpiredError(err)) {
+          setPeerAccessExpired(true);
+          notifyCustomerAccessExpired(activeCustomerId);
+        }
+      }
+    },
+    [notifyCustomerAccessExpired],
+  );
+
   // Resolve customer session & subscribe to SSE when customerId or forceNew changes
   const customerId = context?.customerId ?? null;
   const customerName = context?.customerName;
   const threadId = context?.threadId;
   const channel = context?.channel;
+  const activeCustomerToken = customerId
+    ? (customerTokensByCustomer[customerId] ?? null)
+    : null;
 
   React.useEffect(() => {
     if (!authReady || authExpired || !customerId) {
@@ -701,11 +1071,26 @@ export function EmbedChatShell(): React.ReactElement {
     const reqId = resolveReqIdRef.current + 1;
     resolveReqIdRef.current = reqId;
 
-    // Tear down old SSE stream and reset per-session state smoothly
+    // Tear down old SSE streams and reset per-session state smoothly
     unsubscribeRef.current?.();
     unsubscribeRef.current = null;
+    peerUnsubscribeRef.current?.();
+    peerUnsubscribeRef.current = null;
+    peerReqIdRef.current += 1;
+    userManuallySelectedViewRef.current = false;
     revokeAllBlobs();
     setLightbox(null);
+    setPeerSessions([]);
+    setActivePeerSessionId(null);
+    setViewedPeerAt({});
+    setPeerEvents([]);
+    setPeerOutputs([]);
+    setPeerStatus("idle");
+    setLoadingPeerSession(false);
+    setPeerSessionError(null);
+    setPeerAccessExpired(false);
+    setPendingContinueFrom(null);
+    setOwnLastActivityAt(null);
     setConsultOpen(false);
     setConsultTargets([]);
     setConsults([]);
@@ -722,24 +1107,46 @@ export function EmbedChatShell(): React.ReactElement {
     setSessionStatus("loading");
 
     const shouldForceNew = forceNewCounter > 0;
+    const customerToken = customerTokensRef.current[customerId] ?? null;
+    lastResolvedTokenRef.current[customerId] = customerToken;
 
-    void resolveEmbedSession({
-      customerId,
-      customerName,
-      threadId,
-      channel,
-      ...(shouldForceNew ? { forceNew: true } : {}),
-    })
+    void resolveEmbedSession(
+      {
+        customerId,
+        customerName,
+        threadId,
+        channel,
+        ...(shouldForceNew ? { forceNew: true } : {}),
+      },
+      { customerAccessToken: customerToken },
+    )
       .then((res) => {
         if (resolveReqIdRef.current !== reqId) return;
         const initialEvents = res.events ?? [];
+        const nextPeers = res.peerSessions ?? [];
         setSessionId(res.sessionId);
         setSessionStatus(res.status || "idle");
         setEvents(initialEvents);
         setOutputs(res.outputs ?? []);
+        setPeerSessions(nextPeers);
+        setOwnLastActivityAt(res.lastTurnAt ?? null);
         const highestSeq = computeHighestLoadedSeq(initialEvents);
         maxSeqRef.current = highestSeq;
         setLoadingSession(false);
+
+        if (res.customerAccessExpired) {
+          notifyCustomerAccessExpired(customerId);
+        }
+
+        const defaultView = resolveDefaultActiveView(initialEvents, nextPeers, {
+          forceNew: shouldForceNew,
+        });
+        if (defaultView.mode === "peer") {
+          setActivePeerSessionId(defaultView.peerSessionId);
+          setPeerStatus(nextPeers[0]?.status || "idle");
+        } else {
+          setActivePeerSessionId(null);
+        }
 
         // Load read-only consult targets quietly (non-fatal on older Hubs)
         void listEmbedConsultTargets(res.sessionId)
@@ -759,8 +1166,11 @@ export function EmbedChatShell(): React.ReactElement {
             if (incoming.seq <= maxSeqRef.current) return;
             maxSeqRef.current = incoming.seq;
             setEvents((prev) => [...prev, incoming]);
-            if (incoming.event.type === "turn_ended") {
+            if (incoming.event.type === "user_message") {
+              setOwnLastActivityAt(Date.now());
+            } else if (incoming.event.type === "turn_ended") {
               setSessionStatus("idle");
+              setOwnLastActivityAt(Date.now());
               void refreshOutputs(res.sessionId);
             } else if (
               incoming.event.type === "agent_message_chunk" ||
@@ -779,7 +1189,11 @@ export function EmbedChatShell(): React.ReactElement {
           },
           onError: (err) => {
             if (resolveReqIdRef.current !== reqId) return;
-            if (err instanceof EmbedApiError && err.status === 401) {
+            if (
+              err instanceof EmbedApiError &&
+              err.status === 401 &&
+              !isCustomerAccessExpiredError(err)
+            ) {
               setAuthExpired(true);
               return;
             }
@@ -807,19 +1221,257 @@ export function EmbedChatShell(): React.ReactElement {
       }
     };
     // We intentionally only re-resolve on customerId or explicit forceNewCounter!
-    // Metadata updates (customerName/threadId/channel) are forwarded with turns.
+    // Metadata updates (customerName/threadId/channel) are forwarded with turns,
+    // and async customerAccessToken refreshes are handled seamlessly below without wiping draft.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [authReady, authExpired, customerId, forceNewCounter, refreshOutputs, revokeAllBlobs]);
+  }, [authReady, authExpired, customerId, forceNewCounter, notifyCustomerAccessExpired, refreshOutputs, revokeAllBlobs]);
 
-  // Auto-fetch image output thumbnails with Bearer auth
+  // Seamlessly refresh peerSessions when a fresh customerAccessToken arrives for the active customer
+  // without wiping the user's draft input or resetting their own active SSE stream.
   React.useEffect(() => {
-    if (!sessionId || outputs.length === 0) return;
+    if (!authReady || authExpired || !customerId || !activeCustomerToken || !sessionId) {
+      return;
+    }
+    if (lastResolvedTokenRef.current[customerId] === activeCustomerToken) {
+      return;
+    }
+    lastResolvedTokenRef.current[customerId] = activeCustomerToken;
+
     let cancelled = false;
-    const imageFiles = outputs.filter((file) => isEmbedImageOutput(file));
+    void resolveEmbedSession(
+      {
+        customerId,
+        customerName,
+        threadId,
+        channel,
+      },
+      { customerAccessToken: activeCustomerToken },
+    )
+      .then((res) => {
+        if (cancelled) return;
+        const nextPeers = res.peerSessions ?? [];
+        setPeerSessions(nextPeers);
+        if (res.lastTurnAt !== undefined && res.lastTurnAt !== null) {
+          setOwnLastActivityAt(res.lastTurnAt);
+        }
+        if (res.customerAccessExpired) {
+          notifyCustomerAccessExpired(customerId);
+        }
+        setActivePeerSessionId((prevActive) => {
+          if (prevActive) {
+            return nextPeers.some((p) => p.sessionId === prevActive)
+              ? prevActive
+              : null;
+          }
+          if (
+            !userManuallySelectedViewRef.current &&
+            ownEventsLenRef.current === 0 &&
+            !draftRef.current.trim() &&
+            nextPeers.length > 0
+          ) {
+            setPeerStatus(nextPeers[0].status || "idle");
+            return nextPeers[0].sessionId;
+          }
+          return null;
+        });
+        setComposerError((prev) =>
+          prev && prev.includes("访问凭证") ? null : prev,
+        );
+      })
+      .catch(() => {
+        // Non-fatal: keep existing own session untouched
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    activeCustomerToken,
+    authExpired,
+    authReady,
+    channel,
+    customerId,
+    customerName,
+    notifyCustomerAccessExpired,
+    sessionId,
+    threadId,
+  ]);
+
+  // Load colleague peer session events + outputs + live SSE when viewing a peer session
+  React.useEffect(() => {
+    if (!authReady || authExpired || !customerId || !activePeerSessionId) {
+      peerUnsubscribeRef.current?.();
+      peerUnsubscribeRef.current = null;
+      return;
+    }
+
+    const reqId = peerReqIdRef.current + 1;
+    peerReqIdRef.current = reqId;
+    peerUnsubscribeRef.current?.();
+    peerUnsubscribeRef.current = null;
+
+    const token = customerTokensRef.current[customerId] ?? activeCustomerToken;
+    setLoadingPeerSession(true);
+    setPeerSessionError(null);
+    setPeerAccessExpired(false);
+    setPeerEvents([]);
+    setPeerOutputs([]);
+
+    void Promise.all([
+      fetchEmbedSessionEvents(activePeerSessionId, {
+        fromSeq: 0,
+        customerAccessToken: token,
+      }),
+      listEmbedOutputs(activePeerSessionId, {
+        customerAccessToken: token,
+      }).catch((err) => {
+        if (isCustomerAccessExpiredError(err)) throw err;
+        return { files: [] as EmbedOutputFile[] };
+      }),
+    ])
+      .then(([eventsRes, outputsRes]) => {
+        if (peerReqIdRef.current !== reqId) return;
+        const initialPeerEvents = eventsRes.events ?? [];
+        const highestSeq = computeHighestLoadedSeq(initialPeerEvents);
+        peerMaxSeqRef.current = highestSeq;
+        setPeerEvents(initialPeerEvents);
+        setPeerOutputs(outputsRes.files ?? []);
+        setLoadingPeerSession(false);
+        setViewedPeerAt((prev) => ({
+          ...prev,
+          [activePeerSessionId]: Date.now(),
+        }));
+
+        const unsub = subscribeEmbedEvents(
+          activePeerSessionId,
+          highestSeq,
+          {
+            onEvent: (incoming) => {
+              if (peerReqIdRef.current !== reqId) return;
+              if (incoming.seq <= peerMaxSeqRef.current) return;
+              peerMaxSeqRef.current = incoming.seq;
+              setPeerEvents((prev) => [...prev, incoming]);
+              if (incoming.event.type === "turn_ended") {
+                setPeerStatus("idle");
+                setPeerSessions((prev) =>
+                  prev.map((p) =>
+                    p.sessionId === activePeerSessionId
+                      ? { ...p, status: "idle", lastTurnAt: Date.now() }
+                      : p,
+                  ),
+                );
+                void refreshPeerOutputs(activePeerSessionId, customerId, token);
+              } else if (
+                incoming.event.type === "agent_message_chunk" ||
+                incoming.event.type === "thought_chunk" ||
+                incoming.event.type === "tool_call"
+              ) {
+                setPeerStatus("working");
+                setPeerSessions((prev) =>
+                  prev.map((p) =>
+                    p.sessionId === activePeerSessionId
+                      ? { ...p, status: "working" }
+                      : p,
+                  ),
+                );
+              }
+            },
+            onStatus: (nextStatus) => {
+              if (peerReqIdRef.current !== reqId) return;
+              setPeerStatus(nextStatus);
+              setPeerSessions((prev) =>
+                prev.map((p) =>
+                  p.sessionId === activePeerSessionId
+                    ? { ...p, status: nextStatus }
+                    : p,
+                ),
+              );
+              if (nextStatus === "idle") {
+                void refreshPeerOutputs(activePeerSessionId, customerId, token);
+              }
+            },
+            onCustomerAccessExpired: () => {
+              if (peerReqIdRef.current !== reqId) return;
+              setPeerAccessExpired(true);
+              notifyCustomerAccessExpired(customerId);
+            },
+            onError: (err) => {
+              if (peerReqIdRef.current !== reqId) return;
+              if (isCustomerAccessExpiredError(err)) {
+                setPeerAccessExpired(true);
+                notifyCustomerAccessExpired(customerId);
+                return;
+              }
+              if (err instanceof EmbedApiError && err.status === 401) {
+                setAuthExpired(true);
+              }
+            },
+            onAuthExpired: () => {
+              if (peerReqIdRef.current !== reqId) return;
+              setAuthExpired(true);
+            },
+          },
+          { customerAccessToken: token },
+        );
+        peerUnsubscribeRef.current = unsub;
+      })
+      .catch((err) => {
+        if (peerReqIdRef.current !== reqId) return;
+        setLoadingPeerSession(false);
+        if (isCustomerAccessExpiredError(err)) {
+          setPeerAccessExpired(true);
+          notifyCustomerAccessExpired(customerId);
+          return;
+        }
+        setPeerSessionError(
+          err instanceof Error ? err.message : "加载同事对话失败",
+        );
+      });
+
+    return () => {
+      if (peerReqIdRef.current === reqId) {
+        peerUnsubscribeRef.current?.();
+        peerUnsubscribeRef.current = null;
+      }
+    };
+  }, [
+    activeCustomerToken,
+    activePeerSessionId,
+    authExpired,
+    authReady,
+    customerId,
+    notifyCustomerAccessExpired,
+    refreshPeerOutputs,
+  ]);
+
+  const activePeerSession = React.useMemo(
+    () =>
+      activePeerSessionId
+        ? (peerSessions.find((p) => p.sessionId === activePeerSessionId) ??
+          null)
+        : null,
+    [activePeerSessionId, peerSessions],
+  );
+  const isViewingPeer = activePeerSession !== null;
+  const viewedSessionId = activePeerSession?.sessionId ?? sessionId;
+  const viewedEvents = isViewingPeer ? peerEvents : events;
+  const viewedOutputs = isViewingPeer ? peerOutputs : outputs;
+  const viewedStatus = isViewingPeer ? peerStatus : sessionStatus;
+  const viewedSessionError = isViewingPeer ? peerSessionError : sessionError;
+  const viewedLoading = isViewingPeer ? loadingPeerSession : loadingSession;
+  const viewedCustomerAccessToken = isViewingPeer ? activeCustomerToken : null;
+
+  // Auto-fetch image output thumbnails with Bearer auth (and customerAccessToken for peer outputs)
+  React.useEffect(() => {
+    if (!viewedSessionId || viewedOutputs.length === 0) return;
+    let cancelled = false;
+    const imageFiles = viewedOutputs.filter((file) => isEmbedImageOutput(file));
     for (const file of imageFiles) {
-      const cacheKey = `${sessionId}:${file.name}:${file.modifiedAt}`;
+      const cacheKey = `${viewedSessionId}:${file.name}:${file.modifiedAt}`;
       if (blobCacheRef.current[cacheKey]) continue;
-      void fetchEmbedOutputBlob(sessionId, file.name)
+      void fetchEmbedOutputBlob(viewedSessionId, file.name, {
+        customerAccessToken: viewedCustomerAccessToken,
+      })
         .then((result) => {
           if (cancelled) {
             URL.revokeObjectURL(result.url);
@@ -841,22 +1493,36 @@ export function EmbedChatShell(): React.ReactElement {
             };
           });
         })
-        .catch(() => {
+        .catch((err) => {
+          if (!cancelled && isCustomerAccessExpiredError(err) && customerId) {
+            setPeerAccessExpired(true);
+            notifyCustomerAccessExpired(customerId);
+          }
           // Thumbnail load failure is non-fatal; user can still click Download
         });
     }
     return () => {
       cancelled = true;
     };
-  }, [sessionId, outputs]);
+  }, [
+    customerId,
+    notifyCustomerAccessExpired,
+    viewedCustomerAccessToken,
+    viewedOutputs,
+    viewedSessionId,
+  ]);
 
   // Auto-scroll stream to latest message
   React.useEffect(() => {
     streamEndRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
-  }, [events.length, outputs.length]);
+  }, [viewedEvents.length, viewedOutputs.length, activePeerSessionId]);
 
   const chatItems: EmbedChatItem[] = React.useMemo(
-    () => buildEmbedChatItems(events),
+    () => buildEmbedChatItems(viewedEvents),
+    [viewedEvents],
+  );
+  const ownTurnCount = React.useMemo(
+    () => computeOwnTurnCount(events),
     [events],
   );
 
@@ -864,11 +1530,48 @@ export function EmbedChatShell(): React.ReactElement {
     sessionStatus === "working" ||
     sessionStatus === "running" ||
     sessionStatus === "thinking";
+  const isViewedWorking =
+    viewedStatus === "working" ||
+    viewedStatus === "running" ||
+    viewedStatus === "thinking";
 
   const statusIndicator = resolveStatusIndicator(
-    sessionStatus,
+    viewedStatus,
     authExpired,
-    Boolean(sessionError),
+    Boolean(viewedSessionError),
+  );
+
+  const handleSwitchToOwn = React.useCallback(() => {
+    userManuallySelectedViewRef.current = true;
+    setActivePeerSessionId(null);
+  }, []);
+
+  const handleSelectPeerSession = React.useCallback(
+    (peer: PeerSessionSummary) => {
+      userManuallySelectedViewRef.current = true;
+      setActivePeerSessionId(peer.sessionId);
+      setPeerStatus(peer.status || "idle");
+      setViewedPeerAt((prev) => ({ ...prev, [peer.sessionId]: Date.now() }));
+    },
+    [],
+  );
+
+  const handleContinueFromPeer = React.useCallback(
+    (peer: Pick<PeerSessionSummary, "sessionId" | "displayName">) => {
+      userManuallySelectedViewRef.current = true;
+      setActivePeerSessionId(null);
+      setPendingContinueFrom({
+        sessionId: peer.sessionId,
+        displayName: peer.displayName,
+      });
+      setComposerError(null);
+      if (typeof window !== "undefined") {
+        window.requestAnimationFrame(() => {
+          composerTextareaRef.current?.focus();
+        });
+      }
+    },
+    [],
   );
 
   const handleStartKitikAuth = React.useCallback(async () => {
@@ -985,7 +1688,9 @@ export function EmbedChatShell(): React.ReactElement {
   );
 
   const handleSend = React.useCallback(async () => {
-    if (!sessionId || sending || uploading || authExpired) return;
+    if (!sessionId || sending || uploading || authExpired || isViewingPeer) {
+      return;
+    }
     const trimmed = draft.trim();
     if (!trimmed && uploads.length === 0) return;
 
@@ -995,37 +1700,65 @@ export function EmbedChatShell(): React.ReactElement {
         : `./uploads/${chip.filename}`,
     );
     const fullText = [trimmed, ...uploadRefs].filter(Boolean).join("\n");
+    const continueTarget = pendingContinueFrom;
+    const customerToken =
+      continueTarget && customerId
+        ? (customerTokensRef.current[customerId] ?? activeCustomerToken)
+        : null;
 
     setSending(true);
     setComposerError(null);
     setDraft("");
     const previousUploads = uploads;
     setUploads([]);
+    setPendingContinueFrom(null);
     setSessionStatus("working");
+    setOwnLastActivityAt(Date.now());
+    userManuallySelectedViewRef.current = true;
 
     try {
-      await sendEmbedTurn(sessionId, {
-        text: fullText,
-        customerName: context?.customerName,
-        threadId: context?.threadId,
-        channel: context?.channel,
-      });
+      await sendEmbedTurn(
+        sessionId,
+        {
+          text: fullText,
+          customerName: context?.customerName,
+          threadId: context?.threadId,
+          channel: context?.channel,
+          ...(continueTarget
+            ? { continueFromSessionId: continueTarget.sessionId }
+            : {}),
+        },
+        continueTarget ? { customerAccessToken: customerToken } : undefined,
+      );
     } catch (err) {
       setDraft(trimmed);
       setUploads(previousUploads);
+      setPendingContinueFrom(continueTarget);
       setSessionStatus("idle");
-      setComposerError(
-        err instanceof Error ? err.message : "发送消息失败",
-      );
+      if (isCustomerAccessExpiredError(err) && customerId) {
+        notifyCustomerAccessExpired(customerId);
+        setComposerError(
+          "同事对话访问凭证已过期，正在自动刷新，请稍后重试发送。",
+        );
+      } else {
+        setComposerError(
+          err instanceof Error ? err.message : "发送消息失败",
+        );
+      }
     } finally {
       setSending(false);
     }
   }, [
+    activeCustomerToken,
     authExpired,
     context?.channel,
     context?.customerName,
     context?.threadId,
+    customerId,
     draft,
+    isViewingPeer,
+    notifyCustomerAccessExpired,
+    pendingContinueFrom,
     sending,
     sessionId,
     uploading,
@@ -1033,19 +1766,19 @@ export function EmbedChatShell(): React.ReactElement {
   ]);
 
   const handleCancel = React.useCallback(async () => {
-    if (!sessionId) return;
+    if (!sessionId || isViewingPeer) return;
     try {
       await cancelEmbedSession(sessionId);
       setSessionStatus("idle");
     } catch (err) {
       setComposerError(err instanceof Error ? err.message : "停止生成失败");
     }
-  }, [sessionId]);
+  }, [isViewingPeer, sessionId]);
 
   const handleDownloadOutput = React.useCallback(
     async (file: EmbedOutputFile) => {
-      if (!sessionId) return;
-      const cacheKey = `${sessionId}:${file.name}:${file.modifiedAt}`;
+      if (!viewedSessionId) return;
+      const cacheKey = `${viewedSessionId}:${file.name}:${file.modifiedAt}`;
       const cached = blobCacheRef.current[cacheKey];
       if (cached) {
         triggerBlobDownload(cached.blob, file.name);
@@ -1053,16 +1786,33 @@ export function EmbedChatShell(): React.ReactElement {
       }
       setDownloadingName(file.name);
       try {
-        const result = await fetchEmbedOutputBlob(sessionId, file.name);
+        const result = await fetchEmbedOutputBlob(viewedSessionId, file.name, {
+          customerAccessToken: viewedCustomerAccessToken,
+        });
         triggerBlobDownload(result.blob, file.name);
         URL.revokeObjectURL(result.url);
       } catch (err) {
-        setComposerError(err instanceof Error ? err.message : "下载文件失败");
+        if (isCustomerAccessExpiredError(err) && customerId) {
+          setPeerAccessExpired(true);
+          notifyCustomerAccessExpired(customerId);
+        } else if (isViewingPeer) {
+          setPeerSessionError(
+            err instanceof Error ? err.message : "下载文件失败",
+          );
+        } else {
+          setComposerError(err instanceof Error ? err.message : "下载文件失败");
+        }
       } finally {
         setDownloadingName((curr) => (curr === file.name ? null : curr));
       }
     },
-    [sessionId],
+    [
+      customerId,
+      isViewingPeer,
+      notifyCustomerAccessExpired,
+      viewedCustomerAccessToken,
+      viewedSessionId,
+    ],
   );
 
   const handleComposerKeyDown = React.useCallback(
@@ -1220,13 +1970,21 @@ export function EmbedChatShell(): React.ReactElement {
       data-testid="embed-chat-shell"
       className="flex h-dvh w-full flex-col overflow-hidden bg-background font-sans text-foreground"
       onDragOver={(e) => {
+        if (isViewingPeer) return;
         e.preventDefault();
         if (!dragActive) setDragActive(true);
       }}
       onDragLeave={(e) => {
         if (e.currentTarget === e.target) setDragActive(false);
       }}
-      onDrop={handleDrop}
+      onDrop={(e) => {
+        if (isViewingPeer) {
+          e.preventDefault();
+          setDragActive(false);
+          return;
+        }
+        handleDrop(e);
+      }}
     >
       {/* Minimal embed top bar */}
       <header className="flex shrink-0 items-center justify-between gap-2 border-b border-border-outline bg-background-secondary/80 px-3 py-2">
@@ -1292,7 +2050,12 @@ export function EmbedChatShell(): React.ReactElement {
             variant="outline"
             size="xs"
             disabled={!authReady || authExpired || !customerId || loadingSession}
-            onClick={() => setForceNewCounter((n) => n + 1)}
+            onClick={() => {
+              userManuallySelectedViewRef.current = true;
+              setActivePeerSessionId(null);
+              setPendingContinueFrom(null);
+              setForceNewCounter((n) => n + 1);
+            }}
             className="gap-1"
           >
             <RefreshCw className="size-3" />
@@ -1300,6 +2063,28 @@ export function EmbedChatShell(): React.ReactElement {
           </Button>
         </div>
       </header>
+
+      {/* Compact single-row colleague session switcher (320px-safe) */}
+      {!authExpired ? (
+        <PeerSessionSwitcherBar
+          peerSessions={peerSessions}
+          activePeerSessionId={activePeerSessionId}
+          ownTurnCount={ownTurnCount}
+          ownLastActivityAt={ownLastActivityAt}
+          viewedPeerAt={viewedPeerAt}
+          onSelectOwn={handleSwitchToOwn}
+          onSelectPeer={handleSelectPeerSession}
+        />
+      ) : null}
+
+      {/* Read-only colleague view top banner */}
+      {activePeerSession && !authExpired ? (
+        <PeerReadOnlyBanner
+          peer={activePeerSession}
+          accessExpired={peerAccessExpired}
+          onContinue={() => handleContinueFromPeer(activePeerSession)}
+        />
+      ) : null}
 
       {/* Auth expired notice */}
       {authExpired ? (
@@ -1410,14 +2195,14 @@ export function EmbedChatShell(): React.ReactElement {
 
       {/* Main chat stream */}
       <main className="flex min-h-0 flex-1 flex-col overflow-y-auto px-3 py-3 min-[520px]:px-4">
-        {sessionError ? (
+        {viewedSessionError ? (
           <div className="mb-3">
             <NoticeBanner
               data-testid="embed-session-error-banner"
               tone="danger"
               icon={<AlertCircle className="size-4 text-danger" />}
-              title="会话加载失败"
-              description={sessionError}
+              title={isViewingPeer ? "同事会话加载失败" : "会话加载失败"}
+              description={viewedSessionError}
             />
           </div>
         ) : null}
@@ -1436,16 +2221,22 @@ export function EmbedChatShell(): React.ReactElement {
               在 Kitik 左侧选择任意客户对话后，将自动加载该客户的专属上下文与历史记录。
             </p>
           </div>
-        ) : loadingSession ? (
+        ) : viewedLoading ? (
           <div className="flex flex-1 flex-col items-center justify-center gap-2 text-xs text-foreground-muted">
             <Spinner className="size-5" />
-            <span>正在加载客户会话…</span>
+            <span>
+              {isViewingPeer ? "正在加载同事对话…" : "正在加载客户会话…"}
+            </span>
           </div>
         ) : (
           <div className="mx-auto flex w-full max-w-3xl flex-col gap-3.5">
             {chatItems.length === 0 ? (
               <div className="py-10 text-center text-xs text-foreground-muted">
-                已关联客户「{customerLabel}」，直接输入问题、粘贴截图或拖拽文件开始对话。
+                {isViewingPeer
+                  ? peerAccessExpired
+                    ? "访问凭证正在刷新，稍后将自动加载同事对话记录。"
+                    : `暂无 ${activePeerSession?.displayName ?? "同事"} 的可展示对话记录。`
+                  : `已关联客户「${customerLabel}」，直接输入问题、粘贴截图或拖拽文件开始对话。`}
               </div>
             ) : null}
 
@@ -1493,27 +2284,41 @@ export function EmbedChatShell(): React.ReactElement {
               }
             })}
 
-            {isWorking ? (
+            {isViewedWorking ? (
               <div className="flex items-center gap-2 px-1 text-xs text-foreground-muted">
                 <Spinner className="size-3.5" />
-                <span>助手正在处理…</span>
+                <span>
+                  {isViewingPeer
+                    ? `${activePeerSession?.displayName ?? "同事"} 的助手正在处理…`
+                    : "助手正在处理…"}
+                </span>
               </div>
             ) : null}
 
             {/* Inline ./outputs/ artifacts gallery/strip */}
-            {outputs.length > 0 ? (
+            {viewedOutputs.length > 0 ? (
               <CardFrame className="mt-1">
                 <CardPanel className="flex flex-col gap-2.5 p-3">
                   <div className="flex items-center justify-between gap-2">
                     <span className="text-xs font-semibold text-foreground">
-                      生成的文件（outputs · {outputs.length}）
+                      生成的文件（outputs · {viewedOutputs.length}）
                     </span>
-                    {sessionId ? (
+                    {viewedSessionId ? (
                       <Button
                         type="button"
                         variant="ghost"
                         size="xs"
-                        onClick={() => void refreshOutputs(sessionId)}
+                        onClick={() => {
+                          if (isViewingPeer && customerId) {
+                            void refreshPeerOutputs(
+                              viewedSessionId,
+                              customerId,
+                              viewedCustomerAccessToken,
+                            );
+                          } else {
+                            void refreshOutputs(viewedSessionId);
+                          }
+                        }}
                         className="h-6 gap-1 px-2 text-[11px]"
                       >
                         <RefreshCw className="size-3" />
@@ -1522,9 +2327,9 @@ export function EmbedChatShell(): React.ReactElement {
                     ) : null}
                   </div>
                   <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                    {outputs.map((file) => {
+                    {viewedOutputs.map((file) => {
                       const isImage = isEmbedImageOutput(file);
-                      const cacheKey = `${sessionId ?? ""}:${file.name}:${file.modifiedAt}`;
+                      const cacheKey = `${viewedSessionId ?? ""}:${file.name}:${file.modifiedAt}`;
                       const cached = blobCache[cacheKey];
                       const isDownloading = downloadingName === file.name;
 
@@ -1637,147 +2442,162 @@ export function EmbedChatShell(): React.ReactElement {
         )}
       </main>
 
-      {/* Composer footer */}
-      <footer
-        className={cn(
-          "shrink-0 border-t border-border-outline bg-background-secondary/80 px-3 py-2.5 transition-colors",
-          dragActive && "border-brand bg-brand/5",
-        )}
-      >
-        <div className="mx-auto flex w-full max-w-3xl flex-col gap-2">
-          {dragActive ? (
-            <div className="flex items-center justify-center gap-1.5 rounded-lg border border-dashed border-brand bg-brand/5 py-2 text-xs font-medium text-brand">
-              <Upload className="size-3.5" />
-              <span>松开以上传图片或 PDF 附件</span>
-            </div>
-          ) : null}
+      {/* Composer footer (or read-only peer action bar) */}
+      {activePeerSession ? (
+        <PeerReadOnlyFooter
+          onSwitchToOwn={handleSwitchToOwn}
+          onContinue={() => handleContinueFromPeer(activePeerSession)}
+        />
+      ) : (
+        <footer
+          className={cn(
+            "shrink-0 border-t border-border-outline bg-background-secondary/80 px-3 py-2.5 transition-colors",
+            dragActive && "border-brand bg-brand/5",
+          )}
+        >
+          <div className="mx-auto flex w-full max-w-3xl flex-col gap-2">
+            {dragActive ? (
+              <div className="flex items-center justify-center gap-1.5 rounded-lg border border-dashed border-brand bg-brand/5 py-2 text-xs font-medium text-brand">
+                <Upload className="size-3.5" />
+                <span>松开以上传图片或 PDF 附件</span>
+              </div>
+            ) : null}
 
-          {composerError ? (
-            <NoticeBanner
-              tone="danger"
-              icon={<AlertCircle className="size-3.5 text-danger" />}
-              title={composerError}
-              actions={
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="xs"
-                  onClick={() => setComposerError(null)}
-                >
-                  关闭
-                </Button>
-              }
-            />
-          ) : null}
-
-          {uploads.length > 0 ? (
-            <div className="flex flex-wrap items-center gap-1.5">
-              {uploads.map((chip) => (
-                <Badge
-                  key={chip.id}
-                  variant="secondary"
-                  size="default"
-                  className="gap-1.5 py-1 pr-1 pl-2"
-                >
-                  <Paperclip className="size-3 shrink-0" />
-                  <span className="max-w-[180px] truncate font-mono text-[11px]">
-                    {chip.filename}
-                  </span>
-                  <IconButton
-                    aria-label={`移除 ${chip.filename}`}
+            {composerError ? (
+              <NoticeBanner
+                tone="danger"
+                icon={<AlertCircle className="size-3.5 text-danger" />}
+                title={composerError}
+                actions={
+                  <Button
+                    type="button"
                     variant="ghost"
-                    size="icon-xs"
-                    className="size-4"
-                    onClick={() =>
-                      setUploads((prev) =>
-                        prev.filter((item) => item.id !== chip.id),
-                      )
-                    }
+                    size="xs"
+                    onClick={() => setComposerError(null)}
                   >
-                    <X className="size-3" />
-                  </IconButton>
-                </Badge>
-              ))}
-            </div>
-          ) : null}
-
-          <div className="flex items-end gap-2">
-            <FileInput
-              inputRef={fileInputRef}
-              multiple
-              accept="image/*,.pdf,.txt,.md,.csv,.json,.xlsx,.docx"
-              onChange={handleFileInputChange}
-            />
-            <IconButton
-              aria-label="上传附件"
-              variant="outline"
-              size="icon-sm"
-              disabled={!sessionId || authExpired || uploading}
-              onClick={() => fileInputRef.current?.click()}
-              className="mb-0.5 shrink-0"
-            >
-              {uploading ? (
-                <Spinner className="size-3.5" />
-              ) : (
-                <Paperclip className="size-3.5" />
-              )}
-            </IconButton>
-
-            <div className="min-w-0 flex-1">
-              <Textarea
-                size="sm"
-                rows={2}
-                value={draft}
-                disabled={!sessionId || authExpired}
-                placeholder={
-                  sessionId
-                    ? "输入消息（Enter 发送，Shift+Enter 换行，支持粘贴截图或拖拽文件）"
-                    : "等待会话就绪…"
+                    关闭
+                  </Button>
                 }
-                onChange={(e) => setDraft(e.target.value)}
-                onKeyDown={handleComposerKeyDown}
-                onPaste={handlePaste}
-                className="max-h-36 min-h-[44px] resize-none"
               />
-            </div>
+            ) : null}
 
-            {isWorking ? (
-              <Button
-                type="button"
-                variant="destructive-outline"
-                size="sm"
-                onClick={() => void handleCancel()}
-                className="mb-0.5 shrink-0 gap-1"
+            {pendingContinueFrom ? (
+              <ContinueContextChip
+                pending={pendingContinueFrom}
+                onDismiss={() => setPendingContinueFrom(null)}
+              />
+            ) : null}
+
+            {uploads.length > 0 ? (
+              <div className="flex flex-wrap items-center gap-1.5">
+                {uploads.map((chip) => (
+                  <Badge
+                    key={chip.id}
+                    variant="secondary"
+                    size="default"
+                    className="gap-1.5 py-1 pr-1 pl-2"
+                  >
+                    <Paperclip className="size-3 shrink-0" />
+                    <span className="max-w-[180px] truncate font-mono text-[11px]">
+                      {chip.filename}
+                    </span>
+                    <IconButton
+                      aria-label={`移除 ${chip.filename}`}
+                      variant="ghost"
+                      size="icon-xs"
+                      className="size-4"
+                      onClick={() =>
+                        setUploads((prev) =>
+                          prev.filter((item) => item.id !== chip.id),
+                        )
+                      }
+                    >
+                      <X className="size-3" />
+                    </IconButton>
+                  </Badge>
+                ))}
+              </div>
+            ) : null}
+
+            <div className="flex items-end gap-2">
+              <FileInput
+                inputRef={fileInputRef}
+                multiple
+                accept="image/*,.pdf,.txt,.md,.csv,.json,.xlsx,.docx"
+                onChange={handleFileInputChange}
+              />
+              <IconButton
+                aria-label="上传附件"
+                variant="outline"
+                size="icon-sm"
+                disabled={!sessionId || authExpired || uploading}
+                onClick={() => fileInputRef.current?.click()}
+                className="mb-0.5 shrink-0"
               >
-                <Square className="size-3.5" />
-                <span>停止</span>
-              </Button>
-            ) : (
-              <Button
-                type="button"
-                variant="primary"
-                size="sm"
-                disabled={
-                  !sessionId ||
-                  authExpired ||
-                  sending ||
-                  uploading ||
-                  (!draft.trim() && uploads.length === 0)
-                }
-                onClick={() => void handleSend()}
-                className="mb-0.5 shrink-0 gap-1"
-              >
-                {sending ? (
+                {uploading ? (
                   <Spinner className="size-3.5" />
                 ) : (
-                  <Send className="size-3.5" />
+                  <Paperclip className="size-3.5" />
                 )}
-                <span>发送</span>
-              </Button>
-            )}
+              </IconButton>
+
+              <div className="min-w-0 flex-1">
+                <Textarea
+                  ref={composerTextareaRef}
+                  size="sm"
+                  rows={2}
+                  value={draft}
+                  disabled={!sessionId || authExpired}
+                  placeholder={
+                    sessionId
+                      ? "输入消息（Enter 发送，Shift+Enter 换行，支持粘贴截图或拖拽文件）"
+                      : "等待会话就绪…"
+                  }
+                  onChange={(e) => setDraft(e.target.value)}
+                  onKeyDown={handleComposerKeyDown}
+                  onPaste={handlePaste}
+                  className="max-h-36 min-h-[44px] resize-none"
+                />
+              </div>
+
+              {isWorking ? (
+                <Button
+                  type="button"
+                  variant="destructive-outline"
+                  size="sm"
+                  onClick={() => void handleCancel()}
+                  className="mb-0.5 shrink-0 gap-1"
+                >
+                  <Square className="size-3.5" />
+                  <span>停止</span>
+                </Button>
+              ) : (
+                <Button
+                  type="button"
+                  variant="primary"
+                  size="sm"
+                  disabled={
+                    !sessionId ||
+                    authExpired ||
+                    sending ||
+                    uploading ||
+                    (!draft.trim() && uploads.length === 0)
+                  }
+                  onClick={() => void handleSend()}
+                  className="mb-0.5 shrink-0 gap-1"
+                >
+                  {sending ? (
+                    <Spinner className="size-3.5" />
+                  ) : (
+                    <Send className="size-3.5" />
+                  )}
+                  <span>发送</span>
+                </Button>
+              )}
+            </div>
           </div>
-        </div>
-      </footer>
+        </footer>
+      )}
 
       {/* Image output click-to-zoom lightbox (backed by odk-ui Dialog) */}
       <Dialog
