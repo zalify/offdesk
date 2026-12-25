@@ -189,6 +189,7 @@ mod tests {
                         opened_by: None,
                         last_activity_ms: None,
                         last_message_ms: None,
+                        last_said: None,
                         custom_title: None,
                     }],
                 },

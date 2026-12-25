@@ -424,6 +424,31 @@ describe("buildImInboxRows", () => {
     expect(counts.totalAttention).toBe(1);
   });
 
+  it("shows what was last said in a chat without a bot, unless the agent is busy", () => {
+    const threads = ["t-agent", "t-user", "t-busy", "t-shell"].map((id) =>
+      makeThread(id),
+    );
+    const rows = buildImInboxRows({
+      threads,
+      agents: [],
+      pinnedThreadIds: [],
+      threadLiveActivityById: new Map([
+        ["t-busy", { state: "working" as const, summary: "正在核对结果" }],
+      ]),
+      lastSaidById: new Map([
+        ["t-agent", { role: "agent" as const, text: "**Merged.** See [the PR](https://example.com/1)" }],
+        ["t-user", { role: "user" as const, text: "Fix the login bug" }],
+        ["t-busy", { role: "user" as const, text: "Run the tests" }],
+      ]),
+      isZh: true,
+    });
+    const preview = (id: string) => rows.find((r) => r.id === id)!.preview;
+    expect(preview("t-agent")).toBe("Merged. See the PR");
+    expect(preview("t-user")).toBe("你：Fix the login bug");
+    expect(preview("t-busy")).toBe("正在核对结果");
+    expect(preview("t-shell")).not.toBe("");
+  });
+
   it("derives group status tone from member sleep_state without leaking raw values", () => {
     const wakingGroup = makeGroup("g-wake", "启动群", {
       members: [

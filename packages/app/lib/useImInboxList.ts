@@ -14,7 +14,9 @@ import {
   filterImInboxRows,
   nextAttentionRowAfter,
   type ImInboxRow,
+  type LastSaid,
 } from "./imInboxModel";
+import { useHubSnapshotCache } from "./computerView";
 import { useOdkUiStore } from "./odkUiStore";
 import { useImInboxCollapsed, useImInboxFolders, type ImInboxFoldersApi } from "./useImInboxFolders";
 
@@ -40,6 +42,12 @@ export function useImInboxList(params: {
   const { unreadOnly, query } = params;
   const folders = useImInboxFolders(params.initialFolders);
   const { collapsedMap, toggleCollapsed } = useImInboxCollapsed(params.initialCollapsed);
+  const terminals = useHubSnapshotCache()?.terminals;
+  const lastSaidById = useMemo(() => {
+    const byId = new Map<string, LastSaid>();
+    for (const t of terminals ?? []) if (t.last_said) byId.set(t.id, t.last_said);
+    return byId;
+  }, [terminals]);
   const rows = useMemo(
     () =>
       buildImInboxRows({
@@ -48,9 +56,10 @@ export function useImInboxList(params: {
         botGroups,
         pinnedThreadIds,
         threadLiveActivityById,
+        lastSaidById,
         isZh,
       }),
-    [threads, agents, botGroups, pinnedThreadIds, threadLiveActivityById, isZh],
+    [threads, agents, botGroups, pinnedThreadIds, threadLiveActivityById, lastSaidById, isZh],
   );
   const sections = useMemo(
     () =>

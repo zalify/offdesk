@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{OnceLock, RwLock};
 
 use offdesk_protocol::{
-    AgentMessage, AgentMessageRole, PlanStatus, PlanStep, SessionUsageSummary, TranscriptQuestion,
+    AgentMessage, AgentMessageRole, LastSaid, PlanStatus, PlanStep, SessionUsageSummary, TranscriptQuestion,
     TranscriptQuestionOption,
 };
 use serde_json::Value;
@@ -30,6 +30,8 @@ const INITIAL_SMALL_TAIL_BYTES: u64 = 256 * 1024;
 const INITIAL_FULL_TAIL_BYTES: u64 = 512 * 1024;
 /// Where looking for the last message's time starts from; grows up to `TAIL_BYTES`.
 const LAST_MESSAGE_TAIL_BYTES: u64 = 64 * 1024;
+/// How far back what was last said is looked for once the time is known.
+const LAST_SAID_TAIL_BYTES: u64 = 8 * LAST_MESSAGE_TAIL_BYTES;
 /// The most read after `after` (a long gap: the rest comes on the next call).
 const AFTER_BYTES: u64 = 8 * 1024 * 1024;
 /// The most messages returned.
@@ -204,10 +206,57 @@ pub fn read(
     read_with_usage(format, path, after, limit).map(|(messages, _)| messages)
 }
 
-/// When the last message in `path` was written: the message's own time. The file's mtime
+/// The end of a conversation, as lists show it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LastMessage {
+    pub at_ms: i64,
+    /// What the person or the agent said last; tool calls don't count.
+    pub said: Option<LastSaid>,
+}
+
+/// What Claude Code writes as the person's message although nobody said it: the summary it
+/// goes on from when its context is full, and the mark of a stopped turn.
+const CLAUDE_USER_NOTES: [&str; 2] = [
+    "This session is being continued from a previous conversation",
+    "[Request interrupted by user",
+];
+
+/// One line of `text`, cut to what a list shows.
+fn said(message: &AgentMessage) -> Option<LastSaid> {
+    let from_the_agent_itself = message.role == AgentMessageRole::User
+        && CLAUDE_USER_NOTES
+            .iter()
+            .any(|note| message.text.trim_start().starts_with(note));
+    if message.role == AgentMessageRole::Tool || from_the_agent_itself {
+        return None;
+    }
+    let mut text = String::new();
+    let mut chars = 0;
+    for word in message.text.split_whitespace() {
+        if chars > 0 {
+            text.push(' ');
+            chars += 1;
+        }
+        let room = offdesk_protocol::LAST_SAID_MAX_CHARS.saturating_sub(chars);
+        let length = word.chars().count();
+        if length > room {
+            text.extend(word.chars().take(room));
+            break;
+        }
+        text.push_str(word);
+        chars += length;
+    }
+    let text = text.trim_end();
+    (!text.is_empty()).then(|| LastSaid {
+        role: message.role,
+        text: text.to_string(),
+    })
+}
+
+/// The last message in `path`, with the time it was written: the message's own time. The file's mtime
 /// won't do, since agents also write to it without a message (on resume, a new title).
 /// Reads back from the end only as far as it needs to.
-pub fn last_message_ms(format: Format, path: &Path) -> std::io::Result<Option<i64>> {
+pub fn last_message(format: Format, path: &Path) -> std::io::Result<Option<LastMessage>> {
     let mut file = std::fs::File::open(path)?;
     let len = file.metadata()?.len();
     let mut window = LAST_MESSAGE_TAIL_BYTES;
@@ -216,12 +265,14 @@ pub fn last_message_ms(format: Format, path: &Path) -> std::io::Result<Option<i6
         file.seek(SeekFrom::Start(start))?;
         let mut bytes = Vec::new();
         (&mut file).take(window).read_to_end(&mut bytes)?;
-        let latest = parse(format, &bytes, start, start > 0)
-            .iter()
-            .filter_map(|message| message.at_ms)
-            .max();
-        if latest.is_some() || start == 0 || window >= TAIL_BYTES {
-            return Ok(latest);
+        let messages = parse(format, &bytes, start, start > 0);
+        let latest = messages.iter().filter_map(|message| message.at_ms).max();
+        let said = messages.iter().rev().find_map(said);
+        // The time is always at the end; behind a long run of tool calls, look a bit further
+        // back for the words, but not on every poll through the whole file
+        let enough = said.is_some() || window >= LAST_SAID_TAIL_BYTES;
+        if (latest.is_some() && enough) || start == 0 || window >= TAIL_BYTES {
+            return Ok(latest.map(|at_ms| LastMessage { at_ms, said }));
         }
         window = (window * 8).min(TAIL_BYTES);
     }
@@ -2040,10 +2091,42 @@ mod tests {
         values.extend(std::iter::repeat_n(noise, 200));
         std::fs::write(&path, lines(&values)).unwrap();
         assert!(std::fs::metadata(&path).unwrap().len() > LAST_MESSAGE_TAIL_BYTES);
-        assert_eq!(last_message_ms(Format::Claude, &path).unwrap(), Some(at));
+        assert_eq!(
+            last_message(Format::Claude, &path).unwrap(),
+            Some(LastMessage {
+                at_ms: at,
+                said: Some(LastSaid {
+                    role: AgentMessageRole::User,
+                    text: "Fix the login bug".into(),
+                }),
+            })
+        );
         std::fs::write(&path, lines(&values[1..])).unwrap();
-        assert_eq!(last_message_ms(Format::Claude, &path).unwrap(), None);
+        assert_eq!(last_message(Format::Claude, &path).unwrap(), None);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn what_was_last_said_is_one_short_line_and_never_a_tool_call() {
+        let message = |role, text: &str| AgentMessage {
+            role,
+            text: text.into(),
+            ..serde_json::from_value(serde_json::json!({"id": "1:0", "role": "agent", "text": ""})).unwrap()
+        };
+        assert_eq!(said(&message(AgentMessageRole::Tool, "Bash: ls")), None);
+        assert_eq!(said(&message(AgentMessageRole::Agent, " \n ")), None);
+        for note in ["[Request interrupted by user for tool use]", "This session is being continued from a previous conversation that ran out of context. The summary"] {
+            assert_eq!(said(&message(AgentMessageRole::User, note)), None);
+        }
+        assert_eq!(
+            said(&message(AgentMessageRole::Agent, "Merged.\n\n- one\n- two ")).unwrap().text,
+            "Merged. - one - two"
+        );
+        let max = offdesk_protocol::LAST_SAID_MAX_CHARS;
+        for long in ["字".repeat(500), "word ".repeat(200)] {
+            let text = said(&message(AgentMessageRole::User, &long)).unwrap().text;
+            assert!(text.chars().count() <= max && text.chars().count() >= max - 1);
+        }
     }
 
     #[test]

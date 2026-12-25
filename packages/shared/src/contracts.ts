@@ -31,6 +31,9 @@ export interface TerminalInfo {
    *  Stored by the hub, so restarts never change it; conversation lists show and sort by
    *  it. Absent for a plain shell, and from older hubs and nodes. */
   last_message_ms?: number | null
+  /** What the person or the agent said last in that conversation, on one line. Tool calls
+   *  don't count. Stored by the hub; absent for a plain shell, and from older hubs and nodes. */
+  last_said?: { role: "user" | "agent" | "tool"; text: string } | null
   /** User-defined manual display title; hub-authoritative and synced across devices. */
   custom_title?: string | null
 }

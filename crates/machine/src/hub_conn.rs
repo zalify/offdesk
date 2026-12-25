@@ -475,6 +475,7 @@ impl HubConnection {
                 opened_by: None,
                 last_activity_ms: None,
                 last_message_ms: None,
+                last_said: None,
                 custom_title: None,
                 reachable: true,
             })
@@ -816,7 +817,7 @@ impl HubConnection {
                     }
                     if let Some(at_ms) = last_message_to_report(
                         last_sent_message.get(&terminal_id).copied(),
-                        last_messages.get(&terminal_id).copied(),
+                        last_messages.get(&terminal_id).map(|last| last.at_ms),
                         now_ms,
                     ) {
                         if send_tx_for_titles
@@ -824,6 +825,9 @@ impl HubConnection {
                                 MachineToHub::TerminalLastMessage {
                                     terminal_id: terminal_id.clone(),
                                     at_ms,
+                                    said: last_messages
+                                        .get(&terminal_id)
+                                        .and_then(|last| last.said.clone()),
                                 },
                             ))
                             .await

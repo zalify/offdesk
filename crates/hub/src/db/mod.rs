@@ -574,6 +574,15 @@ pub fn init_db(conn: &Connection) -> rusqlite::Result<()> {
         )?;
     }
 
+    for column in ["last_said_role", "last_said_text"] {
+        if !column_exists(conn, "terminal_sessions", column)? {
+            conn.execute(
+                &format!("ALTER TABLE terminal_sessions ADD COLUMN {column} TEXT"),
+                [],
+            )?;
+        }
+    }
+
     if !column_exists(conn, "terminal_sessions", "hibernated_at")? {
         conn.execute(
             "ALTER TABLE terminal_sessions ADD COLUMN hibernated_at INTEGER",
