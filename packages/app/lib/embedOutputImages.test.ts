@@ -3,8 +3,11 @@ import type { EmbedOutputFile } from "./embedChatApi";
 import {
   EmbedOutputBlobCache,
   extractEmbedOutputImageNamesFromHtml,
+  extractEmbedOutputLinkNamesFromHtml,
+  isEmbedOutputImageFilename,
   parseStandaloneMarkdownImagesLine,
   replaceEmbedOutputImagesInHtml,
+  replaceEmbedOutputLinksInHtml,
   resolveEmbedOutputName,
   splitProseWithEmbedOutputImages,
 } from "./embedOutputImages";
@@ -232,6 +235,79 @@ describe("embedOutputImages Markdown splitting & HTML inline replacement", () =>
     expect(replaced).not.toContain('src="outputs/missing.png"');
     expect(replaced).toContain("B款 · 图片加载失败");
     expect(replaced).toContain('src="https://example.com/logo.png"');
+  });
+
+  it("intercepts session output <a> links (file://, local path, ./outputs, API, bare filename) without leaking host paths (ODK-485)", () => {
+    expect(isEmbedOutputImageFilename("BRB2000-01-Matcha-Latte-Set-核价图.png")).toBe(true);
+    expect(isEmbedOutputImageFilename("photo.JPG")).toBe(true);
+    expect(isEmbedOutputImageFilename("sub/swatch 1.webp")).toBe(true);
+    expect(isEmbedOutputImageFilename("catalog.pdf")).toBe(false);
+    expect(isEmbedOutputImageFilename("quote.xlsx")).toBe(false);
+
+    const md = [
+      "- 核价图：[BRB2000-01-Matcha-Latte-Set-核价图.png](file:///home/chareice/Offdesk/shared/tenant1/customers/c1/outputs/BRB2000-01-Matcha-Latte-Set-核价图.png)",
+      "- 本地路径：[报价图](/home/chareice/.offdesk/embed/t1/outputs/quote-sheet.png)",
+      "- 相对路径：[色卡](./outputs/sub/swatch%201.webp)",
+      "- API 路径：[核价单](/api/embed/sessions/sess_1/outputs/catalog.pdf)",
+      "- 裸文件名：[目录 PDF](catalog.pdf)",
+      "- 表格文档：[报价明细.xlsx](file:///home/chareice/.offdesk/outputs/报价明细.xlsx)",
+      "- 自动链接：<file:///home/chareice/Offdesk/outputs/auto-chart.jpg>",
+      "- 外部链接：[官网文档](https://example.com/outputs/quote-sheet.png)",
+    ].join("\n");
+
+    const html = renderSafeMarkdownHtml(md, {
+      simplifyLinks: true,
+      enableKitikLinks: true,
+    });
+
+    expect(extractEmbedOutputLinkNamesFromHtml(html, matcher)).toEqual([
+      "BRB2000-01-Matcha-Latte-Set-核价图.png",
+      "quote-sheet.png",
+      "sub/swatch 1.webp",
+      "catalog.pdf",
+      "报价明细.xlsx",
+      "auto-chart.jpg",
+    ]);
+
+    const replaced = replaceEmbedOutputLinksInHtml(html, matcher);
+
+    // Every matched output link uses safe #embed-output href & embed-output-link testid
+    expect(replaced).toContain('data-testid="embed-output-link"');
+    expect(replaced).toContain(
+      'data-embed-output="BRB2000-01-Matcha-Latte-Set-核价图.png"',
+    );
+    expect(replaced).toContain('data-embed-output-action="preview"');
+    expect(replaced).toContain(
+      'data-embed-label="BRB2000-01-Matcha-Latte-Set-核价图.png"',
+    );
+    expect(replaced).toContain('data-embed-output="quote-sheet.png"');
+    expect(replaced).toContain('data-embed-output="sub/swatch 1.webp"');
+
+    // Non-image outputs receive action="download"
+    expect(replaced).toMatch(
+      /data-embed-output="catalog\.pdf"\s+data-embed-output-action="download"/,
+    );
+    expect(replaced).toMatch(
+      /data-embed-output="报价明细\.xlsx"\s+data-embed-output-action="download"/,
+    );
+
+    // Host paths & file:// URIs must NEVER leak into href, title, or autolink text
+    expect(replaced).not.toContain("file://");
+    expect(replaced).not.toContain("/home/chareice");
+    expect(replaced).not.toContain("/api/embed/sessions/sess_1/outputs/");
+    expect(replaced).toContain(">auto-chart.jpg</a>");
+    expect(replaced).toContain('href="#embed-output"');
+
+    // External https:// links MUST remain untouched
+    expect(replaced).toContain(
+      'href="https://example.com/outputs/quote-sheet.png"',
+    );
+    expect(replaced).toContain(">官网文档</a>");
+
+    // Preformatted code blocks containing <a> tags are never mutated
+    const withPre =
+      '<pre><code><a href="file:///home/chareice/outputs/quote-sheet.png">raw</a></code></pre>';
+    expect(replaceEmbedOutputLinksInHtml(withPre, matcher)).toBe(withPre);
   });
 });
 

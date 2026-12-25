@@ -111,6 +111,7 @@ import {
   EmbedOutputBlobCache,
   extractEmbedOutputImageNamesFromHtml,
   replaceEmbedOutputImagesInHtml,
+  replaceEmbedOutputLinksInHtml,
   resolveEmbedOutputName,
   splitProseWithEmbedOutputImages,
   type EmbedOutputsImageResolver,
@@ -139,8 +140,8 @@ interface LightboxPreview {
   outputName: string;
   name: string;
   downloadName: string;
-  url: string;
-  blob: Blob;
+  url?: string;
+  blob?: Blob;
 }
 
 export interface PendingContinueFromPeer {
@@ -641,6 +642,39 @@ export function extractKitikNavigateFromElement(
   };
 }
 
+export interface EmbedOutputClickTarget {
+  action: "preview" | "download" | "retry";
+  outputName: string;
+  label: string;
+}
+
+/**
+ * Inspect a DOM click target (or its ancestor) inside rendered Markdown for an
+ * intercepted embed output `<img>`, placeholder, or `<a>` link and return the
+ * action to dispatch, or `null` for unrelated elements.
+ */
+export function extractEmbedOutputClickFromElement(
+  target: EventTarget | null,
+): EmbedOutputClickTarget | null {
+  const el = target as {
+    closest?: (selector: string) => { getAttribute: (name: string) => string | null } | null;
+  } | null;
+  const node = el?.closest?.("[data-embed-output]") ?? null;
+  if (!node) return null;
+  const outputName = node.getAttribute("data-embed-output")?.trim() ?? "";
+  if (!outputName) return null;
+  const label = node.getAttribute("data-embed-label")?.trim() || outputName;
+  const stateAttr = node.getAttribute("data-embed-output-state");
+  if (stateAttr === "error") {
+    return { action: "retry", outputName, label };
+  }
+  const actionAttr = node.getAttribute("data-embed-output-action");
+  if (actionAttr === "download") {
+    return { action: "download", outputName, label };
+  }
+  return { action: "preview", outputName, label };
+}
+
 export const EmbedInlineOutputImageCard = React.memo(
   function EmbedInlineOutputImageCard({
     outputName,
@@ -793,16 +827,27 @@ const MarkdownProseWithInlineOutputs = React.memo(
     }, [embedOutputsResolver, inlineOutputNames]);
 
     const finalHtml = React.useMemo(() => {
-      if (!rawHtml || !embedOutputsResolver || inlineOutputNames.length === 0) {
+      if (!rawHtml || !embedOutputsResolver) {
         return rawHtml;
       }
-      return replaceEmbedOutputImagesInHtml(
-        rawHtml,
+      let next = rawHtml;
+      if (inlineOutputNames.length > 0) {
+        next = replaceEmbedOutputImagesInHtml(
+          next,
+          embedOutputsResolver.matchOutputName,
+          embedOutputsResolver.getState,
+        );
+      }
+      next = replaceEmbedOutputLinksInHtml(
+        next,
         embedOutputsResolver.matchOutputName,
-        embedOutputsResolver.getState,
       );
+      return next;
     }, [embedOutputsResolver, inlineOutputNames.length, rawHtml]);
 
+    const hasEmbedOutputLinks = Boolean(
+      finalHtml && finalHtml.includes('data-testid="embed-output-link"'),
+    );
     const hasKitikJumpLinks = Boolean(
       finalHtml && finalHtml.includes('data-testid="embed-kitik-jump-link"'),
     );
@@ -816,21 +861,25 @@ const MarkdownProseWithInlineOutputs = React.memo(
           return;
         }
 
+        const outputClick = extractEmbedOutputClickFromElement(event.target);
+        if (!outputClick) return;
+        event.preventDefault();
         if (!embedOutputsResolver) return;
-        const target = event.target as HTMLElement | null;
-        const node = target?.closest?.("[data-embed-output]") as
-          | HTMLElement
-          | null;
-        if (!node) return;
-        const outputName = node.getAttribute("data-embed-output");
-        if (!outputName) return;
-        const stateAttr = node.getAttribute("data-embed-output-state");
-        if (stateAttr === "error") {
-          embedOutputsResolver.ensureLoaded(outputName, { force: true });
+        if (outputClick.action === "retry") {
+          embedOutputsResolver.ensureLoaded(outputClick.outputName, {
+            force: true,
+          });
           return;
         }
-        const label = node.getAttribute("data-embed-label") || outputName;
-        embedOutputsResolver.onPreview?.(outputName, label);
+        if (outputClick.action === "download") {
+          embedOutputsResolver.onDownload?.(outputClick.outputName);
+          return;
+        }
+        embedOutputsResolver.ensureLoaded(outputClick.outputName);
+        embedOutputsResolver.onPreview?.(
+          outputClick.outputName,
+          outputClick.label,
+        );
       },
       [embedOutputsResolver, onKitikNavigate],
     );
@@ -841,7 +890,9 @@ const MarkdownProseWithInlineOutputs = React.memo(
         className="coss-chat-prose text-sm"
         html={finalHtml}
         onClick={
-          inlineOutputNames.length > 0 || hasKitikJumpLinks
+          inlineOutputNames.length > 0 ||
+          hasEmbedOutputLinks ||
+          hasKitikJumpLinks
             ? handleClick
             : undefined
         }
@@ -2778,32 +2829,21 @@ export function EmbedChatShell(): React.ReactElement {
       if (!cache) return;
       const downloadName = outputName.split("/").pop() || outputName;
       const cached = cache.get(viewedSessionId, outputName);
-      if (cached) {
-        setLightbox({
-          outputName,
-          name: label || outputName,
-          downloadName,
-          url: cached.url,
-          blob: cached.blob,
-        });
-        return;
-      }
-      void cache
-        .load(viewedSessionId, outputName, {
+      // Open the Lightbox immediately so uncached image links show MediaLightbox's
+      // loading spinner right away instead of appearing unresponsive while fetching.
+      setLightbox({
+        outputName,
+        name: label || outputName,
+        downloadName,
+        ...(cached ? { url: cached.url, blob: cached.blob } : {}),
+      });
+      if (!cached) {
+        void cache.load(viewedSessionId, outputName, {
           customerAccessToken: viewedCustomerAccessToken,
           modifiedAt: outputModifiedByName.get(outputName) ?? null,
           onError: handleOutputBlobError,
-        })
-        .then((loaded) => {
-          if (!loaded) return;
-          setLightbox({
-            outputName,
-            name: label || outputName,
-            downloadName,
-            url: loaded.url,
-            blob: loaded.blob,
-          });
         });
+      }
     },
     [
       handleOutputBlobError,
@@ -2812,6 +2852,96 @@ export function EmbedChatShell(): React.ReactElement {
       viewedSessionId,
     ],
   );
+
+  const lightboxState = React.useMemo<{
+    items: MediaLightboxItem[];
+    activeIndex: number;
+  } | null>(() => {
+    if (!lightbox) return null;
+    const cache = blobCacheRef.current;
+    const makeResolveUrl = (fileName: string) =>
+      viewedSessionId && cache
+        ? async () => {
+            const hit = cache.get(viewedSessionId, fileName);
+            if (hit) return hit.url;
+            const loaded = await cache.load(viewedSessionId, fileName, {
+              customerAccessToken: viewedCustomerAccessToken,
+              modifiedAt: outputModifiedByName.get(fileName) ?? null,
+              force: Boolean(cache.getError(viewedSessionId, fileName)),
+              onError: handleOutputBlobError,
+            });
+            if (!loaded) {
+              throw new Error(
+                cache.getError(viewedSessionId, fileName) || "图片加载失败",
+              );
+            }
+            return loaded.url;
+          }
+        : undefined;
+
+    const imageOutputs = viewedOutputs.filter((file) =>
+      isEmbedImageOutput(file),
+    );
+    const items: MediaLightboxItem[] = imageOutputs.map((file) => {
+      const cachedEntry =
+        viewedSessionId && cache ? cache.get(viewedSessionId, file.name) : null;
+      const resolvedSrc =
+        file.name === lightbox.outputName
+          ? (lightbox.url ?? cachedEntry?.url)
+          : cachedEntry?.url;
+      const fileDownloadName = file.name.split("/").pop() || file.name;
+      return {
+        id: file.name,
+        name:
+          file.name === lightbox.outputName ? lightbox.name : fileDownloadName,
+        subtitle: file.name,
+        kind: "image",
+        src: resolvedSrc,
+        resolveUrl: resolvedSrc ? undefined : makeResolveUrl(file.name),
+        onDownload: async () => {
+          await handleDownloadOutputByName(file.name);
+        },
+      };
+    });
+
+    let activeIndex = items.findIndex((it) => it.id === lightbox.outputName);
+    if (activeIndex < 0) {
+      const cachedEntry =
+        viewedSessionId && cache
+          ? cache.get(viewedSessionId, lightbox.outputName)
+          : null;
+      const resolvedSrc = lightbox.url ?? cachedEntry?.url;
+      const fallbackBlob = lightbox.blob ?? cachedEntry?.blob;
+      items.unshift({
+        id: lightbox.outputName,
+        name: lightbox.name,
+        subtitle: lightbox.outputName,
+        kind: "image",
+        src: resolvedSrc,
+        resolveUrl: resolvedSrc
+          ? undefined
+          : makeResolveUrl(lightbox.outputName),
+        onDownload: async () => {
+          if (fallbackBlob) {
+            triggerBlobDownload(fallbackBlob, lightbox.downloadName);
+            return;
+          }
+          await handleDownloadOutputByName(lightbox.outputName);
+        },
+      });
+      activeIndex = 0;
+    }
+
+    return { items, activeIndex };
+  }, [
+    handleDownloadOutputByName,
+    handleOutputBlobError,
+    lightbox,
+    outputModifiedByName,
+    viewedCustomerAccessToken,
+    viewedOutputs,
+    viewedSessionId,
+  ]);
 
   const embedOutputsResolver = React.useMemo<
     EmbedOutputsImageResolver | undefined
@@ -3674,82 +3804,22 @@ export function EmbedChatShell(): React.ReactElement {
       </Dialog>
 
       {/* Image output WeChat/Feishu-style fullscreen lightbox */}
-      {(() => {
-        if (!lightbox) return null;
-        const cache = blobCacheRef.current;
-        const imageOutputs = viewedOutputs.filter((file) =>
-          isEmbedImageOutput(file),
-        );
-        const items: MediaLightboxItem[] = imageOutputs.map((file) => {
-          const cachedEntry =
-            viewedSessionId && cache
-              ? cache.get(viewedSessionId, file.name)
-              : null;
-          const fileDownloadName = file.name.split("/").pop() || file.name;
-          return {
-            id: file.name,
-            name:
-              file.name === lightbox.outputName
-                ? lightbox.name
-                : fileDownloadName,
-            subtitle: file.name,
-            kind: "image",
-            src:
-              file.name === lightbox.outputName
-                ? lightbox.url
-                : cachedEntry?.url,
-            resolveUrl:
-              viewedSessionId && cache
-                ? async () => {
-                    const hit = cache.get(viewedSessionId, file.name);
-                    if (hit) return hit.url;
-                    const loaded = await cache.load(viewedSessionId, file.name, {
-                      customerAccessToken: viewedCustomerAccessToken,
-                      modifiedAt: outputModifiedByName.get(file.name) ?? null,
-                      onError: handleOutputBlobError,
-                    });
-                    if (!loaded) {
-                      throw new Error("图片加载失败");
-                    }
-                    return loaded.url;
-                  }
-                : undefined,
-            onDownload: async () => {
-              await handleDownloadOutputByName(file.name);
-            },
-          };
-        });
-        let activeIdx = items.findIndex((it) => it.id === lightbox.outputName);
-        if (activeIdx < 0) {
-          items.unshift({
-            id: lightbox.outputName,
-            name: lightbox.name,
-            subtitle: lightbox.outputName,
-            kind: "image",
-            src: lightbox.url,
-            onDownload: () => {
-              triggerBlobDownload(lightbox.blob, lightbox.downloadName);
-            },
-          });
-          activeIdx = 0;
-        }
-        return (
-          <MediaLightbox
-            open
-            items={items}
-            activeIndex={activeIdx}
-            onSelectIndex={(nextIdx) => {
-              const nextItem = items[nextIdx];
-              if (nextItem) {
-                handlePreviewOutputByName(nextItem.id, nextItem.name);
-              }
-            }}
-            onClose={() => setLightbox(null)}
-            isZh
-            testId="embed-lightbox-dialog"
-          />
-        );
-      })()}
+      {lightboxState ? (
+        <MediaLightbox
+          open
+          items={lightboxState.items}
+          activeIndex={lightboxState.activeIndex}
+          onSelectIndex={(nextIdx) => {
+            const nextItem = lightboxState.items[nextIdx];
+            if (nextItem) {
+              handlePreviewOutputByName(nextItem.id, nextItem.name);
+            }
+          }}
+          onClose={() => setLightbox(null)}
+          isZh
+          testId="embed-lightbox-dialog"
+        />
+      ) : null}
     </div>
   );
 }
