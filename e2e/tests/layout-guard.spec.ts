@@ -1120,6 +1120,76 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
     });
   }
 
+  for (const count of [2, 8, 20]) {
+    test(`The message column's Space menu keeps one inset and one column of icons with ${count} Spaces`, async ({ browser }) => {
+      const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, locale: "zh-CN", deviceScaleFactor: 2 });
+      const page = await context.newPage();
+      await setupApiMocks(page);
+      const base = buildMockFixture().spaces[0];
+      const spaces = Array.from({ length: count }, (_, i) => ({ ...base, id: `space-menu-${i}`, name: `Space ${i + 1}` }));
+      await page.route("**/api/spaces", (route) => route.fulfill({ json: spaces }));
+      await page.route("**/api/bootstrap", (route) =>
+        route.fulfill({ json: { ...buildMockFixture().bootstrap, spaces } }),
+      );
+      await hideFeedbackHint(page);
+      await page.goto(`${baseUrl}/?token=layout-guard`, { waitUntil: "networkidle" });
+      await page.locator('[data-testid="precision-feishu-stream-column"] [data-testid="precision-org-space-trigger"]').click();
+      const menu = page.locator('[data-testid="precision-org-space-popover"]');
+      await expect(menu).toBeVisible();
+      await expect(menu.locator('[data-testid^="precision-space-option-"]')).toHaveCount(count);
+      await page.waitForTimeout(300);
+      if (process.env.LAYOUT_SHOTS) {
+        await menu.screenshot({ path: path.join(process.env.LAYOUT_SHOTS, `space-menu-${count}.png`) });
+      }
+
+      const m = await menu.evaluate((el) => {
+        const box = el.getBoundingClientRect();
+        const rect = (node: Element) => {
+          const r = node.getBoundingClientRect();
+          return { left: r.left - box.left, right: box.right - r.right, top: r.top - box.top, bottom: box.bottom - r.bottom, height: r.height };
+        };
+        const all = el.querySelector('[data-testid="precision-org-overview-option"]')!;
+        const create = el.querySelector('[data-testid="precision-switcher-new-space"]')!;
+        const options = [...el.querySelectorAll('[data-testid^="precision-space-option-"]')];
+        const list = options[0].parentElement!.parentElement!;
+        const rows = [all, ...options.map((o) => o.parentElement!), create].map(rect);
+        const icon = (row: Element) => rect(row.querySelector("span.size-5")!).left;
+        const label = (row: Element, text: string) => {
+          const node = [...row.querySelectorAll("span")].find((s) => s.childElementCount === 0 && s.textContent === text)!;
+          return rect(node).left;
+        };
+        return {
+          rows,
+          icons: [icon(all), ...options.map(icon), icon(create)],
+          labels: [label(all, "全部空间"), ...options.map((o, i) => label(o, `Space ${i + 1}`)), label(create, "新建空间")],
+          separators: [...el.querySelectorAll('[data-slot="separator"]')].map((sep) => {
+            const s = sep.getBoundingClientRect();
+            return [
+              s.top - sep.previousElementSibling!.getBoundingClientRect().bottom,
+              sep.nextElementSibling!.getBoundingClientRect().top - s.bottom,
+            ];
+          }),
+          list: { overflowX: list.scrollWidth - list.clientWidth, scrolls: list.scrollHeight > list.clientHeight },
+        };
+      });
+      const same = (values: number[]) => Math.max(...values) - Math.min(...values);
+      // 6px inside the 1px border, all around, and nothing on top of it
+      expect(m.rows[0].top).toBeCloseTo(7, 0);
+      expect(m.rows[0].left).toBeCloseTo(7, 0);
+      expect(m.rows[0].right).toBeCloseTo(7, 0);
+      expect(m.rows.at(-1)!.bottom).toBeCloseTo(7, 0);
+      expect(same(m.rows.map((r) => r.left))).toBeLessThan(0.5);
+      expect(same(m.rows.map((r) => r.height))).toBeLessThan(0.5);
+      expect(same(m.icons)).toBeLessThan(0.5);
+      expect(same(m.labels)).toBeLessThan(0.5);
+      expect(m.separators).toHaveLength(2);
+      expect(same(m.separators.flat())).toBeLessThan(0.5);
+      expect(m.list.overflowX).toBe(0);
+      expect(m.list.scrolls).toBe(count > 8);
+      await context.close();
+    });
+  }
+
   for (const setting of [null, "0", "1"] as const) {
     const on = setting === "1";
     test(`Hovering ${on ? "opens and switches" : "never opens or switches anything"} with the hover setting ${setting === null ? "never set" : on ? "on" : "off"}`, async ({ browser }) => {

@@ -349,6 +349,26 @@ export function SelectTrigger({
   );
 }
 
+/**
+ * A popover that holds a menu-like list (space switchers and the like). The popover's
+ * viewport comes with 16px of its own padding, so padding on the popup adds to it
+ * instead of replacing it: this one has a single 6px inset, for rows with `px-2`.
+ */
+export function MenuPopoverPopup({
+  className,
+  ...props
+}: React.ComponentProps<typeof PopoverPopup>) {
+  return (
+    <PopoverPopup
+      className={cn(
+        "p-0 [&_[data-slot=popover-viewport]]:p-1.5 [&_[data-slot=popover-viewport]]:[--viewport-inline-padding:0.375rem]",
+        className,
+      )}
+      {...props}
+    />
+  );
+}
+
 export {
   Command,
   CommandCollection,
