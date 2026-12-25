@@ -623,6 +623,21 @@ impl MachineManager {
         BotSleepState::Active
     }
 
+    /// True iff the terminal is fully awake and not mid-runtime-switch, so
+    /// keystroke injection (`SendAgentKeys`) is safe to dispatch.
+    pub(crate) fn terminal_ready_for_prompt_delivery(
+        &self,
+        conn: &rusqlite::Connection,
+        terminal_id: &str,
+    ) -> bool {
+        self.terminal_sleep_state(conn, terminal_id) == BotSleepState::Active
+            && !self
+                .pending_terminal_switches
+                .lock()
+                .unwrap()
+                .contains_key(terminal_id)
+    }
+
     fn arm_sub_session_hibernate_watchdog(&self, terminal_id: String) {
         self.cancel_hibernate_watchdog(&terminal_id);
         let states = Arc::clone(&self.sub_session_states);
@@ -5877,6 +5892,22 @@ mod tests {
             )
             .await;
         // Still Waking until PromptReady — no SendAgentKeys yet.
+        assert!(rx.try_recv().is_err());
+
+        // An early Antigravity SessionStart hook emitting AgentSignal::Idle
+        // before TerminalPromptReady must NOT flush the queued prompt into the
+        // booting TUI.
+        manager
+            .handle_machine_message(
+                "m1",
+                MachineToHub::AgentSignal {
+                    terminal_id: "t-sub".into(),
+                    agent: Some(RunAgent::Antigravity),
+                    source: "hooks".into(),
+                    signal: offdesk_protocol::AgentSignal::Idle,
+                },
+            )
+            .await;
         assert!(rx.try_recv().is_err());
 
         manager

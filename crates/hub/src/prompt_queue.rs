@@ -353,6 +353,14 @@ impl MachineManager {
             let Ok(conn) = self.db.get() else {
                 return false;
             };
+            // Never pop and inject a queued prompt while the terminal is still
+            // hibernated, waking, or mid-runtime-switch: an agent's early
+            // `SessionStart` hook emits `AgentSignal::Idle` before the TUI has
+            // finished mounting its input loop. `on_terminal_prompt_ready`
+            // flushes the queue once `PromptReadyGate` confirms the TUI is ready.
+            if !self.terminal_ready_for_prompt_delivery(&conn, terminal_id) {
+                return false;
+            }
             if let Ok(Some(run)) = agent_runs::latest_for_terminal(&conn, terminal_id) {
                 if agent_runs::open_request(&conn, &run.id)
                     .ok()

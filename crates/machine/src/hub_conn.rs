@@ -2427,7 +2427,11 @@ async fn handle_hub_message(
                             {
                                 if sig_tid == terminal_id {
                                     saw_hook_idle = true;
-                                    true
+                                    // Only Claude short-circuits on `SessionStart` / `Idle` hook;
+                                    // Antigravity & Codex must wait for regular 200ms TUI ticks
+                                    // so an early `SessionStart` hook burst can't advance
+                                    // `ready_streak` before the TUI input loop settles.
+                                    plan.expected_agent == Some(offdesk_protocol::RunAgent::Claude)
                                 } else {
                                     false
                                 }
