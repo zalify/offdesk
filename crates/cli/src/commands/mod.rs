@@ -11,6 +11,7 @@ pub mod fetch;
 pub mod key;
 pub mod kill;
 pub mod layout;
+pub mod learning;
 pub mod ls;
 pub mod onepassword;
 pub mod machines;

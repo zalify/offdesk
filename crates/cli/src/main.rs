@@ -1701,6 +1701,11 @@ enum Commands {
         #[command(subcommand)]
         action: commands::dossier::MemoryAction,
     },
+    /// Your self-learning knowledge base (`add`, `ls`, `show`, `dismiss`, `feedback`)
+    Learn {
+        #[command(subcommand)]
+        action: commands::learning::LearnAction,
+    },
     /// Inside a side chat (支线对话): `title` names it in a few words, `done` hands it back for
     /// the user to confirm, `reopen` goes back to work. Only the user closes it
     Chat {
@@ -3039,6 +3044,7 @@ async fn run(cli: Cli) -> Result<(), CliError> {
         Commands::Dossier { hook, changed } => commands::dossier::dossier(Some(&hub_client), hook, changed).await,
         Commands::Routine { action } => commands::routine::run(&hub_client, action).await,
         Commands::Memory { action } => commands::dossier::run_memory(&hub_client, action).await,
+        Commands::Learn { action } => commands::learning::run(&hub_client, action).await,
         Commands::Rule { action } => commands::dossier::run_rule(&hub_client, action).await,
         Commands::Chat { action } => commands::side_chat::run(&hub_client, action).await,
         Commands::Soul { action } => commands::dossier::run_soul(&hub_client, action).await,
@@ -4560,6 +4566,86 @@ mod tests {
         ));
         assert!(parse(&["memory", "bind"]).is_err(), "bind requires a label or --clear");
         assert!(parse(&["memory", "bind", "Alex", "--clear"]).is_err(), "label conflicts with --clear");
+        assert!(matches!(
+            parse(&[
+                "learn", "add", "--topic", "sqlite", "--title", "Use WAL", "--source-url", "https://sqlite.org/wal.html",
+                "--source-title", "SQLite Docs", "--source-kind", "web", "--supersedes", "ab12", "Enable", "WAL"
+            ])
+            .unwrap()
+            .command,
+            Commands::Learn {
+                action: commands::learning::LearnAction::Add {
+                    ref topic,
+                    ref title,
+                    ref source_url,
+                    ref source_title,
+                    ref source_kind,
+                    ref supersedes,
+                    json: false,
+                    ref summary,
+                }
+            } if topic == "sqlite"
+                && title == "Use WAL"
+                && source_url.as_deref() == Some("https://sqlite.org/wal.html")
+                && source_title.as_deref() == Some("SQLite Docs")
+                && source_kind.as_deref() == Some("web")
+                && supersedes.as_deref() == Some("ab12")
+                && summary == &["Enable", "WAL"]
+        ));
+        assert!(matches!(
+            parse(&["learn", "ls", "--status", "all", "--topic", "rust", "--q", "borrowing", "--json"])
+                .unwrap()
+                .command,
+            Commands::Learn {
+                action: commands::learning::LearnAction::List {
+                    ref status,
+                    ref topic,
+                    ref q,
+                    json: true,
+                }
+            } if status.as_deref() == Some("all")
+                && topic.as_deref() == Some("rust")
+                && q.as_deref() == Some("borrowing")
+        ));
+        assert!(matches!(
+            parse(&["learn", "show", "ab12", "--json"]).unwrap().command,
+            Commands::Learn {
+                action: commands::learning::LearnAction::Show { ref id, json: true }
+            } if id == "ab12"
+        ));
+        assert!(matches!(
+            parse(&["learn", "dismiss", "ab12", "--reason", "outdated"]).unwrap().command,
+            Commands::Learn {
+                action: commands::learning::LearnAction::Dismiss { ref id, ref reason }
+            } if id == "ab12" && reason.as_deref() == Some("outdated")
+        ));
+        assert!(matches!(
+            parse(&["learn", "feedback", "ab12", "--helpful", "--note", "worked"]).unwrap().command,
+            Commands::Learn {
+                action: commands::learning::LearnAction::Feedback {
+                    ref id,
+                    helpful: true,
+                    unhelpful: false,
+                    ref note,
+                }
+            } if id == "ab12" && note.as_deref() == Some("worked")
+        ));
+        assert!(matches!(
+            parse(&["learn", "feedback", "ab12", "--unhelpful"]).unwrap().command,
+            Commands::Learn {
+                action: commands::learning::LearnAction::Feedback {
+                    ref id,
+                    helpful: false,
+                    unhelpful: true,
+                    note: None,
+                }
+            } if id == "ab12"
+        ));
+        assert!(parse(&["learn", "feedback", "ab12"]).is_err(), "feedback needs --helpful or --unhelpful");
+        assert!(
+            parse(&["learn", "feedback", "ab12", "--helpful", "--unhelpful"]).is_err(),
+            "--helpful and --unhelpful conflict"
+        );
         assert!(matches!(
             parse(&["chat", "title", "查", "OTA", "失败原因"]).unwrap().command,
             Commands::Chat { action: commands::side_chat::ChatAction::Title { ref text } } if text.join(" ") == "查 OTA 失败原因"

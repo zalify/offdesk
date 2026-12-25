@@ -493,6 +493,7 @@ export function PrecisionAgentWorkspace({
   // In the shared store: the feed is remounted when it moves beside an open thread
   const draft = useOdkUiStore((s) => s.composerDraftsByThread[composerKey] ?? "");
   const setDraft = useOdkUiStore((s) => s.setComposerDraft);
+  const focusedDossierTab = useOdkUiStore((s) => s.focusedDossierTab);
   const [attachNotice, setAttachNotice] = useState<string | null>(null);
   const [sendError, setSendError] = useState<string | null>(null);
   const [showFinished, setShowFinished] = useState(false);
@@ -1128,6 +1129,8 @@ export function PrecisionAgentWorkspace({
                   ? threads.find((t) => t.id === selectedThreadId)?.title ?? null
                   : null
               }
+              initialTab={focusedDossierTab?.tab}
+              initialTabSeq={focusedDossierTab?.seq}
               onEditProfile={() => setEditOpen(true)}
             />
           </div>
