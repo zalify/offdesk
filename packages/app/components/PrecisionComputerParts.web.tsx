@@ -38,7 +38,8 @@ import { useAgentBrowserTabs } from "@/lib/useAgentBrowserTabs";
 import { useMachineModelUsage } from "@/lib/useMachineModelUsage";
 import { AgentBrowserPane } from "./AgentBrowserPane.web";
 
-const LazyPrecisionTerminalSlot = React.lazy(() =>
+import { lazyComponent } from "@/lib/lazyWithReload";
+const LazyPrecisionTerminalSlot = lazyComponent(() =>
   import("./PrecisionTerminalSlot.web").then((m) => ({ default: m.PrecisionTerminalSlot })),
 );
 

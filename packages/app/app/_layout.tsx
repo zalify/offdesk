@@ -9,7 +9,6 @@ import "../lib/legacyStorageMigration";
 import "../lib/samePagePops";
 import {
   Component,
-  lazy,
   Suspense,
   useEffect,
   useLayoutEffect,
@@ -17,6 +16,12 @@ import {
   type ErrorInfo,
   type ReactNode,
 } from "react";
+import {
+  installStaleChunkReloadHandler,
+  isStaleChunkError,
+  lazyComponent,
+  tryReloadForStaleChunk,
+} from "../lib/lazyWithReload";
 import {
   applyUiFontPreferences,
   subscribeFontPreferences,
@@ -34,38 +39,38 @@ import { I18nProvider } from "../lib/i18n";
 import HomeScreen from "./index";
 import { useOdkUiStore } from "../lib/odkUiStore";
 
-const LoginScreen = lazy(() => import("./login"));
-const SpaceInviteAcceptCard = lazy(() =>
+const LoginScreen = lazyComponent(() => import("./login"));
+const SpaceInviteAcceptCard = lazyComponent(() =>
   import("../components/SpaceInviteAcceptCard.web").then((module) => ({
     default: module.SpaceInviteAcceptCard,
   })),
 );
-const CloudWebShell = lazy(() =>
+const CloudWebShell = lazyComponent(() =>
   import("../components/cloud/CloudWebShell.web").then((module) => ({
     default: module.CloudWebShell,
   })),
 );
-const EmbedChatShell = lazy(() =>
+const EmbedChatShell = lazyComponent(() =>
   import("../components/embed/EmbedChatShell.web").then((module) => ({
     default: module.EmbedChatShell,
   })),
 );
-const DesktopGate = lazy(() =>
+const DesktopGate = lazyComponent(() =>
   import("../components/DesktopSetup.web").then((module) => ({
     default: module.DesktopGate,
   })),
 );
-const AndroidUpdateNotification = lazy(() =>
+const AndroidUpdateNotification = lazyComponent(() =>
   import("../components/AndroidUpdateNotification").then((module) => ({
     default: module.AndroidUpdateNotification,
   })),
 );
-const DesktopUpdateNotification = lazy(() =>
+const DesktopUpdateNotification = lazyComponent(() =>
   import("../components/DesktopUpdateNotification.web").then((module) => ({
     default: module.DesktopUpdateNotification,
   })),
 );
-const IosUpdateNotification = lazy(() =>
+const IosUpdateNotification = lazyComponent(() =>
   import("../components/IosUpdateNotification").then((module) => ({
     default: module.IosUpdateNotification,
   })),
@@ -88,6 +93,7 @@ const RUNTIME_MODE = resolveRuntimeMode();
 const EMBED_CHAT_MODE = isEmbedChatMode();
 
 preventIosFocusZoom();
+installStaleChunkReloadHandler();
 
 /** Only this successfully mounted subtree acknowledges the new UI, not its error boundary. */
 function UiUpdateLifecycle() {
@@ -104,16 +110,20 @@ interface AppErrorBoundaryProps {
 
 interface AppErrorBoundaryState {
   error: Error | null;
+  reloadingForUpdate: boolean;
 }
 
 class AppErrorBoundary extends Component<
   AppErrorBoundaryProps,
   AppErrorBoundaryState
 > {
-  state: AppErrorBoundaryState = { error: null };
+  state: AppErrorBoundaryState = { error: null, reloadingForUpdate: false };
 
   static getDerivedStateFromError(error: Error): AppErrorBoundaryState {
-    return { error };
+    if (isStaleChunkError(error) && tryReloadForStaleChunk()) {
+      return { error, reloadingForUpdate: true };
+    }
+    return { error, reloadingForUpdate: false };
   }
 
   componentDidCatch(error: Error, info: ErrorInfo) {
@@ -127,7 +137,10 @@ class AppErrorBoundary extends Component<
   };
 
   render() {
-    const { error } = this.state;
+    const { error, reloadingForUpdate } = this.state;
+    if (reloadingForUpdate) {
+      return <BootScreen step="hub" />;
+    }
     if (!error) {
       return this.props.children;
     }

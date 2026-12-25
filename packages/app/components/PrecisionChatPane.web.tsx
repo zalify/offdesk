@@ -88,22 +88,23 @@ import { MediaLightbox, type MediaLightboxItem } from "./MediaLightbox.web";
 import { OpenArtifactTypeIcon } from "./OpenArtifactTypeIcon.web";
 import { TaskAttachmentPreviewDialog } from "./TaskAttachmentPreviewDialog.web";
 import { UnifiedContentViewerBar } from "./UnifiedContentViewerBar.web";
-const PrecisionRemoteFilePreview = React.lazy(() =>
+import { lazyComponent } from "@/lib/lazyWithReload";
+const PrecisionRemoteFilePreview = lazyComponent(() =>
   import("./PrecisionRemoteFilePreview.web").then((m) => ({
     default: m.PrecisionRemoteFilePreview,
   })),
 );
-const OpenArtifactStage = React.lazy(() =>
+const OpenArtifactStage = lazyComponent(() =>
   import("./OpenArtifactStage.web").then((m) => ({
     default: m.OpenArtifactStage,
   })),
 );
-const DraftArtifactStage = React.lazy(() =>
+const DraftArtifactStage = lazyComponent(() =>
   import("./DraftArtifactStage.web").then((m) => ({
     default: m.DraftArtifactStage,
   })),
 );
-const DatabaseView = React.lazy(() =>
+const DatabaseView = lazyComponent(() =>
   import("./draftdb/DatabaseView.web").then((m) => ({
     default: m.DatabaseView,
   })),

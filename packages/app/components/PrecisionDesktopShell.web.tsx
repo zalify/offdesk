@@ -106,7 +106,8 @@ import {
   UnstyledAction,
 } from "@/components/odk-ui";
 
-const PrecisionStackedPanes = React.lazy(() =>
+import { lazyComponent } from "@/lib/lazyWithReload";
+const PrecisionStackedPanes = lazyComponent(() =>
   import("./PrecisionStackedPanes.web").then((m) => ({
     default: m.PrecisionStackedPanes,
   })),
