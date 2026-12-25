@@ -1,9 +1,12 @@
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 use crate::attach;
 use crate::client::HubClient;
+use crate::commands::delegation::{self, QuestionArgs};
+use crate::commands::terminal_bots;
 use crate::commands::{json_pretty, out_line, resolve_terminal};
 use crate::config::ResolvedConfig;
 use crate::resolve::short_id;
@@ -105,6 +108,30 @@ pub async fn send(
     }
 
     let from_id = current_terminal_id();
+
+    // If `--to` targets another Bot (by `@handle`, handle, name, bot id, or any of its
+    // primary/sub-session terminal ids — even while hibernated!), automatically route via
+    // `offdesk question @handle` so the Hub wakes the hibernated Bot and delivers reliably
+    // instead of silently dropping the message into the unpolled `agent_messages` inbox.
+    if from_id.is_some() {
+        if let Ok(bots) = terminal_bots::list_bots_raw(client, None).await {
+            if let Some(handle) =
+                match_bot_handle_for_msg_target(to, &bots, from_id.as_deref())
+            {
+                return delegation::question(
+                    client,
+                    QuestionArgs {
+                        bot: handle,
+                        text: body,
+                        chat: "main".to_string(),
+                        json,
+                    },
+                )
+                .await;
+            }
+        }
+    }
+
     let sender = from_label.unwrap_or_else(|| default_sender_label(from_id.as_deref()));
 
     // Try resolving `--to` as a live terminal id/prefix; if not found, still allow sending by role label.
@@ -337,6 +364,174 @@ pub async fn wait(
                 .into_iter()
                 .filter(|m| my_id.is_some() && m.from_terminal_id.as_deref() == my_id.as_deref())
                 .map(|m| m.id),
+        );
+    }
+}
+
+fn bot_owns_terminal(bot: &Value, terminal_id: &str) -> bool {
+    if bot.get("terminal_id").and_then(Value::as_str) == Some(terminal_id) {
+        return true;
+    }
+    bot.get("sessions")
+        .and_then(Value::as_array)
+        .is_some_and(|sessions| {
+            sessions
+                .iter()
+                .any(|s| s.get("terminal_id").and_then(Value::as_str) == Some(terminal_id))
+        })
+}
+
+fn terminal_id_matches(candidate: &str, query: &str) -> bool {
+    if candidate.is_empty() || query.is_empty() {
+        return false;
+    }
+    candidate == query || (query.len() >= 6 && candidate.starts_with(query))
+}
+
+/// Resolve an `offdesk msg send --to <target>` value to a Bot's `@handle` when it
+/// matches an active Bot (by `@handle`, handle, name, bot id, or any primary/sub-session
+/// terminal id/prefix), excluding the caller's own Bot so self-messages never loop.
+pub(crate) fn match_bot_handle_for_msg_target(
+    to: &str,
+    bots: &[Value],
+    self_terminal_id: Option<&str>,
+) -> Option<String> {
+    let raw = to.trim();
+    if raw.is_empty() {
+        return None;
+    }
+    let clean = raw.trim_start_matches('@');
+    if clean.is_empty() {
+        return None;
+    }
+
+    let is_eligible = |bot: &Value| -> bool {
+        if bot.get("archived_at").is_some_and(|v| !v.is_null()) {
+            return false;
+        }
+        if let Some(self_tid) = self_terminal_id {
+            if bot_owns_terminal(bot, self_tid) {
+                return false;
+            }
+        }
+        bot.get("handle")
+            .and_then(Value::as_str)
+            .is_some_and(|h| !h.is_empty())
+    };
+
+    let handle_of = |bot: &Value| -> Option<String> {
+        bot.get("handle")
+            .and_then(Value::as_str)
+            .map(ToString::to_string)
+    };
+
+    // 1. Exact handle / @handle match (case-insensitive)
+    if let Some(bot) = bots.iter().filter(|b| is_eligible(b)).find(|b| {
+        b.get("handle")
+            .and_then(Value::as_str)
+            .is_some_and(|h| h.eq_ignore_ascii_case(clean))
+    }) {
+        return handle_of(bot);
+    }
+
+    // 2. Exact bot id or terminal_id / sub-session terminal_id match (exact or >=6-char unique prefix)
+    let id_matches: Vec<&Value> = bots
+        .iter()
+        .filter(|b| is_eligible(b))
+        .filter(|b| {
+            b.get("id").and_then(Value::as_str) == Some(clean)
+                || b.get("terminal_id")
+                    .and_then(Value::as_str)
+                    .is_some_and(|tid| terminal_id_matches(tid, clean))
+                || b.get("sessions")
+                    .and_then(Value::as_array)
+                    .is_some_and(|sessions| {
+                        sessions.iter().any(|s| {
+                            s.get("terminal_id")
+                                .and_then(Value::as_str)
+                                .is_some_and(|tid| terminal_id_matches(tid, clean))
+                        })
+                    })
+        })
+        .collect();
+    if id_matches.len() == 1 {
+        return handle_of(id_matches[0]);
+    }
+
+    // 3. Exact Bot display name match (case-insensitive, only if unique)
+    let name_matches: Vec<&Value> = bots
+        .iter()
+        .filter(|b| is_eligible(b))
+        .filter(|b| {
+            b.get("name")
+                .and_then(Value::as_str)
+                .is_some_and(|n| n.eq_ignore_ascii_case(clean))
+        })
+        .collect();
+    if name_matches.len() == 1 {
+        return handle_of(name_matches[0]);
+    }
+
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn match_bot_handle_routes_hibernated_bot_by_handle_terminal_prefix_subsession_and_name() {
+        let bots = vec![
+            json!({
+                "id": "bot-yunjiu",
+                "handle": "yunjiu",
+                "name": "运久运营",
+                "terminal_id": "1748472c-c6e6-4f22-bf19-13119eb8cb51",
+                "sleep_state": "hibernated",
+                "sessions": [
+                    { "terminal_id": "1748472c-c6e6-4f22-bf19-13119eb8cb51" },
+                    { "terminal_id": "sub998877-aaaa-bbbb-cccc-ddddeeeeffff" }
+                ]
+            }),
+            json!({
+                "id": "bot-self",
+                "handle": "agy",
+                "name": "调度",
+                "terminal_id": "self-term-0001",
+                "sessions": []
+            }),
+        ];
+
+        assert_eq!(
+            match_bot_handle_for_msg_target("@yunjiu", &bots, Some("self-term-0001")),
+            Some("yunjiu".to_string())
+        );
+        assert_eq!(
+            match_bot_handle_for_msg_target("yunjiu", &bots, Some("self-term-0001")),
+            Some("yunjiu".to_string())
+        );
+        assert_eq!(
+            match_bot_handle_for_msg_target("1748472c", &bots, Some("self-term-0001")),
+            Some("yunjiu".to_string())
+        );
+        assert_eq!(
+            match_bot_handle_for_msg_target("sub998877", &bots, Some("self-term-0001")),
+            Some("yunjiu".to_string())
+        );
+        assert_eq!(
+            match_bot_handle_for_msg_target("运久运营", &bots, Some("self-term-0001")),
+            Some("yunjiu".to_string())
+        );
+        // Never self-route to caller's own Bot
+        assert_eq!(
+            match_bot_handle_for_msg_target("@agy", &bots, Some("self-term-0001")),
+            None
+        );
+        // Plain non-Bot terminal id returns None so raw terminal inbox still works
+        assert_eq!(
+            match_bot_handle_for_msg_target("plain-term-9999", &bots, Some("self-term-0001")),
+            None
         );
     }
 }
