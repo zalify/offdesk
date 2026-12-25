@@ -936,6 +936,18 @@ export function PrecisionPixelOffice({
                 bots={spaceScopedAgents}
                 isZh={isZh}
                 onBack={() => setViewMode("agents")}
+                onOpenBotChat={(botId) => {
+                  const matched =
+                    spaceScopedAgents.find((a) => a.id === botId) ??
+                    agents.find((a) => a.id === botId);
+                  if (!matched) return;
+                  setViewMode("agents");
+                  if (onOpenAgentChat) {
+                    onOpenAgentChat(matched);
+                  } else {
+                    handleSelectRow(matched);
+                  }
+                }}
               />
             </Suspense>
           </div>

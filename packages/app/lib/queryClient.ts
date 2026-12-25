@@ -119,6 +119,19 @@ export const odkQueryKeys = {
     ["odk", "hub", "embed-ops-transcript", sessionId] as const,
   embedConsultWhitelist: (spaceId: string | null) =>
     ["odk", "hub", "embed-consult-whitelist", spaceId ?? "__all__"] as const,
+  embedOpsDebugCustomers: (
+    spaceId: string | null,
+    botId: string | null,
+    q: string,
+  ) =>
+    [
+      "odk",
+      "hub",
+      "embed-ops-debug-customers",
+      spaceId ?? "__all__",
+      botId ?? "__any__",
+      q,
+    ] as const,
 } as const;
 
 /**

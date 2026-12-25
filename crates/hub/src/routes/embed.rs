@@ -10,7 +10,7 @@ use axum::{
         sse::{Event, KeepAlive, Sse},
         IntoResponse, Json, Response,
     },
-    routing::{get, post},
+    routing::{delete, get, post},
     Router,
 };
 use base64::Engine as _;
@@ -47,8 +47,8 @@ const MAX_UPLOAD_BYTES: usize = 25 * 1024 * 1024;
 const MAX_UPLOAD_BODY_BYTES: usize = 36 * 1024 * 1024;
 const FS_TRANSFER_TIMEOUT: Duration = Duration::from_secs(60);
 const READ_RANGE_CHUNK: u64 = 2 * 1024 * 1024;
-const EVENTS_PAGE_LIMIT: u64 = 500;
-const SSE_REPLAY_LIMIT: u64 = 2000;
+pub(crate) const EVENTS_PAGE_LIMIT: u64 = 500;
+pub(crate) const SSE_REPLAY_LIMIT: u64 = 2000;
 const EVENTS_RAW_BATCH_SIZE: u64 = 1000;
 const EVENTS_MAX_RAW_SCAN: u64 = 10_000;
 const MAX_CONSULT_WAIT_MS: u64 = 60_000;
@@ -467,7 +467,7 @@ fn safe_disposition_basename(filename: &str) -> String {
     }
 }
 
-fn compute_context_hash(
+pub(crate) fn compute_context_hash(
     customer_id: &str,
     customer_name: &str,
     thread_id: Option<&str>,
@@ -531,7 +531,8 @@ fn load_readable_embed_session(
         return Err(err_json(StatusCode::NOT_FOUND, "Session not found"));
     };
 
-    if target.owner_user_id != embed.owner_user_id
+    if target.is_debug
+        || target.owner_user_id != embed.owner_user_id
         || target.tenant_id != embed.tenant_id
         || target.bot_id != embed.bot_id
         || target.customer_id.trim().is_empty()
@@ -562,7 +563,7 @@ fn load_readable_embed_session(
     }
 }
 
-fn truncate_chars_safe(s: &str, max_chars: usize) -> String {
+pub(crate) fn truncate_chars_safe(s: &str, max_chars: usize) -> String {
     if max_chars == 0 {
         return String::new();
     }
@@ -714,9 +715,9 @@ fn build_colleague_reference_context(
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-struct EmbedEventEntry {
-    seq: u64,
-    event: serde_json::Value,
+pub(crate) struct EmbedEventEntry {
+    pub(crate) seq: u64,
+    pub(crate) event: serde_json::Value,
 }
 
 #[derive(Serialize)]
@@ -757,10 +758,10 @@ async fn list_outputs_best_effort(
     }
 }
 
-struct LoadedEventsPage {
-    events: Vec<EmbedEventEntry>,
-    last_seq: u64,
-    has_more: bool,
+pub(crate) struct LoadedEventsPage {
+    pub(crate) events: Vec<EmbedEventEntry>,
+    pub(crate) last_seq: u64,
+    pub(crate) has_more: bool,
 }
 
 fn is_coalescable_chunk_type(ty: &str) -> bool {
@@ -799,7 +800,7 @@ fn try_coalesce_chunk(prev: &mut EmbedEventEntry, seq: u64, next: &serde_json::V
 /// The returned `last_seq` strictly equals the highest `seq` included in
 /// `events` (or `from_seq` when no rows were returned), never jumping past
 /// unreturned rows.
-fn load_events_from_db(
+pub(crate) fn load_events_from_db(
     conn: &Connection,
     session_id: &str,
     from_seq: u64,
@@ -870,7 +871,7 @@ fn load_events_from_db(
 /// Assemble the embed sandbox system prompt from the mother Bot's live dossier
 /// (SOUL, active rules, team rules, non-forgotten memories) + sales-rep read-only
 /// safety rules + current customer context.
-fn build_embed_system_prompt(
+pub(crate) fn build_embed_system_prompt(
     conn: &Connection,
     bot: &TerminalBotRow,
     embed: &EmbedAuthContext,
@@ -1780,7 +1781,8 @@ async fn send_turn(
                     err_json(StatusCode::NOT_FOUND, "Colleague reference session not found")
                 })?;
 
-            if peer_row.owner_user_id != embed.owner_user_id
+            if peer_row.is_debug
+                || peer_row.owner_user_id != embed.owner_user_id
                 || peer_row.tenant_id != embed.tenant_id
                 || peer_row.bot_id != embed_row.bot_id
                 || peer_row.customer_id != embed_row.customer_id
@@ -2503,6 +2505,7 @@ struct ActiveCustomerContext {
     session_id: String,
     customer_id: String,
     customer_name: String,
+    is_debug: bool,
     mother_bot: TerminalBotRow,
 }
 
@@ -2542,6 +2545,7 @@ fn load_active_context_for_embed(
         session_id: embed_row.id,
         customer_id: embed_row.customer_id,
         customer_name: embed_row.customer_name,
+        is_debug: embed_row.is_debug,
         mother_bot,
     })
 }
@@ -2566,6 +2570,9 @@ fn load_active_context_for_sandbox(
             "Sandbox session is no longer active or customer access has been revoked",
         ));
     }
+    let session = embed_sessions::find_session_by_id(conn, &sb.session_id)
+        .map_err(|e| err_json(StatusCode::INTERNAL_SERVER_ERROR, format!("DB error: {e}")))?
+        .ok_or_else(|| err_json(StatusCode::NOT_FOUND, "Sandbox session not found"))?;
     let mother_bot = terminal_bots::get_bot(conn, &sb.owner_user_id, &sb.bot_id)
         .map_err(|e| err_json(StatusCode::INTERNAL_SERVER_ERROR, format!("DB error: {e}")))?
         .filter(|b| b.archived_at.is_none())
@@ -2578,6 +2585,7 @@ fn load_active_context_for_sandbox(
         session_id: sb.session_id.clone(),
         customer_id: sb.customer_id.clone(),
         customer_name: sb.customer_name.clone(),
+        is_debug: session.is_debug,
         mother_bot,
     })
 }
@@ -3171,6 +3179,12 @@ fn do_add_embed_memory(
     ctx: &ActiveCustomerContext,
     body: &EmbedAddMemoryRequest,
 ) -> Result<(StatusCode, Json<EmbedMemorySingleResponse>), ApiErr> {
+    if ctx.is_debug {
+        return Err(err_json(
+            StatusCode::FORBIDDEN,
+            "只读调试会话禁止写入或删除客户记忆",
+        ));
+    }
     if body.global {
         return Err(err_json(
             StatusCode::FORBIDDEN,
@@ -3217,6 +3231,12 @@ fn do_forget_embed_memory(
     ctx: &ActiveCustomerContext,
     memory_id: &str,
 ) -> Result<Json<EmbedMemorySingleResponse>, ApiErr> {
+    if ctx.is_debug {
+        return Err(err_json(
+            StatusCode::FORBIDDEN,
+            "只读调试会话禁止写入或删除客户记忆",
+        ));
+    }
     let scope_key = bot_dossier::derive_customer_scope_key(&ctx.customer_id).map_err(map_bot_err)?;
     let memory = bot_dossier::forget_embed_customer_memory(
         conn,
@@ -3380,6 +3400,10 @@ pub fn router() -> Router<AppState> {
             "/api/embed/sessions/{session_id}/memories/{memory_id}/forget",
             post(embed_forget_memory),
         )
+        .route(
+            "/api/embed/sessions/{session_id}/memories/{memory_id}",
+            delete(embed_forget_memory),
+        )
         .route("/api/embed/sandbox/consult/targets", get(sandbox_consult_targets))
         .route("/api/embed/sandbox/consult", post(sandbox_create_consult))
         .route("/api/embed/sandbox/consult/{consult_id}", get(sandbox_get_consult))
@@ -3391,6 +3415,10 @@ pub fn router() -> Router<AppState> {
         .route(
             "/api/embed/sandbox/memory/{memory_id}/forget",
             post(sandbox_forget_memory),
+        )
+        .route(
+            "/api/embed/sandbox/memory/{memory_id}",
+            delete(sandbox_forget_memory),
         )
         .route("/api/embed/kitik-auth/status", get(kitik_auth_status))
         .route("/api/embed/kitik-auth/start", post(kitik_auth_start))

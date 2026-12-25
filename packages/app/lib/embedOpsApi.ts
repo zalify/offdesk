@@ -398,3 +398,5 @@ export function getEmbedActiveLocks(
     signal,
   );
 }
+
+export * from "./embedOpsDebugApi";

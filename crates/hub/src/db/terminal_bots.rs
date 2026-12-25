@@ -1796,7 +1796,7 @@ pub fn archive_bot(conn: &Connection, user_id: &str, id: &str) -> Result<Termina
 /// Count `(embed_session_count, active_routine_count)` bound to a Bot.
 pub fn bot_binding_counts(conn: &Connection, bot_id: &str) -> rusqlite::Result<(i64, i64)> {
     let embed_session_count: i64 = conn.query_row(
-        "SELECT COUNT(*) FROM embed_sessions WHERE bot_id = ?1",
+        "SELECT COUNT(*) FROM embed_sessions WHERE bot_id = ?1 AND is_debug = 0",
         params![bot_id],
         |r| r.get(0),
     )?;
@@ -2257,7 +2257,8 @@ pub fn bot_views(
     let embed_sessions = count_by_bot(
         conn,
         "SELECT bot_id, COUNT(*) FROM embed_sessions
-         WHERE bot_id IN (SELECT id FROM terminal_bots WHERE user_id = ?1)
+         WHERE is_debug = 0
+           AND bot_id IN (SELECT id FROM terminal_bots WHERE user_id = ?1)
          GROUP BY bot_id",
         user_id,
     )?;
