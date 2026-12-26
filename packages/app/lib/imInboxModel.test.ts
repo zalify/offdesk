@@ -22,6 +22,7 @@ import {
   computeImInboxCounts,
   filterImInboxRows,
   formatLastMessagePreview,
+  splitTaskRef,
   humanizeImStatus,
   formatInboxTime,
   nextAttentionRowAfter,
@@ -308,10 +309,11 @@ describe("buildImInboxRows", () => {
     expect(pin1.subtitle).toBe("系统架构");
     expect(pin1.pinned).toBe(true);
 
-    // Cleaned thread title keeps agent name as subtitle when distinct
+    // An agent's own chat has the agent's name, whatever the terminal is called
     const pin2 = rows.find((r) => r.id === "t-pin-2")!;
-    expect(pin2.title).toBe("Alpha 主线");
-    expect(pin2.subtitle).toBe("前端助手");
+    expect(pin2.title).toBe("前端助手");
+    expect(pin2.primary).toBe(true);
+    expect(pin2.author).toBeUndefined();
     expect(pin2.statusTone).toBe("sleep");
     expect(pin2.statusLabel).toBe("空闲");
 
@@ -772,14 +774,98 @@ describe("IM data hygiene (raw CLI/path titles & real latest message previews)",
     expect(pathRow.title).not.toContain("~/p/webmux");
 
     const subRefRow = rows.find((r) => r.id === "t-sub-ref")!;
-    expect(subRefRow.title).toBe("webmux 开发 · ODK-350");
+    expect(subRefRow.title).toBe("ODK-350");
+    // Its number isn't said twice, and who is on it comes with the second line
+    expect(subRefRow.taskRef).toBeUndefined();
+    expect(subRefRow.author).toBe("webmux 开发");
 
     const subNoRefRow = rows.find((r) => r.id === "t-sub-noref")!;
-    expect(subNoRefRow.title).toBe("webmux 开发 · 支线会话");
+    expect(subNoRefRow.title).toBe("支线会话");
 
     const realRow = rows.find((r) => r.id === "t-real")!;
-    expect(realRow.title).toBe("催款跟进");
-    expect(realRow.subtitle).toBe("外贸助理");
+    expect(realRow.title).toBe("外贸助理");
+  });
+
+  it("tells an agent's own chat, a task it is on and a plain chat apart", () => {
+    const rows = buildImInboxRows({
+      threads: [
+        makeThread("t-own", { title: "主线", updatedAt: 5_000 }),
+        makeThread("t-task", { title: "OFF-240 · 12 月月报", updatedAt: 4_000 }),
+        makeThread("t-asked", { title: "圣诞广告", updatedAt: 3_000 }),
+        makeThread("t-plain", {
+          title: "OFF-9 升级依赖",
+          cwd: "/Users/dev/workspaces/acme-shop",
+          updatedAt: 2_000,
+        }),
+        makeThread("t-home", { title: "随便问问", cwd: "/Users/dev", updatedAt: 1_000 }),
+      ],
+      agents: [
+        makeAgent("bot-1", "数据分析", {
+          terminalId: "t-own",
+          sessionIds: ["t-own", "t-task", "t-asked"],
+          sessionTaskRefs: { "t-asked": "OFF-244" },
+          lastText: "记住了",
+          lastRole: "assistant",
+        }),
+      ],
+      pinnedThreadIds: [],
+      lastSaidById: new Map([
+        ["t-task", { text: "月报做好了", role: "agent", at_ms: 1 }],
+        ["t-asked", { text: "预算再看一眼", role: "user", at_ms: 1 }],
+      ]) as never,
+      isZh: true,
+    });
+    const row = (id: string) => rows.find((r) => r.id === id)!;
+    expect(row("t-own")).toMatchObject({ title: "数据分析", primary: true, preview: "记住了" });
+    expect(row("t-own").author).toBeUndefined();
+    expect(row("t-task")).toMatchObject({
+      title: "12 月月报",
+      taskRef: "OFF-240",
+      author: "数据分析",
+      preview: "月报做好了",
+      primary: false,
+    });
+    // 你：… already says who
+    expect(row("t-asked")).toMatchObject({ title: "圣诞广告", taskRef: "OFF-244", preview: "你：预算再看一眼" });
+    expect(row("t-asked").author).toBeUndefined();
+    // Without an agent the title stays as it is, and the folder stands in for a picture
+    expect(row("t-plain")).toMatchObject({ title: "OFF-9 升级依赖", project: "acme-shop" });
+    expect(row("t-plain").taskRef).toBeUndefined();
+    expect(row("t-home").project).toBe("~");
+    // What is no longer in the title can still be searched for
+    for (const query of ["主线", "OFF-240", "acme-shop"]) {
+      expect(filterImInboxRows({ rows, filter: "all", query })).toHaveLength(1);
+    }
+  });
+
+  it("doesn't call an agent's own chat busy or waiting because of a task", () => {
+    const rows = buildImInboxRows({
+      threads: [makeThread("t-own", { title: "主线" }), makeThread("t-task", { title: "OFF-240 · 月报" })],
+      agents: [
+        makeAgent("bot-1", "数据分析", {
+          terminalId: "t-own",
+          sessionIds: ["t-own", "t-task"],
+          sessionStatuses: { "t-own": "idle", "t-task": "waiting" },
+          status: "waiting",
+          waitingCount: 1,
+          lastText: "记住了",
+          lastRole: "assistant",
+        }),
+      ],
+      pinnedThreadIds: [],
+      isZh: true,
+    });
+    const row = (id: string) => rows.find((r) => r.id === id)!;
+    expect(row("t-own")).toMatchObject({ needsApproval: false, working: false, preview: "记住了" });
+    expect(row("t-task").needsApproval).toBe(true);
+  });
+
+  it("splits a task's number from its name", () => {
+    expect(splitTaskRef("OFF-240 · 12 月月报")).toEqual({ title: "12 月月报", ref: "OFF-240" });
+    expect(splitTaskRef("OFF-229：修复空间菜单")).toEqual({ title: "修复空间菜单", ref: "OFF-229" });
+    expect(splitTaskRef("首页改版 · OFF-241")).toEqual({ title: "首页改版", ref: "OFF-241" });
+    expect(splitTaskRef("OFF-240")).toEqual({ title: "OFF-240", ref: null });
+    expect(splitTaskRef("GPT-4 的价格")).toEqual({ title: "GPT-4 的价格", ref: null });
   });
 
   it("renders agent.lastText as Line 2 preview (with 你：/You: prefix for user role) instead of agent.role and obeys priority order", () => {

@@ -6,8 +6,10 @@
  * "Needs you"). All reordering preserves hidden/other-space pin slots untouched.
  */
 
-export interface DragRowRect {
+export interface DragTileRect {
+  left: number;
   top: number;
+  width: number;
   height: number;
 }
 
@@ -88,71 +90,42 @@ export function resolvePinnedRowKey(
   return row.id;
 }
 
-/**
- * Given initial bounding rects for every row in the pinned section, the index being dragged,
- * and the pointer vertical delta (`pointerY - startY`), compute the target slot index.
- */
-export function computeVerticalDragTargetIndex(params: {
-  rects: readonly DragRowRect[];
-  dragIndex: number;
-  deltaY: number;
-}): number {
-  const { rects, dragIndex, deltaY } = params;
-  if (dragIndex < 0 || dragIndex >= rects.length) return dragIndex;
-  const dragRect = rects[dragIndex];
-  const dragCenterY = dragRect.top + dragRect.height / 2 + deltaY;
-
+/** The slot nearest to the tile being dragged, in a grid whose tiles were at `rects`. */
+export function dragTargetIndex(
+  rects: readonly DragTileRect[],
+  dragIndex: number,
+  delta: { x: number; y: number },
+): number {
+  const from = rects[dragIndex];
+  if (!from) return dragIndex;
   let target = dragIndex;
-  if (deltaY > 0) {
-    for (let i = dragIndex + 1; i < rects.length; i += 1) {
-      const mid = rects[i].top + rects[i].height / 2;
-      if (dragCenterY > mid) target = i;
-      else break;
+  let nearest = Number.POSITIVE_INFINITY;
+  rects.forEach((slot, index) => {
+    const x = from.left + from.width / 2 + delta.x - (slot.left + slot.width / 2);
+    const y = from.top + from.height / 2 + delta.y - (slot.top + slot.height / 2);
+    const distance = x * x + y * y;
+    if (distance < nearest) {
+      nearest = distance;
+      target = index;
     }
-  } else if (deltaY < 0) {
-    for (let i = dragIndex - 1; i >= 0; i -= 1) {
-      const mid = rects[i].top + rects[i].height / 2;
-      if (dragCenterY < mid) target = i;
-      else break;
-    }
-  }
+  });
   return target;
 }
 
-/**
- * Visual vertical transform offset (px) for each row while dragging `dragIndex` toward `targetIndex`.
- */
-export function computeDragRowOffsetY(params: {
-  rects: readonly DragRowRect[];
-  index: number;
-  dragIndex: number;
-  targetIndex: number;
-  deltaY: number;
-}): number {
-  const { rects, index, dragIndex, targetIndex, deltaY } = params;
-  if (rects.length === 0 || dragIndex < 0 || dragIndex >= rects.length) return 0;
-
-  if (index === dragIndex) {
-    const first = rects[0];
-    const last = rects[rects.length - 1];
-    const current = rects[dragIndex];
-    const minDelta = first.top - current.top - 8;
-    const maxDelta = last.top + last.height - (current.top + current.height) + 8;
-    return Math.max(minDelta, Math.min(maxDelta, deltaY)) || 0;
-  }
-
-  const stride =
-    dragIndex + 1 < rects.length
-      ? rects[dragIndex + 1].top - rects[dragIndex].top
-      : dragIndex > 0
-        ? rects[dragIndex].top - rects[dragIndex - 1].top
-        : rects[dragIndex].height;
-
-  if (targetIndex > dragIndex && index > dragIndex && index <= targetIndex) {
-    return -stride || 0;
-  }
-  if (targetIndex < dragIndex && index >= targetIndex && index < dragIndex) {
-    return stride || 0;
-  }
-  return 0;
+/** How far a tile moves aside while the one at `dragIndex` is held over `targetIndex`. */
+export function dragTileOffset(
+  rects: readonly DragTileRect[],
+  index: number,
+  dragIndex: number,
+  targetIndex: number,
+): { x: number; y: number } {
+  const slot =
+    index > dragIndex && index <= targetIndex
+      ? index - 1
+      : index < dragIndex && index >= targetIndex
+        ? index + 1
+        : index;
+  const from = rects[index];
+  const to = rects[slot];
+  return from && to ? { x: to.left - from.left, y: to.top - from.top } : { x: 0, y: 0 };
 }

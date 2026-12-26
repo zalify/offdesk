@@ -1,11 +1,4 @@
-import {
-  useCallback,
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-  type PointerEvent as ReactPointerEvent,
-} from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   ArrowUpDown,
   CopyPlus,
@@ -15,10 +8,11 @@ import {
   FolderMinus,
   FolderPlus,
   GitFork,
-  GripVertical,
   Pencil,
   Pin,
   PinOff,
+  Plus,
+  Settings2,
   SlidersHorizontal,
   Sparkles,
   Trash2,
@@ -26,7 +20,7 @@ import {
   Users,
   WifiOff,
 } from "lucide-react";
-import type { LocalAgentTaskRecord } from "@offdesk/shared";
+import type { AgentRunInfo, LocalAgentTaskRecord } from "@offdesk/shared";
 import {
   ActionsDivider,
   ActionsGroup,
@@ -34,42 +28,49 @@ import {
   ActionsMenu,
   Button,
   ConfirmDialog,
+  FilterChips,
+  ListAsk,
+  ListAskRow,
+  ListAsks,
   ListAvatar,
   ListBody,
   ListCount,
   ListEmpty,
   ListNotice,
+  ListPins,
   ListRow,
   ListSection,
   NameDialog,
-  UnstyledAction,
-  usePageFrame,
   type ActionsAt,
+  type AskChoice,
+  type ListPin,
+  type ListPinAction,
   type ListTone,
 } from "@/components/odk-ui";
-import { cn } from "@/lib/cn";
+import { answerChoices, waitingRunsByTerminal } from "@/lib/agentRunRequests";
+import { answerRunRequest } from "@/lib/answerRunRequest";
 import type { BotGroupSummary } from "@/lib/botGroupsApi";
+import { useHubSnapshotCache } from "@/lib/computerView";
 import { useI18n } from "@/lib/i18n";
 import {
-  isImInboxSectionCollapsed,
+  folderFilter,
   type ImInboxCollapsedMap,
   type ImInboxCustomFoldersState,
-  type ImInboxSection,
+  type InboxFilter,
 } from "@/lib/imInboxFolders";
 import { formatInboxTime, type ImInboxRow } from "@/lib/imInboxModel";
-import { useMobileBackHandler } from "@/lib/mobileBackNavigation";
-import {
-  computeDragRowOffsetY,
-  computeVerticalDragTargetIndex,
-  moveItemInList,
-  resolvePinnedRowKey,
-  type DragRowRect,
-} from "@/lib/pinnedOrder";
+import { resolvePinnedRowKey } from "@/lib/pinnedOrder";
 import { EMPTY_THREAD_FORKS, canBranch, canUnnest, doneThreadIds, type ThreadForkMap } from "@/lib/threadForks";
 import type { ThreadLiveActivity } from "@/lib/threadLiveActivity";
 import { useImInboxList, useInboxJump } from "@/lib/useImInboxList";
+import { AgentFigure } from "./AgentFigure.web";
 import { AgentPortrait } from "./AgentPortrait.web";
-import { ConversationAgentLogo, resolveConversationAgent } from "./PrecisionAgentIcon.web";
+import { countAgentWork } from "./PrecisionAgentList.web";
+import {
+  ConversationAgentLogo,
+  resolveConversationAgent,
+  runtimeName,
+} from "./PrecisionAgentIcon.web";
 import {
   PrecisionDeleteChatDialog,
   deleteChatLabel,
@@ -117,10 +118,13 @@ export interface PrecisionMessageListProps extends MessageRowHandlers {
   onHoverRow?: (row: ImInboxRow, buttons: number) => void;
   onHoverLeave?: () => void;
   query?: string;
-  /** 只看未读 */
-  unreadOnly?: boolean;
-  /** Back to the whole list, from a search or 只看未读. */
+  filter?: InboxFilter;
+  onFilterChange?: (next: InboxFilter) => void;
+  /** Back to the whole list, from a search or a filter. */
   onShowAll?: () => void;
+  onNewAgent?: () => void;
+  /** Every agent with its groups and the archived ones, in a list of its own. */
+  onManageAgents?: () => void;
   connection?: { machineName: string; online: boolean } | null;
   onOpenConnection?: () => void;
   /** Stand in for what the Hub holds (tests render without one). */
@@ -131,9 +135,13 @@ export interface PrecisionMessageListProps extends MessageRowHandlers {
 
 const NO_GROUPS: readonly BotGroupSummary[] = [];
 
+/** In the folded map: the pins show unfolded while this is `false`. */
+const PINS = "__pins__";
+const DONE = "__done__";
+
 /**
- * 消息: every conversation of the space. What waits for the person is first, then what they
- * pinned, their own groups, the rest by time, and the finished side chats folded away.
+ * 消息: what the person keeps at hand, what waits for them, and every conversation of the space
+ * in one list by time. An agent's own chat, a task it is on and a plain chat are all rows of it.
  */
 export function PrecisionMessageList({
   threads,
@@ -151,8 +159,11 @@ export function PrecisionMessageList({
   onHoverRow,
   onHoverLeave,
   query = "",
-  unreadOnly = false,
+  filter: chosenFilter = "all",
+  onFilterChange,
   onShowAll,
+  onNewAgent,
+  onManageAgents,
   connection,
   onOpenConnection,
   defaultCustomFolders,
@@ -162,25 +173,25 @@ export function PrecisionMessageList({
 }: PrecisionMessageListProps) {
   const { locale } = useI18n();
   const isZh = locale === "zh-CN";
-  const touch = usePageFrame().density === "touch";
+  const searching = query.trim().length > 0;
   const doneIds = useMemo(
     () => doneThreadIds(threadForks, activeThreadId, nowMs),
     [threadForks, activeThreadId, nowMs],
   );
-  const { sections, folders, collapsedMap, toggleCollapsed } = useImInboxList({
+  const { all, view, filter, folders, collapsedMap, toggleCollapsed } = useImInboxList({
     threads,
     agents,
     botGroups,
     pinnedThreadIds,
     threadLiveActivityById,
-    unreadOnly,
+    filter: chosenFilter,
     query,
     doneIds,
     isZh,
     initialFolders: defaultCustomFolders,
     initialCollapsed: defaultCollapsedMap,
   });
-  const { listRef, highlightedRowId } = useInboxJump(sections);
+  const { listRef, highlightedRowId } = useInboxJump(view.rows);
 
   const [rowActions, setRowActions] = useState<{ row: ImInboxRow; at: ActionsAt } | null>(null);
   const [folderActions, setFolderActions] = useState<{
@@ -197,310 +208,23 @@ export function PrecisionMessageList({
   const [deletingFolder, setDeletingFolder] = useState<{ id: string; name: string } | null>(null);
   const [deletingChat, setDeletingChat] = useState<DeleteChatTarget | null>(null);
 
-  const pinnedSection = useMemo(
-    () => sections.find((section) => section.kind === "pinned") ?? null,
-    [sections],
+  // Every agent that isn't pinned by itself, for the unfolded pins
+  const otherAgents = useMemo(() => {
+    const own = new Map(
+      all.flatMap((row) => (row.agent && row.primary ? [[row.agent.id, row] as const] : [])),
+    );
+    return agents.flatMap((agent) => {
+      const row = own.get(agent.id) ?? agentOnlyRow(agent);
+      return row.pinned ? [] : [{ ...row, title: agent.name }];
+    });
+  }, [all, agents]);
+  const pinRows = useMemo(
+    () => new Map([...otherAgents, ...view.pins].map((row) => [row.id, row])),
+    [otherAgents, view.pins],
   );
-  const pinnedRows = pinnedSection?.rows ?? [];
-  const pinnedSet = useMemo(() => new Set(pinnedThreadIds), [pinnedThreadIds]);
-  const pinnedKeys = useMemo(
-    () => pinnedRows.map((row) => resolvePinnedRowKey(row, pinnedSet)),
-    [pinnedRows, pinnedSet],
-  );
-  const canReorderPinned = Boolean(
-    handlers.onReorderPinnedThreads &&
-      pinnedRows.length >= 2 &&
-      !query.trim() &&
-      !unreadOnly,
-  );
-  const [reorderingPinned, setReorderingPinned] = useState(false);
-  const isReorderingPinned = reorderingPinned && canReorderPinned;
-
-  const pinnedContainerRef = useRef<HTMLDivElement | null>(null);
-  const pinnedRowElementsRef = useRef<Map<string, HTMLDivElement>>(new Map());
-  const suppressNextClickRef = useRef(false);
-  const suppressClickTimerRef = useRef<number | null>(null);
-  const onReorderPinnedRef = useRef(handlers.onReorderPinnedThreads);
-  onReorderPinnedRef.current = handlers.onReorderPinnedThreads;
-  const onHoverLeaveRef = useRef(onHoverLeave);
-  onHoverLeaveRef.current = onHoverLeave;
-
-  interface PinnedDragSession {
-    active: boolean;
-    immediate: boolean;
-    pointerId: number;
-    dragIndex: number;
-    targetIndex: number;
-    startY: number;
-    lastClientY: number;
-    initialScrollTop: number;
-    rects: DragRowRect[];
-    pinKeys: string[];
-    captureEl: HTMLElement | null;
-    rafId: number | null;
-    cleanupListeners: (() => void) | null;
-  }
-
-  const dragSessionRef = useRef<PinnedDragSession | null>(null);
-  const [dragUi, setDragUi] = useState<{
-    dragIndex: number;
-    targetIndex: number;
-    deltaY: number;
-    rects: DragRowRect[];
-  } | null>(null);
-
-  const stopPinnedDrag = useCallback((commit: boolean) => {
-    const session = dragSessionRef.current;
-    if (!session) return;
-    dragSessionRef.current = null;
-    if (session.rafId !== null) {
-      window.cancelAnimationFrame(session.rafId);
-    }
-    session.cleanupListeners?.();
-    try {
-      if (session.captureEl?.hasPointerCapture?.(session.pointerId)) {
-        session.captureEl.releasePointerCapture(session.pointerId);
-      }
-    } catch {
-      // Ignore synthetic or detached pointer capture errors.
-    }
-    setDragUi(null);
-    if (session.active) {
-      if (!session.immediate) {
-        suppressNextClickRef.current = true;
-        if (suppressClickTimerRef.current !== null) {
-          window.clearTimeout(suppressClickTimerRef.current);
-        }
-        suppressClickTimerRef.current = window.setTimeout(() => {
-          suppressNextClickRef.current = false;
-          suppressClickTimerRef.current = null;
-        }, 250);
-      }
-      if (commit && session.targetIndex !== session.dragIndex) {
-        onReorderPinnedRef.current?.(
-          moveItemInList(session.pinKeys, session.dragIndex, session.targetIndex),
-        );
-      }
-    }
-  }, []);
-
-  useEffect(() => {
-    if (!canReorderPinned && reorderingPinned) {
-      stopPinnedDrag(false);
-      setReorderingPinned(false);
-    }
-  }, [canReorderPinned, reorderingPinned, stopPinnedDrag]);
-
-  useEffect(() => {
-    return () => {
-      stopPinnedDrag(false);
-      if (suppressClickTimerRef.current !== null) {
-        window.clearTimeout(suppressClickTimerRef.current);
-      }
-    };
-  }, [stopPinnedDrag]);
-
-  // Prevent Android WebView / iOS Safari from hijacking touch drag into native list scrolling.
-  useEffect(() => {
-    if (!isReorderingPinned) return;
-    const container = pinnedContainerRef.current;
-    if (!container) return;
-    const onTouchMove = (e: TouchEvent) => {
-      if (dragSessionRef.current?.active) {
-        e.preventDefault();
-      }
-    };
-    container.addEventListener("touchmove", onTouchMove, { passive: false });
-    return () => container.removeEventListener("touchmove", onTouchMove);
-  }, [isReorderingPinned]);
-
-  // Android Back exits pinned reorder mode before leaving the screen.
-  useMobileBackHandler(isReorderingPinned, () => {
-    stopPinnedDrag(false);
-    setReorderingPinned(false);
-  });
-
-  // Escape cancels an active drag or exits reorder mode.
-  useEffect(() => {
-    if (!isReorderingPinned && !dragUi) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key !== "Escape") return;
-      if (dragSessionRef.current) {
-        e.preventDefault();
-        stopPinnedDrag(false);
-      } else if (isReorderingPinned) {
-        e.preventDefault();
-        setReorderingPinned(false);
-      }
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [isReorderingPinned, dragUi, stopPinnedDrag]);
-
-  const startPinnedDrag = useCallback(
-    (e: ReactPointerEvent<HTMLDivElement>, index: number, immediate: boolean) => {
-      if (!canReorderPinned) return;
-      if (dragSessionRef.current) return;
-      if (e.pointerType === "mouse" && e.button !== 0) return;
-      if (!immediate) {
-        // On touch devices, normal mode preserves 100% native vertical scrolling;
-        // users enter reorder mode via 排序 or long-press → 调整置顶顺序.
-        if (e.pointerType !== "mouse") return;
-        const targetEl = e.target as HTMLElement | null;
-        if (targetEl?.closest('[data-testid$="-more"]')) return;
-      }
-
-      const rects: DragRowRect[] = [];
-      for (const key of pinnedKeys) {
-        const el = pinnedRowElementsRef.current.get(key);
-        if (!el) return;
-        const box = el.getBoundingClientRect();
-        rects.push({ top: box.top, height: box.height });
-      }
-      if (rects.length < 2 || index < 0 || index >= rects.length) return;
-
-      const captureEl = e.currentTarget;
-      const initialScrollTop = listRef.current?.scrollTop ?? 0;
-
-      const session: PinnedDragSession = {
-        active: immediate,
-        immediate,
-        pointerId: e.pointerId,
-        dragIndex: index,
-        targetIndex: index,
-        startY: e.clientY,
-        lastClientY: e.clientY,
-        initialScrollTop,
-        rects,
-        pinKeys: [...pinnedKeys],
-        captureEl,
-        rafId: null,
-        cleanupListeners: null,
-      };
-      dragSessionRef.current = session;
-
-      const updateDragPosition = (clientY: number, pointerType: string) => {
-        const current = dragSessionRef.current;
-        if (!current || !current.active) return;
-        const scrollDelta = (listRef.current?.scrollTop ?? 0) - current.initialScrollTop;
-        const deltaY = clientY - current.startY + scrollDelta;
-        const nextTarget = computeVerticalDragTargetIndex({
-          rects: current.rects,
-          dragIndex: current.dragIndex,
-          deltaY,
-        });
-        if (nextTarget !== current.targetIndex) {
-          current.targetIndex = nextTarget;
-          if (pointerType === "touch") {
-            try {
-              navigator.vibrate?.(8);
-            } catch {
-              // Haptics are optional.
-            }
-          }
-        }
-        setDragUi({
-          dragIndex: current.dragIndex,
-          targetIndex: current.targetIndex,
-          deltaY,
-          rects: current.rects,
-        });
-      };
-
-      const startAutoScrollLoop = (pointerType: string) => {
-        const tick = () => {
-          const current = dragSessionRef.current;
-          if (!current || !current.active) return;
-          const scroller = listRef.current;
-          if (scroller && scroller.scrollHeight > scroller.clientHeight) {
-            const box = scroller.getBoundingClientRect();
-            const edge = 52;
-            let step = 0;
-            if (current.lastClientY < box.top + edge) {
-              const ratio = Math.min(1, (box.top + edge - current.lastClientY) / edge);
-              step = -Math.ceil(3 + ratio * 9);
-            } else if (current.lastClientY > box.bottom - edge) {
-              const ratio = Math.min(1, (current.lastClientY - (box.bottom - edge)) / edge);
-              step = Math.ceil(3 + ratio * 9);
-            }
-            if (step !== 0) {
-              const prevTop = scroller.scrollTop;
-              scroller.scrollTop += step;
-              if (scroller.scrollTop !== prevTop) {
-                updateDragPosition(current.lastClientY, pointerType);
-              }
-            }
-          }
-          current.rafId = window.requestAnimationFrame(tick);
-        };
-        session.rafId = window.requestAnimationFrame(tick);
-      };
-
-      if (immediate) {
-        e.preventDefault();
-        try {
-          captureEl.setPointerCapture?.(e.pointerId);
-        } catch {
-          // Ignore unsupported pointer capture.
-        }
-        if (e.pointerType === "touch") {
-          try {
-            navigator.vibrate?.(10);
-          } catch {
-            // Haptics are optional.
-          }
-        }
-        setDragUi({
-          dragIndex: index,
-          targetIndex: index,
-          deltaY: 0,
-          rects,
-        });
-        startAutoScrollLoop(e.pointerType);
-      }
-
-      const handleMove = (ev: PointerEvent) => {
-        const current = dragSessionRef.current;
-        if (!current || ev.pointerId !== current.pointerId) return;
-        current.lastClientY = ev.clientY;
-        if (!current.active) {
-          if (Math.abs(ev.clientY - current.startY) < 6) return;
-          current.active = true;
-          onHoverLeaveRef.current?.();
-          try {
-            current.captureEl?.setPointerCapture?.(ev.pointerId);
-          } catch {
-            // Ignore unsupported pointer capture.
-          }
-          startAutoScrollLoop(ev.pointerType);
-        }
-        ev.preventDefault();
-        updateDragPosition(ev.clientY, ev.pointerType);
-      };
-
-      const handleUp = (ev: PointerEvent) => {
-        const current = dragSessionRef.current;
-        if (!current || ev.pointerId !== current.pointerId) return;
-        stopPinnedDrag(true);
-      };
-
-      const handleCancel = (ev: PointerEvent) => {
-        const current = dragSessionRef.current;
-        if (!current || ev.pointerId !== current.pointerId) return;
-        stopPinnedDrag(false);
-      };
-
-      window.addEventListener("pointermove", handleMove, { passive: false });
-      window.addEventListener("pointerup", handleUp);
-      window.addEventListener("pointercancel", handleCancel);
-      session.cleanupListeners = () => {
-        window.removeEventListener("pointermove", handleMove);
-        window.removeEventListener("pointerup", handleUp);
-        window.removeEventListener("pointercancel", handleCancel);
-      };
-    },
-    [canReorderPinned, pinnedKeys, listRef, stopPinnedDrag],
-  );
+  const canSortPins = Boolean(handlers.onReorderPinnedThreads) && view.pins.length > 1;
+  const [sorting, setSorting] = useState(false);
+  const sortingPins = sorting && canSortPins && !searching;
 
   const isActive = (row: ImInboxRow): boolean => {
     if (row.kind === "group") {
@@ -511,18 +235,18 @@ export function PrecisionMessageList({
     return Boolean(selectedAgentId && row.agent?.id === selectedAgentId);
   };
   const open = (row: ImInboxRow) => {
-    if (suppressNextClickRef.current) {
-      suppressNextClickRef.current = false;
-      return;
-    }
     if (row.kind === "group" && row.group) onSelectBotGroup?.(row.group);
     else if (row.thread) onSelectThread(row.thread, row.agent ?? null);
     else if (row.agent) onSelectAgent(row.agent);
   };
+  const openActions = (row: ImInboxRow, at: ActionsAt) => {
+    onHoverLeave?.();
+    setRowActions({ row, at });
+  };
 
   const renderRow = (row: ImInboxRow) => {
     const active = isActive(row);
-    const unread = row.unread || row.unreadCount > 0 ? Math.max(1, row.unreadCount) : 0;
+    const unread = unreadOf(row);
     return (
       <ListRow
         key={row.id}
@@ -530,248 +254,177 @@ export function PrecisionMessageList({
         picture={<RowPicture row={row} />}
         title={row.title}
         time={formatInboxTime(row.lastActivityMs, nowMs, isZh) || undefined}
-        meta={row.preview || row.statusLabel}
+        meta={
+          row.author
+            ? `${row.author}${isZh ? "：" : ": "}${row.preview || row.statusLabel}`
+            : row.preview || row.statusLabel
+        }
         metaTone={rowTone(row)}
         metaEnd={
           unread > 0 ? (
-            <ListCount count={unread} label={isZh ? `${unread} 条未读` : `${unread} unread`} />
+            <ListCount quiet count={unread} label={unreadLabel(unread, isZh)} />
+          ) : row.taskRef ? (
+            { label: row.taskRef }
           ) : undefined
         }
         hint={[row.title, row.subtitle].filter(Boolean).join(" · ")}
         active={active}
         marked={highlightedRowId === row.id || rowActions?.row.id === row.id}
         onOpen={() => open(row)}
-        onOpenActions={(at) => {
-          onHoverLeave?.();
-          setRowActions({ row, at });
-        }}
+        onOpenActions={(at) => openActions(row, at)}
         onHover={onHoverRow && !active ? (buttons) => onHoverRow(row, buttons) : undefined}
         onHoverEnd={onHoverLeave}
       />
     );
   };
 
-  const renderPinnedRow = (row: ImInboxRow, index: number) => {
-    const pinKey = pinnedKeys[index] ?? row.id;
-    const active = isActive(row);
-    const unread = row.unread || row.unreadCount > 0 ? Math.max(1, row.unreadCount) : 0;
-    const isDraggingThis = dragUi !== null && dragUi.dragIndex === index;
-    const offsetY = dragUi
-      ? computeDragRowOffsetY({
-          rects: dragUi.rects,
-          index,
-          dragIndex: dragUi.dragIndex,
-          targetIndex: dragUi.targetIndex,
-          deltaY: dragUi.deltaY,
-        })
-      : 0;
-
-    return (
-      <div
-        key={row.id}
-        ref={(el) => {
-          if (el) pinnedRowElementsRef.current.set(pinKey, el);
-          else pinnedRowElementsRef.current.delete(pinKey);
-        }}
-        data-pinned-reorder-row={pinKey}
-        data-dragging={isDraggingThis ? "" : undefined}
-        onPointerDown={(e) => startPinnedDrag(e, index, isReorderingPinned)}
-        onClickCapture={(e) => {
-          if (suppressNextClickRef.current) {
-            e.preventDefault();
-            e.stopPropagation();
-            suppressNextClickRef.current = false;
-          }
-        }}
-        style={
-          dragUi
-            ? {
-                transform: `translate3d(0, ${offsetY}px, 0)`,
-              }
-            : undefined
+  const toPin = (row: ImInboxRow): ListPin => ({
+    id: row.id,
+    title: row.title,
+    picture: (
+      <RowPicture
+        row={row}
+        size="lg"
+        working={
+          row.agent && row.primary ? countAgentWork(row.agent, threadLiveActivityById) > 0 : undefined
         }
-        className={cn(
-          "relative shrink-0",
-          isReorderingPinned && "touch-none select-none cursor-grab active:cursor-grabbing",
-          dragUi && !isDraggingThis && "transition-transform duration-150 ease-out",
-          isDraggingThis &&
-            cn(
-              "z-20 cursor-grabbing bg-card shadow-md ring-1 ring-brand/30",
-              touch ? "mx-2 rounded-xl [&>[role=listitem]]:mx-0" : "mx-1.5 rounded-[10px] [&>[role=listitem]]:mx-0",
-            ),
-        )}
-      >
-        <ListRow
-          testId={`message-row-${row.id}`}
-          picture={<RowPicture row={row} />}
-          title={row.title}
-          time={
-            isReorderingPinned
-              ? undefined
-              : formatInboxTime(row.lastActivityMs, nowMs, isZh) || undefined
-          }
-          meta={row.preview || row.statusLabel}
-          metaTone={rowTone(row)}
-          metaEnd={
-            !isReorderingPinned && unread > 0 ? (
-              <ListCount count={unread} label={isZh ? `${unread} 条未读` : `${unread} unread`} />
-            ) : undefined
-          }
-          action={
-            isReorderingPinned ? (
-              <UnstyledAction
-                data-testid={`message-pinned-handle-${row.id}`}
-                aria-label={
-                  isZh
-                    ? `拖动调整「${row.title}」顺序，或按上下方向键移动`
-                    : `Drag to reorder ${row.title}, or use Up/Down arrows`
-                }
-                onKeyDown={(e) => {
-                  if (e.key === "ArrowUp" && index > 0) {
-                    e.preventDefault();
-                    handlers.onReorderPinnedThreads?.(
-                      moveItemInList(pinnedKeys, index, index - 1),
-                    );
-                  } else if (e.key === "ArrowDown" && index < pinnedKeys.length - 1) {
-                    e.preventDefault();
-                    handlers.onReorderPinnedThreads?.(
-                      moveItemInList(pinnedKeys, index, index + 1),
-                    );
-                  }
-                }}
-                className={cn(
-                  "inline-flex shrink-0 items-center justify-center rounded-lg text-muted-foreground hover:text-foreground",
-                  touch ? "size-10" : "size-7",
-                )}
-              >
-                <GripVertical size={touch ? 18 : 15} strokeWidth={1.8} aria-hidden="true" />
-              </UnstyledAction>
-            ) : undefined
-          }
-          hint={[row.title, row.subtitle].filter(Boolean).join(" · ")}
-          active={active}
-          marked={!isReorderingPinned && (highlightedRowId === row.id || rowActions?.row.id === row.id)}
-          onOpen={isReorderingPinned ? undefined : () => open(row)}
-          onOpenActions={
-            isReorderingPinned
-              ? undefined
-              : (at) => {
-                  onHoverLeave?.();
-                  setRowActions({ row, at });
-                }
-          }
-          onHover={
-            !isReorderingPinned && !dragUi && onHoverRow && !active
-              ? (buttons) => onHoverRow(row, buttons)
-              : undefined
-          }
-          onHoverEnd={onHoverLeave}
-        />
-      </div>
-    );
-  };
-
-  const renderSection = (section: ImInboxSection) => {
-    const isPinnedSection = section.kind === "pinned";
-    const own = section.kind === "custom";
-    const folds = own || section.kind === "done";
-    const collapsed = isImInboxSectionCollapsed({ section, collapsedMap, query });
-    return (
-      <ListSection
-        key={section.id}
-        testId={`message-section-${section.id}`}
-        label={
-          isPinnedSection && isReorderingPinned
-            ? isZh
-              ? "置顶 · 拖动调整顺序"
-              : "Pinned · Drag to reorder"
-            : section.title
-        }
-        named={own}
-        count={section.rows.length}
-        unread={section.unreadCount}
-        collapsed={collapsed}
-        action={
-          isPinnedSection && canReorderPinned ? (
-            <UnstyledAction
-              data-testid="message-pinned-reorder-toggle"
-              aria-pressed={isReorderingPinned}
-              onClick={() => {
-                stopPinnedDrag(false);
-                setReorderingPinned((prev) => !prev);
-              }}
-              className={cn(
-                "shrink-0 rounded-md font-medium transition-colors",
-                touch ? "-my-1.5 min-h-8 px-2 text-xs" : "px-1.5 py-0.5 text-[11.5px]",
-                isReorderingPinned
-                  ? "bg-brand/12 text-brand hover:bg-brand/18"
-                  : "text-muted-foreground hover:bg-accent hover:text-foreground",
-              )}
-            >
-              {isReorderingPinned
-                ? isZh
-                  ? "完成"
-                  : "Done"
-                : isZh
-                  ? "排序"
-                  : "Reorder"}
-            </UnstyledAction>
-          ) : undefined
-        }
-        onToggle={folds ? () => toggleCollapsed(section.id, collapsed) : undefined}
-        onOpenActions={
-          own
-            ? (at) => setFolderActions({ id: section.folderId!, name: section.title, at })
-            : undefined
-        }
-        empty={isZh ? "还没有对话。在对话的菜单里选「移入分组」" : "Empty. Use Move to group in a chat's menu"}
-      >
-        {isPinnedSection && canReorderPinned ? (
-          <div
-            ref={pinnedContainerRef}
-            data-testid="message-pinned-list"
-            data-reordering={isReorderingPinned ? "" : undefined}
-            className="flex shrink-0 flex-col"
-          >
-            {section.rows.map((row, idx) => renderPinnedRow(row, idx))}
-          </div>
-        ) : (
-          section.rows.map(renderRow)
-        )}
-      </ListSection>
-    );
-  };
+      />
+    ),
+    count: unreadOf(row),
+    countLabel: unreadLabel(unreadOf(row), isZh),
+  });
+  const pinActions: ListPinAction[] = [
+    ...(onNewAgent
+      ? [
+          {
+            id: "new-agent",
+            label: isZh ? "新智能体" : "New agent",
+            icon: <Plus />,
+            onSelect: onNewAgent,
+          },
+        ]
+      : []),
+    ...(onManageAgents && agents.length > 0
+      ? [
+          {
+            id: "manage",
+            label: isZh ? "管理" : "Manage",
+            icon: <Settings2 />,
+            onSelect: onManageAgents,
+          },
+        ]
+      : []),
+  ];
+  const chips = [
+    { id: "all" as InboxFilter, label: isZh ? "全部" : "All" },
+    { id: "unread" as InboxFilter, label: isZh ? "未读" : "Unread" },
+    ...folders.customFolders.folders.map((folder) => ({
+      id: folderFilter(folder.id),
+      label: folder.name,
+      onOpenActions: (at: ActionsAt) => setFolderActions({ id: folder.id, name: folder.name, at }),
+    })),
+  ];
+  const doneFolded = collapsedMap[DONE] ?? true;
+  const narrowed = searching || filter !== "all";
 
   return (
     <>
-      <ListBody ref={listRef} testId="message-list">
-        <OfflineNotice connection={connection} onOpenConnection={onOpenConnection} />
-        {sections.length > 0 ? (
-          sections.map(renderSection)
-        ) : (
+      <ListBody
+        ref={listRef}
+        testId="message-list"
+        top={
+          <>
+            <OfflineNotice connection={connection} onOpenConnection={onOpenConnection} />
+            {searching ? null : (
+              <>
+                <ListPins
+                  testId="message-pins"
+                  label={isZh ? "置顶和智能体" : "Pinned chats and agents"}
+                  pins={view.pins.map(toPin)}
+                  others={otherAgents.map(toPin)}
+                  actions={pinActions}
+                  expanded={collapsedMap[PINS] === false}
+                  onToggle={() => toggleCollapsed(PINS, collapsedMap[PINS] !== false)}
+                  onOpen={(id) => {
+                    const row = pinRows.get(id);
+                    if (row) open(row);
+                  }}
+                  onOpenActions={(id, at) => {
+                    const row = pinRows.get(id);
+                    if (row) openActions(row, at);
+                  }}
+                  onReorder={
+                    handlers.onReorderPinnedThreads
+                      ? (ids) => {
+                          const pinned = new Set(pinnedThreadIds);
+                          handlers.onReorderPinnedThreads?.(
+                            ids.map((id) => resolvePinnedRowKey(pinRows.get(id) ?? { id }, pinned)),
+                          );
+                        }
+                      : undefined
+                  }
+                  sorting={sortingPins}
+                  onSortingChange={setSorting}
+                />
+                <WaitingCard
+                  rows={view.waiting}
+                  threadLiveActivityById={threadLiveActivityById}
+                  onOpen={open}
+                />
+                {all.length > 0 ? (
+                  <FilterChips
+                    testId="messages"
+                    label={isZh ? "看哪些对话" : "Which chats"}
+                    items={chips}
+                    value={filter}
+                    onChange={(next) => onFilterChange?.(next)}
+                  />
+                ) : null}
+              </>
+            )}
+          </>
+        }
+      >
+        {view.rows.map(renderRow)}
+        {view.rows.length === 0 && view.done.length === 0 ? (
           <ListEmpty
             testId="message-list-empty"
             action={
-              onShowAll && (query.trim() || unreadOnly) ? (
+              onShowAll && narrowed ? (
                 <Button variant="outline" size="sm" onClick={onShowAll}>
                   {isZh ? "查看全部" : "Show all"}
                 </Button>
               ) : undefined
             }
           >
-            {query.trim()
+            {searching
               ? isZh
                 ? "没有找到相关对话"
                 : "No matching chats"
-              : unreadOnly
+              : filter === "unread"
                 ? isZh
                   ? "没有未读消息"
                   : "Nothing unread"
-                : isZh
-                  ? "还没有对话，点上面的 + 开始"
-                  : "No chats yet. Use + to start one"}
+                : filter !== "all"
+                  ? isZh
+                    ? "还没有对话。在对话的菜单里选「移入分组」"
+                    : "Empty. Use Move to group in a chat's menu"
+                  : isZh
+                    ? "还没有对话，点上面的 + 开始"
+                    : "No chats yet. Use + to start one"}
           </ListEmpty>
-        )}
+        ) : null}
+        {view.done.length > 0 ? (
+          <ListSection
+            testId="message-section-__done__"
+            label={isZh ? "已完成的支线" : "Finished side chats"}
+            count={view.done.length}
+            collapsed={doneFolded}
+            onToggle={() => toggleCollapsed(DONE, doneFolded)}
+          >
+            {view.done.map(renderRow)}
+          </ListSection>
+        ) : null}
       </ListBody>
 
       <MessageActions
@@ -779,8 +432,8 @@ export function PrecisionMessageList({
         onClose={() => setRowActions(null)}
         threadForks={threadForks}
         folders={folders.customFolders}
-        canReorderPinned={canReorderPinned}
-        onEnterReorderPinned={() => setReorderingPinned(true)}
+        canReorderPinned={canSortPins}
+        onEnterReorderPinned={() => setSorting(true)}
         onMoveToFolder={folders.assignRow}
         onNewFolder={(rowId) => setNaming({ what: "new-folder", rowId })}
         onRename={
@@ -874,7 +527,7 @@ export function PrecisionMessageList({
             : `Delete the group “${deletingFolder?.name ?? ""}”?`
         }
         description={
-          isZh ? "里面的对话会回到「最近」，不会被删除。" : "Its chats go back to Recent and are not deleted."
+          isZh ? "里面的对话不会被删除，还在「全部」里。" : "Its chats are not deleted. They stay under All."
         }
         action={isZh ? "删除" : "Delete"}
         onConfirm={() => {
@@ -890,24 +543,62 @@ export function PrecisionMessageList({
   );
 }
 
+const unreadOf = (row: ImInboxRow) =>
+  row.unread || row.unreadCount > 0 ? Math.max(1, row.unreadCount) : 0;
+
+const unreadLabel = (count: number, isZh: boolean) =>
+  isZh ? `${count} 条未读` : `${count} unread`;
+
 function rowTone(row: ImInboxRow): ListTone {
-  if (row.needsApproval) return "attention";
   if (row.statusTone === "error") return "danger";
-  return row.previewIsLive ? "live" : "default";
+  return unreadOf(row) > 0 ? "new" : "default";
 }
 
-function RowPicture({ row }: { row: ImInboxRow }) {
-  const working = row.statusTone === "working" || row.statusTone === "waking";
+/** An agent nobody has talked to yet: it has no conversation in the list. */
+function agentOnlyRow(agent: PrecisionAgentMember): ImInboxRow {
+  return {
+    id: agent.id,
+    kind: "thread",
+    agent,
+    title: agent.name,
+    primary: true,
+    preview: agent.role ?? "",
+    previewIsLive: false,
+    statusTone: "idle",
+    statusLabel: "",
+    pinned: false,
+    unread: false,
+    unreadCount: 0,
+    needsApproval: false,
+    working: false,
+    lastActivityMs: 0,
+    spaceId: agent.spaceId ?? null,
+  };
+}
+
+const toolOf = (thread: LocalAgentTaskRecord | undefined) =>
+  resolveConversationAgent({ agentKind: thread?.agentKind, title: thread?.title });
+
+/** An agent is its figure; a chat without one is its project, with the tool's mark on the corner. */
+function RowPicture({
+  row,
+  size,
+  working = row.statusTone === "working" || row.statusTone === "waking",
+}: {
+  row: ImInboxRow;
+  size?: "sm" | "md" | "lg";
+  working?: boolean;
+}) {
   if (row.kind === "group") {
     return (
-      <ListAvatar plain>
+      <ListAvatar plain size={size}>
         <Users />
       </ListAvatar>
     );
   }
   if (row.agent) {
     return (
-      <ListAvatar working={working}>
+      <ListAvatar size={size} working={working}>
         <AgentPortrait
           agent={row.agent}
           mood={row.needsApproval ? "approval" : working ? "thinking" : "idle"}
@@ -915,17 +606,90 @@ function RowPicture({ row }: { row: ImInboxRow }) {
       </ListAvatar>
     );
   }
-  return (
-    <ListAvatar working={working} plain>
-      <ConversationAgentLogo
-        agent={resolveConversationAgent({
-          agentKind: row.thread?.agentKind,
-          title: row.thread?.title,
-        })}
-        size={18}
-      />
+  const logo = <ConversationAgentLogo agent={toolOf(row.thread)} size={18} />;
+  return row.project ? (
+    <ListAvatar size={size} working={working} text={row.project} mark={logo} />
+  ) : (
+    <ListAvatar size={size} working={working} plain>
+      {logo}
     </ListAvatar>
   );
+}
+
+/** What waits for the person: the newest question with its answers, then the others in a line. */
+function WaitingCard({
+  rows,
+  threadLiveActivityById,
+  onOpen,
+}: {
+  rows: readonly ImInboxRow[];
+  threadLiveActivityById?: ReadonlyMap<string, ThreadLiveActivity>;
+  onOpen: (row: ImInboxRow) => void;
+}) {
+  const { locale } = useI18n();
+  const isZh = locale === "zh-CN";
+  const agentRuns = useHubSnapshotCache()?.agent_runs;
+  const runs = useMemo(() => waitingRunsByTerminal(agentRuns ?? []), [agentRuns]);
+  if (rows.length === 0) return null;
+
+  const asks = rows.map((row) => {
+    const live = threadLiveActivityById?.get(row.id);
+    const run = runs.get(row.id);
+    // Never offer to allow something without saying what it is
+    const said = run?.request?.prompt?.trim();
+    const approval = live?.asks === "approval";
+    const choices = run && said ? choicesOf(run, isZh) : [];
+    return { row, asks: live?.asks ?? "other", choices, detail: approval ? said : undefined };
+  });
+  const first = asks.find((ask) => ask.row.agent || ask.choices.length > 0);
+  const others = asks.filter((ask) => ask !== first);
+  const whoOf = (row: ImInboxRow) => row.agent?.name ?? runtimeName(toolOf(row.thread), isZh);
+  const wants = { approval: "等你允许", question: "问你", other: "等你" };
+  const wantsEn = { approval: "needs your OK", question: "asks", other: "needs you" };
+  return (
+    <ListAsks testId="message-waiting" label={isZh ? "等你处理" : "Waiting for you"}>
+      {first ? (
+        <ListAsk
+          testId={`message-waiting-${first.row.id}`}
+          who={`${whoOf(first.row)} ${isZh ? wants[first.asks] : wantsEn[first.asks]}`}
+          question={
+            first.detail ? (isZh ? "要做这一步，可以吗？" : "OK to do this?") : first.row.preview
+          }
+          detail={first.detail}
+          choices={first.choices}
+          open={first.asks === "question" ? (isZh ? "去回答" : "Answer") : isZh ? "看看" : "Look"}
+          onOpen={() => onOpen(first.row)}
+          figure={
+            <AgentFigure agent={first.row.agent} tool={toolOf(first.row.thread)} pose="asking" />
+          }
+        />
+      ) : null}
+      {others.map(({ row }) => (
+        <ListAskRow
+          key={row.id}
+          testId={`message-waiting-${row.id}`}
+          picture={<RowPicture row={row} size="sm" working={false} />}
+          title={row.preview}
+          meta={[whoOf(row), row.title === whoOf(row) ? "" : row.title]
+            .filter(Boolean)
+            .join(isZh ? "，" : ", ")}
+          open={isZh ? "看看" : "Look"}
+          onOpen={() => onOpen(row)}
+        />
+      ))}
+    </ListAsks>
+  );
+}
+
+function choicesOf(run: AgentRunInfo, isZh: boolean): AskChoice[] {
+  const yesNo: Record<string, string> = isZh
+    ? { yes: "允许", no: "不允许" }
+    : { yes: "Allow", no: "Don't allow" };
+  return answerChoices(run).map(({ label, answer }) => ({
+    key: `answer:${run.request?.id}:${answer.option_id ?? label}`,
+    label: run.request?.kind === "approval" ? (yesNo[label] ?? label) : label,
+    onChoose: () => answerRunRequest(run, answer),
+  }));
 }
 
 /** What a long press (or a right click) on a chat offers, the same on every device. */
@@ -959,7 +723,12 @@ function MessageActions({
   const row = target?.row ?? null;
   const thread = row?.thread ?? null;
   const agent = row?.agent ?? null;
-  const pinId = row && row.kind === "thread" ? (thread?.id ?? agent?.terminalId ?? null) : null;
+  const pinId =
+    row && row.kind === "thread"
+      ? (thread?.id ?? (agent?.terminalId?.trim() || agent?.id) ?? null)
+      : null;
+  // An agent nobody has talked to yet isn't in the list, so no group can show it
+  const listed = Boolean(row && row.id !== agent?.id);
   const folderId = row ? (folders.assignments[row.id] ?? null) : null;
   const {
     onTogglePinThread,
@@ -977,7 +746,9 @@ function MessageActions({
       at={target?.at ?? null}
       onClose={onClose}
       title={row?.title ?? ""}
-      description={agent && agent.name !== row?.title ? agent.name : thread?.ref}
+      description={
+        agent ? (agent.name !== row?.title ? agent.name : agent.role?.trim()) || undefined : thread?.ref
+      }
     >
       {row ? (
         <>
@@ -999,7 +770,7 @@ function MessageActions({
               {isZh ? "调整置顶顺序" : "Reorder pinned"}
             </ActionsItem>
           ) : null}
-          <ActionsGroup
+          {listed ? <ActionsGroup
             icon={<FolderInput />}
             label={isZh ? "移入分组" : "Move to group"}
             value={folders.folders.find((f) => f.id === folderId)?.name}
@@ -1032,7 +803,7 @@ function MessageActions({
                 {isZh ? "移出分组" : "Remove from group"}
               </ActionsItem>
             ) : null}
-          </ActionsGroup>
+          </ActionsGroup> : null}
           {thread && !agent && onRename ? (
             <ActionsItem
               icon={<Pencil />}

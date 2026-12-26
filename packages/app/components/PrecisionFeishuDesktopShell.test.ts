@@ -113,8 +113,8 @@ describe("PrecisionDesktopShell Feishu 3-column mode", () => {
 
     expect(html).toContain('data-testid="precision-feishu-rail"');
     expect(html).toContain('data-testid="precision-nav-chat"');
-    expect(html).toContain('data-testid="messages-segment-chat"');
-    expect(html).toContain('data-testid="messages-segment-bots"');
+    expect(html).toContain('data-testid="message-pins"');
+    expect(html).toContain('data-testid="messages-filter-unread"');
     expect(html).toContain('data-testid="precision-nav-tasks"');
     expect(html).toContain('data-testid="precision-nav-docs"');
     expect(html).toContain('data-testid="precision-nav-files"');

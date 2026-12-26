@@ -17,6 +17,7 @@ import {
   cleanConversationTitle,
   isRawCliOrPathTitle,
   resolveConversationAgent,
+  runtimeName,
 } from "@/components/PrecisionAgentIcon.web";
 import type { PrecisionAgentMember } from "@/components/PrecisionDesktopShell.web";
 
@@ -37,8 +38,17 @@ export interface ImInboxRow {
   thread?: LocalAgentTaskRecord;
   agent?: PrecisionAgentMember | null;
   group?: BotGroupSummary;
+  /** An agent's own chat has the agent's name; a task has its own, without the number. */
   title: string;
   subtitle?: string; // e.g. agent name when distinct from title, or group member count
+  /** The agent's own chat, the one its picture opens. */
+  primary: boolean;
+  /** Who is on it, said before `preview`: an agent on a task, unless the person spoke last. */
+  author?: string;
+  /** The task it is about: OFF-240 */
+  taskRef?: string;
+  /** A chat without an agent: the folder it works in, which stands in for a picture. */
+  project?: string;
   preview: string; // clean 1-line preview text (never empty if fallback status available)
   /** `preview` says what the agent is doing now (or its status), not the last message. */
   previewIsLive: boolean;
@@ -209,25 +219,38 @@ export function humanizeImStatus(input: {
   };
 }
 
-const RUNTIME_NAMES: Record<ReturnType<typeof resolveConversationAgent>, string | null> = {
-  claude: "Claude Code",
-  codex: "Codex",
-  gemini: "Gemini",
-  antigravity: "Antigravity",
-  terminal: null,
-};
+/** The folder a chat works in, `~` for the home folder. */
+export function threadProject(thread: Pick<LocalAgentTaskRecord, "cwd">): string {
+  const parts = (thread.cwd ?? "").split("/").filter(Boolean);
+  const inHome = parts.length === 2 && (parts[0] === "Users" || parts[0] === "home");
+  return inHome ? "~" : (parts[parts.length - 1] ?? "");
+}
+
+// With only a space after it, one digit is more likely a name: GPT-4 的价格
+const LEADING_REF_RE =
+  /^(?:([A-Z][A-Z0-9]{1,6}-\d+)\s*[·:：|—–-]\s*|([A-Z][A-Z0-9]{1,6}-\d{2,})\s+)(?=\S)/;
+const TRAILING_REF_RE = /\s+[·|—–-]\s*([A-Z][A-Z0-9]{1,6}-\d+)$/;
+
+/** "OFF-240 · 12 月月报" → its name and its number apart. */
+export function splitTaskRef(title: string): { title: string; ref: string | null } {
+  const lead = LEADING_REF_RE.exec(title);
+  if (lead) return { title: title.slice(lead[0].length), ref: lead[1] ?? lead[2] };
+  const tail = TRAILING_REF_RE.exec(title);
+  if (tail) return { title: title.slice(0, tail.index), ref: tail[1] };
+  return { title, ref: null };
+}
 
 /** With nothing said yet: what runs there and in which folder, which beats a bare "Ready". */
 export function threadPlaceLine(thread: LocalAgentTaskRecord, isZh: boolean): string {
-  const runtime = RUNTIME_NAMES[resolveConversationAgent(thread)] ?? (isZh ? "终端" : "Terminal");
-  const parts = (thread.cwd ?? "").split("/").filter(Boolean);
-  const inHome = parts.length === 2 && (parts[0] === "Users" || parts[0] === "home");
-  const folder = inHome ? "~" : parts[parts.length - 1];
+  const runtime = runtimeName(resolveConversationAgent(thread), isZh);
+  const folder = threadProject(thread);
   return folder ? `${runtime} · ${folder}` : runtime;
 }
 
-/** What an agent is doing, without the command it typed: that belongs in the chat. */
-export function plainLiveSummary(raw: string, isZh: boolean): string {
+/** What an agent is doing, without the command it typed or its step count: those belong in the chat. */
+export function plainLiveSummary(live: string, isZh: boolean): string {
+  // How far along its own list it is (1/3) says nothing here
+  const raw = live.replace(/^\d+\/\d+\s+/, "");
   if (raw.startsWith("正在执行 ") || raw.startsWith("Running ")) {
     return isZh ? "正在运行命令" : "Running a command";
   }
@@ -298,12 +321,13 @@ export function buildImInboxRows(params: {
     );
     const live = threadLiveActivityById?.get(id);
     const sessionStatus = agent?.sessionStatuses?.[id];
+    // The agent's own status is about all of its chats: a task that works or waits isn't this one
+    const standsForAgent = isPrimaryForAgent && sessionStatus === undefined;
 
     const needsApproval =
       live?.state === "waiting" ||
       sessionStatus === "waiting" ||
-      (isPrimaryForAgent &&
-        (agent?.status === "waiting" || (agent?.waitingCount ?? 0) > 0));
+      (standsForAgent && (agent?.status === "waiting" || (agent?.waitingCount ?? 0) > 0));
 
     const hasError =
       live?.state === "error" ||
@@ -314,7 +338,7 @@ export function buildImInboxRows(params: {
       !hasError &&
       (live?.state === "working" ||
         sessionStatus === "working" ||
-        (isPrimaryForAgent && agent?.status === "working"));
+        (standsForAgent && agent?.status === "working"));
 
     const effectiveSleepState = isPrimaryForAgent
       ? (agent?.sleepState ?? (agent?.status === "offline" ? "hibernated" : null))
@@ -330,7 +354,7 @@ export function buildImInboxRows(params: {
 
     const unread = isPrimaryForAgent ? Boolean(agent?.unread) : false;
     const unreadCount = unread
-      ? Math.max(1, isPrimaryForAgent ? (agent?.waitingCount ?? 1) : 1)
+      ? Math.max(1, standsForAgent ? (agent?.waitingCount ?? 1) : 1)
       : 0;
 
     const rawCleanedTitle = cleanSingleLine(cleanConversationTitle(thread.title));
@@ -342,19 +366,16 @@ export function buildImInboxRows(params: {
 
     const agentName = cleanSingleLine(agent?.name);
     const agentRole = cleanSingleLine(agent?.role);
-    const taskRef = cleanSingleLine(agent?.sessionTaskRefs?.[id]);
-    const title =
-      agentName && isGenericTitle
-        ? !isPrimaryForAgent && taskRef
-          ? `${agentName} · ${taskRef}`
-          : !isPrimaryForAgent
-            ? `${agentName} · ${isZh ? "支线会话" : "Sub-chat"}`
-            : agentName
-        : (!isRawCliOrPath ? rawCleanedTitle : "") ||
-          agentName ||
-          thread.ref ||
-          rawCleanedTitle ||
-          id;
+    const named = isGenericTitle ? { title: "", ref: null } : splitTaskRef(rawCleanedTitle);
+    const taskRef =
+      cleanSingleLine(agent?.sessionTaskRefs?.[id]) || (agentName && named.ref) || undefined;
+    const isTask = Boolean(agentName && (taskRef || !isPrimaryForAgent));
+    const title = agentName
+      ? isTask
+        ? named.title ||
+          (isPrimaryForAgent ? agentName : taskRef || (isZh ? "支线会话" : "Sub-chat"))
+        : agentName
+      : (!isRawCliOrPath ? rawCleanedTitle : "") || thread.ref || rawCleanedTitle || id;
 
     let subtitle: string | undefined;
     if (agentName && !sameText(agentName, title)) {
@@ -384,7 +405,10 @@ export function buildImInboxRows(params: {
       statusText ||
       (isActiveTone
         ? status.label
-        : (isPrimaryForAgent && agentRole) || subtitle || threadPlaceLine(thread, isZh));
+        : (isPrimaryForAgent && agentRole) || threadPlaceLine(thread, isZh));
+    // 你：… already says whose words they are
+    const personSpokeLast =
+      preview === formattedLastMessage && /^(你：|You: )/.test(formattedLastMessage);
 
     const pinIndex = pinOrder.get(id) ?? Number.POSITIVE_INFINITY;
     const lastActivityMs = Math.max(
@@ -403,6 +427,12 @@ export function buildImInboxRows(params: {
         agent,
         title,
         ...(subtitle ? { subtitle } : {}),
+        primary: isPrimaryForAgent,
+        ...(isTask && !personSpokeLast && !sameText(agentName, title)
+          ? { author: agentName }
+          : {}),
+        ...(taskRef && !sameText(taskRef, title) ? { taskRef } : {}),
+        ...(agent ? {} : { project: threadProject(thread) }),
         preview,
         previewIsLive: isBusy,
         statusTone: status.tone,
@@ -507,6 +537,7 @@ export function buildImInboxRows(params: {
         agent,
         title,
         ...(subtitle ? { subtitle } : {}),
+        primary: true,
         preview,
         previewIsLive: isBusy,
         statusTone: status.tone,
@@ -584,6 +615,7 @@ export function buildImInboxRows(params: {
           cleanSingleLine(group.name) ||
           (isZh ? "未命名群聊" : "Untitled group"),
         subtitle,
+        primary: false,
         preview,
         previewIsLive: false,
         statusTone: status.tone,
@@ -632,6 +664,9 @@ export function filterImInboxRows(params: {
         row.preview,
         row.agent?.name,
         row.group?.name,
+        row.thread?.title,
+        row.taskRef,
+        row.project,
       ];
       const matched = haystacks.some(
         (text) => Boolean(text) && text!.toLowerCase().includes(normalizedQuery),

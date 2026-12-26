@@ -881,15 +881,6 @@
   }
 }
 
-@keyframes odkAvatarRingApprove {
-  0%, 100% {
-    opacity: 0.42;
-  }
-  50% {
-    opacity: 0.96;
-  }
-}
-
 /* A photo or a logo has no hands: it breathes */
 @keyframes odkAvatarImgThink {
   0%, 100% {
@@ -909,6 +900,21 @@
     transform: scale(1.14);
     opacity: 1;
   }
+}
+
+/* A figure at an edge (AgentFigure): the arm it raises, the bubble of a screen that waits */
+@keyframes odkFigureWave {
+  0%, 100% { transform: rotate(-5deg); }
+  50% { transform: rotate(12deg); }
+}
+
+@keyframes odkFigureBob {
+  0%, 100% { transform: translateY(0); }
+  50% { transform: translateY(-1.8px); }
+}
+
+@keyframes odkFigureRise {
+  from { transform: translateY(80%); }
 }
 
 @keyframes odkAvatarImgApprove {
@@ -963,10 +969,22 @@
   animation: odkAvatarEyeBlink 4.6s ease-in-out infinite;
 }
 
-.odk-avatar-ring-approval {
-  stroke: #f59e0b;
-  stroke-opacity: 0.9;
-  animation: odkAvatarRingApprove 1.8s ease-in-out infinite;
+.odk-figure-arm {
+  transform-origin: 46px 42px;
+  animation: odkFigureWave 1.5s ease-in-out infinite;
+}
+
+.odk-figure-bubble {
+  animation: odkFigureBob 1.5s ease-in-out infinite;
+}
+
+.odk-figure-rise {
+  animation: odkFigureRise 0.42s cubic-bezier(0.2, 1.5, 0.4, 1) both;
+}
+
+.odk-figure-mark-working {
+  transform-box: fill-box;
+  transform-origin: center;
 }
 
 .odk-avatar-img-thinking {
@@ -994,7 +1012,9 @@
   .odk-avatar-approval .odk-avatar-eye,
   .odk-avatar-thinking .odk-avatar-hand,
   .odk-avatar-icon-working,
-  .odk-avatar-ring-approval,
+  .odk-figure-arm,
+  .odk-figure-bubble,
+  .odk-figure-rise,
   .odk-avatar-img-thinking,
   .odk-avatar-img-approval {
     animation: none !important;

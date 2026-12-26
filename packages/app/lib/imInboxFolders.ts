@@ -19,16 +19,19 @@ export interface ImInboxCustomFoldersState {
   assignments: Record<string, string>;
 }
 
-/** In the order they show; a conversation is in exactly one. */
-export type ImInboxSectionKind = "approval" | "pinned" | "custom" | "recent" | "done";
+/** Which conversations the list shows: all, those with something new, or one of the person's groups. */
+export type InboxFilter = "all" | "unread" | `folder:${string}`;
 
-export interface ImInboxSection {
-  id: string;
-  title: string;
-  kind: ImInboxSectionKind;
-  folderId?: string;
+/** The message list from the top down. A pinned conversation is among `rows` as well. */
+export interface ImInboxView {
+  /** In the person's own order. */
+  pins: ImInboxRow[];
+  /** What waits for the person, newest first. */
+  waiting: ImInboxRow[];
+  /** One list, newest first. */
   rows: ImInboxRow[];
-  unreadCount: number;
+  /** Side chats that are done, folded away at the end. */
+  done: ImInboxRow[];
 }
 
 export interface StorageLike {
@@ -279,120 +282,46 @@ export function assignRowToImInboxFolder(
   };
 }
 
-/**
- * Whether a section's rows are folded away. Only the user's own groups fold, and 已完成, which
- * starts out folded; while searching they all open, so every match shows.
- */
-export function isImInboxSectionCollapsed(params: {
-  section: Pick<ImInboxSection, "id" | "kind">;
-  collapsedMap: Readonly<ImInboxCollapsedMap>;
-  query?: string;
-}): boolean {
-  if (params.section.kind !== "custom" && params.section.kind !== "done") return false;
-  if ((params.query ?? "").trim().length > 0) return false;
-  return params.collapsedMap[params.section.id] ?? params.section.kind === "done";
-}
+export const folderFilter = (folderId: string): InboxFilter => `folder:${folderId}`;
 
-function makeSection(input: {
-  id: string;
-  title: string;
-  kind: ImInboxSectionKind;
-  folderId?: string;
-  rows: ImInboxRow[];
-}): ImInboxSection {
-  let unreadCount = 0;
-  for (const row of input.rows) {
-    if (row.unread || row.unreadCount > 0) unreadCount += 1;
-  }
-  return { ...input, unreadCount };
-}
+const byTime = (a: ImInboxRow, b: ImInboxRow) => b.lastActivityMs - a.lastActivityMs;
 
-/**
- * The message list: what waits for the user, then pinned, then the user's own groups,
- * then everything else by time, and last the side chats that are done. A pinned or grouped
- * conversation that needs the user moves to the top, and goes back to its place once handled.
- */
-export function buildImInboxSections(params: {
+const isNew = (row: ImInboxRow) => row.unread || row.unreadCount > 0;
+
+/** `rows` come with the pinned ones first, in their order (`buildImInboxRows`). */
+export function buildImInboxView(params: {
   rows: readonly ImInboxRow[];
   customFolders?: ImInboxCustomFoldersState | null;
-  /** Searching or showing unread only: groups with nothing to show stay out. */
-  narrowed?: boolean;
+  filter?: InboxFilter;
+  /** Looks through everything, whatever the filter. */
+  searching?: boolean;
   /** Side chats and subtasks that are done (`doneThreadIds`). */
   doneIds?: ReadonlySet<string>;
-  isZh: boolean;
-}): ImInboxSection[] {
-  const { rows, customFolders, narrowed = false, doneIds, isZh } = params;
-  const folders = customFolders?.folders ?? [];
+}): ImInboxView {
+  const { rows, customFolders, filter = "all", searching = false, doneIds } = params;
   const assignments = customFolders?.assignments ?? {};
-
-  const approval: ImInboxRow[] = [];
-  const pinned: ImInboxRow[] = [];
-  const recent: ImInboxRow[] = [];
-  const done: ImInboxRow[] = [];
-  const byFolder = new Map<string, ImInboxRow[]>(folders.map((f) => [f.id, []]));
-
-  for (const row of rows) {
-    if (row.needsApproval) approval.push(row);
-    else if (row.pinned) pinned.push(row);
-    else if (byFolder.has(assignments[row.id] ?? "")) byFolder.get(assignments[row.id]!)!.push(row);
-    else if (doneIds?.has(row.id) && !row.unread) done.push(row);
-    else recent.push(row);
+  const sorted = [...rows].sort(byTime);
+  const pins = rows.filter((row) => row.pinned);
+  const waiting = sorted.filter((row) => row.needsApproval);
+  if (searching) return { pins, waiting, rows: sorted, done: [] };
+  if (filter === "unread") {
+    return { pins, waiting, rows: sorted.filter((r) => isNew(r) || r.needsApproval), done: [] };
   }
-  approval.sort((a, b) => b.lastActivityMs - a.lastActivityMs);
-
-  const sections: ImInboxSection[] = [];
-  if (approval.length > 0) {
-    sections.push(
-      makeSection({
-        id: "__approval__",
-        title: isZh ? "等你拍板" : "Needs you",
-        kind: "approval",
-        rows: approval,
-      }),
-    );
+  if (filter !== "all") {
+    const folderId = filter.slice("folder:".length);
+    return { pins, waiting, rows: sorted.filter((r) => assignments[r.id] === folderId), done: [] };
   }
-  if (pinned.length > 0) {
-    sections.push(
-      makeSection({
-        id: "__pinned__",
-        title: isZh ? "置顶" : "Pinned",
-        kind: "pinned",
-        rows: pinned,
-      }),
-    );
-  }
-  for (const folder of folders) {
-    const folderRows = byFolder.get(folder.id) ?? [];
-    if (folderRows.length === 0 && narrowed) continue;
-    sections.push(
-      makeSection({
-        id: `custom:${folder.id}`,
-        title: folder.name,
-        kind: "custom",
-        folderId: folder.id,
-        rows: folderRows,
-      }),
-    );
-  }
-  if (recent.length > 0) {
-    sections.push(
-      makeSection({
-        id: "__recent__",
-        title: isZh ? "最近" : "Recent",
-        kind: "recent",
-        rows: recent,
-      }),
-    );
-  }
-  if (done.length > 0) {
-    sections.push(
-      makeSection({
-        id: "__done__",
-        title: isZh ? "已完成的支线" : "Finished side chats",
-        kind: "done",
-        rows: done,
-      }),
-    );
-  }
-  return sections;
+  const folderIds = new Set(customFolders?.folders.map((f) => f.id));
+  const isDone = (row: ImInboxRow) =>
+    Boolean(doneIds?.has(row.id)) &&
+    !isNew(row) &&
+    !row.needsApproval &&
+    !row.pinned &&
+    !folderIds.has(assignments[row.id] ?? "");
+  return {
+    pins,
+    waiting,
+    rows: sorted.filter((row) => !isDone(row)),
+    done: sorted.filter(isDone),
+  };
 }

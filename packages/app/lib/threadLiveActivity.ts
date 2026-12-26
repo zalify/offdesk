@@ -16,6 +16,8 @@ export interface ThreadLiveActivity {
   startedAtMs?: number | null;
   /** True when the live signal points to active tool execution. */
   isTooling?: boolean;
+  /** While it waits: for a yes or no, for an answer, or only for the person to look. */
+  asks?: "approval" | "question" | "other";
 }
 
 /**
@@ -374,26 +376,36 @@ export function buildThreadLiveActivityMap({
       run?.status === "waiting" ||
       waitingOnQuestionCard
     ) {
-      const prompt = cleanSingleLine(openRequest?.prompt);
-      const fallback =
-        openRequest?.kind === "approval" || term?.attention === "confirmation"
-          ? isZh
-            ? "等待审批执行命令"
-            : "Waiting for approval"
+      const asks: ThreadLiveActivity["asks"] =
+        openRequest?.kind === "approval" || (!openRequest && term?.attention === "confirmation")
+          ? "approval"
           : openRequest?.kind === "question" || waitingOnQuestionCard
+            ? "question"
+            : "other";
+      const prompt = cleanSingleLine(
+        openRequest?.prompt ||
+          (waitingOnQuestionCard ? lastMsg?.questions?.[0]?.question : undefined),
+      );
+      const fallback =
+        asks === "approval"
+          ? isZh
+            ? "有一步操作等你允许"
+            : "Waiting for your OK"
+          : asks === "question"
             ? isZh
-              ? "等你回复问题"
+              ? "有个问题等你回答"
               : "Waiting for your answer"
             : term?.attention === "folder_trust"
               ? isZh
-                ? "等待信任工作目录"
-                : "Trust folder confirmation"
+                ? "要不要信任这个文件夹？"
+                : "Trust this folder?"
               : isZh
-                ? "等待你的确认"
+                ? "等你确认"
                 : "Needs your input";
       map.set(id, {
         state: "waiting",
         summary: prompt || fallback,
+        asks,
         startedAtMs:
           openRequest?.created_at_ms ??
           (waitingOnQuestionCard ? lastMsgAt || null : null) ??

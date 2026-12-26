@@ -210,7 +210,7 @@ function buildMockFixture() {
   };
 
   return {
-    user: { id: "u1", email: "dev@zalify.com", name: "Renyuan Zou" },
+    user: { id: "u1", email: "sam@acme.test", name: "Sam Lee" },
     bootstrap,
     machines,
     terminals,
@@ -220,6 +220,13 @@ function buildMockFixture() {
     drafts,
     localTaskRefs,
   };
+}
+
+/** Every agent with its groups: behind 管理 in the unfolded pins over the message list. */
+async function openAgentList(page: Page) {
+  const toggle = page.getByTestId("message-pins-toggle");
+  if ((await toggle.getAttribute("aria-expanded")) === "false") await toggle.click();
+  await page.getByTestId("message-pins-action-manage").click();
 }
 
 async function setupApiMocks(page: Page, extraDrafts: Record<string, unknown>[] = []) {
@@ -911,7 +918,10 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
     allFindings.push(...(await auditLayout(page, "phone/chat-initial")));
 
     // Visit primary bottom tabs
-    for (const id of ["messages-segment-bots", "precision-nav-tasks", "precision-nav-files"]) {
+    await openAgentList(page);
+    await page.waitForTimeout(400);
+    allFindings.push(...(await auditLayout(page, "phone/agents")));
+    for (const id of ["precision-nav-tasks", "precision-nav-files"]) {
       await page.locator(`[data-testid="${id}"]`).click();
       await page.waitForTimeout(400);
       allFindings.push(...(await auditLayout(page, `phone/${id}`)));
@@ -1036,7 +1046,7 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
     if (await backBtn.isVisible().catch(() => false)) {
       await backBtn.click();
     }
-    await page.locator('[data-testid="messages-segment-bots"]').click();
+    await openAgentList(page);
     await page.getByText("ODK开发", { exact: true }).first().click();
     await expect(headerButtons).toHaveCount(2);
     await moreBtn.click();
@@ -1086,7 +1096,7 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
       const menu = page.locator('[data-testid="precision-chat-title-menu"]');
 
       // The Agent's own chat, right under the header: no bar between them
-      await page.locator('[data-testid="messages-segment-bots"]').click();
+      await openAgentList(page);
       await page.getByText("ODK开发", { exact: true }).first().click();
       await expect(title).toContainText("ODK开发");
       const headerBox = (await header.boundingBox())!;
@@ -1710,7 +1720,9 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
       await expect(sheet).toBeVisible();
       await sheet.locator('[data-testid="message-pin"]').click();
       await expect(sheet).toHaveCount(0);
-      await expect(page.locator('[data-testid="message-section-__pinned__"]').locator(row)).toBeVisible();
+      // It is over the list, and still in it
+      await expect(page.getByTestId("message-pins-term-3")).toBeVisible();
+      await expect(row).toBeVisible();
 
       // A new folder, then the row's folder shows in the sheet
       await press(600);
@@ -1761,8 +1773,8 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
     await expect(name).toBeFocused();
     await page.keyboard.type("本周");
     await page.keyboard.press("Enter");
-    const group = page.locator('[data-testid^="message-section-custom:"]').filter({ has: row });
-    await expect(group).toContainText("本周");
+    const group = page.getByRole("button", { name: "本周", exact: true });
+    await expect(group).toBeVisible();
     await rightClick();
     await page.getByTestId("message-move").click();
     await expect(page.getByRole("menuitem", { name: "本周" })).toHaveAttribute("aria-current", "true");
@@ -1770,18 +1782,24 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
     await page.keyboard.press("Escape");
     await expect(menu).toHaveCount(0);
 
-    // Deleting the group brings the chat back among the others
-    await group.locator('[data-testid$="-heading"]').click({ button: "right" });
+    // The group shows only its own chats; deleting it shows them all again
+    const rows = page.locator('[data-testid^="message-row-"][role="listitem"]');
+    await group.click();
+    await expect(rows).toHaveCount(1);
+    await expect(row).toBeVisible();
+    await group.click({ button: "right" });
     await page.getByTestId("message-folder-delete").click();
     await page.getByTestId("message-folder-delete-confirm").click();
-    await expect(page.getByTestId("message-section-__recent__").locator(row)).toBeVisible();
+    await expect(group).toHaveCount(0);
+    await expect(page.getByTestId("messages-filter-all")).toHaveAttribute("aria-pressed", "true");
+    expect(await rows.count()).toBeGreaterThan(3);
 
     // An agent's conversation can be closed there, but the agent itself can't be archived
     await page.getByTestId("message-row-term-14").click({ button: "right", position: { x: 90, y: 24 } });
     await expect(menu).toBeVisible();
     await expect(menu).not.toContainText("归档");
     await page.keyboard.press("Escape");
-    await page.getByTestId("messages-segment-bots").click();
+    await openAgentList(page);
     await page.locator('[data-testid^="agent-row-"]').first().click({ button: "right", position: { x: 90, y: 24 } });
     await expect(page.getByTestId("agent-archive")).toBeVisible();
     expect(await auditLayout(page, "desktop/agent-actions")).toEqual([]);
@@ -2391,7 +2409,7 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
     await shot("foldable-redesign-chats");
 
     // 2. Switch left master pane to Agents — stays 2-pane with live Chat on the right
-    await page.locator('[data-testid="messages-segment-bots"]').click();
+    await openAgentList(page);
     await expect(page.locator('[data-testid="agent-list"]')).toBeVisible();
     await expect(detailPane).toBeVisible();
     expect(await auditLayout(page, "foldable-redesign/agents-master-detail")).toEqual([]);
@@ -2454,12 +2472,15 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
         };
         await expect(list).toBeVisible();
         // A group kept in the Hub shows on every end
-        const group = page.locator('[data-testid="message-section-custom:f1"]');
-        await expect(group).toContainText("Acme");
-        await expect(group.locator('[data-testid^="message-row-"]:not(button)')).toHaveCount(2);
+        const group = page.getByTestId("messages-filter-folder:f1");
+        const rows = page.locator('[data-testid^="message-row-"][role="listitem"]');
+        await expect(group).toHaveText("Acme");
         await audit("messages");
-        await group.locator("button").first().click();
-        await expect(group.locator('[data-testid^="message-row-"]:not(button)')).toHaveCount(0);
+        await group.click();
+        await expect(rows).toHaveCount(2);
+        await audit("group");
+        await page.getByTestId("messages-filter-all").click();
+        await expect(page.getByTestId("message-row-term-1")).toBeVisible();
 
         // Four pages, the same everywhere; the left column alone holds them on a foldable
         const nav = page.locator('[data-testid^="precision-nav-"][aria-current], [data-testid="precision-nav-chat"], [data-testid="precision-nav-tasks"], [data-testid="precision-nav-docs"], [data-testid="precision-nav-files"]');
@@ -2480,7 +2501,7 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
         await page.keyboard.press("Escape");
         await expect(page.locator('[data-testid="precision-org-space-popover"]')).toHaveCount(0);
 
-        await page.locator('[data-testid="messages-segment-bots"]').click();
+        await openAgentList(page);
         await expect(page.locator('[data-testid="agent-list"]')).toContainText("ODK开发");
         await audit("agents");
 
@@ -2901,7 +2922,7 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
     await shot("desktop-row-menu");
     await page.keyboard.press("Escape");
 
-    await page.locator('[data-testid="messages-segment-bots"]').click();
+    await openAgentList(page);
     await page.locator('[data-testid="precision-nav-bots"]').click();
     await page.waitForTimeout(400);
     allFindings.push(...(await auditLayout(page, "desktop/nav-bots")));

@@ -203,15 +203,18 @@ describe("PrecisionMessageList", () => {
     return index;
   };
 
-  it("lists what waits for the user, then pins in their order, then the rest, and never leaks sleep states", () => {
+  it("shows the pins in their order, what waits, then every conversation by time", () => {
     const html = render();
     const order = [
-      "message-section-__approval__",
-      "message-row-term-beta",
-      "message-section-__pinned__",
+      "message-pins-term-gamma",
+      "message-pins-term-alpha",
+      "message-pins-toggle",
+      "message-waiting-term-beta",
+      "messages-filter-all",
+      "message-row-term-delta",
       "message-row-term-gamma",
+      "message-row-term-beta",
       "message-row-term-alpha",
-      "message-section-__recent__",
     ].map((id) => at(html, id));
     expect(order).toEqual([...order].sort((a, b) => a - b));
     at(html, "message-row-group:grp-release");
@@ -221,42 +224,51 @@ describe("PrecisionMessageList", () => {
     for (const raw of ["hibernated", "waking"]) expect(html.toLowerCase()).not.toContain(raw);
   });
 
+  it("unfolds the pins to every other agent, a new one and their own list", () => {
+    const actions = { onNewAgent: () => {}, onManageAgents: () => {} };
+    const folded = render(actions);
+    expect(folded).not.toContain('data-testid="message-pins-term-delta"');
+    const html = render({ ...actions, defaultCollapsedMap: { __pins__: false } });
+    at(html, "message-pins-term-delta");
+    at(html, "message-pins-action-new-agent");
+    at(html, "message-pins-action-manage");
+    // Pinned ones aren't there twice
+    expect(html.split('data-testid="message-pins-term-gamma"')).toHaveLength(2);
+    // Nothing pinned: the agents are there from the start
+    at(render({ pinnedThreadIds: [] }), "message-pins-term-delta");
+  });
+
+  it("offers answers only with what they are about", () => {
+    const html = render();
+    expect(html).toContain("Beta 审批官 等你");
+    expect(html).toContain('data-pose="asking"');
+    expect(html).not.toContain("不允许");
+  });
+
   it("shows only unread conversations, those waiting for the user included", () => {
-    const html = render({ unreadOnly: true });
+    const html = render({ filter: "unread" });
     at(html, "message-row-term-beta");
     at(html, "message-row-term-gamma");
     expect(html).not.toContain('data-testid="message-row-term-alpha"');
-    at(render({ unreadOnly: true, threads: [], agents: [], botGroups: [] }), "message-list-empty");
+    at(render({ filter: "unread", threads: [], agents: [], botGroups: [] }), "message-list-empty");
   });
 
-  it("folds the user's groups, keeping the unread count in sight", () => {
-    const html = render({
-      pinnedThreadIds: [],
+  it("has a chip for each of the user's groups, and shows only that group", () => {
+    const vip = {
       defaultCustomFolders: {
         folders: [{ id: "vip", name: "重点客户" }],
         assignments: { "term-gamma": "vip" },
       },
-      defaultCollapsedMap: { "custom:vip": true, __recent__: true },
-    });
-    at(html, "message-section-custom:vip-heading");
-    expect(html).toContain("重点客户");
-    expect(html).not.toContain('data-testid="message-row-term-gamma"');
-    at(html, "message-section-custom:vip-heading-unread");
-    // Only the user's own groups fold
-    at(html, "message-row-term-alpha");
-    // Searching opens it
-    at(
-      render({
-        query: "Gamma",
-        defaultCustomFolders: {
-          folders: [{ id: "vip", name: "重点客户" }],
-          assignments: { "term-gamma": "vip" },
-        },
-        defaultCollapsedMap: { "custom:vip": true },
-        pinnedThreadIds: [],
-      }),
-      "message-row-term-gamma",
-    );
+    };
+    at(render(vip), "message-row-term-alpha");
+    expect(render(vip)).toContain("重点客户");
+    const html = render({ ...vip, filter: "folder:vip" });
+    at(html, "message-row-term-gamma");
+    expect(html).not.toContain('data-testid="message-row-term-alpha"');
+    // A search goes through everything
+    at(render({ ...vip, filter: "folder:vip", query: "Alpha" }), "message-row-term-alpha");
+    // A group deleted on another device doesn't leave an empty list behind
+    at(render({ filter: "folder:gone" }), "message-row-term-alpha");
   });
 
   it("offers the way back from a search or 只看未读 that found nothing", () => {
@@ -264,29 +276,6 @@ describe("PrecisionMessageList", () => {
     expect(render(none)).toContain("查看全部");
     expect(render({ ...none, query: "", threads: [], agents: [], botGroups: [] })).not.toContain(
       "查看全部",
-    );
-  });
-
-  it("shows pinned reorder toggle only when 2+ pinned rows are visible and unfiltered", () => {
-    const html = render();
-    at(html, "message-pinned-reorder-toggle");
-    at(html, "message-pinned-list");
-    expect(html).toContain("排序");
-
-    // Only 1 pinned row -> no reorder toggle
-    expect(render({ pinnedThreadIds: ["term-gamma"] })).not.toContain(
-      'data-testid="message-pinned-reorder-toggle"',
-    );
-    // Searching or unreadOnly -> no reorder toggle
-    expect(render({ query: "Alpha" })).not.toContain(
-      'data-testid="message-pinned-reorder-toggle"',
-    );
-    expect(render({ unreadOnly: true })).not.toContain(
-      'data-testid="message-pinned-reorder-toggle"',
-    );
-    // Handler omitted -> no reorder toggle
-    expect(render({ onReorderPinnedThreads: undefined })).not.toContain(
-      'data-testid="message-pinned-reorder-toggle"',
     );
   });
 });

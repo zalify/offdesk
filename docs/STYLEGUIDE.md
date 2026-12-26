@@ -61,14 +61,16 @@ A page is built from the named parts in `odk-ui/layout.tsx` and `odk-ui/actions.
 | --- | --- |
 | `ListDetailPage` | A list and what is picked in it: beside it on the foldable and the desktop, a full page over it on a phone |
 | `ListPane` | Only the list's side of that, where the shell itself holds what is open (the chats); `hidden` keeps its scroll and search |
-| `ListHeader` | The one row over the list: avatar, name (or a menu, or segments), search (with one `filter` beside it), then `ListHeaderAction`s with + last |
-| `ListSegments` | Two or three lists that share a page, in `ListHeader`'s `title`: 消息 and 智能体 |
+| `ListHeader` | The one row over the list: avatar (or `onBack`, for a list opened from another), name (or a menu), search, then `ListHeaderAction`s with + last |
 | `ListTitleMenu` | The page's name as a menu, in `ListHeader`'s `title`: which computer, which list |
-| `FilterChips` | One row of kinds or states, one of them on |
-| `ListBody`, `ListSectionHeading` | The scrolling part; the line over a group, which folds it when it gets `onToggle` |
+| `FilterChips` | One row of kinds, states or the person's own groups, one of them on; a group has its actions behind a long press or right click |
+| `ListPins` | Over the rows, what is kept at hand: `lg` pictures with names, five in a row. Folded it is one row; unfolded it adds `others` and `actions`. Pins are dragged into order |
+| `ListAsks`, `ListAsk`, `ListAskRow` | Over the rows, what waits for the person: one in full with its answers and an `AgentFigure`, the others in a line. An answer is offered only with what it is about |
+| `ListBody`, `ListSectionHeading` | The scrolling part, with those three in `top`; the line over a group, which folds it when it gets `onToggle` |
 | `ListSection` | A heading with its rows: folds, says what to do while `empty`, and keeps `unread` in sight while folded |
 | `ListRow` | One thing: `icon` or `picture`, `title`, `time`, `meta` (who and when, in a `metaTone`), `trailing` (a count, a state) |
-| `ListAvatar`, `ListState`, `ListCount` | A row's `picture`, which moves while it works (a portrait types at its desk, an icon breathes; no rings or spinners around it); a word on how it is doing; how many are new |
+| `ListAvatar` | A row's `picture`, `sm`, `md` or `lg`: a portrait; `text` with the tool's `mark` on the corner for a chat without an Agent; `plain` for an icon. It moves while it works (a portrait types at its desk, an icon breathes), and nothing goes round it |
+| `ListState`, `ListCount` | A word on how it is doing; how many are new (`quiet` on the rows of the message list) |
 | `ActionsMenu` | What can be done with a row, written once: `onOpenActions` gives it a place, and it is a bottom sheet after a long press on touch, a menu after a right click or ⋯ on the desktop |
 | `ActionsItem`, `ActionsGroup`, `ActionsDivider` | An icon and a verb; more of them behind one line (移入分组); a line between kinds |
 | `NameDialog` | Asks for one name: a new group, a rename |
@@ -89,6 +91,8 @@ A page is built from the named parts in `odk-ui/layout.tsx` and `odk-ui/actions.
 | `useConfirmDelete` | The same dialog for a screen's delete buttons: `confirmDelete({ title, onDelete })` on press, `confirmDeleteDialog` rendered once. Everything that deletes saved data asks; `odk-ui-architecture.test.ts` checks |
 | `PhonePage` | A full page over a phone screen, for the few cases `ListDetailPage` doesn't cover |
 
+- **The message list is one flat list by time.** An Agent's own chat has the Agent's name; a task has its own name, with who is on it before the last message and its number (OFF-240) at the end of that line; a plain chat has its folder's name as its picture. Pinned and waiting ones stay in the list too. Nothing is nested.
+- An Agent is an `AgentPortrait` in a row, and an `AgentFigure` where it sits at an edge (`working`, `asking`, `done`).
 - Pass icons bare (`<Plus />`): the part gives them their size.
 - See them all, on each end, on the dev server at `/examples/page-layout.html` (`packages/app/examples/page-layout.tsx`).
 - The chat's bar is `PrecisionLiveChatHeader` on every end; the shell only passes its `place`. A new chat action goes in its ⋯ once.

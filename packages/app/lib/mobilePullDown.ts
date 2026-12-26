@@ -1,7 +1,9 @@
 import type { LocalAgentTaskRecord } from "@offdesk/shared";
 import type { BotGroupSummary } from "@/lib/botGroupsApi";
+import { hubPrefsStorage } from "@/lib/hubPrefs";
 import type { PrecisionAgentMember } from "@/components/PrecisionDesktopShell.web";
 
+/** Kept in the Hub's settings (lib/hubPrefs.ts), so every phone shows the same ones. */
 export const MOBILE_RECENT_STORAGE_KEY = "odk.mobile.recent.v1";
 export const MAX_MOBILE_RECENT_ITEMS = 8;
 
@@ -39,22 +41,13 @@ export interface StoredRecentEntry {
   at: number;
 }
 
-function getStorage(storage?: Pick<Storage, "getItem" | "setItem"> | null) {
-  if (storage !== undefined) return storage;
-  try {
-    return typeof window !== "undefined" ? window.localStorage : null;
-  } catch {
-    return null;
-  }
-}
+type RecentStorage = Pick<Storage, "getItem" | "setItem">;
 
 export function readStoredRecentEntries(
-  storage?: Pick<Storage, "getItem" | "setItem"> | null,
+  storage: RecentStorage = hubPrefsStorage,
 ): StoredRecentEntry[] {
-  const s = getStorage(storage);
-  if (!s) return [];
   try {
-    const raw = s.getItem(MOBILE_RECENT_STORAGE_KEY);
+    const raw = storage.getItem(MOBILE_RECENT_STORAGE_KEY);
     if (!raw) return [];
     const parsed = JSON.parse(raw);
     if (!Array.isArray(parsed)) return [];
@@ -82,7 +75,7 @@ export function readStoredRecentEntries(
 export function recordRecentMobileEntry(
   entry: { kind: "agent" | "thread"; id: string },
   nowMs = Date.now(),
-  storage?: Pick<Storage, "getItem" | "setItem"> | null,
+  storage: RecentStorage = hubPrefsStorage,
 ): StoredRecentEntry[] {
   const id = entry.id.trim();
   if (!id) return readStoredRecentEntries(storage);
@@ -93,14 +86,7 @@ export function recordRecentMobileEntry(
     { kind: entry.kind, id, at: nowMs },
     ...prev,
   ].slice(0, MAX_MOBILE_RECENT_ITEMS);
-  const s = getStorage(storage);
-  if (s) {
-    try {
-      s.setItem(MOBILE_RECENT_STORAGE_KEY, JSON.stringify(next));
-    } catch {
-      // Ignore quota / privacy mode failures
-    }
-  }
+  storage.setItem(MOBILE_RECENT_STORAGE_KEY, JSON.stringify(next));
   return next;
 }
 

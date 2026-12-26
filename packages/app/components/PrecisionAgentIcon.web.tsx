@@ -8,6 +8,19 @@ export type ConversationAgentBrand =
   | "gemini"
   | "terminal";
 
+const RUNTIME_NAMES: Record<ConversationAgentBrand, string | null> = {
+  claude: "Claude Code",
+  codex: "Codex",
+  gemini: "Gemini",
+  antigravity: "Antigravity",
+  terminal: null,
+};
+
+/** What a conversation runs on: Claude Code. */
+export function runtimeName(brand: ConversationAgentBrand, isZh: boolean): string {
+  return RUNTIME_NAMES[brand] ?? (isZh ? "终端" : "Terminal");
+}
+
 const RAW_ENV_LAUNCH_RE = /^env(?:\s+[A-Z0-9_]+=\S+)+(?:\s+(.*))?$/i;
 const RAW_CLI_LAUNCH_RE =
   /^(agy|claude|codex|gemini|antigravity|fish|zsh|bash|sh|node|python3?)(\s+|$)/i;
