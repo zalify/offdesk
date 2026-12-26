@@ -2746,6 +2746,7 @@ pub fn render_dossier(input: &DossierInput<'_>) -> String {
         "\n## 用法\n\
          - 一件事只有一个任务。对话是从某个任务开始的，就用那个任务：进展用 `offdesk run note`，做完用 `offdesk run done` 交给用户审核，不用再建\n\
          - 其他自己接下的事用 `offdesk item add` 建任务，状态变了就更新，收尾要写说明；用户交代的做完交审核，自己建的可以直接完成；不做了用 `offdesk item cancel`，别标成完成\n\
+         - 回复里提到任务时放链接，照抄 `offdesk item add|set|done|show` 输出的 `Link:` 那一行，不要自己用编号拼\n\
          - `offdesk memory search \"<关键词>\"` 按中英文关键词或 SKU/单号检索历史记忆；`offdesk memory add --topic <主题> \"<内容>\"` 只记这件事结束后仍然有用的事实、决定和约定，第一句写重点（跨客户通用事实加 `--global`）；主题按内容取名，不用任务编号。进度、合并记录、草稿和待办不要记进笔记，写到 `offdesk item comment <编号> --text \"<内容>\"`；过期的用 `offdesk memory forget <id>` 删掉\n\
          - `offdesk rule propose \"<规矩>\"` 添加一条新规矩，`offdesk rule edit <id> \"<新内容>\"` 改、`offdesk rule rm <id>` 删，都立即生效（`offdesk rule ls` 看 id）\n\
          - `offdesk soul propose < 文件` 起草或修改你的 SOUL，立即生效\n\

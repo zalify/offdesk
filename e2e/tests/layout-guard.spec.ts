@@ -3905,7 +3905,7 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
         id, number, ref, title, bot_id: "b1", status: "planned", body: "", done_means: "", waiting_on: "",
         close_note: "", canceled_by_owner: false, created_at: 1, updated_at: number, stale: false, waited_days: 0, space_id: null,
       });
-      const made = item("i-new", 95, "ODK-287", "品牌文件只读工具，整理文件列表");
+      const made = item("1a111111-2222-4333-8444-555555555555", 95, "ODK-287", "品牌文件只读工具，整理文件列表");
       const old = item("i-old", 9, "ODK-31", "站外引流方案");
       let lists = 0;
       await page.route(/\/api\/work-items(\/|\?|$)/, (route) => {
@@ -3918,6 +3918,7 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
           : route.fulfill({ status: 404, json: { error: "item not found" } });
       });
       const links = [
+        ["ODK-287 品牌文件", `odk://task/${made.id}`, made.title],
         ["#287 品牌文件只读工具", "odk://item/287", made.title],
         ["ODK-287 工具", "odk://item/ODK-287", made.title],
         ["#9 站外引流方案", "odk://item/9", old.title],

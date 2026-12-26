@@ -158,6 +158,10 @@ describe("PrecisionChatPane helpers", () => {
     expect(linkifyTaskRefsInMarkdown("见 odk://item/ODK-287。")).toBe(
       "见 [ODK-287](odk://item/ODK-287)。",
     );
+    const id = "1a111111-2222-4333-8444-555555555555";
+    expect(linkifyTaskRefsInMarkdown(`见 odk://task/${id}。`)).toBe(`见 [Task · 1a111111](odk://task/${id})。`);
+    const link = `[ODK-287 方案](odk://task/${id})`;
+    expect(linkifyTaskRefsInMarkdown(link)).toBe(link);
   });
 
   it("linkifies explicit odk://draft/<id> URIs and known 8-char draft IDs (even in parentheses/backticks)", async () => {

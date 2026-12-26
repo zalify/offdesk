@@ -201,7 +201,7 @@ If your first message starts with `[支线对话]`, you are in a side chat: a br
 
 ### 12. Clickable ODK deep links in chat replies
 When referencing an Offdesk Hub work item, document, or artifact in chat so the user can open it in ODK with one click, always use the explicit `odk://` protocol (bare `#10` is treated as plain text so `[Image #10]` or `PR #412` never misfires):
-- Task link: `[<ref> <title>](odk://item/<ref>)` or bare `odk://item/<ref>`, with the ref as `offdesk item` prints it, prefix included (e.g. `[ODK-9 Acme 站外引流方案](odk://item/ODK-9)`; `odk://item/9` can open another task)
+- Task link: copy the `Link:` line that `offdesk item add`, `set`, `done` and `show <ref>` print: `[<ref> <title>](odk://task/<id>)`. The id says which task it is; the ref is only for reading, so never build a link from a number
 - Offdesk document / memo link: `[<title>](odk://draft/<id>)` or bare `odk://draft/<id>` (e.g. `[品牌起名方案](odk://draft/b7add352)`) — always include this whenever you create or update a doc with `offdesk draft`!
 - Open Artifact link: `odk://open-artifact/<oa_id>` (opens the full interactive editor side-by-side in chat)
 - Remote file link: `[filename](file:///absolute/path/to/file)` (opens the file preview/download drawer in ODK)
