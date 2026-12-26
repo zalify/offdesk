@@ -798,7 +798,7 @@ function Chip({
       className={cn(
         "inline-flex shrink-0 items-center justify-center whitespace-nowrap font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
         touch
-          ? "h-9 rounded-[11px] px-3 text-sm max-[379px]:px-2.5"
+          ? "h-9 rounded-[11px] px-3 text-sm @max-[380px]:px-2.5"
           : "h-7 rounded-[9px] px-2.5 text-[13px]",
         on ? "bg-foreground/6 text-foreground" : "text-muted-foreground hover:text-foreground",
         onOpenActions && "select-none [-webkit-touch-callout:none]",
@@ -834,27 +834,29 @@ export function FilterChips<Id extends string>({
 }) {
   const touch = usePageFrame().density === "touch";
   return (
-    <div
-      role="group"
-      aria-label={label}
-      data-testid={`${testId}-filters`}
-      className={cn(
-        "scrollbar-hidden flex shrink-0 items-center overflow-x-auto",
-        // Small phones: closer together, so a row that nearly fits does
-        touch ? "gap-1.5 px-4 pt-0.5 pb-2.5 max-[379px]:gap-1" : "gap-1 px-3 pb-2",
-      )}
-    >
-      {items.map((item) => (
-        <Chip
-          key={item.id}
-          on={item.id === value}
-          testId={`${testId}-filter-${item.id}`}
-          onClick={() => onChange(item.id)}
-          onOpenActions={item.onOpenActions}
-        >
-          {item.label}
-        </Chip>
-      ))}
+    <div className="@container shrink-0">
+      <div
+        role="group"
+        aria-label={label}
+        data-testid={`${testId}-filters`}
+        className={cn(
+          "scrollbar-hidden flex shrink-0 items-center overflow-x-auto",
+          // A narrow column: closer together, so a row that nearly fits does
+          touch ? "gap-1.5 px-4 pt-0.5 pb-2.5 @max-[380px]:gap-1" : "gap-1 px-3 pb-2",
+        )}
+      >
+        {items.map((item) => (
+          <Chip
+            key={item.id}
+            on={item.id === value}
+            testId={`${testId}-filter-${item.id}`}
+            onClick={() => onChange(item.id)}
+            onOpenActions={item.onOpenActions}
+          >
+            {item.label}
+          </Chip>
+        ))}
+      </div>
     </div>
   );
 }
