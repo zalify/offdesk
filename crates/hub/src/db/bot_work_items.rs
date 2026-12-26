@@ -342,7 +342,7 @@ pub fn list_events_for_view(conn: &Connection, item: &WorkItemRow) -> rusqlite::
 // --- queries -----------------------------------------------------------------------------
 
 /// Look an item up by uuid or by its per-user number (all digits).
-/// An item by its ref (`OFF-187`, `ODK-12`), its id, or the number it had (`12`, `#12`).
+/// An item by its ref (`OFF-187`, `ODK-12`), its id or its task's, or the number it had (`12`, `#12`).
 /// Of several on one Cloud task, an open one, then the latest.
 pub fn find_item(conn: &Connection, user_id: &str, id_or_number: &str) -> rusqlite::Result<Option<WorkItemRow>> {
     let key = id_or_number.trim().trim_start_matches('#');
@@ -373,9 +373,18 @@ pub fn find_item(conn: &Connection, user_id: &str, id_or_number: &str) -> rusqli
                 .optional();
         }
     }
+    find_item_by_id(conn, user_id, key)
+}
+
+/// An item by its id or its task's: never read as a number, whatever the id looks like.
+pub fn find_item_by_id(conn: &Connection, user_id: &str, id: &str) -> rusqlite::Result<Option<WorkItemRow>> {
     conn.query_row(
-        &format!("SELECT {ITEM_COLUMNS} FROM bot_work_items WHERE user_id = ?1 AND id = ?2"),
-        params![user_id, key],
+        &format!(
+            "SELECT {ITEM_COLUMNS} FROM bot_work_items
+             WHERE user_id = ?1 AND (id = ?2 OR id IN (SELECT item_id FROM bot_item_cloud WHERE COALESCE(task_id, on_id) = ?2 AND gone = 0))
+             ORDER BY id = ?2 DESC, status IN ('done', 'canceled'), created_at DESC LIMIT 1"
+        ),
+        params![user_id, id],
         item_row,
     )
     .optional()

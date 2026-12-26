@@ -194,6 +194,7 @@ pub async fn start(
             prompt,
             label: Some(label),
             external_ref: None,
+            task_id: None,
             permission_mode: Some(AgentPermissionMode::AcceptEdits),
             resume: None,
             fork_of: None,

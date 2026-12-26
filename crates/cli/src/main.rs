@@ -3246,6 +3246,7 @@ async fn run(cli: Cli) -> Result<(), CliError> {
                 prompt,
                 label,
                 external_ref,
+                task_id: None,
                 permission_mode: mode.map(|mode| match mode {
                     StartMode::Ask => offdesk_protocol::AgentPermissionMode::Ask,
                     StartMode::AcceptEdits => offdesk_protocol::AgentPermissionMode::AcceptEdits,

@@ -965,6 +965,7 @@ async fn spawn_child_run(
         prompt,
         label: req.label.or_else(|| req.role.clone()),
         external_ref: req.external_ref.or_else(|| Some(format!("orch:{}", orch.id))),
+        task_id: None,
         permission_mode: req.permission_mode,
         resume: None,
         device_id: req.device_id,

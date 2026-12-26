@@ -1955,6 +1955,9 @@ struct AttachSessionBody {
     terminal_id: String,
     #[serde(default)]
     task_ref: Option<String>,
+    /// The id of the task `task_ref` names, when the app knows it.
+    #[serde(default)]
+    task_id: Option<String>,
 }
 
 async fn attach_bot_session(
@@ -1965,6 +1968,9 @@ async fn attach_bot_session(
 ) -> Result<Json<TerminalBotView>, ApiErr> {
     let user_id = auth_user.user_id.clone();
     let bot = db_blocking(&state, move |conn| {
+        if let (Some(number), Some(task_id)) = (&body.task_ref, &body.task_id) {
+            crate::db::task_ids::learn(conn, &user_id, number, task_id, now_ms()).map_err(db_err)?;
+        }
         terminal_bots::attach_session(
             conn,
             &user_id,

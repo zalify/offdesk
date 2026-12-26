@@ -1411,6 +1411,9 @@ pub struct BotSessionLink {
     pub terminal_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub task_ref: Option<String>,
+    /// The id of that task (`task_ids`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task_id: Option<String>,
     pub created_at: i64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hibernated_at: Option<i64>,
@@ -1528,9 +1531,11 @@ pub fn attach_session(
         )
         .optional()?
         .unwrap_or((None, None));
+    let task_id = conn.query_row("SELECT task_id FROM terminal_bot_sessions WHERE terminal_id = ?1", params![tid], |r| r.get(0))?;
     Ok(BotSessionLink {
         terminal_id: tid.to_string(),
         task_ref: clean_task_ref,
+        task_id,
         created_at: now,
         hibernated_at: None,
         sleep_state: None,
@@ -1621,12 +1626,16 @@ pub(crate) fn list_sessions_by_bot(
     user_id: &str,
 ) -> rusqlite::Result<HashMap<String, Vec<BotSessionLink>>> {
     let mut stmt = conn.prepare(
-        "SELECT s.bot_id, s.terminal_id, s.task_ref, s.created_at,
+        "SELECT s.bot_id, s.terminal_id,
+                -- An item's task as it's numbered now
+                COALESCE((SELECT c.task_ref FROM bot_item_cloud c WHERE c.task_id = s.task_id AND c.gone = 0 AND c.task_ref IS NOT NULL LIMIT 1), s.task_ref),
+                s.created_at,
                 ts.hibernated_at,
                 COALESCE(NULLIF(TRIM(ts.custom_title), ''), NULLIF(TRIM(ts.title), '')),
                 ts.last_message_at,
                 s.scope_key,
-                ms.label
+                ms.label,
+                s.task_id
          FROM terminal_bot_sessions s
          INNER JOIN terminal_bots b ON b.id = s.bot_id
          LEFT JOIN terminal_sessions ts ON ts.id = s.terminal_id
@@ -1643,6 +1652,7 @@ pub(crate) fn list_sessions_by_bot(
             BotSessionLink {
                 terminal_id: r.get(1)?,
                 task_ref: r.get(2)?,
+                task_id: r.get(9)?,
                 created_at: r.get(3)?,
                 hibernated_at: r.get(4)?,
                 sleep_state: None,
@@ -2630,6 +2640,7 @@ pub fn bot_views(
             sessions.push(BotSessionLink {
                 terminal_id: bot.terminal_id.clone(),
                 task_ref: None,
+                task_id: None,
                 created_at: bot.created_at,
                 hibernated_at: None,
                 sleep_state: Some(bot.sleep_state),
@@ -2721,6 +2732,7 @@ pub(crate) mod tests {
         let refs = || -> Vec<Option<String>> {
             conn.prepare("SELECT external_ref FROM agent_runs ORDER BY id").unwrap().query_map([], |r| r.get(0)).unwrap().map(Result::unwrap).collect()
         };
+        crate::db::task_ids::drop_triggers(&conn).unwrap();
         conn.execute("ALTER TABLE bot_work_items DROP COLUMN ref_seq", []).unwrap();
         init_schema(&conn).unwrap();
         assert_eq!(refs(), [None, Some("OFF-216".into()), Some("todo:abc".into())]);

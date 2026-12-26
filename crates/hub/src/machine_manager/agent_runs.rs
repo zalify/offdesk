@@ -1313,6 +1313,9 @@ impl MachineManager {
             .map_err(StartError::Machine)?;
 
         let db = self.db.get().map_err(|_| StartError::Internal)?;
+        if let (Some(number), Some(task_id)) = (&external_ref, start.task_id.as_deref()) {
+            crate::db::task_ids::learn(&db, user_id, number, task_id, now_ms())?;
+        }
         // Its hooks may have beaten this here and opened a run already: that one it is
         let row = match agent_runs::latest_for_terminal(&db, &terminal.id)?
             .filter(|run| run.ended_at.is_none())

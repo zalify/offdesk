@@ -317,7 +317,7 @@ fn upload_bridge(id: &str, scopes: Vec<TokenScope>) -> Integration {
 }
 
 async fn send(state: &AppState, bridge: &Integration, command: Value) -> Value {
-    handle(state, bridge, &items::Outgoing::default(), &mentions::Taken::default(), &command.to_string()).await.expect("a result")
+    handle(state, bridge, &items::Outgoing::default(), &task_refs::Asking::default(), &mentions::Taken::default(), &command.to_string()).await.expect("a result")
 }
 
 #[tokio::test]
@@ -566,7 +566,7 @@ async fn work_items_go_up_and_changes_come_back() {
     assert_eq!(sent["items"][0]["events"][1]["ask"]["options"][1]["label"], "Buy one get one");
     assert!(out.next(&state, &bridge).await.is_none(), "one at a time");
     let ack = json!({ "type": "items_ack", "items": [{ "id": item.id, "seq": 2, "task_id": "task-1", "ref": "APP-1" }] });
-    assert!(handle(&state, &bridge, &out, &mentions::Taken::default(), &ack.to_string()).await.is_none());
+    assert!(handle(&state, &bridge, &out, &task_refs::Asking::default(), &mentions::Taken::default(), &ack.to_string()).await.is_none());
     assert!(out.next(&state, &bridge).await.is_none(), "Cloud has it all");
 
     // Answered on the phone; a repeat of it does nothing
@@ -619,7 +619,7 @@ async fn a_mentioned_bot_takes_the_task_once_and_later_comments_join_its_convers
     let mut bridge = upload_bridge("bridge-m", vec![TokenScope::RunsRead, TokenScope::RunsMessage]);
     integrations::insert(&state.db.get().unwrap(), &bridge).unwrap();
     let taken = mentions::Taken::default();
-    let tell = async |bridge: &Integration, message: Value| handle(&state, bridge, &items::Outgoing::default(), &taken, &message.to_string()).await;
+    let tell = async |bridge: &Integration, message: Value| handle(&state, bridge, &items::Outgoing::default(), &task_refs::Asking::default(), &taken, &message.to_string()).await;
     let mention = |id: &str, bot_id: &str, text: &str| {
         json!({ "type": "mention", "mention_id": id, "bot_id": bot_id, "comment": { "text": text, "files": 1 },
             "task": { "ref": "APP-7", "title": "Fix the cart", "description": "- [ ] totals" } })
@@ -726,5 +726,33 @@ async fn a_mentioned_bot_takes_the_task_once_and_later_comments_join_its_convers
     let ack = tell(&bridge, third).await.unwrap();
     assert_eq!((&ack["ok"], &ack["run_id"]), (&json!(true), &json!(again.id)));
     assert_eq!(started.lock().unwrap().len(), 1, "still the one conversation");
+    let _ = std::fs::remove_file(path);
+}
+
+#[tokio::test]
+async fn numbers_without_a_task_id_are_asked_of_the_hubs_own_cloud_only() {
+    let (state, path, open, _) = upload_state();
+    let bridge = upload_bridge("bridge-a", vec![TokenScope::RunsRead]);
+    let mut elsewhere = bridge.clone();
+    elsewhere.url = "wss://example.com/bridge".into();
+    let id_of = |run: &str| db::agent_runs::find(&state.db.get().unwrap(), run).unwrap().unwrap().task_id;
+    let asking = task_refs::Asking::default();
+    assert!(asking.next(&state, &bridge).await.is_none(), "nothing to ask");
+    db::agent_runs::set_origin(&state.db.get().unwrap(), &open, None, Some("OLD-7")).unwrap();
+    let answer = json!({ "type": "refs", "refs": [{ "ref": "OLD-7", "task_id": "task-7", "list_id": "list-1" }] }).to_string();
+    let hear = async |from: &Integration, asking: &task_refs::Asking| {
+        handle(&state, from, &items::Outgoing::default(), asking, &mentions::Taken::default(), &answer).await
+    };
+    assert!(asking.next(&state, &elsewhere).await.is_none(), "another server isn't told");
+    assert!(hear(&bridge, &asking).await.is_none());
+    assert_eq!(id_of(&open), None, "an answer nobody asked for");
+
+    assert_eq!(asking.next(&state, &bridge).await, Some(json!({ "type": "resolve_refs", "refs": ["OLD-7"] })));
+    assert!(asking.next(&state, &bridge).await.is_none(), "one at a time");
+    hear(&elsewhere, &asking).await;
+    assert_eq!(id_of(&open), None, "nor another server's word");
+    hear(&bridge, &asking).await;
+    assert_eq!(id_of(&open).as_deref(), Some("task-7"));
+    assert!(asking.next(&state, &bridge).await.is_none(), "all placed");
     let _ = std::fs::remove_file(path);
 }

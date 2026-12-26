@@ -16,12 +16,16 @@ use super::items::{is_cloud, own_cloud};
 use super::{bridge_caller, Integration};
 use crate::auth::AuthUser;
 use crate::db::bot_messages::{self, MessageRow, TaskMention};
+use crate::db::task_ids::OnTask;
 use crate::db::terminal_bots::{self, SpaceScope, TerminalBotRow};
 use crate::db::{agent_runs, bot_task_chats, machines, now_ms, tokens};
 use crate::AppState;
 
 #[derive(Debug, Deserialize)]
 pub(super) struct Task {
+    /// From servers that say it.
+    #[serde(default)]
+    id: Option<String>,
     #[serde(rename = "ref")]
     task_ref: String,
     title: String,
@@ -182,10 +186,11 @@ pub(super) async fn take(
     {
         let conn = state.db.get().ok()?;
         // An earlier comment is opening the conversation this one goes into
-        if bot_messages::opens_chat_on(&conn, &bot.id, &task.task_ref).ok()? {
+        let on = OnTask { number: task.task_ref.clone(), id: task.id.clone() };
+        if bot_messages::opens_chat_on(&conn, &bot.id, &on).ok()? {
             return None;
         }
-        let chat = bot_task_chats::conversation_on(&conn, &bot, &task.task_ref, &state.manager.agents_waiting(&conn).ok()?).ok()?;
+        let chat = bot_task_chats::conversation_on(&conn, &bot, &on, &state.manager.agents_waiting(&conn).ok()?).ok()?;
         // Counted like the bridge's other starts and messages
         let access = caller.access.as_ref();
         let (action, counted, limit): (_, &[&str], _) = match &chat {
@@ -200,6 +205,7 @@ pub(super) async fn take(
         }
         let mention = TaskMention {
             task_ref: &task.task_ref,
+            task_id: task.id.as_deref(),
             title: &task.title,
             description: &task.description,
             text: &comment.text,

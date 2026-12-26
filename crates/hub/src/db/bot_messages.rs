@@ -33,6 +33,7 @@ use serde_json::json;
 use super::bot_text::{check_len, clean_text};
 use super::bot_work_items::{self, clip, insert_item, ItemExtra, NewItem};
 use super::now_ms;
+use super::task_ids::{self, OnTask};
 use super::terminal_bots::{get_bot, Actor, BotError, TerminalBotRow};
 
 pub const MAX_MESSAGE_TEXT: usize = 4_000;
@@ -800,6 +801,7 @@ pub fn queue_notice(
 /// A comment on a Cloud task that mentions a Bot.
 pub struct TaskMention<'a> {
     pub task_ref: &'a str,
+    pub task_id: Option<&'a str>,
     pub title: &'a str,
     pub description: &'a str,
     pub text: &'a str,
@@ -852,6 +854,9 @@ pub fn queue_mention(
     mention: &TaskMention<'_>,
 ) -> rusqlite::Result<()> {
     let now = now_ms();
+    if let Some(task_id) = mention.task_id {
+        task_ids::learn(conn, &target.user_id, mention.task_ref, task_id, now)?;
+    }
     conn.execute(
         "INSERT INTO bot_messages
             (id, user_id, space_id, from_bot_id, to_bot_id, kind, root_request_id, text, delivery_status, delivery_updated_at,
@@ -867,15 +872,16 @@ pub fn queue_mention(
 }
 
 /// Whether a mention that opens the Bot's conversation on this task is still on its way.
-pub fn opens_chat_on(conn: &Connection, bot_id: &str, task_ref: &str) -> rusqlite::Result<bool> {
+pub fn opens_chat_on(conn: &Connection, bot_id: &str, task: &OnTask) -> rusqlite::Result<bool> {
     conn.query_row(
         &format!(
             "SELECT EXISTS (SELECT 1 FROM bot_messages WHERE to_bot_id = ?1 AND kind = 'mention'
-                AND task_ref = ?2 COLLATE NOCASE AND delivery_status IN ({}, 'sending')
+                AND CASE WHEN task_id IS NOT NULL AND ?3 IS NOT NULL THEN task_id = ?3 ELSE task_ref = ?2 COLLATE NOCASE END
+                AND delivery_status IN ({}, 'sending')
                 AND NOT EXISTS (SELECT 1 FROM terminal_sessions ts WHERE ts.id = chat AND ts.destroyed_at IS NULL))",
             retryable_list()
         ),
-        params![bot_id, task_ref],
+        params![bot_id, task.number, task.id],
         |r| r.get(0),
     )
 }

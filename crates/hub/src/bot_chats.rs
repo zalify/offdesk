@@ -198,6 +198,7 @@ async fn open(state: &AppState, msg: &MessageRow) {
         label: Some(label.clone()),
         // Cloud follows the work on a task by it
         external_ref: msg.task_ref.clone(),
+        task_id: None, // known here since the mention came
         permission_mode: Some(AgentPermissionMode::Auto),
         resume: None,
         device_id: None,

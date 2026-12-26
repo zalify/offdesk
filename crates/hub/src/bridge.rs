@@ -67,6 +67,7 @@ fn shares_message(state: &AppState, bridge: &Integration) -> Value {
 
 mod items;
 mod mentions;
+mod task_refs;
 
 /// How a bridge's connection is doing, for its listing.
 #[derive(Debug, Clone, Default, Serialize, PartialEq)]
@@ -289,6 +290,7 @@ async fn connect_and_serve(
 
     // One `items` at a time: the next goes once the server answered what became of the last
     let items_out = items::Outgoing::default();
+    let asking = task_refs::Asking::default();
     // The Bots a comment can mention, again whenever they change
     let mut bots_sent: Option<Value> = None;
     let taken = mentions::Taken::default();
@@ -336,6 +338,9 @@ async fn connect_and_serve(
         if let Some(message) = items_out.next(state, bridge).await {
             ws.send(send(message)).await.map_err(|_| "the connection dropped".to_string())?;
         }
+        if let Some(message) = asking.next(state, bridge).await {
+            ws.send(send(message)).await.map_err(|_| "the connection dropped".to_string())?;
+        }
         // After the run's own events, which say what task it's on
         for ack in mentions::settled(state, bridge, &taken) {
             ws.send(send(ack)).await.map_err(|_| "the connection dropped".to_string())?;
@@ -360,7 +365,7 @@ async fn connect_and_serve(
                 heard = Instant::now();
                 match message {
                     Some(Ok(Message::Text(text))) => {
-                        if let Some(reply) = handle(state, bridge, &items_out, &taken, &text).await {
+                        if let Some(reply) = handle(state, bridge, &items_out, &asking, &taken, &text).await {
                             ws.send(send(reply)).await.map_err(|_| "the connection dropped".to_string())?;
                         }
                     }
@@ -456,6 +461,9 @@ enum ServerMessage {
         label: Option<String>,
         #[serde(default)]
         external_ref: Option<String>,
+        /// The id of the task `external_ref` names, from servers that say it.
+        #[serde(default)]
+        task_id: Option<String>,
         #[serde(default)]
         permission_mode: Option<AgentPermissionMode>,
         /// Continue one of the person's sessions (`sessions`) instead of starting anew
@@ -579,6 +587,8 @@ enum ServerMessage {
     },
     /// What became of the work items sent (`items`).
     ItemsAck { items: Vec<db::bot_item_cloud::ItemAck> },
+    /// Which tasks the numbers asked about name (`resolve_refs`).
+    Refs { refs: Vec<db::task_ids::Meaning> },
     /// What a person did on the server to a work item's task. Sent again until it's
     /// answered with `item_change_ack`.
     ItemChange { change_id: i64, item_id: String, change: items::Change },
@@ -591,7 +601,7 @@ enum ServerMessage {
 }
 
 /// Handles one message from the server; the reply to send, if any.
-async fn handle(state: &AppState, bridge: &Integration, items_out: &items::Outgoing, taken: &mentions::Taken, text: &str) -> Option<Value> {
+async fn handle(state: &AppState, bridge: &Integration, items_out: &items::Outgoing, asking: &task_refs::Asking, taken: &mentions::Taken, text: &str) -> Option<Value> {
     let message = match serde_json::from_str::<ServerMessage>(text) {
         Ok(message) => message,
         Err(_) => {
@@ -621,6 +631,10 @@ async fn handle(state: &AppState, bridge: &Integration, items_out: &items::Outgo
         ServerMessage::Pong | ServerMessage::Other => return None,
         ServerMessage::ItemsAck { items } => {
             items_out.acknowledged(state, bridge, items);
+            return None;
+        }
+        ServerMessage::Refs { refs } => {
+            asking.answered(state, bridge, refs.clone()).await;
             return None;
         }
         ServerMessage::ItemChange { change_id, item_id, change } => {
@@ -776,7 +790,7 @@ async fn command(state: &AppState, bridge: &Integration, message: ServerMessage)
                 Err(refused) => refusal(refused),
             }
         }
-        ServerMessage::Start { machine_id, agent, cwd, prompt, label, external_ref, permission_mode, resume, .. } => {
+        ServerMessage::Start { machine_id, agent, cwd, prompt, label, external_ref, task_id, permission_mode, resume, .. } => {
             if !caller.allows(TokenScope::RunsStart) {
                 let reason = "This bridge can't start agents; it needs runs:start";
                 caller.audit(&state.db, "start", &machine_id, reason);
@@ -790,6 +804,7 @@ async fn command(state: &AppState, bridge: &Integration, message: ServerMessage)
                 prompt,
                 label,
                 external_ref,
+                task_id,
                 permission_mode,
                 resume,
                 device_id: Some(device),
@@ -893,6 +908,7 @@ async fn command(state: &AppState, bridge: &Integration, message: ServerMessage)
         | ServerMessage::Pong
         | ServerMessage::Other
         | ServerMessage::ItemsAck { .. }
+        | ServerMessage::Refs { .. }
         | ServerMessage::ItemChange { .. }
         | ServerMessage::Mention { .. }
         | ServerMessage::Messages { .. }

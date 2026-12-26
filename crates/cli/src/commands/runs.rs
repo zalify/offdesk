@@ -310,6 +310,7 @@ mod tests {
             report: None,
             label: None,
             external_ref: None,
+            task_id: None,
             title: None,
             parent_run_id: None,
             orchestration_id: None,
