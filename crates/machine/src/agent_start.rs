@@ -1254,6 +1254,33 @@ fn claude_has_hooks(settings: Option<&Path>) -> bool {
         .any(offdesk_protocol::is_offdesk_claude_hook)
 }
 
+/// Whether an agent started with this command tells the hub about its turns: Offdesk's
+/// hooks are in the person's own settings, or in the ones it was started with. One a
+/// person started by typing `claude` has neither.
+pub fn has_state_hooks(command: &crate::revive::ResumeCommand) -> bool {
+    has_state_hooks_with(command, claude_settings_path().as_deref(), codex_config_path().as_deref())
+}
+
+fn has_state_hooks_with(
+    command: &crate::revive::ResumeCommand,
+    claude_settings: Option<&Path>,
+    codex_config: Option<&Path>,
+) -> bool {
+    use crate::revive::AgentKind;
+    match command.agent {
+        AgentKind::Claude => {
+            claude_has_hooks(claude_settings)
+                || claude_has_hooks(argv_settings_path(&command.argv).map(Path::new))
+        }
+        AgentKind::Codex => {
+            command.argv.iter().any(|word| word.contains("notify="))
+                // None: their config runs Offdesk's, or can't be read
+                || codex_notify("offdesk", codex_config).is_none()
+        }
+        AgentKind::Antigravity => false,
+    }
+}
+
 /// The `notify` value (TOML) for a started Codex: Offdesk's hook, then the person's own
 /// notify program, which still gets the same argument. None when their config already
 /// runs Offdesk's, or can't be read as TOML (better no hook than losing theirs).
@@ -1404,6 +1431,34 @@ mod tests {
             codex_config: None,
             home: None,
         }
+    }
+
+    #[test]
+    fn an_agent_typed_by_hand_has_no_hooks() {
+        use crate::revive::{AgentKind, ResumeCommand};
+        let dir = std::env::temp_dir().join(format!("offdesk-hooks-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = |name: &str, text: &str| {
+            let path = dir.join(name);
+            std::fs::write(&path, text).unwrap();
+            path
+        };
+        let ours = file("ours.json", &claude_settings(Some("/bin/offdesk"), false, false, false, None).to_string());
+        let theirs = file("theirs.json", r#"{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"say done"}]}]}}"#);
+        let notify = file("config.toml", r#"notify = ["/bin/offdesk", "hook", "codex", "notify"]"#);
+        let has = |agent, argv: &[&str], global: &Path| {
+            let argv = argv.iter().map(|word| word.to_string()).collect();
+            has_state_hooks_with(&ResumeCommand { agent, argv }, Some(global), Some(global))
+        };
+        let settings = ours.to_string_lossy();
+        assert!(!has(AgentKind::Claude, &["claude", "--resume", "id"], &theirs));
+        assert!(has(AgentKind::Claude, &["claude", "--resume", "id", "--settings", &settings], &theirs));
+        assert!(has(AgentKind::Claude, &["claude", "--resume", "id"], &ours));
+        let none = dir.join("missing.toml");
+        assert!(!has(AgentKind::Codex, &["codex", "resume", "id"], &none));
+        assert!(has(AgentKind::Codex, &["codex", "resume", "id", "-c", "notify=[\"offdesk\"]"], &none));
+        assert!(has(AgentKind::Codex, &["codex", "resume", "id"], &notify));
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]

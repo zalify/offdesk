@@ -614,9 +614,17 @@ impl HubConnection {
             > = std::collections::HashMap::new();
             let mut last_sent_attention = std::collections::HashMap::new();
             let mut last_sent_agent = std::collections::HashMap::new();
-            // Antigravity has no hooks: its working/idle state comes from the screen
-            let mut agy_status: std::collections::HashMap<String, crate::agy_status::AgyStatus> =
-                std::collections::HashMap::new();
+            // An agent that runs without Offdesk's hooks: its working/idle state comes from
+            // the screen
+            let mut screen_status: std::collections::HashMap<
+                String,
+                crate::screen_status::ScreenStatus,
+            > = std::collections::HashMap::new();
+            // By terminal: the command its agent was started with, and whether that has hooks
+            let mut has_hooks: std::collections::HashMap<
+                String,
+                (crate::revive::ResumeCommand, bool),
+            > = std::collections::HashMap::new();
             let mut last_sent_activity: std::collections::HashMap<String, i64> =
                 std::collections::HashMap::new();
             let mut last_sent_message: std::collections::HashMap<String, i64> =
@@ -684,7 +692,8 @@ impl HubConnection {
                 last_sent_title.retain(|id, _| terminal_ids.contains(id));
                 last_sent_attention.retain(|id, _| terminal_ids.contains(id));
                 last_sent_agent.retain(|id, _| terminal_ids.contains(id));
-                agy_status.retain(|id, _| terminal_ids.contains(id));
+                screen_status.retain(|id, _| terminal_ids.contains(id));
+                has_hooks.retain(|id, _| terminal_ids.contains(id));
                 last_sent_activity.retain(|id, _| terminal_ids.contains(id));
                 last_sent_message.retain(|id, _| terminal_ids.contains(id));
                 last_sent_memory.retain(|id, _| terminal_ids.contains(id));
@@ -752,8 +761,27 @@ impl HubConnection {
                     let swarm_workers_active = agent
                         == Some(offdesk_protocol::RunAgent::Antigravity)
                         && pty_for_titles.has_active_agy_swarm_workers(&terminal_id);
-                    if agent == Some(offdesk_protocol::RunAgent::Antigravity) {
-                        let signal = agy_status
+                    let from_screen = match agent {
+                        Some(offdesk_protocol::RunAgent::Antigravity) => true,
+                        Some(
+                            offdesk_protocol::RunAgent::Claude | offdesk_protocol::RunAgent::Codex,
+                        ) => pty_for_titles.agent_command(&terminal_id).is_some_and(|command| {
+                            let known = has_hooks
+                                .get(&terminal_id)
+                                .filter(|(checked, _)| *checked == command)
+                                .map(|(_, has)| *has);
+                            let has = known.unwrap_or_else(|| {
+                                let has = crate::agent_start::has_state_hooks(&command);
+                                has_hooks.insert(terminal_id.clone(), (command, has));
+                                has
+                            });
+                            // A screen that couldn't be read says nothing
+                            !has && screen.agent_working.is_some()
+                        }),
+                        _ => false,
+                    };
+                    if from_screen {
+                        let signal = screen_status
                             .entry(terminal_id.clone())
                             .or_default()
                             .poll(
@@ -762,7 +790,7 @@ impl HubConnection {
                             );
                         if let Some(signal) = signal {
                             // "hooks": the hub only accepts hooks/report from a node, and
-                            // the status line is agy's stand-in for lifecycle hooks
+                            // the status line is the stand-in for lifecycle hooks
                             if send_tx_for_titles
                                 .send(OutboundHubMessage::Json(MachineToHub::AgentSignal {
                                     terminal_id: terminal_id.clone(),
@@ -777,7 +805,7 @@ impl HubConnection {
                             }
                         }
                     } else {
-                        agy_status.remove(&terminal_id);
+                        screen_status.remove(&terminal_id);
                     }
                     let pane_info = pane_infos.get(&terminal_id);
                     let last_sent = last_sent_activity.get(&terminal_id).copied();

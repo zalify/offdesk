@@ -1332,6 +1332,12 @@ impl PtyManager {
         Some((resume.agent, session))
     }
 
+    /// The command the agent running in terminal `id` was started with, from the last pane
+    /// poll. None before it was read.
+    pub fn agent_command(&self, id: &str) -> Option<crate::revive::ResumeCommand> {
+        self.resume_commands.lock().unwrap().get(id).cloned()
+    }
+
     /// The root process of a live terminal's pane.
     fn live_pane_pid(&self, id: &str) -> Option<u32> {
         #[cfg(any(unix, windows))]
