@@ -1,10 +1,13 @@
 import { describe, expect, it } from "vitest";
 import {
   EXIT_CONFIRM_WINDOW_MS,
+  chooseGuardRearmMethod,
   decideMobileBackAction,
   hasOpenChildOverlayInDom,
   hasRegisteredMobileBackHandler,
+  hasUserActivation,
   invokeTopMobileBackHandler,
+  isBackForwardNavigation,
   isRemoteMobileHubOrigin,
   recordNavHistoryTransition,
   registerMobileBackHandler,
@@ -228,5 +231,40 @@ describe("hasOpenChildOverlayInDom", () => {
         fakeDoc([makeNode({ "data-slot": "drawer-popup", "aria-hidden": "true" })]),
       ),
     ).toBe(false);
+  });
+});
+
+describe("Chromium History Manipulation Intervention guards", () => {
+  it("defers initial pushState until user activation when userActivation API is present", () => {
+    expect(hasUserActivation({ userActivation: { hasBeenActive: false } })).toBe(false);
+    expect(hasUserActivation({ userActivation: { hasBeenActive: true } })).toBe(true);
+    expect(hasUserActivation({})).toBe(true);
+    expect(hasUserActivation(null)).toBe(true);
+  });
+
+  it("uses history.forward() instead of pushState when re-arming from popstate", () => {
+    expect(
+      chooseGuardRearmMethod({ fromPopstate: true, hasGuardState: false }),
+    ).toBe("forward");
+    expect(
+      chooseGuardRearmMethod({ fromPopstate: false, hasGuardState: false }),
+    ).toBe("push");
+    expect(
+      chooseGuardRearmMethod({ fromPopstate: true, hasGuardState: true }),
+    ).toBe("none");
+  });
+
+  it("detects back_forward navigation entries cleanly", () => {
+    expect(
+      isBackForwardNavigation({
+        getEntriesByType: () => [{ type: "back_forward" }],
+      }),
+    ).toBe(true);
+    expect(
+      isBackForwardNavigation({
+        getEntriesByType: () => [{ type: "navigate" }],
+      }),
+    ).toBe(false);
+    expect(isBackForwardNavigation(null)).toBe(false);
   });
 });

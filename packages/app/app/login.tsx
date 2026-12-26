@@ -45,6 +45,7 @@ import {
 import { useAuth } from "../lib/auth";
 import { codeFromLink, tokenFromLink } from "../lib/desktopHub";
 import { openExternalUrl } from "../lib/openExternalUrl";
+import { isBackForwardNavigation } from "../lib/mobileBackNavigation";
 import { isBundledOrigin, isTauri, isTauriMobile } from "../lib/platform";
 import { getServerUrl, setServerUrl } from "../lib/serverUrl";
 import { useMobileHubSwitch } from "../lib/useMobileHubSwitch";
@@ -91,20 +92,42 @@ export default function LoginScreen({
   // is never seen again — the sign-in below is served by the hub itself.
   const needsHub = isTauriMobile() && isBundledOrigin();
 
-  // Reaching this screen with a hub already stored means the app tried it on
-  // launch and could not get there. Offer it back rather than making someone
-  // retype an address on a phone.
+  // Reaching this screen with a hub already stored means either the app tried
+  // it on launch and could not get there, OR Android WebView popped history
+  // back here from a live remote Hub. In the back_forward case, step forward
+  // back to the Hub instead of falsely showing "Not reached on launch".
   const [savedHub, setSavedHub] = useState<string | null>(null);
   useEffect(() => {
     if (!needsHub) return;
+    let cancelled = false;
+    let fallbackTimer: number | null = null;
     void import("@tauri-apps/api/core")
       .then(({ invoke }) => invoke<string | null>("mobile_hub_url"))
       .then((url) => {
-        if (!url) return;
+        if (cancelled || !url) return;
+        if (isBackForwardNavigation()) {
+          try {
+            window.history.forward();
+          } catch {
+            // Fall through to showing the retry card if forward fails.
+          }
+          fallbackTimer = window.setTimeout(() => {
+            if (cancelled) return;
+            setSavedHub(url);
+            setServerUrlInput(url);
+          }, 500);
+          return;
+        }
         setSavedHub(url);
         setServerUrlInput(url);
       })
       .catch(() => {});
+    return () => {
+      cancelled = true;
+      if (fallbackTimer !== null) {
+        window.clearTimeout(fallbackTimer);
+      }
+    };
   }, [needsHub]);
 
   // What this hub can actually sign you in with. Until the answer arrives
