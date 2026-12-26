@@ -829,8 +829,11 @@ fn read_progressive_tail(
     } else {
         INITIAL_FULL_TAIL_BYTES
     };
-    // A short read (the sidebar's, every few seconds) stays cheap
-    let max_window = if limit <= 16 {
+    // A short read (the sidebar's, every few seconds) stays cheap at TAIL_BYTES
+    // as long as it found at least one message; if a giant >4 MiB tool/image or
+    // rewound tail yielded ZERO messages, expand up to HISTORY_TAIL_BYTES rather
+    // than falsely reporting an empty transcript.
+    let base_max_window = if limit <= 16 {
         TAIL_BYTES
     } else {
         HISTORY_TAIL_BYTES
@@ -847,7 +850,7 @@ fn read_progressive_tail(
         total_bytes_read = total_bytes_read.saturating_add(bytes.len() as u64);
 
         let Some(last_nl) = bytes.iter().rposition(|b| *b == b'\n') else {
-            if start == 0 || window >= max_window {
+            if start == 0 || window >= HISTORY_TAIL_BYTES {
                 return Ok(TailRead {
                     messages: Vec::new(),
                     usage: None,
@@ -858,7 +861,7 @@ fn read_progressive_tail(
                     max_agy_step: None,
                 });
             }
-            window = (window * 4).min(max_window).min(len);
+            window = (window * 4).min(HISTORY_TAIL_BYTES).min(len);
             continue;
         };
 
@@ -867,9 +870,14 @@ fn read_progressive_tail(
         let slice = &bytes[..consumed];
         let parsed = parse_with_usage_filtered(format, slice, start, skip_first, cutoffs);
 
+        let effective_max = if parsed.messages.is_empty() {
+            HISTORY_TAIL_BYTES
+        } else {
+            base_max_window
+        };
         let has_enough_messages = parsed.messages.len() >= limit;
         let has_usage = parsed.usage.is_some();
-        let far_enough = window >= max_window || (has_enough_messages && window >= TAIL_BYTES);
+        let far_enough = window >= effective_max || (has_enough_messages && window >= TAIL_BYTES);
         if (has_enough_messages && has_usage) || start == 0 || far_enough {
             let next_offset = start.saturating_add(consumed as u64);
             return Ok(TailRead {
@@ -883,7 +891,7 @@ fn read_progressive_tail(
             });
         }
 
-        window = (window * 4).min(max_window).min(len);
+        window = (window * 4).min(effective_max).min(len);
     }
 }
 
@@ -3479,5 +3487,55 @@ mod tests {
         assert_eq!(read_agy_swarm_members(&transcript), None);
 
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn small_limit_expands_past_tail_bytes_when_tail_has_zero_messages() {
+        use std::io::Write;
+
+        let path = std::env::temp_dir().join(format!(
+            "offdesk-tail-expand-{}.jsonl",
+            uuid::Uuid::new_v4()
+        ));
+        {
+            let mut f = std::fs::File::create(&path).unwrap();
+            writeln!(
+                f,
+                "{}",
+                serde_json::json!({
+                    "step_index": 1,
+                    "source": "USER_EXPLICIT",
+                    "type": "USER_INPUT",
+                    "content": "hello before giant tail"
+                })
+            )
+            .unwrap();
+            // Append > 4.5 MiB of non-message system/checkpoint noise so the
+            // default 4 MiB TAIL_BYTES slice yields 0 messages.
+            let blob = "z".repeat(100_000);
+            for i in 0..46 {
+                writeln!(
+                    f,
+                    "{}",
+                    serde_json::json!({
+                        "step_index": 2 + i,
+                        "source": "SYSTEM",
+                        "type": "SYSTEM_MESSAGE",
+                        "content": blob
+                    })
+                )
+                .unwrap();
+            }
+        }
+
+        let res = read_tail_with_offset(Format::Antigravity, &path, 10).unwrap();
+        assert_eq!(
+            res.messages.len(),
+            1,
+            "limit<=16 must expand past 4 MiB TAIL_BYTES when tail yields 0 messages"
+        );
+        assert!(res.messages[0].text.contains("hello before giant tail"));
+
+        let _ = std::fs::remove_file(&path);
     }
 }
