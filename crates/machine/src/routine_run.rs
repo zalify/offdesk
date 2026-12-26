@@ -193,6 +193,9 @@ async fn run_in(run: &Run<'_>, binary: &str, cwd: &str, dir: &PathBuf) -> (bool,
         return (false, format!("could not write the Claude settings: {error}"));
     }
     let mut command = crate::agent_launch::agent_command(binary);
+    if let Some(path) = crate::agent_launch::augmented_user_path() {
+        command.env("PATH", path);
+    }
     command
         .args(build_args(run.mode, &settings_file))
         .current_dir(cwd)

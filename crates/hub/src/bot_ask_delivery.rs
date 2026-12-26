@@ -717,6 +717,34 @@ impl MachineManager {
             Some((bot.machine_id, sid))
         });
         if let Some((machine_id, structured_sid)) = structured_target {
+            // Defer non-urgent reminders / status FYIs while a structured Bot is busy on a
+            // long-running turn so periodic `every_minutes` reminders deduplicate cleanly
+            // instead of piling up in the agent's prompt queue. They are delivered as soon
+            // as `AgentSessionUpdate(Idle)` wakes delivery.
+            let all_deferrable = msgs.iter().all(|m| {
+                is_fyi_deferrable_kind(&m.kind)
+                    || (m.kind == "notice" && m.text.starts_with("[Offdesk] 定时提醒「"))
+            });
+            if all_deferrable {
+                let is_working = self
+                    .db
+                    .get()
+                    .ok()
+                    .and_then(|conn| {
+                        crate::db::agent_sessions::find_session(&conn, &structured_sid)
+                            .ok()
+                            .flatten()
+                    })
+                    .is_some_and(|row| row.status == "working");
+                if is_working {
+                    if let Ok(conn) = self.db.get() {
+                        for m in msgs {
+                            let _ = bot_messages::set_message_status(&conn, &m.id, "pending");
+                        }
+                    }
+                    return 0;
+                }
+            }
             let online = self.user_can_access_machine(&lead.user_id, &machine_id).await;
             if !online {
                 if let Ok(conn) = self.db.get() {
@@ -2223,5 +2251,78 @@ mod tests {
         }
         assert!(f.rx.try_recv().is_err(), "never sends SendAgentKeys for structured Bot");
         let _ = bot_id;
+    }
+
+    #[tokio::test]
+    async fn structured_bot_defers_remind_while_working_and_delivers_on_idle() {
+        let mut f = fixture(Some(RunAgent::Antigravity), false).await;
+        let structured_sid = "sess-remind-defer";
+        let (_bot_id, msg_id) = {
+            let conn = f.manager.db.get().unwrap();
+            let bot = crate::db::terminal_bots::find_bot_for_terminal(&conn, "u1", "t1")
+                .unwrap()
+                .unwrap();
+            crate::db::agent_sessions::insert_session(
+                &conn,
+                structured_sid,
+                "u1",
+                "m1",
+                offdesk_protocol::AgentKind::Antigravity,
+                "/work",
+                "Long Task Bot",
+                offdesk_protocol::AgentSessionStatus::Working,
+                true,
+                None,
+                None,
+            )
+            .unwrap();
+            crate::db::terminal_bots::set_structured_runtime(
+                &conn,
+                &bot.id,
+                "antigravity",
+                structured_sid,
+                false,
+            )
+            .unwrap();
+            let msg_id = bot_messages::queue_line_notice_id(
+                &conn,
+                "u1",
+                &bot.id,
+                "[Offdesk] 定时提醒「巡检」：检查队列",
+            )
+            .unwrap()
+            .unwrap();
+            (bot.id, msg_id)
+        };
+
+        // While the structured session is `working` on a long task, deferrable reminder stays `pending`.
+        assert_eq!(f.manager.deliver_due_bot_messages().await, 0);
+        assert_eq!(msg_status(&f, &msg_id), "pending");
+        assert!(f.rx.try_recv().is_err(), "must not deliver reminder while structured Bot is working");
+
+        // Once the structured session finishes its long task and reports `Idle`, delivery proceeds!
+        f.manager
+            .handle_machine_message(
+                "m1",
+                offdesk_protocol::MachineToHub::AgentSessionUpdate {
+                    session_id: structured_sid.to_string(),
+                    status: Some(offdesk_protocol::AgentSessionStatus::Idle),
+                    title: None,
+                    acp_session_id: None,
+                    available_models: None,
+                    current_model_id: None,
+                },
+            )
+            .await;
+
+        assert_eq!(f.manager.deliver_due_bot_messages().await, 1);
+        assert_eq!(msg_status(&f, &msg_id), "delivered");
+        match f.rx.try_recv().expect("AgentSessionPrompt after Idle") {
+            HubToMachine::AgentSessionPrompt { session_id, text, .. } => {
+                assert_eq!(session_id, structured_sid);
+                assert!(text.contains("定时提醒「巡检」"), "{text}");
+            }
+            other => panic!("expected AgentSessionPrompt, got {other:?}"),
+        }
     }
 }
