@@ -22,7 +22,7 @@ rename mapping is at the bottom.
   checked every 250 ms and read from the last byte offset
   (`crates/machine/src/transcript_watcher.rs`).
 - All three engines have hooks (`crates/cli/src/agents.rs` `antigravity_hook_signal` for
-  Antigravity); its status line is also read from the screen (`crates/machine/src/agy_status.rs`).
+  Antigravity); an agent running without them (Antigravity, or a `claude` or `codex` typed by hand) has its status line read from the screen instead (`crates/machine/src/screen_status.rs`).
 - The dossier reaches Claude Code through `SessionStart` and `UserPromptSubmit` hooks
   (`crates/machine/src/agent_start.rs`), other engines by a typed line pointing to
   `offdesk dossier`. The owner and the Bot can edit its Soul and rules; team rules are the
