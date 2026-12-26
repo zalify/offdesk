@@ -1843,6 +1843,97 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
     });
   }
 
+  // OFF-232: with many Spaces, settings used to scroll out of the phone's sheet
+  for (const screen of [
+    { name: "small iPhone", width: 320, height: 568, inset: 0, scheme: "light" },
+    { name: "iPhone", width: 390, height: 844, inset: 34, scheme: "light" },
+    { name: "iPhone", width: 390, height: 844, inset: 34, scheme: "dark" },
+    { name: "iPhone on its side", width: 667, height: 375, inset: 21, scheme: "light" },
+  ] as const) {
+    test(`The phone's Space sheet scrolls only its Spaces, above a fixed footer: ${screen.name}, ${screen.scheme}`, async ({ browser }) => {
+      const context = await browser.newContext({
+        viewport: { width: screen.width, height: screen.height },
+        locale: "zh-CN",
+        colorScheme: screen.scheme,
+        hasTouch: true,
+        isMobile: true,
+        deviceScaleFactor: 2,
+      });
+      const page = await context.newPage();
+      const cdp = await context.newCDPSession(page);
+      await cdp.send("Emulation.setSafeAreaInsetsOverride", { insets: { bottom: screen.inset } });
+      await setupApiMocks(page);
+      const base = buildMockFixture().spaces[0];
+      const spaces = Array.from({ length: 20 }, (_, i) => ({ ...base, id: `space-menu-${i}`, name: `Space ${i + 1}` }));
+      await page.route("**/api/spaces", (route) => route.fulfill({ json: spaces }));
+      await page.route("**/api/bootstrap", (route) =>
+        route.fulfill({ json: { ...buildMockFixture().bootstrap, spaces } }),
+      );
+      await hideFeedbackHint(page);
+      await page.goto(`${baseUrl}/?token=layout-guard`, { waitUntil: "networkidle" });
+      await page.locator('[data-testid="precision-org-space-trigger"]').first().click();
+      const sheet = page.locator('[data-testid="precision-org-space-popover"]');
+      await expect(sheet.locator('[data-testid^="precision-space-option-"]')).toHaveCount(20);
+      await page.waitForTimeout(600);
+      const shot = async (state: string) => {
+        if (!process.env.LAYOUT_SHOTS) return;
+        await page.screenshot({
+          path: path.join(process.env.LAYOUT_SHOTS, `space-sheet-${screen.width}-${screen.scheme}-${state}.png`),
+        });
+      };
+      await shot("top");
+
+      const fixed = ["precision-switcher-new-space", "precision-menu-ota", "precision-nav-settings", "precision-nav-feedback"];
+      const tops = async () => {
+        const boxes = await Promise.all(fixed.map((id) => sheet.getByTestId(id).boundingBox()));
+        for (const box of boxes) {
+          expect(box!.height).toBeGreaterThanOrEqual(40);
+          expect(box!.y + box!.height).toBeLessThanOrEqual(screen.height - screen.inset);
+        }
+        return boxes.map((box) => box!.y);
+      };
+      const before = await tops();
+      const list = sheet.locator('[data-slot="action-sheet-items"]');
+      const room = await list.evaluate((el) => ({ shown: el.clientHeight, all: el.scrollHeight }));
+      expect(room.all).toBeGreaterThan(room.shown);
+      // The connection, 全部空间 and at least one Space, so it can be seen that there are more
+      expect(room.shown).toBeGreaterThanOrEqual(3 * 46);
+      const last = sheet.getByTestId("precision-space-option-space-menu-19");
+      await expect(last).not.toBeInViewport();
+      await list.evaluate((el) => el.scrollTo(0, el.scrollHeight));
+      await expect(last).toBeInViewport({ ratio: 0.9 });
+      expect(await tops()).toEqual(before);
+      await shot("end");
+      expect(await auditLayout(page, `space-sheet-${screen.width}`)).toEqual([]);
+
+      // Filled with the primary color, and readable on it
+      const contrast = await sheet.getByTestId("precision-switcher-new-space").evaluate((el) => {
+        const ctx = document.createElement("canvas").getContext("2d", { willReadFrequently: true })!;
+        const luminance = (color: string) => {
+          ctx.clearRect(0, 0, 1, 1);
+          ctx.fillStyle = color;
+          ctx.fillRect(0, 0, 1, 1);
+          const [r, g, b, a] = ctx.getImageData(0, 0, 1, 1).data;
+          if (a < 255) return Number.NaN;
+          const lin = [r, g, b].map((v) => (v / 255 <= 0.04045 ? v / 255 / 12.92 : ((v / 255 + 0.055) / 1.055) ** 2.4));
+          return 0.2126 * lin[0] + 0.7152 * lin[1] + 0.0722 * lin[2];
+        };
+        const ratio = (a: number, b: number) => (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
+        const style = getComputedStyle(el);
+        const fill = luminance(style.backgroundColor);
+        const popup = luminance(getComputedStyle(el.closest('[data-slot="drawer-popup"]')!).backgroundColor);
+        return { text: ratio(luminance(style.color), fill), sheet: ratio(fill, popup) };
+      });
+      expect(contrast.text).toBeGreaterThanOrEqual(4.5);
+      expect(contrast.sheet).toBeGreaterThanOrEqual(3);
+
+      await sheet.getByTestId("precision-switcher-new-space").click();
+      await expect(sheet).toHaveCount(0);
+      await expect(page.getByRole("dialog").getByText("新建空间", { exact: true })).toBeVisible();
+      await context.close();
+    });
+  }
+
   for (const setting of [null, "0", "1"] as const) {
     const on = setting === "1";
     test(`Hovering ${on ? "opens and switches" : "never opens or switches anything"} with the hover setting ${setting === null ? "never set" : on ? "on" : "off"}`, async ({ browser }) => {
