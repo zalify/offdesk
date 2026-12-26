@@ -1530,21 +1530,16 @@ struct SetRuntimeModeResponse {
     resumed_session_ref: Option<String>,
 }
 
-/// Owner-only bidirectional runtime mode switch (`POST /api/terminal-bots/{id}/runtime-mode`):
+/// Bidirectional runtime mode switch (`POST /api/terminal-bots/{id}/runtime-mode`):
 /// switches a Terminal Bot between legacy `"pty"` and native Wave 2 `"structured"` drivers
 /// while preserving `terminal_id`, identity, dossier, and conversation context.
+/// Allowed for both the owner and authenticated Agents belonging to the same user.
 async fn set_bot_runtime_mode(
     State(state): State<AppState>,
     auth_user: AuthUser,
-    headers: HeaderMap,
     Path(id): Path<String>,
     Json(body): Json<SetRuntimeModeBody>,
 ) -> Result<Json<SetRuntimeModeResponse>, ApiErr> {
-    let user_id = auth_user.user_id.clone();
-    db_blocking(&state, move |conn| {
-        check_owner(conn, &user_id, &headers, "仅限用户本人切换 Bot 运行模式")
-    })
-    .await?;
     let vault_key = crate::db::vault::derive_vault_key(&state.jwt_secret);
     let outcome = state
         .manager
@@ -5139,18 +5134,19 @@ mod tests {
         assert_eq!(created["runtime_mode"], "pty");
         assert!(created["structured_session_id"].is_null());
 
-        // 1. Owner-only guard: Bot terminal header is forbidden (403).
+        // 1. Bot terminal header is permitted (authenticated under the same user);
+        //    invalid mode still returns 400 rather than 403.
         let (st, _) = call(
             &state,
             Method::POST,
             &format!("/api/terminal-bots/{bot_id}/runtime-mode"),
             Some("t1"),
-            Some(json!({ "mode": "structured" })),
+            Some(json!({ "mode": "invalid" })),
         )
         .await;
-        assert_eq!(st, StatusCode::FORBIDDEN);
+        assert_eq!(st, StatusCode::BAD_REQUEST);
 
-        // 2. Invalid mode is 400.
+        // 2. Invalid mode from owner is also 400.
         let (st, _) = call(
             &state,
             Method::POST,
@@ -5363,8 +5359,8 @@ mod tests {
         assert_eq!(st, StatusCode::OK, "{noop}");
         assert!(rx.try_recv().is_err());
 
-        // 8. Owner running from an unadopted plain Offdesk terminal (`t-plain`) is allowed,
-        //    and a hibernated Bot migrates lazily by default (`wake: None` -> Exited, no start).
+        // 8. Authenticated Bot terminal (`t1`) and plain terminal (`t-plain`) are both allowed,
+        //    and a hibernated Bot migrates lazily by default (`wake: None` -> Disconnected, no start).
         {
             let conn = state.db.get().unwrap();
             crate::db::terminal_bots::mark_hibernated(
@@ -5381,7 +5377,7 @@ mod tests {
             &state,
             Method::POST,
             &format!("/api/terminal-bots/{bot_id}/runtime-mode"),
-            Some("t-plain"),
+            Some("t1"),
             Some(json!({ "mode": "structured" })),
         )
         .await;
