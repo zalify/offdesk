@@ -106,11 +106,32 @@ pub fn folder_of(conn: &rusqlite::Connection, bot: &TerminalBotRow) -> String {
 }
 
 async fn open(state: &AppState, msg: &MessageRow) {
-    let (bot, cwd) = {
+    let (bot, cwd, group_label) = {
         let Ok(conn) = state.db.get() else { return };
+        // If this is an isolated group turn and another concurrent turn already opened and bound
+        // a live sub-session for `(group, thread, bot)`, retarget this message to that session
+        // instead of spawning a duplicate terminal.
+        if let Some(ref group_id) = msg.group_id {
+            if let Ok(Some(existing_tid)) = crate::db::bot_groups::member_session_terminal_id(
+                &conn,
+                group_id,
+                msg.group_thread_id.as_deref(),
+                &msg.to_bot_id,
+            ) {
+                let _ = bot_messages::retarget_chat(&conn, &msg.id, &existing_tid);
+                drop(conn);
+                crate::bot_ask_delivery::wake_delivery();
+                return;
+            }
+        }
         let Ok(Some(bot)) = terminal_bots::get_bot(&conn, &msg.user_id, &msg.to_bot_id) else { return };
         let cwd = folder_of(&conn, &bot);
-        (bot, cwd)
+        let group_label = msg.group_id.as_deref().and_then(|gid| {
+            crate::db::bot_groups::group_session_label(&conn, gid, msg.group_thread_id.as_deref())
+                .ok()
+                .flatten()
+        });
+        (bot, cwd, group_label)
     };
     let ready = state.manager.user_can_access_machine(&bot.user_id, &bot.machine_id).await
         && state.manager.machine_supports(&bot.machine_id, AGENT_START_CAPABILITY).await;
@@ -127,7 +148,7 @@ async fn open(state: &AppState, msg: &MessageRow) {
 
     let agent = engine_of(&bot);
     let text = bot_messages::opening_text(msg);
-    let label = bot_messages::chat_label(msg);
+    let label = group_label.unwrap_or_else(|| bot_messages::chat_label(msg));
     let task_ref = msg.task_ref.clone().or_else(|| msg.item_ref.clone());
     // Claude gets its dossier through its own hooks; the others are told to read it
     let prompt = if agent == RunAgent::Claude {
@@ -188,6 +209,21 @@ async fn open(state: &AppState, msg: &MessageRow) {
             tracing::warn!(terminal = %terminal.id, "could not attach the conversation to its Bot: {error}");
         }
         let _ = bot_messages::mark_opened(&conn, &msg.id, &terminal.id);
+        if let Some(ref group_id) = msg.group_id {
+            if let Err(error) = crate::db::bot_groups::bind_member_session(
+                &conn,
+                group_id,
+                msg.group_thread_id.as_deref(),
+                &bot.id,
+                &terminal.id,
+            ) {
+                tracing::warn!(
+                    terminal = %terminal.id,
+                    group_id = %group_id,
+                    "could not bind isolated group session to member: {error}"
+                );
+            }
+        }
     }
     match crate::routes::terminals::auto_create_workspace_group_in_space(
         state,
@@ -406,5 +442,65 @@ mod tests {
         let sessions = terminal_bots::list_sessions_by_bot(&conn, "u1").unwrap();
         let link = sessions.get(&bot.id).unwrap().iter().find(|s| s.terminal_id == "chat-1").unwrap();
         assert_eq!(link.task_ref.as_deref(), Some("ODK-1"));
+    }
+
+    #[tokio::test]
+    async fn bot_group_isolated_turn_opens_bound_subsession_with_clean_label() {
+        let state = test_state();
+        let (started, typed) = connect(&state, true).await;
+
+        let (group_id, thread_id, app_bot_id) = {
+            let conn = state.db.get().unwrap();
+            let app = find_bot_for_terminal(&conn, "u1", "t-app").unwrap().unwrap();
+            let g = crate::db::bot_groups::create_group(
+                &conn,
+                "u1",
+                "Release War Room",
+                None,
+                &[app.id.clone()],
+                &crate::db::bot_groups::CreateGroupOptions {
+                    isolate_sessions: Some(true),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            let t = crate::db::bot_groups::create_thread(&conn, "u1", &g.id, Some("iOS Fix")).unwrap();
+            crate::bot_group_delivery::post_owner_message(&conn, "u1", &g.id, "Check build", None).unwrap();
+            crate::bot_group_delivery::post_owner_message(
+                &conn,
+                "u1",
+                &g.id,
+                "Check iOS scroll",
+                Some(&t.id),
+            )
+            .unwrap();
+            (g.id, t.id, app.id)
+        };
+
+        open_due(&state, None).await;
+        {
+            let started = started.lock().unwrap();
+            assert_eq!(started.len(), 2);
+            assert_eq!(started[0].1.label.as_deref(), Some("Group: Release War Room"));
+            assert_eq!(
+                started[1].1.label.as_deref(),
+                Some("Group: Release War Room · iOS Fix")
+            );
+        }
+        assert_eq!(*typed.lock().unwrap(), 0, "main terminal must not be touched");
+
+        let conn = state.db.get().unwrap();
+        let main_session =
+            crate::db::bot_groups::member_session_terminal_id(&conn, &group_id, None, &app_bot_id)
+                .unwrap();
+        let thread_session = crate::db::bot_groups::member_session_terminal_id(
+            &conn,
+            &group_id,
+            Some(&thread_id),
+            &app_bot_id,
+        )
+        .unwrap();
+        assert_eq!(main_session.as_deref(), Some("chat-1"));
+        assert_eq!(thread_session.as_deref(), Some("chat-2"));
     }
 }

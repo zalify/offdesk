@@ -1,19 +1,23 @@
 //! HTTP routes for Shared Bot Group Chat Rooms (`/api/bot-groups`).
 //!
-//! - `GET /api/bot-groups` (optional `?space_id=...`)
-//! - `POST /api/bot-groups`
-//! - `GET /api/bot-groups/{id}` (optional `?limit=...`)
-//! - `PATCH /api/bot-groups/{id}`
+//! - `GET    /api/bot-groups` (optional `?space_id=...`)
+//! - `POST   /api/bot-groups` (optional `reply_mode`, `topic`, `isolate_sessions`)
+//! - `GET    /api/bot-groups/{id}` (optional `?limit=...&thread_id=...`)
+//! - `PATCH  /api/bot-groups/{id}` (optional `name`, `reply_mode`, `topic`, `isolate_sessions`, `add_bot_ids`, `remove_bot_ids`)
 //! - `DELETE /api/bot-groups/{id}`
-//! - `POST /api/bot-groups/{id}/messages` (owner posts OR Bot replies via `X-Offdesk-Terminal-Id`)
-//! - `POST /api/bot-groups/{id}/reply` (Bot replies via `X-Offdesk-Terminal-Id` / CLI)
-//! - `POST /api/bot-groups/{id}/stop` (owner-only Human Stop Circuit-Breaker)
+//! - `POST   /api/bot-groups/{id}/threads` (owner-only)
+//! - `PATCH  /api/bot-groups/{id}/threads/{thread_id}` (owner-only)
+//! - `DELETE /api/bot-groups/{id}/threads/{thread_id}` (owner-only)
+//! - `POST   /api/bot-groups/{id}/messages` (owner posts OR Bot replies via `X-Offdesk-Terminal-Id`; optional `thread_id`)
+//! - `POST   /api/bot-groups/{id}/reply` (Bot replies via `X-Offdesk-Terminal-Id` / CLI; optional `thread_id`)
+//! - `POST   /api/bot-groups/{id}/stop` (owner-only Human Stop Circuit-Breaker; optional `{ bot_id?, thread_id? }`)
 
 use axum::{
+    body::Bytes,
     extract::{Path, Query, State},
     http::{HeaderMap, StatusCode},
     response::Json,
-    routing::{get, post},
+    routing::{get, patch, post},
     Router,
 };
 use serde::Deserialize;
@@ -23,7 +27,10 @@ use super::bot_messages::kick_delivery;
 use super::terminal_bots::{actor_from_headers, bot_err, db_blocking, err_resp, ApiErr};
 use crate::auth::AuthUser;
 use crate::bot_group_delivery::{self, PostGroupResult};
-use crate::db::bot_groups::{self, BotGroupDetail, BotGroupSummary, StopGroupResult};
+use crate::db::bot_groups::{
+    self, BotGroupDetail, BotGroupSummary, BotGroupThreadSummary, CreateGroupOptions,
+    StopGroupResult, UpdateGroupOptions,
+};
 use crate::db::terminal_bots::Actor;
 use crate::AppState;
 
@@ -37,6 +44,8 @@ struct ListQuery {
 struct DetailQuery {
     #[serde(default)]
     limit: Option<i64>,
+    #[serde(default)]
+    thread_id: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -45,6 +54,12 @@ struct CreateGroupBody {
     #[serde(default)]
     space_id: Option<String>,
     member_bot_ids: Vec<String>,
+    #[serde(default)]
+    reply_mode: Option<String>,
+    #[serde(default)]
+    topic: Option<String>,
+    #[serde(default)]
+    isolate_sessions: Option<bool>,
 }
 
 #[derive(Deserialize)]
@@ -52,9 +67,27 @@ struct UpdateGroupBody {
     #[serde(default)]
     name: Option<String>,
     #[serde(default)]
+    reply_mode: Option<String>,
+    #[serde(default)]
+    topic: Option<String>,
+    #[serde(default)]
+    isolate_sessions: Option<bool>,
+    #[serde(default)]
     add_bot_ids: Vec<String>,
     #[serde(default)]
     remove_bot_ids: Vec<String>,
+}
+
+#[derive(Deserialize, Default)]
+struct CreateThreadBody {
+    #[serde(default)]
+    title: Option<String>,
+}
+
+#[derive(Deserialize, Default)]
+struct UpdateThreadBody {
+    #[serde(default)]
+    title: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -66,6 +99,8 @@ struct PostMessageBody {
     bot_id: Option<String>,
     #[serde(default)]
     root_message_id: Option<String>,
+    #[serde(default)]
+    thread_id: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -75,6 +110,24 @@ struct ReplyBody {
     bot_id: Option<String>,
     #[serde(default)]
     root_message_id: Option<String>,
+    #[serde(default)]
+    thread_id: Option<String>,
+}
+
+#[derive(Deserialize, Default)]
+struct StopGroupBody {
+    #[serde(default)]
+    bot_id: Option<String>,
+    #[serde(default)]
+    thread_id: Option<String>,
+}
+
+fn parse_optional_json<T: Default + for<'de> Deserialize<'de>>(bytes: &Bytes) -> Result<T, ApiErr> {
+    if bytes.iter().all(|b| b.is_ascii_whitespace()) {
+        return Ok(T::default());
+    }
+    serde_json::from_slice(bytes)
+        .map_err(|e| err_resp(StatusCode::BAD_REQUEST, format!("invalid JSON body: {e}")))
 }
 
 async fn list_groups(
@@ -110,6 +163,11 @@ async fn create_group(
             &body.name,
             body.space_id.as_deref(),
             &body.member_bot_ids,
+            &CreateGroupOptions {
+                reply_mode: body.reply_mode.as_deref(),
+                topic: body.topic.as_deref(),
+                isolate_sessions: body.isolate_sessions,
+            },
         )
         .map_err(bot_err)
     })
@@ -126,9 +184,15 @@ async fn get_group(
     let user_id = auth_user.user_id;
     let detail = db_blocking(&state, move |conn| {
         let resolved = bot_groups::resolve_group_id(conn, &user_id, &id).map_err(bot_err)?;
-        bot_groups::get_group_detail(conn, &user_id, &resolved, query.limit)
-            .map_err(bot_err)?
-            .ok_or_else(|| err_resp(StatusCode::NOT_FOUND, "group not found"))
+        bot_groups::get_group_detail(
+            conn,
+            &user_id,
+            &resolved,
+            query.limit,
+            query.thread_id.as_deref(),
+        )
+        .map_err(bot_err)?
+        .ok_or_else(|| err_resp(StatusCode::NOT_FOUND, "group not found"))
     })
     .await?;
     Ok(Json(detail))
@@ -154,9 +218,14 @@ async fn update_group(
             conn,
             &user_id,
             &resolved,
-            body.name.as_deref(),
-            &body.add_bot_ids,
-            &body.remove_bot_ids,
+            &UpdateGroupOptions {
+                name: body.name.as_deref(),
+                reply_mode: body.reply_mode.as_deref(),
+                topic: body.topic.as_deref(),
+                isolate_sessions: body.isolate_sessions,
+                add_bot_ids: &body.add_bot_ids,
+                remove_bot_ids: &body.remove_bot_ids,
+            },
         )
         .map_err(bot_err)
     })
@@ -189,6 +258,79 @@ async fn delete_group(
     Ok(Json(json!({ "archived": true })))
 }
 
+async fn create_thread(
+    State(state): State<AppState>,
+    auth_user: AuthUser,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    raw_body: Bytes,
+) -> Result<(StatusCode, Json<BotGroupThreadSummary>), ApiErr> {
+    let body: CreateThreadBody = parse_optional_json(&raw_body)?;
+    let user_id = auth_user.user_id;
+    let thread = db_blocking(&state, move |conn| {
+        if matches!(actor_from_headers(conn, &user_id, &headers)?, Actor::Bot(_)) {
+            return Err(err_resp(
+                StatusCode::FORBIDDEN,
+                "only the owner can create group threads",
+            ));
+        }
+        let resolved = bot_groups::resolve_group_id(conn, &user_id, &id).map_err(bot_err)?;
+        bot_groups::create_thread(conn, &user_id, &resolved, body.title.as_deref())
+            .map_err(bot_err)
+    })
+    .await?;
+    Ok((StatusCode::CREATED, Json(thread)))
+}
+
+async fn update_thread(
+    State(state): State<AppState>,
+    auth_user: AuthUser,
+    headers: HeaderMap,
+    Path((id, thread_id)): Path<(String, String)>,
+    Json(body): Json<UpdateThreadBody>,
+) -> Result<Json<BotGroupThreadSummary>, ApiErr> {
+    let user_id = auth_user.user_id;
+    let updated = db_blocking(&state, move |conn| {
+        if matches!(actor_from_headers(conn, &user_id, &headers)?, Actor::Bot(_)) {
+            return Err(err_resp(
+                StatusCode::FORBIDDEN,
+                "only the owner can update group threads",
+            ));
+        }
+        let resolved = bot_groups::resolve_group_id(conn, &user_id, &id).map_err(bot_err)?;
+        bot_groups::update_thread(conn, &user_id, &resolved, &thread_id, body.title.as_deref())
+            .map_err(bot_err)
+    })
+    .await?;
+    Ok(Json(updated))
+}
+
+async fn delete_thread(
+    State(state): State<AppState>,
+    auth_user: AuthUser,
+    headers: HeaderMap,
+    Path((id, thread_id)): Path<(String, String)>,
+) -> Result<Json<serde_json::Value>, ApiErr> {
+    let user_id = auth_user.user_id;
+    db_blocking(&state, move |conn| {
+        if matches!(actor_from_headers(conn, &user_id, &headers)?, Actor::Bot(_)) {
+            return Err(err_resp(
+                StatusCode::FORBIDDEN,
+                "only the owner can archive group threads",
+            ));
+        }
+        let resolved = bot_groups::resolve_group_id(conn, &user_id, &id).map_err(bot_err)?;
+        let archived =
+            bot_groups::archive_thread(conn, &user_id, &resolved, &thread_id).map_err(bot_err)?;
+        if !archived {
+            return Err(err_resp(StatusCode::NOT_FOUND, "thread not found"));
+        }
+        Ok(())
+    })
+    .await?;
+    Ok(Json(json!({ "archived": true })))
+}
+
 async fn kick_dispatched(state: &AppState, user_id: &str, bot_ids: &[String]) {
     for bot_id in bot_ids {
         kick_delivery(state, user_id, bot_id).await;
@@ -214,6 +356,7 @@ async fn post_message(
                 &bot_id,
                 &body.text,
                 body.root_message_id.as_deref(),
+                body.thread_id.as_deref(),
             )
             .map_err(bot_err),
             Actor::Owner => {
@@ -236,11 +379,18 @@ async fn post_message(
                         bot_id,
                         &body.text,
                         body.root_message_id.as_deref(),
+                        body.thread_id.as_deref(),
                     )
                     .map_err(bot_err)
                 } else {
-                    bot_group_delivery::post_owner_message(conn, &user_id, &resolved, &body.text)
-                        .map_err(bot_err)
+                    bot_group_delivery::post_owner_message(
+                        conn,
+                        &user_id,
+                        &resolved,
+                        &body.text,
+                        body.thread_id.as_deref(),
+                    )
+                    .map_err(bot_err)
                 }
             }
             Actor::System => Err(err_resp(
@@ -294,6 +444,7 @@ async fn post_reply(
             &bot_id,
             &body.text,
             body.root_message_id.as_deref(),
+            body.thread_id.as_deref(),
         )
         .map_err(bot_err)
     })
@@ -308,7 +459,9 @@ async fn stop_group(
     auth_user: AuthUser,
     headers: HeaderMap,
     Path(id): Path<String>,
+    raw_body: Bytes,
 ) -> Result<Json<StopGroupResult>, ApiErr> {
+    let body: StopGroupBody = parse_optional_json(&raw_body)?;
     let user_id = auth_user.user_id;
     let res = db_blocking(&state, move |conn| {
         if matches!(actor_from_headers(conn, &user_id, &headers)?, Actor::Bot(_)) {
@@ -318,7 +471,14 @@ async fn stop_group(
             ));
         }
         let resolved = bot_groups::resolve_group_id(conn, &user_id, &id).map_err(bot_err)?;
-        bot_groups::stop_group(conn, &user_id, &resolved).map_err(bot_err)
+        bot_groups::stop_group(
+            conn,
+            &user_id,
+            &resolved,
+            body.bot_id.as_deref(),
+            body.thread_id.as_deref(),
+        )
+        .map_err(bot_err)
     })
     .await?;
     Ok(Json(res))
@@ -330,6 +490,11 @@ pub fn router() -> Router<AppState> {
         .route(
             "/api/bot-groups/{id}",
             get(get_group).patch(update_group).delete(delete_group),
+        )
+        .route("/api/bot-groups/{id}/threads", post(create_thread))
+        .route(
+            "/api/bot-groups/{id}/threads/{thread_id}",
+            patch(update_thread).delete(delete_thread),
         )
         .route("/api/bot-groups/{id}/messages", post(post_message))
         .route("/api/bot-groups/{id}/reply", post(post_reply))
@@ -451,7 +616,7 @@ mod tests {
     async fn bot_groups_http_routes_end_to_end_and_stop_circuit_breaker() {
         let (state, bot_a, bot_b) = test_state();
 
-        // Create group
+        // Create group with v2 fields
         let (st, created) = call(
             &state,
             Method::POST,
@@ -459,11 +624,17 @@ mod tests {
             None,
             Some(json!({
                 "name": "API War Room",
-                "member_bot_ids": [bot_a, bot_b]
+                "member_bot_ids": [bot_a, bot_b],
+                "reply_mode": "all",
+                "topic": "Ship Group Chat V2",
+                "isolate_sessions": true
             })),
         )
         .await;
         assert_eq!(st, StatusCode::CREATED);
+        assert_eq!(created["reply_mode"], json!("all"));
+        assert_eq!(created["topic"], json!("Ship Group Chat V2"));
+        assert_eq!(created["isolate_sessions"], json!(true));
         let group_id = created["id"].as_str().unwrap().to_string();
 
         // Owner posts a message mentioning @alice
@@ -492,7 +663,7 @@ mod tests {
         assert_eq!(reply1["halted"], json!(false));
         assert_eq!(reply1["dispatched_bot_ids"], json!([bot_b]));
 
-        // Owner triggers POST /api/bot-groups/:id/stop
+        // Owner triggers POST /api/bot-groups/:id/stop with EMPTY body -> still 200!
         let (st, stopped) = call(
             &state,
             Method::POST,
@@ -504,6 +675,8 @@ mod tests {
         assert_eq!(st, StatusCode::OK);
         assert_eq!(stopped["stopped_through_seq"], json!(2));
         assert!(stopped["canceled_deliveries"].as_u64().unwrap() >= 1);
+        assert_eq!(stopped["stopped_bot_id"], Value::Null);
+        assert_eq!(stopped["thread_id"], Value::Null);
 
         // Bot cannot trigger stop (403)
         let (st, _) = call(
@@ -530,7 +703,94 @@ mod tests {
         assert_eq!(halted_reply["halt_reason"], json!("stopped_by_owner"));
         assert_eq!(halted_reply["dispatched_bot_ids"], json!([]));
 
-        // Detail lists all 3 messages in order
+        // Create topic thread (owner-only), post inside it, rename, per-bot stop, and archive
+        let (st, thread) = call(
+            &state,
+            Method::POST,
+            &format!("/api/bot-groups/{group_id}/threads"),
+            None,
+            None,
+        )
+        .await;
+        assert_eq!(st, StatusCode::CREATED);
+        let thread_id = thread["id"].as_str().unwrap().to_string();
+        assert_eq!(thread["title"], json!("新话题"));
+
+        // Bot cannot create thread (403)
+        let (st, _) = call(
+            &state,
+            Method::POST,
+            &format!("/api/bot-groups/{group_id}/threads"),
+            Some("t-a"),
+            Some(json!({ "title": "Not allowed" })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::FORBIDDEN);
+
+        // Post in thread -> auto-titles thread
+        let (st, t_post) = call(
+            &state,
+            Method::POST,
+            &format!("/api/bot-groups/{group_id}/messages"),
+            None,
+            Some(json!({ "text": "Fix websocket reconnect", "thread_id": thread_id })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::CREATED);
+        assert_eq!(t_post["message"]["thread_id"], json!(thread_id));
+
+        // Per-bot stop in thread
+        let (st, t_stop) = call(
+            &state,
+            Method::POST,
+            &format!("/api/bot-groups/{group_id}/stop"),
+            None,
+            Some(json!({ "bot_id": bot_a, "thread_id": thread_id })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(t_stop["stopped_bot_id"], json!(bot_a));
+        assert_eq!(t_stop["thread_id"], json!(thread_id));
+        assert_eq!(t_stop["canceled_deliveries"], json!(1));
+
+        // Detail scoped to thread shows auto-titled thread and thread messages
+        let (st, t_detail) = call(
+            &state,
+            Method::GET,
+            &format!("/api/bot-groups/{group_id}?thread_id={thread_id}"),
+            None,
+            None,
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(t_detail["active_thread_id"], json!(thread_id));
+        assert_eq!(t_detail["messages"].as_array().unwrap().len(), 1);
+        assert_eq!(t_detail["threads"][0]["title"], json!("Fix websocket reconnect"));
+
+        // Rename & delete thread
+        let (st, renamed) = call(
+            &state,
+            Method::PATCH,
+            &format!("/api/bot-groups/{group_id}/threads/{thread_id}"),
+            None,
+            Some(json!({ "title": "WS Reconnect" })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(renamed["title"], json!("WS Reconnect"));
+
+        let (st, t_del) = call(
+            &state,
+            Method::DELETE,
+            &format!("/api/bot-groups/{group_id}/threads/{thread_id}"),
+            None,
+            None,
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(t_del["archived"], json!(true));
+
+        // Main room detail still lists all 3 main-room messages in order
         let (st, detail) = call(
             &state,
             Method::GET,
