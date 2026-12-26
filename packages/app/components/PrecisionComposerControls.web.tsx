@@ -41,7 +41,15 @@ import {
   UnstyledAction,
 } from "@/components/odk-ui";
 
+/** Which tool a conversation that hasn't started will run in. */
+export interface ComposerToolChoice {
+  value: string;
+  options: readonly { id: string; label: string }[];
+  onChange: (id: string) => void;
+}
+
 export interface PrecisionComposerControlsProps {
+  tools?: ComposerToolChoice;
   spec: ComposerEngineSpec;
   isZh: boolean;
   selectedModel?: string;
@@ -454,6 +462,7 @@ export function PrecisionComposerControls({
   onSelectModel,
   onSelectEffort,
   onRunSlashCommand,
+  tools,
 }: PrecisionComposerControlsProps) {
   const isMobile = useIsMobileViewport();
   const [configOpen, setConfigOpen] = useState(false);
@@ -474,6 +483,9 @@ export function PrecisionComposerControls({
   const showEffort =
     spec.efforts.length > 0 &&
     !(resolved.activeModelId === DEFAULT_MODEL_ID && resolved.effortSource === "none");
+  // With a tool to choose, its name says more than "Default model"
+  const triggerLabel =
+    tools && resolved.activeModelId === DEFAULT_MODEL_ID ? spec.engineLabel : resolved.modelLabel;
   const hasCommands = spec.slashCommands.length > 0;
   const attachLabel = isZh ? "添加图片或文件" : "Attach images or files";
   const commandsLabel = isZh ? "快捷指令" : "Quick commands";
@@ -546,11 +558,36 @@ export function PrecisionComposerControls({
         </div>
       ) : null}
 
+      {tools && tools.options.length > 1 ? (
+        <SegmentedControl size="sm" className="w-full" aria-label={isZh ? "工具" : "Tool"}>
+          {tools.options.map((tool) => (
+            <SegmentedControlItem
+              key={tool.id}
+              aria-pressed={tool.id === tools.value}
+              data-testid={`composer-tool-${tool.id}`}
+              onClick={() => tools.onChange(tool.id)}
+              className={cn(
+                "flex-1 justify-center px-1.5",
+                isMobile ? "min-h-[36px] text-xs" : "text-[11.5px]",
+              )}
+            >
+              {tool.label}
+            </SegmentedControlItem>
+          ))}
+        </SegmentedControl>
+      ) : null}
+
       {/* Model list */}
       <div className="flex flex-col gap-1.5">
         <div className="flex items-center justify-between gap-2">
           <span className="text-[11.5px] font-semibold text-foreground-secondary">
-            {isZh ? `${spec.engineLabel} · 模型` : `${spec.engineLabel} · Model`}
+            {tools
+              ? isZh
+                ? "模型"
+                : "Model"
+              : isZh
+                ? `${spec.engineLabel} · 模型`
+                : `${spec.engineLabel} · Model`}
           </span>
           {queuedNextTurn ? (
             <Badge
@@ -875,7 +912,7 @@ export function PrecisionComposerControls({
               <span className="size-1.5 shrink-0 rounded-full bg-warning" />
             ) : null}
             <span className="truncate font-medium text-foreground">
-              {resolved.modelLabel}
+              {triggerLabel}
             </span>
             {showEffort ? (
               <>
@@ -949,7 +986,7 @@ export function PrecisionComposerControls({
               <span className="size-1.5 shrink-0 rounded-full bg-warning" />
             ) : null}
             <span className="truncate font-medium text-foreground">
-              {resolved.modelLabel}
+              {triggerLabel}
             </span>
             {showEffort ? (
               <>

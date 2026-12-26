@@ -1399,6 +1399,107 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
     });
   }
 
+  for (const screen of [
+    { name: "phone", width: 360, height: 640, touch: true },
+    { name: "foldable", width: 768, height: 960, touch: true },
+    { name: "desktop", width: 1280, height: 800, touch: false },
+  ]) {
+    test(`A new chat starts by writing, on ${screen.name}`, async ({ browser }) => {
+      const context = await browser.newContext({
+        viewport: { width: screen.width, height: screen.height },
+        hasTouch: screen.touch,
+        isMobile: screen.touch,
+        locale: "zh-CN",
+      });
+      const page = await context.newPage();
+      await setupApiMocks(page);
+      await hideFeedbackHint(page);
+      const hub = await mockAgentStarts(page);
+      const starts = hub.starts as Record<string, unknown>[];
+      await page.goto(`${baseUrl}/?token=layout-guard`, { waitUntil: "networkidle" });
+      const newChat = page.getByTestId("precision-new-chat");
+      const box = newChat.getByTestId("agent-workspace-quick-input");
+      const send = newChat.getByTestId("agent-workspace-new-session");
+      const open = async () => {
+        await page.getByTestId("messages-create").click();
+        await page.getByTestId("messages-create-chat").click();
+        await expect(newChat).toBeVisible();
+      };
+      const audit = async (name: string) => {
+        await page.waitForTimeout(500);
+        if (process.env.LAYOUT_SHOTS) {
+          await page.screenshot({ path: path.join(process.env.LAYOUT_SHOTS, `new-${name}-${screen.name}.png`) });
+        }
+        expect(await auditLayout(page, `${screen.name}/new-${name}`)).toEqual([]);
+      };
+
+      await open();
+      await expect(newChat.getByTestId("new-chat-to-direct")).toHaveAttribute("aria-checked", "true");
+      await expect(box).toBeInViewport();
+      await audit("direct");
+
+      // Where and with what, from the box
+      await page.getByTestId("new-chat-place").click();
+      await audit("place");
+      await page.getByTestId("new-chat-worktree").click();
+      await page.keyboard.press("Escape");
+      await page.getByTestId("composer-model-trigger").click();
+      await page.getByTestId("composer-tool-codex").click();
+      await audit("tool");
+      await page.keyboard.press("Escape");
+
+      // It couldn't start: the words stay, and it says why
+      hub.online = false;
+      await box.fill("把首页导航改成四个入口");
+      await send.click();
+      await expect(newChat).toContainText("没能开始：machine offline");
+      await expect(box).toHaveValue("把首页导航改成四个入口");
+      await audit("failed");
+
+      // What is written stays for whoever it goes to, also after leaving the page
+      await newChat.getByTestId("new-chat-to-direct").locator("xpath=following-sibling::*[1]").click();
+      await expect(newChat.getByTestId("new-chat-to-direct")).toHaveAttribute("aria-checked", "false");
+      await expect(page.getByTestId("new-chat-place")).toHaveCount(0);
+      await expect(newChat).not.toContainText("没能开始");
+      await audit("agent");
+      await newChat.getByTestId(screen.name === "phone" ? "detail-back" : "detail-close").click();
+      await expect(newChat).toHaveCount(0);
+      await open();
+      await expect(box).toHaveValue("把首页导航改成四个入口");
+
+      // With the keyboard up, a long message still has its send button in view
+      if (screen.name === "phone") {
+        await box.fill("一行\n".repeat(8));
+        await page.setViewportSize({ width: screen.width, height: 340 });
+        await expect(send).toBeInViewport({ ratio: 1 });
+        await audit("keyboard");
+        await box.fill("");
+        await box.pressSequentially("@");
+        await expect(page.getByTestId("composer-inline-mention-menu")).toBeVisible();
+        await expect(send).toBeInViewport({ ratio: 1 });
+        await page.setViewportSize({ width: screen.width, height: screen.height });
+        await box.fill("把首页导航改成四个入口");
+      }
+
+      const toAgent = screen.name === "foldable";
+      if (toAgent) {
+        await newChat.getByTestId("new-chat-to-direct").locator("xpath=following-sibling::*[1]").click();
+      }
+      hub.online = true;
+      starts.length = 0;
+      await send.click();
+      await expect(newChat).toHaveCount(0);
+      await expect(page.getByTestId("precision-chat-title").first()).toContainText("把首页导航改成四个入口");
+      expect(starts).toHaveLength(1);
+      expect(starts[0]).toMatchObject({
+        label: "把首页导航改成四个入口",
+        prompt: toAgent ? expect.stringContaining("把首页导航改成四个入口") : "把首页导航改成四个入口",
+      });
+      expect(Boolean(starts[0].bot)).toBe(toAgent);
+      await context.close();
+    });
+  }
+
   test("Phone composer is one row until it is used, and its placeholder never wraps", async ({ browser }) => {
     const context = await browser.newContext({ viewport: { width: 360, height: 740 }, hasTouch: true, isMobile: true, locale: "en-US" });
     const page = await context.newPage();

@@ -16,9 +16,12 @@ import {
   ComposerAskOption,
   ComposerAskOptions,
   ComposerCard,
+  ComposerChoice,
+  ComposerChoices,
   ComposerDock,
   ComposerSeat,
   ComposerSendButton,
+  ComposerStart,
   ComposerTextarea,
   ConfirmDeleteDialog,
   DetailBar,
@@ -125,6 +128,8 @@ function ExamplePage() {
   const [unfolded, setUnfolded] = useState(false);
   const [draft, setDraft] = useState("");
   const [asking, setAsking] = useState(true);
+  const [starting, setStarting] = useState(false);
+  const [to, setTo] = useState("网站开发");
   const pin = (name: string) => ({
     id: name,
     title: name,
@@ -143,7 +148,10 @@ function ExamplePage() {
     <ListDetailPage
       label="示例"
       placeholder="选一个，在这里看内容"
-      onCloseDetail={() => setOpenId(null)}
+      onCloseDetail={() => {
+        setOpenId(null);
+        setStarting(false);
+      }}
       list={
         <>
           <ListHeader
@@ -161,7 +169,7 @@ function ExamplePage() {
             }
             search={{ label: "搜索", query, onQueryChange: setQuery }}
           >
-            <ListHeaderAction label="新建">
+            <ListHeaderAction label="新建" onClick={() => setStarting(true)}>
               <Plus />
             </ListHeaderAction>
           </ListHeader>
@@ -224,7 +232,10 @@ function ExamplePage() {
                 title={item.title}
                 meta={item.meta}
                 active={item.id === openId}
-                onOpen={() => setOpenId(item.id)}
+                onOpen={() => {
+                  setOpenId(item.id);
+                  setStarting(false);
+                }}
               />
             ))}
             <ListSection
@@ -295,7 +306,53 @@ function ExamplePage() {
         </>
       }
       detail={
-        open && panel ? (
+        starting ? (
+          <>
+            <DetailBar>
+              <DetailTitle value="新对话" />
+            </DetailBar>
+            <ComposerStart
+              title="今天要做什么？"
+              figure={
+                <AgentFigure
+                  key={to}
+                  agent={{ name: to }}
+                  className="rounded-t-[22px] rounded-b-none"
+                />
+              }
+              composer={
+                <ComposerDock>
+                  <ComposerCard>
+                    <ComposerTextarea
+                      value={draft}
+                      onChange={(event) => setDraft(event.target.value)}
+                      placeholder={`给${to}发消息`}
+                    />
+                    <ComposerActions className="justify-end">
+                      <ComposerSendButton isZh disabled={!draft} onClick={() => setDraft("")} />
+                    </ComposerActions>
+                  </ComposerCard>
+                </ComposerDock>
+              }
+            >
+              <ComposerChoices label="交给谁">
+                {["网站开发", "写作", "测试", "设计", "客服", "数据分析"].map((name) => (
+                  <ComposerChoice
+                    key={name}
+                    label={name}
+                    picture={
+                      <ListAvatar>
+                        <AgentPortrait agent={{ name }} />
+                      </ListAvatar>
+                    }
+                    chosen={name === to}
+                    onChoose={() => setTo(name)}
+                  />
+                ))}
+              </ComposerChoices>
+            </ComposerStart>
+          </>
+        ) : open && panel ? (
           <DetailPane density={density} onClose={() => setPanel(null)}>
             <DetailBar>
               <DetailTabs

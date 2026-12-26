@@ -6,6 +6,8 @@ import React, {
   useState,
   useSyncExternalStore,
 } from "react";
+import type { NewChatStart } from "./PrecisionNewChatPage.web";
+import type { NewAgentPayload } from "./PrecisionNewAgentDialog.web";
 import { hydrateHubPrefs, setHubPrefsWriter } from "@/lib/hubPrefs";
 import { useThreadLastMessageBackfill } from "@/lib/threadLastMessageBackfill";
 import type {
@@ -109,6 +111,7 @@ import {
   NoticeBanner,
   StatusDot,
   type DetailPlace,
+  PaneLoading,
 } from "@/components/odk-ui";
 import {
   browserNeedsPerson,
@@ -314,9 +317,14 @@ const PrecisionSpaceMembersDialog = lazyComponent(() =>
     default: m.PrecisionSpaceMembersDialog,
   })),
 );
-const PrecisionNewChatDialog = lazyComponent(() =>
-  import("./PrecisionNewChatDialog.web").then((m) => ({
-    default: m.PrecisionNewChatDialog,
+const PrecisionNewChatPage = lazyComponent(() =>
+  import("./PrecisionNewChatPage.web").then((m) => ({
+    default: m.PrecisionNewChatPage,
+  })),
+);
+const PrecisionNewAgentDialog = lazyComponent(() =>
+  import("./PrecisionNewAgentDialog.web").then((m) => ({
+    default: m.PrecisionNewAgentDialog,
   })),
 );
 const PrecisionNewTaskDialog = lazyComponent(() =>
@@ -432,10 +440,9 @@ export function PrecisionLiveBridge({
   const unpinThread = useOdkUiStore((s) => s.unpinThread);
   const hydratePinnedThreadIds = useOdkUiStore((s) => s.hydratePinnedThreadIds);
   const newChatOpen = useOdkUiStore((s) => s.newChatOpen);
-  const newChatDefaultAgent = useOdkUiStore((s) => s.newChatDefaultAgent);
-  const newChatDefaultCwd = useOdkUiStore((s) => s.newChatDefaultCwd);
-  const openNewChatDialog = useOdkUiStore((s) => s.openNewChatDialog);
   const setNewChatOpen = useOdkUiStore((s) => s.setNewChatOpen);
+  const newAgentOpen = useOdkUiStore((s) => s.newAgentOpen);
+  const setNewAgentOpen = useOdkUiStore((s) => s.setNewAgentOpen);
   const connectionDialogOpen = useOdkUiStore((s) => s.connectionDialogOpen);
   const setConnectionDialogOpen = useOdkUiStore(
     (s) => s.setConnectionDialogOpen,
@@ -4163,6 +4170,56 @@ export function PrecisionLiveBridge({
     ],
   );
 
+  // A chat that opened, by whatever way, takes the place of the 新对话 page
+  useEffect(() => {
+    setNewChatOpen(false);
+  }, [activeThreadId, setNewChatOpen]);
+
+  const startNewChat = useCallback(
+    async ({ tool, title, ...start }: NewChatStart) => {
+      const id = await launchNewChat({ ...start, engine: tool, label: title });
+      seedOptimisticTurn(id, start.prompt);
+    },
+    [launchNewChat, seedOptimisticTurn],
+  );
+  const launchNewAgent = useCallback(
+    async ({ name, handle, role, isManager, ...launch }: NewAgentPayload) => {
+      await launchNewChat({ ...launch, asAgent: { name, handle, role, isManager } });
+    },
+    [launchNewChat],
+  );
+  const renderNewChat = useCallback(
+    ({ place }: { place: DetailPlace }) => (
+      <React.Suspense fallback={<PaneLoading className="bg-background-secondary" />}>
+        <PrecisionNewChatPage
+          place={place}
+          agents={agentMembers}
+          spaceId={effectiveMentionSpaceId}
+          spaceNameById={spaceNameById}
+          chats={records}
+          machines={resolvedMachines}
+          defaultMachineId={primaryMachine?.id ?? null}
+          onStart={startNewChat}
+          onStartWithAgent={async (agent, options) => {
+            await handleStartAgentSession(agent, options);
+          }}
+          isZh={isZh}
+        />
+      </React.Suspense>
+    ),
+    [
+      agentMembers,
+      effectiveMentionSpaceId,
+      handleStartAgentSession,
+      isZh,
+      primaryMachine?.id,
+      records,
+      resolvedMachines,
+      spaceNameById,
+      startNewChat,
+    ],
+  );
+
   const handleAssignTaskToBot = useCallback(
     async (
       task: CloudTaskItem,
@@ -4257,7 +4314,7 @@ export function PrecisionLiveBridge({
         onRenameThread={handleRenameThread}
         onNewChat={() => {
           setNewTaskOpen(false);
-          openNewChatDialog({ asAgent: false, cwd: null });
+          setNewChatOpen(true);
         }}
         onNewTerminal={() => {
           const source = records.find((r) => r.id === activeThreadId) ?? null;
@@ -4276,12 +4333,11 @@ export function PrecisionLiveBridge({
           );
         }}
         onNewTask={() => {
-          setNewChatOpen(false);
           setNewTaskOpen(true);
         }}
         onNewAgent={() => {
           setNewTaskOpen(false);
-          openNewChatDialog({ asAgent: true, cwd: null });
+          setNewAgentOpen(true);
         }}
         agents={agentMembers}
         threadLiveActivityById={threadLiveActivityById}
@@ -4368,6 +4424,7 @@ export function PrecisionLiveBridge({
         onMoveToCloud={handleMoveToCloud}
         onOpenTaskChat={handleOpenTaskChat}
         renderChat={renderChat}
+        renderNewChat={renderNewChat}
         renderChatSummary={renderChatSummary}
         renderTerminal={renderStageTerminal}
         onOpenCommandPalette={onOpenCommandPalette}
@@ -4416,12 +4473,11 @@ export function PrecisionLiveBridge({
         </React.Suspense>
       ) : null}
 
-      {newChatOpen ? (
+      {newAgentOpen ? (
         <React.Suspense fallback={null}>
-          <PrecisionNewChatDialog
+          <PrecisionNewAgentDialog
             open
-            onOpenChange={setNewChatOpen}
-            defaultPinAsAgent={newChatDefaultAgent}
+            onOpenChange={setNewAgentOpen}
             machines={resolvedMachines.map((m) => ({
               id: m.id,
               name: m.name,
@@ -4429,8 +4485,8 @@ export function PrecisionLiveBridge({
             }))}
             recentCwds={recentCwds}
             defaultMachineId={primaryMachine?.id ?? null}
-            defaultCwd={newChatDefaultCwd ?? recentCwds[0] ?? "~"}
-            onLaunch={launchNewChat}
+            defaultCwd={recentCwds[0] ?? "~"}
+            onLaunch={launchNewAgent}
           />
         </React.Suspense>
       ) : null}

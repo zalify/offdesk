@@ -183,6 +183,8 @@ export interface PrecisionMobileShellProps {
     /** Where the chat stands: the way back, expanding over the list. */
     place?: DetailPlace;
   }) => ReactNode;
+  /** The 新对话 page, in place of the chat while `newChatOpen` (`useOdkUiStore`). */
+  renderNewChat?: (ctx: { place: DetailPlace }) => ReactNode;
   /** The side panel's 摘要 tab. */
   renderChatSummary?: (ctx: { activeThread: LocalAgentTaskRecord }) => ReactNode;
   renderAgentDossier?: (ctx: {
@@ -275,6 +277,7 @@ export function PrecisionMobileShell({
   relay,
   onRelayClick,
   renderChat,
+  renderNewChat,
   renderChatSummary,
   renderAgentDossier,
   renderAgentWorkspace,
@@ -328,6 +331,8 @@ export function PrecisionMobileShell({
       setInternalCreateGroupOpen(true);
     }
   }, [onCreateBotGroup]);
+  const newChatOpen = useOdkUiStore((s) => s.newChatOpen) && Boolean(renderNewChat);
+  const setNewChatOpen = useOdkUiStore((s) => s.setNewChatOpen);
   // What is typed over the message and agent lists
   const messageSearch = useMessageSearch();
   const jumpToNextUnread = useOdkUiStore((s) => s.jumpToNextUnread);
@@ -539,6 +544,7 @@ export function PrecisionMobileShell({
 
   const handleSelectInboxThread = useCallback(
     (rec: LocalAgentTaskRecord) => {
+      setNewChatOpen(false);
       const owner = agentByTerminalId.get(rec.id) ?? null;
       recordRecentMobileEntry(
         owner ? { kind: "agent", id: owner.id } : { kind: "thread", id: rec.id },
@@ -556,6 +562,7 @@ export function PrecisionMobileShell({
 
   const handleSelectInboxAgent = useCallback(
     (agent: PrecisionAgentMember) => {
+      setNewChatOpen(false);
       recordRecentMobileEntry({ kind: "agent", id: agent.id });
       clearBotGroup();
       setSelectedAgentId(agent.id);
@@ -575,6 +582,7 @@ export function PrecisionMobileShell({
 
   const handleSelectInboxBotGroup = useCallback(
     (group: BotGroupSummary) => {
+      setNewChatOpen(false);
       if (controlledBotGroupId === undefined) {
         setInternalBotGroupId(group.id);
       }
@@ -626,7 +634,7 @@ export function PrecisionMobileShell({
   const showingPhoneInboxChat =
     !isFoldable &&
     activeNav === "chat" &&
-    hasPhoneInboxEntries &&
+    (hasPhoneInboxEntries || newChatOpen) &&
     (phoneInboxChatOpen || showingPhoneBotGroup);
   const phoneShowsComposer =
     (activeNav === "chat" && !showingPhoneInbox) ||
@@ -901,15 +909,7 @@ export function PrecisionMobileShell({
       onSelectAgent={handleSelectInboxAgent}
       onSelectThread={handleSelectInboxThread}
       onSelectBotGroup={handleSelectInboxBotGroup}
-      onNewChat={
-        onNewChat
-          ? () => {
-              clearBotGroup();
-              onNewChat();
-              if (!isFoldable) setPhoneInboxChatOpen(true);
-            }
-          : undefined
-      }
+      onNewChat={onNewChat}
       onNewBotGroup={handleOpenCreateBotGroup}
       onNewAgent={onNewAgent}
       onManageAgents={() => {
@@ -1007,6 +1007,19 @@ export function PrecisionMobileShell({
       setAgentWorkspaceOpen(true);
     }
   };
+  // Whatever asked for a new chat, it is on the messages page
+  const newChatWasOpen = useRef(false);
+  useEffect(() => {
+    if (newChatOpen && !newChatWasOpen.current) {
+      if (activeNav !== "chat") setActiveNav("chat");
+      clearBotGroup();
+      setManageAgentsOpen(false);
+      setAgentWorkspaceOpen(false);
+      setBotChatOpen(false);
+      setPhoneInboxChatOpen(true);
+    }
+    newChatWasOpen.current = newChatOpen;
+  }, [activeNav, clearBotGroup, newChatOpen, setActiveNav]);
   const canOpenProfile = Boolean(isFoldable ? renderAgentDossier : renderAgentWorkspace);
   const startAgentSession = onStartAgentThread
     ? (agent: PrecisionAgentMember) => void handleStartAgentSession(agent)
@@ -1017,11 +1030,7 @@ export function PrecisionMobileShell({
       id: "chat",
       icon: <MessageSquarePlus />,
       label: isZh ? "新对话" : "New chat",
-      onSelect: () => {
-        clearBotGroup();
-        onNewChat();
-        if (!isFoldable) setPhoneInboxChatOpen(true);
-      },
+      onSelect: onNewChat,
     });
   }
   if (listSegment === "chat") {
@@ -1058,8 +1067,8 @@ export function PrecisionMobileShell({
           pinnedThreadIds,
           threadForks,
           threadLiveActivityById,
-          activeThreadId: activeBotGroupId ? null : (activeThread?.id ?? null),
-          activeBotGroupId,
+          activeThreadId: activeBotGroupId || newChatOpen ? null : (activeThread?.id ?? null),
+          activeBotGroupId: newChatOpen ? null : activeBotGroupId,
           onSelectThread: handleSelectInboxThread,
           onSelectAgent: handleSelectInboxAgent,
           onSelectBotGroup: handleSelectInboxBotGroup,
@@ -1183,7 +1192,7 @@ export function PrecisionMobileShell({
     const foldableShowingConversation =
       activeNav === "chat" || activeNav === "bots";
     const showFoldableSplitStage =
-      foldableShowingConversation && foldableStageOpen;
+      foldableShowingConversation && foldableStageOpen && !newChatOpen;
     const showFoldableMasterPane =
       foldableShowingConversation &&
       !showFoldableSplitStage &&
@@ -1264,19 +1273,29 @@ export function PrecisionMobileShell({
         >
 
           <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
-            {renderChat?.({
-              activeThread,
-              activeStageTab: shownStageTab,
-              onSelectStageTab: handleOpenStageTab,
-              stageOpen: foldableStageOpen,
-              onToggleStage: () => setFoldableStageOpen((prev) => !prev),
-              place: {
-                density: "touch",
-                expanded: !showFoldableMasterPane,
-                onToggleExpanded: toggleFoldableList,
-                waiting: totalAttentionCount,
-              },
-            })}
+            {newChatOpen
+              ? renderNewChat?.({
+                  place: {
+                    density: "touch",
+                    expanded: !showFoldableMasterPane,
+                    onToggleExpanded: toggleFoldableList,
+                    waiting: totalAttentionCount,
+                    onClose: () => setNewChatOpen(false),
+                  },
+                })
+              : renderChat?.({
+                  activeThread,
+                  activeStageTab: shownStageTab,
+                  onSelectStageTab: handleOpenStageTab,
+                  stageOpen: foldableStageOpen,
+                  onToggleStage: () => setFoldableStageOpen((prev) => !prev),
+                  place: {
+                    density: "touch",
+                    expanded: !showFoldableMasterPane,
+                    onToggleExpanded: toggleFoldableList,
+                    waiting: totalAttentionCount,
+                  },
+                })}
           </div>
         </section>
 
@@ -1447,7 +1466,9 @@ export function PrecisionMobileShell({
   const showingListHeader =
     !manageAgentsOpen &&
     !showingPhoneBotGroup &&
-    (showingPhoneInbox || showingBotsRoster || (activeNav === "chat" && !hasPhoneInboxEntries));
+    (showingPhoneInbox ||
+      showingBotsRoster ||
+      (activeNav === "chat" && !hasPhoneInboxEntries && !showingPhoneInboxChat));
   /** A conversation opened from a list has the screen to itself, with a back button. */
   const phoneChatFillsScreen =
     manageAgentsOpen ||
@@ -1476,7 +1497,21 @@ export function PrecisionMobileShell({
       : undefined;
 
   const phoneFrame: PageFrame = { density: "touch", split: false, account: accountMenu };
-  const phoneChat = renderChat?.({
+  const phoneNewChat =
+    newChatOpen && showingPhoneInboxChat
+      ? renderNewChat?.({
+          place: {
+            density: "touch",
+            waiting: otherAttentionCount,
+            onBack: () => {
+              setPhoneInboxChatOpen(false);
+              setNewChatOpen(false);
+            },
+            backLabel: isZh ? "返回消息列表" : "Back to messages",
+          },
+        })
+      : null;
+  const phoneChat = phoneNewChat ?? renderChat?.({
     activeThread,
     activeStageTab: shownStageTab,
     onSelectStageTab: handleOpenStageTab,

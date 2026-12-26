@@ -594,6 +594,8 @@ export interface PrecisionDesktopShellProps {
     onUnifiedViewerOpenChange?: (open: boolean) => void;
     closeUnifiedViewerNonce?: number;
   }) => ReactNode;
+  /** The 新对话 page, in place of the chat while `newChatOpen` (`useOdkUiStore`). */
+  renderNewChat?: (ctx: { place: DetailPlace }) => ReactNode;
   /** The side panel's 摘要 tab. */
   renderChatSummary?: (ctx: { activeThread: LocalAgentTaskRecord }) => ReactNode;
   renderCanvas?: (ctx: { activeThread: LocalAgentTaskRecord | null }) => ReactNode;
@@ -702,6 +704,7 @@ export function PrecisionDesktopShell({
   onOpenCommandPalette,
   paletteTasks,
   renderChat,
+  renderNewChat,
   renderChatSummary,
   renderCanvas,
   renderTaskDoc,
@@ -1242,8 +1245,11 @@ export function PrecisionDesktopShell({
     stageOpen,
   ]);
 
+  const newChatOpen = useOdkUiStore((s) => s.newChatOpen) && Boolean(renderNewChat);
+  const setNewChatOpen = useOdkUiStore((s) => s.setNewChatOpen);
   const handleSelectThread = useCallback(
     (record: LocalAgentTaskRecord) => {
+      setNewChatOpen(false);
       clearBotGroup();
       setAgentViewMode("thread");
       const owner = agentByTerminalId.get(record.id);
@@ -1277,9 +1283,21 @@ export function PrecisionDesktopShell({
       onSelectThread,
       reconciledGridSlots,
       setCommandGridState,
+      setNewChatOpen,
       setSelectedAgentId,
     ],
   );
+
+  // Whatever asked for a new chat, it is on the messages page
+  const newChatWasOpen = useRef(newChatOpen);
+  useEffect(() => {
+    if (newChatOpen && !newChatWasOpen.current) {
+      if (activeNav !== "chat") handleSelectNav("chat");
+      clearBotGroup();
+      setAgentViewMode("thread");
+    }
+    newChatWasOpen.current = newChatOpen;
+  }, [activeNav, clearBotGroup, handleSelectNav, newChatOpen]);
 
   const handleOpenThreadById = useCallback(
     (threadId: string) => {
@@ -1308,6 +1326,7 @@ export function PrecisionDesktopShell({
 
   const handleSelectAgentClick = useCallback(
     (agent: PrecisionAgentMember) => {
+      setNewChatOpen(false);
       setSelectedAgentId(agent.id);
       setAgentWorkspaceInitialTab("sessions");
       // Clicking an Agent jumps straight into its primary conversation
@@ -1395,6 +1414,7 @@ export function PrecisionDesktopShell({
 
   const handleFeishuSelectAgent = useCallback(
     (agent: PrecisionAgentMember) => {
+      setNewChatOpen(false);
       clearBotGroup();
       setSelectedAgentId(agent.id);
       const matched = resolveAgentPrimaryThread(agent, sortedThreads);
@@ -1453,6 +1473,7 @@ export function PrecisionDesktopShell({
 
   const handleFeishuSelectBotGroup = useCallback(
     (group: BotGroupSummary) => {
+      setNewChatOpen(false);
       if (controlledBotGroupId === undefined) {
         setInternalBotGroupId(group.id);
       }
@@ -1572,7 +1593,8 @@ export function PrecisionDesktopShell({
     (agentViewMode === "group" || controlledBotGroupId !== undefined)
       ? selectedBotGroupId
       : null;
-  const showingChatFromList = activeNav === "chat" && !openBotGroupId;
+  const showingNewChat = newChatOpen && activeNav === "chat";
+  const showingChatFromList = activeNav === "chat" && !openBotGroupId && !showingNewChat;
   const activeSpace = unifiedSpaces.find((space) =>
     [space.id, space.localSpaceId, space.cloudListId].includes(activeOfficeSpaceId),
   );
@@ -1657,6 +1679,7 @@ export function PrecisionDesktopShell({
     Boolean(renderChat) &&
     !showsAgentPage &&
     !showsGroupChat &&
+    !showingNewChat &&
     commandGridMode === "stack";
 
   const [editingWorkspace, setEditingWorkspace] = useState<WorkspaceEditTarget | null>(null);
@@ -1754,13 +1777,14 @@ export function PrecisionDesktopShell({
               threadForks,
               threadLiveActivityById,
               activeThreadId: showingChatFromList ? (activeThread?.id ?? null) : null,
-              activeBotGroupId: activeNav === "chat" ? openBotGroupId : null,
+              activeBotGroupId: activeNav === "chat" && !showingNewChat ? openBotGroupId : null,
               selectedAgentId: showingChatFromList ? selectedAgentId : null,
               onSelectThread: (record, agent) =>
                 agent ? handleFeishuSelectAgentThread(agent, record) : handleSelectThread(record),
               onSelectAgent: handleFeishuSelectAgent,
               onSelectBotGroup: handleFeishuSelectBotGroup,
-              onHoverRow: handleFeishuHoverRow,
+              // Passing over the list doesn't take a message being written away
+              onHoverRow: showingNewChat ? undefined : handleFeishuHoverRow,
               onHoverLeave: () => feishuInboxHoverRef.current?.cancel(),
               connection,
               onOpenConnection: onRelayClick,
@@ -1863,7 +1887,9 @@ export function PrecisionDesktopShell({
             </div>
           </div>
         ) : null}
-        {(activeNav === "bots" || activeNav === "chat") && openBotGroupId ? (
+        {showingNewChat && renderNewChat ? (
+          renderNewChat({ place: { density: "dense", onClose: () => setNewChatOpen(false) } })
+        ) : (activeNav === "bots" || activeNav === "chat") && openBotGroupId ? (
           <PrecisionBotGroupChat
             groupId={openBotGroupId}
             agents={agents}

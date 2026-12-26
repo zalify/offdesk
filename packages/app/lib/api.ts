@@ -31,6 +31,20 @@ export class ApiError extends Error {
   }
 }
 
+/** What went wrong, for a person to read: the Hub's own words, without the status and the JSON. */
+export function errorDetail(err: unknown): string {
+  const raw = err instanceof Error ? err.message : String(err);
+  const body = raw.replace(/^\d{3}: /, "").trim();
+  try {
+    const parsed = JSON.parse(body) as { error?: unknown; message?: unknown };
+    const text = parsed.error ?? parsed.message;
+    if (typeof text === "string" && text.trim()) return text.trim();
+  } catch {
+    // Plain text
+  }
+  return body || raw;
+}
+
 export function configure(baseUrl: string, token: string | null) {
   _baseUrl = baseUrl;
   _token = token;

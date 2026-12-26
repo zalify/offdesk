@@ -384,6 +384,7 @@ export interface PrecisionWorkbenchProps {
   onOpenTaskChat?: (task: CloudTaskItem) => void;
   /** Optional chat column renderer for the split workspace. */
   renderChat?: PrecisionDesktopShellProps["renderChat"];
+  renderNewChat?: PrecisionDesktopShellProps["renderNewChat"];
   /** The open conversation's title for the phone's top bar. */
   /** The side panel's 摘要 tab. */
   renderChatSummary?: PrecisionDesktopShellProps["renderChatSummary"];
@@ -530,6 +531,7 @@ export function PrecisionWorkbench({
   onMoveToCloud,
   onOpenTaskChat,
   renderChat,
+  renderNewChat,
   renderChatSummary,
   renderTerminal,
   onOpenCommandPalette,
@@ -812,6 +814,7 @@ export function PrecisionWorkbench({
 
   const sharedSlots = {
     renderChat,
+    renderNewChat,
     renderChatSummary,
     renderAgentDossier: wrapLazySlot(({
       agent,

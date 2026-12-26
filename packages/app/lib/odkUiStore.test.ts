@@ -80,18 +80,18 @@ describe("useOdkUiStore (Zustand client UI dispatcher)", () => {
 
     store.setActiveSpaceId("space-odk");
     store.setActiveThreadId("term-42");
-    store.openNewChatDialog({ asAgent: true, cwd: "/repo/odk" });
+    store.setNewChatOpen(true);
+    store.setNewAgentOpen(true);
 
     const next = useOdkUiStore.getState();
     expect(next.activeSpaceId).toBe("space-odk");
     expect(next.activeThreadId).toBe("term-42");
     expect(next.newChatOpen).toBe(true);
-    expect(next.newChatDefaultAgent).toBe(true);
-    expect(next.newChatDefaultCwd).toBe("/repo/odk");
+    expect(next.newAgentOpen).toBe(true);
 
-    next.closeNewChatDialog();
+    next.setNewChatOpen(false);
     expect(useOdkUiStore.getState().newChatOpen).toBe(false);
-    expect(useOdkUiStore.getState().newChatDefaultCwd).toBeNull();
+    expect(useOdkUiStore.getState().newAgentOpen).toBe(true);
   });
 
   it("increments focusedTaskTarget sequence monotonically on repeated focusTask dispatches", () => {
