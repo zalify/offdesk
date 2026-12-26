@@ -6,6 +6,7 @@ import type { AdoptAgentDialogState } from "@/components/PrecisionAdoptAgentDial
 import type { SettingsSection } from "@/lib/settingsSections";
 import type { OutputsFilter } from "@/lib/outputsList";
 import { ORG_OVERVIEW_SCOPE_ID } from "@/lib/unifiedSpaces";
+import { reorderVisiblePinnedIds } from "@/lib/pinnedOrder";
 import {
   DEFAULT_COMMAND_GRID_STATE,
   readPersistedCommandGrid,
@@ -296,6 +297,7 @@ export interface OdkUiState {
   ) => void;
   togglePinThread: (threadId: string) => void;
   unpinThread: (threadId: string) => void;
+  reorderPinnedThreads: (nextVisibleIds: readonly string[]) => void;
   hydratePinnedThreadIds: (ids: readonly string[]) => void;
   setCommandGridState: (next: Partial<PersistedCommandGridState>) => void;
   setActiveSpaceId: (spaceId: string) => void;
@@ -513,6 +515,19 @@ export const useOdkUiStore = create<OdkUiState>((set, get) => ({
     set((state) => {
       if (!state.pinnedThreadIds.includes(threadId)) return state;
       const next = state.pinnedThreadIds.filter((item) => item !== threadId);
+      persistPinnedThreadsToHub?.(next);
+      return { pinnedThreadIds: next };
+    }),
+
+  reorderPinnedThreads: (nextVisibleIds) =>
+    set((state) => {
+      const next = reorderVisiblePinnedIds(state.pinnedThreadIds, nextVisibleIds);
+      if (
+        next.length === state.pinnedThreadIds.length &&
+        next.every((id, idx) => id === state.pinnedThreadIds[idx])
+      ) {
+        return state;
+      }
       persistPinnedThreadsToHub?.(next);
       return { pinnedThreadIds: next };
     }),

@@ -777,6 +777,7 @@ export function ListSectionHeading({
   tone = "default",
   named = false,
   collapsed = false,
+  action,
   onToggle,
   onOpenActions,
   testId,
@@ -789,6 +790,8 @@ export function ListSectionHeading({
   /** A name the person gave, so it stands out from 最近 and 已完成. */
   named?: boolean;
   collapsed?: boolean;
+  /** Optional trailing action on non-collapsible section headings (e.g. 排序 / 完成). */
+  action?: React.ReactNode;
   onToggle?: () => void;
   onOpenActions?: (at: { x: number; y: number }) => void;
   testId?: string;
@@ -797,6 +800,28 @@ export function ListSectionHeading({
   const touch = usePageFrame().density === "touch";
   const press = useActionsPress(onToggle ?? (() => {}), onOpenActions);
   if (!onToggle) {
+    if (action) {
+      return (
+        <div
+          className={cn(
+            "flex shrink-0 items-center justify-between gap-2",
+            touch ? "px-[18px] pt-3 pb-1" : "px-3.5 pt-2.5 pb-1",
+          )}
+        >
+          <h3
+            data-testid={testId}
+            className={cn(
+              "m-0 min-w-0 truncate font-normal",
+              tone === "danger" ? "text-danger" : "text-muted-foreground",
+              touch ? "text-xs" : "text-[11.5px]",
+            )}
+          >
+            {label}
+          </h3>
+          {action}
+        </div>
+      );
+    }
     return (
       <h3
         data-testid={testId}
