@@ -1,0 +1,3435 @@
+//! Persistent structured JSON-RPC driver for `codex app-server`.
+//!
+//! Spawns `codex app-server` over stdio (newline-delimited JSON-RPC 2.0) and
+//! keeps a single warm child process alive across turns for a session:
+//! - Handshake: `initialize` -> response -> `initialized` notification.
+//! - Thread lifecycle: `thread/resume` (with fallback to `thread/start`) or
+//!   `thread/start`, reporting `thread.id` as `acp_session_id`.
+//! - Zero-restart model & reasoning-effort switching via `turn/start` params
+//!   (`model`, `effort`), supporting `<model>`, `<model>::<effort>`, and
+//!   `<model>@<effort>`.
+//! - Streaming notifications (`item/agentMessage/delta`,
+//!   `item/reasoning/summaryTextDelta`, `item/reasoning/textDelta`,
+//!   `item/started`, `item/completed`, `turn/completed`, `error`) mapped into
+//!   the normalized `AgentEvent` wire protocol.
+//! - Native server-initiated approval and user-input requests
+//!   (`item/commandExecution/requestApproval`, `item/fileChange/requestApproval`,
+//!   `execCommandApproval`, `applyPatchApproval`, `item/tool/requestUserInput`,
+//!   `mcpServer/elicitation/request`) surfaced as `AgentEvent::Question` and
+//!   answered via `SessionCommand::Answer`.
+//! - Non-destructive cancellation via `turn/interrupt`.
+//! - Serverless-style idle auto-release: after `idle_release_timeout` (default
+//!   15 minutes) with no active turn and no pending approvals, the child
+//!   process is gracefully shut down while retaining `thread_id` in the actor;
+//!   the next prompt transparently respawns and sends `thread/resume`.
+
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::process::Stdio;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::time::Duration;
+
+use offdesk_protocol::{
+    AgentEvent, AgentQuestionOption, AgentSessionStatus, HeadlessSandboxConfig, MachineToHub,
+};
+use serde_json::{json, Value};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::process::{Child, ChildStdin};
+use tokio::sync::mpsc;
+
+use crate::acp::SessionCommand;
+use crate::headless_agent::{spawn_error_message, HeadlessSessionHandle};
+
+/// Default idle duration before releasing the `codex app-server` child process.
+pub const DEFAULT_IDLE_RELEASE_TIMEOUT: Duration = Duration::from_secs(15 * 60);
+
+/// Maximum time to wait for `initialize` + `thread/start` / `thread/resume`.
+const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// Grace period after closing stdin before sending SIGKILL on idle release or shutdown.
+const GRACEFUL_EXIT_TIMEOUT: Duration = Duration::from_millis(250);
+
+/// Cap serialized tool output to keep the hub event log bounded.
+const TOOL_CONTENT_CAP: usize = 8 * 1024;
+
+/// Maximum prompts queued while handshaking or while a turn is active.
+const MAX_QUEUED_PROMPTS: usize = 16;
+
+/// Spawn a persistent `codex app-server` JSON-RPC session actor.
+#[allow(clippy::too_many_arguments)]
+pub fn spawn_codex_app_server_session(
+    session_id: String,
+    binary: String,
+    cwd: String,
+    auto_run: bool,
+    resume_acp_session_id: Option<String>,
+    requested_model_id: Option<String>,
+    initial_seq: u64,
+    env_vars: HashMap<String, String>,
+    system_prompt_extra: Option<String>,
+    sandbox: Option<HeadlessSandboxConfig>,
+    outbound: mpsc::Sender<MachineToHub>,
+) -> HeadlessSessionHandle {
+    spawn_codex_app_server_session_with_idle_timeout(
+        session_id,
+        binary,
+        cwd,
+        auto_run,
+        resume_acp_session_id,
+        requested_model_id,
+        initial_seq,
+        env_vars,
+        system_prompt_extra,
+        sandbox,
+        DEFAULT_IDLE_RELEASE_TIMEOUT,
+        outbound,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn spawn_codex_app_server_session_with_idle_timeout(
+    session_id: String,
+    binary: String,
+    cwd: String,
+    auto_run: bool,
+    resume_acp_session_id: Option<String>,
+    requested_model_id: Option<String>,
+    initial_seq: u64,
+    env_vars: HashMap<String, String>,
+    system_prompt_extra: Option<String>,
+    sandbox: Option<HeadlessSandboxConfig>,
+    idle_release_timeout: Duration,
+    outbound: mpsc::Sender<MachineToHub>,
+) -> HeadlessSessionHandle {
+    let (cmd_tx, cmd_rx) = mpsc::channel::<SessionCommand>(64);
+    let ended = Arc::new(AtomicBool::new(false));
+
+    let (current_model, current_effort) = requested_model_id
+        .as_deref()
+        .map(parse_model_and_effort)
+        .unwrap_or((None, None));
+
+    let actor = CodexAppServerActor {
+        session_id,
+        binary,
+        cwd,
+        auto_run,
+        thread_id: resume_acp_session_id,
+        current_model_spec: requested_model_id,
+        current_model,
+        current_effort,
+        seq: initial_seq,
+        env_vars,
+        system_prompt_extra,
+        sandbox,
+        idle_release_timeout,
+        outbound,
+        ended: ended.clone(),
+        server: None,
+        active_turn: None,
+        pending_approvals: HashMap::new(),
+        queued_prompts: VecDeque::new(),
+        initial_ready_emitted: false,
+    };
+
+    tokio::spawn(actor.run(cmd_rx));
+
+    HeadlessSessionHandle { cmd_tx, ended }
+}
+
+/// Parse `<model>`, `<model>::<effort>`, or `<model>@<effort>` into `(model, effort)`.
+pub(crate) fn parse_model_and_effort(raw: &str) -> (Option<String>, Option<String>) {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return (None, None);
+    }
+    let split = trimmed
+        .split_once("::")
+        .or_else(|| trimmed.split_once('@'));
+    match split {
+        Some((model_part, effort_part)) => {
+            let model = model_part.trim();
+            let effort = effort_part.trim();
+            let model = (!model.is_empty()).then(|| model.to_string());
+            let effort = (!effort.is_empty()).then(|| effort.to_string());
+            (model, effort)
+        }
+        None => (Some(trimmed.to_string()), None),
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PendingRpc {
+    Initialize,
+    ThreadStart,
+    ThreadResume,
+    TurnStart,
+    TurnInterrupt,
+}
+
+#[derive(Debug)]
+enum ServerRequestKind {
+    /// v2 approval (`item/commandExecution/requestApproval`, `item/fileChange/requestApproval`):
+    /// responds with `{ "decision": "accept" | "acceptForSession" | "decline" | "cancel" }`.
+    V2Approval,
+    /// Legacy v1 approval (`execCommandApproval`, `applyPatchApproval`):
+    /// responds with `{ "decision": "approved" | "approved_for_session" | "abort" | { "denied": { "rejection": ... } } }`.
+    LegacyApproval,
+    /// `item/tool/requestUserInput`:
+    /// responds with `{ "answers": { "<question_id>": { "answers": [...] } } }`.
+    UserInput { question_ids: Vec<String> },
+    /// `mcpServer/elicitation/request`:
+    /// responds with `{ "action": "accept" | "cancel", "content": null, "_meta": null }`.
+    McpElicitation,
+}
+
+struct PendingServerRequest {
+    rpc_id: Value,
+    kind: ServerRequestKind,
+}
+
+#[derive(Default)]
+struct ActiveTurnState {
+    turn_id: Option<String>,
+    interrupt_requested: bool,
+    interrupt_sent: bool,
+    emitted_error: bool,
+    streamed_agent_message_ids: HashSet<String>,
+    streamed_reasoning_ids: HashSet<String>,
+    started_tool_ids: HashSet<String>,
+    tool_output_buffers: HashMap<String, String>,
+}
+
+struct RunningServer {
+    child: Child,
+    stdin: ChildStdin,
+    line_rx: mpsc::Receiver<Option<String>>,
+    stderr_tail: Arc<std::sync::Mutex<String>>,
+    next_rpc_id: u64,
+    pending_rpcs: HashMap<u64, PendingRpc>,
+}
+
+impl RunningServer {
+    async fn write_message(&mut self, value: &Value) -> Result<(), String> {
+        let mut line = serde_json::to_vec(value)
+            .map_err(|err| format!("failed to serialize JSON-RPC message: {err}"))?;
+        line.push(b'\n');
+        self.stdin
+            .write_all(&line)
+            .await
+            .map_err(|err| format!("codex app-server stdin write failed: {err}"))?;
+        self.stdin
+            .flush()
+            .await
+            .map_err(|err| format!("codex app-server stdin flush failed: {err}"))?;
+        Ok(())
+    }
+
+    async fn send_request(
+        &mut self,
+        kind: PendingRpc,
+        method: &str,
+        params: Value,
+    ) -> Result<u64, String> {
+        let id = self.next_rpc_id;
+        self.next_rpc_id += 1;
+        self.pending_rpcs.insert(id, kind);
+        let res = self
+            .write_message(&json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "method": method,
+                "params": params,
+            }))
+            .await;
+        if res.is_err() {
+            self.pending_rpcs.remove(&id);
+        }
+        res.map(|()| id)
+    }
+
+    async fn send_notification(&mut self, method: &str, params: Option<Value>) -> Result<(), String> {
+        let payload = match params {
+            Some(p) => json!({
+                "jsonrpc": "2.0",
+                "method": method,
+                "params": p,
+            }),
+            None => json!({
+                "jsonrpc": "2.0",
+                "method": method,
+            }),
+        };
+        self.write_message(&payload).await
+    }
+
+    fn stderr_snapshot(&self) -> String {
+        self.stderr_tail
+            .lock()
+            .map(|guard| guard.trim().to_string())
+            .unwrap_or_default()
+    }
+}
+
+enum EnsureServerOutcome {
+    Ready,
+    Failed(String),
+    Killed,
+}
+
+struct CodexAppServerActor {
+    session_id: String,
+    binary: String,
+    cwd: String,
+    auto_run: bool,
+    thread_id: Option<String>,
+    current_model_spec: Option<String>,
+    current_model: Option<String>,
+    current_effort: Option<String>,
+    seq: u64,
+    env_vars: HashMap<String, String>,
+    system_prompt_extra: Option<String>,
+    sandbox: Option<HeadlessSandboxConfig>,
+    idle_release_timeout: Duration,
+    outbound: mpsc::Sender<MachineToHub>,
+    ended: Arc<AtomicBool>,
+    server: Option<RunningServer>,
+    active_turn: Option<ActiveTurnState>,
+    pending_approvals: HashMap<String, PendingServerRequest>,
+    queued_prompts: VecDeque<(String, Option<String>)>,
+    initial_ready_emitted: bool,
+}
+
+impl CodexAppServerActor {
+    async fn run(mut self, mut cmd_rx: mpsc::Receiver<SessionCommand>) {
+        // Eagerly establish the persistent app-server + thread on session start
+        // so `acp_session_id` (thread.id) and `Idle` status are reported immediately.
+        match self.ensure_server_ready(&mut cmd_rx).await {
+            EnsureServerOutcome::Ready => {
+                self.initial_ready_emitted = true;
+                self.send_update(
+                    Some(AgentSessionStatus::Idle),
+                    self.thread_id.clone(),
+                    self.current_model_spec.clone(),
+                )
+                .await;
+            }
+            EnsureServerOutcome::Killed => {
+                self.shutdown_server().await;
+                self.finish_session("session closed").await;
+                return;
+            }
+            EnsureServerOutcome::Failed(message) => {
+                tracing::error!(session_id = %self.session_id, "{message}");
+                self.emit(AgentEvent::Error { message }).await;
+                self.send_update(Some(AgentSessionStatus::Error), None, None)
+                    .await;
+                self.shutdown_server().await;
+                self.finish_session("startup failed").await;
+                return;
+            }
+        }
+
+        let idle_sleep = tokio::time::sleep(self.idle_release_timeout);
+        tokio::pin!(idle_sleep);
+        let mut idle_armed = false;
+
+        loop {
+            // Drain the next queued prompt whenever idle.
+            if self.active_turn.is_none() && self.pending_approvals.is_empty() {
+                if let Some((text, delta)) = self.queued_prompts.pop_front() {
+                    idle_armed = false;
+                    let killed = self.start_prompt_turn(text, delta, &mut cmd_rx).await;
+                    if killed {
+                        break;
+                    }
+                    continue;
+                }
+            }
+
+            let should_arm = self.server.is_some()
+                && self.active_turn.is_none()
+                && self.pending_approvals.is_empty()
+                && self.queued_prompts.is_empty();
+            if should_arm && !idle_armed {
+                idle_sleep
+                    .as_mut()
+                    .reset(tokio::time::Instant::now() + self.idle_release_timeout);
+                idle_armed = true;
+            } else if !should_arm {
+                idle_armed = false;
+            }
+
+            tokio::select! {
+                biased;
+
+                maybe_cmd = cmd_rx.recv() => {
+                    match maybe_cmd {
+                        Some(SessionCommand::Kill) | None => {
+                            break;
+                        }
+                        Some(SessionCommand::Prompt { text, system_prompt_delta }) => {
+                            if self.active_turn.is_some() || !self.pending_approvals.is_empty() {
+                                if self.queued_prompts.len() < MAX_QUEUED_PROMPTS {
+                                    self.queued_prompts.push_back((text, system_prompt_delta));
+                                } else {
+                                    self.emit(AgentEvent::Error {
+                                        message: format!(
+                                            "codex session prompt queue is full ({MAX_QUEUED_PROMPTS})"
+                                        ),
+                                    })
+                                    .await;
+                                }
+                            } else {
+                                idle_armed = false;
+                                let killed = self.start_prompt_turn(text, system_prompt_delta, &mut cmd_rx).await;
+                                if killed {
+                                    break;
+                                }
+                            }
+                        }
+                        Some(SessionCommand::SetModel { model_id }) => {
+                            self.apply_set_model(model_id).await;
+                        }
+                        Some(SessionCommand::Answer { request_id, option_id, text }) => {
+                            self.handle_answer(request_id, option_id, text).await;
+                        }
+                        Some(SessionCommand::Cancel) => {
+                            self.handle_cancel().await;
+                        }
+                    }
+                }
+
+                maybe_line = recv_server_line(&mut self.server), if self.server.is_some() => {
+                    match maybe_line {
+                        Some(Some(line)) => {
+                            self.handle_line(&line).await;
+                        }
+                        Some(None) | None => {
+                            idle_armed = false;
+                            self.handle_unexpected_eof().await;
+                        }
+                    }
+                }
+
+                _ = &mut idle_sleep, if idle_armed => {
+                    idle_armed = false;
+                    self.release_idle_server().await;
+                }
+            }
+        }
+
+        self.shutdown_server().await;
+        self.finish_session("session closed").await;
+    }
+
+    async fn finish_session(&mut self, reason: &str) {
+        if self.ended.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let _ = self
+            .outbound
+            .send(MachineToHub::AgentSessionExited {
+                session_id: self.session_id.clone(),
+                reason: reason.to_string(),
+            })
+            .await;
+    }
+
+    /// Spawn `codex app-server` (if not running), perform the `initialize` /
+    /// `initialized` handshake, and open or resume the thread.
+    async fn ensure_server_ready(
+        &mut self,
+        cmd_rx: &mut mpsc::Receiver<SessionCommand>,
+    ) -> EnsureServerOutcome {
+        if self.server.is_some() {
+            return EnsureServerOutcome::Ready;
+        }
+
+        let mut srv = match self.spawn_server_process() {
+            Ok(srv) => srv,
+            Err(err) => return EnsureServerOutcome::Failed(err),
+        };
+
+        let init_params = json!({
+            "clientInfo": {
+                "name": "offdesk-node",
+                "title": "Offdesk",
+                "version": env!("CARGO_PKG_VERSION"),
+            },
+            "capabilities": {},
+        });
+
+        if let Err(err) = srv
+            .send_request(PendingRpc::Initialize, "initialize", init_params)
+            .await
+        {
+            Self::terminate_server(srv).await;
+            return EnsureServerOutcome::Failed(err);
+        }
+
+        let deadline = tokio::time::Instant::now() + HANDSHAKE_TIMEOUT;
+        let mut initialized = false;
+        let mut thread_ready = false;
+
+        while !thread_ready {
+            tokio::select! {
+                biased;
+
+                maybe_cmd = cmd_rx.recv() => {
+                    match maybe_cmd {
+                        Some(SessionCommand::Kill) | None => {
+                            Self::terminate_server(srv).await;
+                            return EnsureServerOutcome::Killed;
+                        }
+                        Some(SessionCommand::SetModel { model_id }) => {
+                            self.apply_set_model(model_id).await;
+                        }
+                        Some(SessionCommand::Prompt { text, system_prompt_delta }) => {
+                            if self.queued_prompts.len() < MAX_QUEUED_PROMPTS {
+                                self.queued_prompts.push_back((text, system_prompt_delta));
+                            }
+                        }
+                        Some(SessionCommand::Cancel) | Some(SessionCommand::Answer { .. }) => {}
+                    }
+                }
+
+                line_res = tokio::time::timeout_at(deadline, srv.line_rx.recv()) => {
+                    let line = match line_res {
+                        Ok(Some(Some(line))) => line,
+                        Ok(Some(None)) | Ok(None) => {
+                            let detail = srv.stderr_snapshot();
+                            let status = srv.child.wait().await.ok();
+                            let msg = if detail.is_empty() {
+                                format!(
+                                    "codex app-server exited during handshake (status: {:?})",
+                                    status.and_then(|s| s.code())
+                                )
+                            } else {
+                                format!("codex app-server exited during handshake: {detail}")
+                            };
+                            return EnsureServerOutcome::Failed(msg);
+                        }
+                        Err(_) => {
+                            Self::terminate_server(srv).await;
+                            return EnsureServerOutcome::Failed(format!(
+                                "codex app-server handshake timed out after {HANDSHAKE_TIMEOUT:?}"
+                            ));
+                        }
+                    };
+
+                    let trimmed = line.trim();
+                    if trimmed.is_empty() || !trimmed.starts_with('{') {
+                        continue;
+                    }
+                    let Ok(msg) = serde_json::from_str::<Value>(trimmed) else {
+                        continue;
+                    };
+
+                    // Ignore notifications during handshake; reject unknown server requests cleanly.
+                    if let Some(method) = msg.get("method").and_then(Value::as_str) {
+                        if let Some(id) = msg.get("id").filter(|v| !v.is_null()) {
+                            let _ = srv.write_message(&json!({
+                                "jsonrpc": "2.0",
+                                "id": id,
+                                "error": {
+                                    "code": -32601,
+                                    "message": format!("method not supported during handshake: {method}"),
+                                },
+                            })).await;
+                        }
+                        continue;
+                    }
+
+                    let Some(id) = msg.get("id").and_then(Value::as_u64) else {
+                        continue;
+                    };
+                    let Some(kind) = srv.pending_rpcs.remove(&id) else {
+                        continue;
+                    };
+
+                    if let Some(error) = msg.get("error") {
+                        let err_text = error
+                            .get("message")
+                            .and_then(Value::as_str)
+                            .unwrap_or("unknown JSON-RPC error")
+                            .to_string();
+                        match kind {
+                            PendingRpc::ThreadResume => {
+                                tracing::warn!(
+                                    session_id = %self.session_id,
+                                    thread_id = ?self.thread_id,
+                                    error = %err_text,
+                                    "codex thread/resume failed; falling back to thread/start"
+                                );
+                                self.thread_id = None;
+                                let params = self.build_thread_start_params();
+                                if let Err(send_err) = srv
+                                    .send_request(PendingRpc::ThreadStart, "thread/start", params)
+                                    .await
+                                {
+                                    Self::terminate_server(srv).await;
+                                    return EnsureServerOutcome::Failed(send_err);
+                                }
+                                continue;
+                            }
+                            _ => {
+                                Self::terminate_server(srv).await;
+                                return EnsureServerOutcome::Failed(format!(
+                                    "codex app-server {kind:?} failed: {err_text}"
+                                ));
+                            }
+                        }
+                    }
+
+                    let result = msg.get("result").cloned().unwrap_or(Value::Null);
+                    match kind {
+                        PendingRpc::Initialize => {
+                            if !initialized {
+                                initialized = true;
+                                if let Err(err) = srv.send_notification("initialized", None).await {
+                                    Self::terminate_server(srv).await;
+                                    return EnsureServerOutcome::Failed(err);
+                                }
+                                if let Some(tid) = self.thread_id.clone() {
+                                    let params = self.build_thread_resume_params(&tid);
+                                    if let Err(err) = srv
+                                        .send_request(PendingRpc::ThreadResume, "thread/resume", params)
+                                        .await
+                                    {
+                                        Self::terminate_server(srv).await;
+                                        return EnsureServerOutcome::Failed(err);
+                                    }
+                                } else {
+                                    let params = self.build_thread_start_params();
+                                    if let Err(err) = srv
+                                        .send_request(PendingRpc::ThreadStart, "thread/start", params)
+                                        .await
+                                    {
+                                        Self::terminate_server(srv).await;
+                                        return EnsureServerOutcome::Failed(err);
+                                    }
+                                }
+                            }
+                        }
+                        PendingRpc::ThreadStart | PendingRpc::ThreadResume => {
+                            let new_tid = extract_thread_id(&result)
+                                .or_else(|| self.thread_id.clone());
+                            let tid_changed = new_tid != self.thread_id;
+                            self.thread_id = new_tid;
+
+                            if self.current_model.is_none() {
+                                if let Some(model) = extract_thread_model(&result) {
+                                    self.current_model = Some(model.clone());
+                                    if self.current_model_spec.is_none() {
+                                        self.current_model_spec = Some(model);
+                                    }
+                                }
+                            }
+
+                            if self.initial_ready_emitted && tid_changed {
+                                self.send_update(None, self.thread_id.clone(), None).await;
+                            }
+                            thread_ready = true;
+                        }
+                        PendingRpc::TurnStart | PendingRpc::TurnInterrupt => {}
+                    }
+                }
+            }
+        }
+
+        self.server = Some(srv);
+        EnsureServerOutcome::Ready
+    }
+
+    fn spawn_server_process(&self) -> Result<RunningServer, String> {
+        let mut cmd = crate::agent_launch::agent_command(&self.binary);
+        cmd.arg("app-server")
+            .current_dir(&self.cwd)
+            .env_remove("CLAUDECODE")
+            .env_remove("CLAUDE_CODE_ENTRYPOINT")
+            .env_remove("CODEX_THREAD_ID")
+            .env_remove("CODEX_SANDBOX")
+            .env("OFFDESK_BOT_SESSION_ID", &self.session_id)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
+
+        for (k, v) in &self.env_vars {
+            cmd.env(k, v);
+        }
+
+        let mut child = cmd
+            .spawn()
+            .map_err(|err| spawn_error_message(&self.binary, &self.cwd, &err))?;
+
+        let stdin = child.stdin.take().expect("stdin was piped");
+        let stdout = child.stdout.take().expect("stdout was piped");
+        let stderr = child.stderr.take().expect("stderr was piped");
+
+        let (line_tx, line_rx) = mpsc::channel::<Option<String>>(256);
+        tokio::spawn(async move {
+            let mut lines = BufReader::new(stdout).lines();
+            while let Ok(Some(line)) = lines.next_line().await {
+                if line_tx.send(Some(line)).await.is_err() {
+                    return;
+                }
+            }
+            let _ = line_tx.send(None).await;
+        });
+
+        let stderr_tail = Arc::new(std::sync::Mutex::new(String::new()));
+        let stderr_tail_writer = stderr_tail.clone();
+        tokio::spawn(async move {
+            let mut lines = BufReader::new(stderr).lines();
+            while let Ok(Some(line)) = lines.next_line().await {
+                if let Ok(mut buf) = stderr_tail_writer.lock() {
+                    if buf.len() < 4096 {
+                        if !buf.is_empty() {
+                            buf.push('\n');
+                        }
+                        buf.push_str(&line);
+                    }
+                }
+            }
+        });
+
+        Ok(RunningServer {
+            child,
+            stdin,
+            line_rx,
+            stderr_tail,
+            next_rpc_id: 1,
+            pending_rpcs: HashMap::new(),
+        })
+    }
+
+    fn approval_policy(&self) -> &'static str {
+        if self.auto_run {
+            "never"
+        } else {
+            "on-request"
+        }
+    }
+
+    fn sandbox_mode(&self) -> &'static str {
+        if self.sandbox.is_some() {
+            "workspace-write"
+        } else if self.auto_run {
+            "danger-full-access"
+        } else {
+            "workspace-write"
+        }
+    }
+
+    fn trimmed_system_prompt_extra(&self) -> Option<&str> {
+        self.system_prompt_extra
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+    }
+
+    fn build_thread_start_params(&self) -> Value {
+        let mut obj = serde_json::Map::new();
+        obj.insert("cwd".to_string(), json!(self.cwd));
+        obj.insert(
+            "approvalPolicy".to_string(),
+            json!(self.approval_policy()),
+        );
+        obj.insert("sandbox".to_string(), json!(self.sandbox_mode()));
+        if let Some(ref model) = self.current_model {
+            obj.insert("model".to_string(), json!(model));
+        }
+        if let Some(extra) = self.trimmed_system_prompt_extra() {
+            obj.insert("developerInstructions".to_string(), json!(extra));
+        }
+        Value::Object(obj)
+    }
+
+    fn build_thread_resume_params(&self, thread_id: &str) -> Value {
+        let mut obj = serde_json::Map::new();
+        obj.insert("threadId".to_string(), json!(thread_id));
+        obj.insert("cwd".to_string(), json!(self.cwd));
+        obj.insert(
+            "approvalPolicy".to_string(),
+            json!(self.approval_policy()),
+        );
+        obj.insert("sandbox".to_string(), json!(self.sandbox_mode()));
+        if let Some(ref model) = self.current_model {
+            obj.insert("model".to_string(), json!(model));
+        }
+        if let Some(extra) = self.trimmed_system_prompt_extra() {
+            obj.insert("developerInstructions".to_string(), json!(extra));
+        }
+        Value::Object(obj)
+    }
+
+    async fn apply_set_model(&mut self, model_id: String) {
+        let (model, effort) = parse_model_and_effort(&model_id);
+        self.current_model = model;
+        self.current_effort = effort;
+        self.current_model_spec = Some(model_id.clone());
+        self.send_update(None, None, Some(model_id)).await;
+    }
+
+    /// Start a prompt turn. Returns `true` if `SessionCommand::Kill` arrived
+    /// while transparently respawning an idle-released server.
+    async fn start_prompt_turn(
+        &mut self,
+        prompt: String,
+        system_prompt_delta: Option<String>,
+        cmd_rx: &mut mpsc::Receiver<SessionCommand>,
+    ) -> bool {
+        self.emit(AgentEvent::UserMessage {
+            text: prompt.clone(),
+        })
+        .await;
+        self.send_update(Some(AgentSessionStatus::Working), None, None)
+            .await;
+
+        if self.server.is_none() {
+            match self.ensure_server_ready(cmd_rx).await {
+                EnsureServerOutcome::Ready => {}
+                EnsureServerOutcome::Killed => return true,
+                EnsureServerOutcome::Failed(message) => {
+                    self.emit(AgentEvent::Error { message }).await;
+                    self.emit(AgentEvent::TurnEnded {
+                        stop_reason: "error".to_string(),
+                    })
+                    .await;
+                    self.send_update(Some(AgentSessionStatus::Idle), None, None)
+                        .await;
+                    return false;
+                }
+            }
+        }
+
+        let Some(thread_id) = self.thread_id.clone() else {
+            self.emit(AgentEvent::Error {
+                message: "codex app-server has no active thread".to_string(),
+            })
+            .await;
+            self.emit(AgentEvent::TurnEnded {
+                stop_reason: "error".to_string(),
+            })
+            .await;
+            self.send_update(Some(AgentSessionStatus::Idle), None, None)
+                .await;
+            return false;
+        };
+
+        let input_text = match system_prompt_delta
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            Some(delta) => format!("[Context Update]\n{delta}\n\n[User Message]\n{prompt}"),
+            None => prompt,
+        };
+
+        let mut params = serde_json::Map::new();
+        params.insert("threadId".to_string(), json!(thread_id));
+        params.insert(
+            "input".to_string(),
+            json!([{ "type": "text", "text": input_text }]),
+        );
+        if let Some(ref model) = self.current_model {
+            params.insert("model".to_string(), json!(model));
+        }
+        if let Some(ref effort) = self.current_effort {
+            params.insert("effort".to_string(), json!(effort));
+        }
+
+        self.active_turn = Some(ActiveTurnState::default());
+
+        let send_res = if let Some(ref mut srv) = self.server {
+            srv.send_request(PendingRpc::TurnStart, "turn/start", Value::Object(params))
+                .await
+        } else {
+            Err("codex app-server process unavailable".to_string())
+        };
+
+        if let Err(message) = send_res {
+            self.active_turn = None;
+            self.emit(AgentEvent::Error { message }).await;
+            self.emit(AgentEvent::TurnEnded {
+                stop_reason: "error".to_string(),
+            })
+            .await;
+            self.send_update(Some(AgentSessionStatus::Idle), None, None)
+                .await;
+        }
+
+        false
+    }
+
+    async fn handle_cancel(&mut self) {
+        let Some(ref mut turn) = self.active_turn else {
+            return;
+        };
+        turn.interrupt_requested = true;
+        if turn.interrupt_sent {
+            return;
+        }
+        let Some(turn_id) = turn.turn_id.clone() else {
+            // `turn/start` response or `turn/started` hasn't supplied turnId yet;
+            // we'll immediately send `turn/interrupt` as soon as it arrives.
+            return;
+        };
+        let Some(thread_id) = self.thread_id.clone() else {
+            return;
+        };
+        turn.interrupt_sent = true;
+        if let Some(ref mut srv) = self.server {
+            let _ = srv
+                .send_request(
+                    PendingRpc::TurnInterrupt,
+                    "turn/interrupt",
+                    json!({
+                        "threadId": thread_id,
+                        "turnId": turn_id,
+                    }),
+                )
+                .await;
+        }
+    }
+
+    async fn maybe_send_deferred_interrupt(&mut self) {
+        let (thread_id, turn_id) = match (&self.thread_id, &mut self.active_turn) {
+            (Some(tid), Some(turn))
+                if turn.interrupt_requested && !turn.interrupt_sent && turn.turn_id.is_some() =>
+            {
+                turn.interrupt_sent = true;
+                (tid.clone(), turn.turn_id.clone().unwrap())
+            }
+            _ => return,
+        };
+        if let Some(ref mut srv) = self.server {
+            let _ = srv
+                .send_request(
+                    PendingRpc::TurnInterrupt,
+                    "turn/interrupt",
+                    json!({
+                        "threadId": thread_id,
+                        "turnId": turn_id,
+                    }),
+                )
+                .await;
+        }
+    }
+
+    async fn handle_answer(
+        &mut self,
+        request_id: String,
+        option_id: Option<String>,
+        text: Option<String>,
+    ) {
+        let Some(pending) = self.pending_approvals.remove(&request_id) else {
+            tracing::warn!(
+                session_id = %self.session_id,
+                request_id = %request_id,
+                "answer for a codex server request that is not pending"
+            );
+            return;
+        };
+
+        let result = build_server_request_reply(&pending.kind, option_id.as_deref(), text.as_deref());
+        if let Some(ref mut srv) = self.server {
+            let _ = srv
+                .write_message(&json!({
+                    "jsonrpc": "2.0",
+                    "id": pending.rpc_id,
+                    "result": result,
+                }))
+                .await;
+        }
+
+        self.emit(AgentEvent::QuestionResolved { request_id }).await;
+        if self.pending_approvals.is_empty() && self.active_turn.is_some() {
+            self.send_update(Some(AgentSessionStatus::Working), None, None)
+                .await;
+        }
+    }
+
+    async fn handle_line(&mut self, line: &str) {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || !trimmed.starts_with('{') {
+            return;
+        }
+        let Ok(msg) = serde_json::from_str::<Value>(trimmed) else {
+            tracing::warn!(
+                session_id = %self.session_id,
+                "ignoring malformed codex app-server line"
+            );
+            return;
+        };
+
+        if let Some(method) = msg.get("method").and_then(Value::as_str) {
+            if let Some(rpc_id) = msg.get("id").filter(|v| !v.is_null()).cloned() {
+                let params = msg.get("params").cloned().unwrap_or(Value::Null);
+                self.handle_server_request(rpc_id, method, &params).await;
+            } else {
+                let params = msg.get("params").cloned().unwrap_or(Value::Null);
+                self.handle_notification(method, &params).await;
+            }
+            return;
+        }
+
+        if let Some(id) = msg.get("id").and_then(Value::as_u64) {
+            self.handle_rpc_response(id, &msg).await;
+        }
+    }
+
+    async fn handle_rpc_response(&mut self, id: u64, msg: &Value) {
+        let kind = match self.server.as_mut() {
+            Some(srv) => srv.pending_rpcs.remove(&id),
+            None => None,
+        };
+        let Some(kind) = kind else {
+            return;
+        };
+
+        if let Some(error) = msg.get("error") {
+            let err_text = error
+                .get("message")
+                .and_then(Value::as_str)
+                .unwrap_or("unknown JSON-RPC error")
+                .to_string();
+            match kind {
+                PendingRpc::TurnStart => {
+                    self.active_turn = None;
+                    self.emit(AgentEvent::Error { message: err_text }).await;
+                    self.emit(AgentEvent::TurnEnded {
+                        stop_reason: "error".to_string(),
+                    })
+                    .await;
+                    self.send_update(Some(AgentSessionStatus::Idle), None, None)
+                        .await;
+                }
+                PendingRpc::TurnInterrupt => {
+                    tracing::warn!(
+                        session_id = %self.session_id,
+                        error = %err_text,
+                        "codex turn/interrupt failed"
+                    );
+                }
+                _ => {
+                    self.emit(AgentEvent::Error { message: err_text }).await;
+                }
+            }
+            return;
+        }
+
+        let result = msg.get("result").cloned().unwrap_or(Value::Null);
+        if kind == PendingRpc::TurnStart {
+            if let Some(turn_id) = extract_turn_id(&result) {
+                if let Some(ref mut turn) = self.active_turn {
+                    if turn.turn_id.is_none() {
+                        turn.turn_id = Some(turn_id);
+                    }
+                }
+                self.maybe_send_deferred_interrupt().await;
+            }
+        }
+    }
+
+    async fn handle_server_request(&mut self, rpc_id: Value, method: &str, params: &Value) {
+        match method {
+            "item/commandExecution/requestApproval" => {
+                if self.auto_run {
+                    self.send_server_reply(rpc_id, json!({ "decision": "accept" }))
+                        .await;
+                    return;
+                }
+                let request_id = rpc_id_string(&rpc_id);
+                let command = params
+                    .get("command")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
+                let reason = params
+                    .get("reason")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
+                let prompt = match (command, reason) {
+                    (Some(cmd), Some(why)) => format!("Allow command `{cmd}`?\n{why}"),
+                    (Some(cmd), None) => format!("Allow command `{cmd}`?"),
+                    (None, Some(why)) => why.to_string(),
+                    (None, None) => "Approve command execution?".to_string(),
+                };
+                self.register_approval_question(
+                    request_id,
+                    rpc_id,
+                    ServerRequestKind::V2Approval,
+                    prompt,
+                    default_approval_options(),
+                )
+                .await;
+            }
+            "item/fileChange/requestApproval" => {
+                if self.auto_run {
+                    self.send_server_reply(rpc_id, json!({ "decision": "accept" }))
+                        .await;
+                    return;
+                }
+                let request_id = rpc_id_string(&rpc_id);
+                let reason = params
+                    .get("reason")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
+                let grant_root = params
+                    .get("grantRoot")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
+                let prompt = match (reason, grant_root) {
+                    (Some(why), Some(root)) => format!("Approve file changes in `{root}`?\n{why}"),
+                    (Some(why), None) => why.to_string(),
+                    (None, Some(root)) => format!("Approve file changes in `{root}`?"),
+                    (None, None) => "Approve file changes?".to_string(),
+                };
+                self.register_approval_question(
+                    request_id,
+                    rpc_id,
+                    ServerRequestKind::V2Approval,
+                    prompt,
+                    default_approval_options(),
+                )
+                .await;
+            }
+            "execCommandApproval" => {
+                if self.auto_run {
+                    self.send_server_reply(rpc_id, json!({ "decision": "approved" }))
+                        .await;
+                    return;
+                }
+                let request_id = rpc_id_string(&rpc_id);
+                let cmd_str = extract_command_string(params.get("command"));
+                let reason = params
+                    .get("reason")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
+                let prompt = match (cmd_str.as_deref(), reason) {
+                    (Some(cmd), Some(why)) => format!("Allow command `{cmd}`?\n{why}"),
+                    (Some(cmd), None) => format!("Allow command `{cmd}`?"),
+                    (None, Some(why)) => why.to_string(),
+                    (None, None) => "Approve command execution?".to_string(),
+                };
+                self.register_approval_question(
+                    request_id,
+                    rpc_id,
+                    ServerRequestKind::LegacyApproval,
+                    prompt,
+                    default_approval_options(),
+                )
+                .await;
+            }
+            "applyPatchApproval" => {
+                if self.auto_run {
+                    self.send_server_reply(rpc_id, json!({ "decision": "approved" }))
+                        .await;
+                    return;
+                }
+                let request_id = rpc_id_string(&rpc_id);
+                let files: Vec<&str> = params
+                    .get("fileChanges")
+                    .and_then(Value::as_object)
+                    .map(|m| m.keys().map(String::as_str).collect())
+                    .unwrap_or_default();
+                let reason = params
+                    .get("reason")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
+                let prompt = if !files.is_empty() {
+                    let list = truncate_cap(&files.join(", "), 120);
+                    match reason {
+                        Some(why) => format!("Approve patch for {list}?\n{why}"),
+                        None => format!("Approve patch for {list}?"),
+                    }
+                } else {
+                    reason.unwrap_or("Approve file patch?").to_string()
+                };
+                self.register_approval_question(
+                    request_id,
+                    rpc_id,
+                    ServerRequestKind::LegacyApproval,
+                    prompt,
+                    default_approval_options(),
+                )
+                .await;
+            }
+            "item/tool/requestUserInput" => {
+                let request_id = rpc_id_string(&rpc_id);
+                let questions = params
+                    .get("questions")
+                    .and_then(Value::as_array)
+                    .cloned()
+                    .unwrap_or_default();
+                let question_ids: Vec<String> = questions
+                    .iter()
+                    .filter_map(|q| q.get("id").and_then(Value::as_str).map(str::to_string))
+                    .collect();
+
+                let prompt = questions
+                    .iter()
+                    .filter_map(|q| {
+                        let header = q.get("header").and_then(Value::as_str).unwrap_or("");
+                        let text = q.get("question").and_then(Value::as_str).unwrap_or("");
+                        if !header.is_empty() && !text.is_empty() {
+                            Some(format!("{header}: {text}"))
+                        } else if !text.is_empty() {
+                            Some(text.to_string())
+                        } else if !header.is_empty() {
+                            Some(header.to_string())
+                        } else {
+                            None
+                        }
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                let prompt = if prompt.is_empty() {
+                    "Codex requested user input".to_string()
+                } else {
+                    prompt
+                };
+
+                let options: Vec<AgentQuestionOption> = questions
+                    .first()
+                    .and_then(|q| q.get("options"))
+                    .and_then(Value::as_array)
+                    .map(|opts| {
+                        opts.iter()
+                            .filter_map(|opt| {
+                                let label = opt.get("label")?.as_str()?.to_string();
+                                let detail = opt
+                                    .get("description")
+                                    .and_then(Value::as_str)
+                                    .map(str::to_string);
+                                Some(AgentQuestionOption {
+                                    id: label.clone(),
+                                    label,
+                                    detail,
+                                })
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+
+                self.register_approval_question(
+                    request_id,
+                    rpc_id,
+                    ServerRequestKind::UserInput { question_ids },
+                    prompt,
+                    options,
+                )
+                .await;
+            }
+            "mcpServer/elicitation/request" => {
+                if self.auto_run {
+                    self.send_server_reply(
+                        rpc_id,
+                        json!({ "action": "accept", "content": null, "_meta": null }),
+                    )
+                    .await;
+                    return;
+                }
+                let request_id = rpc_id_string(&rpc_id);
+                let message = params
+                    .get("message")
+                    .and_then(Value::as_str)
+                    .unwrap_or("Approve MCP tool request?")
+                    .to_string();
+                self.register_approval_question(
+                    request_id,
+                    rpc_id,
+                    ServerRequestKind::McpElicitation,
+                    message,
+                    default_approval_options(),
+                )
+                .await;
+            }
+            _ => {
+                if let Some(ref mut srv) = self.server {
+                    let _ = srv
+                        .write_message(&json!({
+                            "jsonrpc": "2.0",
+                            "id": rpc_id,
+                            "error": {
+                                "code": -32601,
+                                "message": format!("method not found: {method}"),
+                            },
+                        }))
+                        .await;
+                }
+            }
+        }
+    }
+
+    async fn register_approval_question(
+        &mut self,
+        request_id: String,
+        rpc_id: Value,
+        kind: ServerRequestKind,
+        prompt: String,
+        options: Vec<AgentQuestionOption>,
+    ) {
+        self.pending_approvals.insert(
+            request_id.clone(),
+            PendingServerRequest { rpc_id, kind },
+        );
+        self.emit(AgentEvent::Question {
+            request_id,
+            prompt,
+            options,
+        })
+        .await;
+        self.send_update(Some(AgentSessionStatus::Asked), None, None)
+            .await;
+    }
+
+    async fn send_server_reply(&mut self, rpc_id: Value, result: Value) {
+        if let Some(ref mut srv) = self.server {
+            let _ = srv
+                .write_message(&json!({
+                    "jsonrpc": "2.0",
+                    "id": rpc_id,
+                    "result": result,
+                }))
+                .await;
+        }
+    }
+
+    async fn handle_notification(&mut self, method: &str, params: &Value) {
+        match method {
+            "turn/started" => {
+                if let Some(turn_id) = extract_turn_id(params) {
+                    if let Some(ref mut turn) = self.active_turn {
+                        if turn.turn_id.is_none() {
+                            turn.turn_id = Some(turn_id);
+                        }
+                    }
+                    self.maybe_send_deferred_interrupt().await;
+                }
+            }
+            "item/agentMessage/delta"
+            | "item/message/delta"
+            | "codex/event/agent_message_delta" => {
+                if let Some(delta) = extract_delta_text(params) {
+                    if !delta.is_empty() {
+                        if let (Some(turn), Some(item_id)) = (
+                            self.active_turn.as_mut(),
+                            params.get("itemId").and_then(Value::as_str),
+                        ) {
+                            turn.streamed_agent_message_ids.insert(item_id.to_string());
+                        }
+                        self.emit(AgentEvent::AgentMessageChunk { text: delta })
+                            .await;
+                    }
+                }
+            }
+            "item/reasoning/summaryTextDelta" | "item/reasoning/textDelta" => {
+                if let Some(delta) = extract_delta_text(params) {
+                    if !delta.is_empty() {
+                        if let (Some(turn), Some(item_id)) = (
+                            self.active_turn.as_mut(),
+                            params.get("itemId").and_then(Value::as_str),
+                        ) {
+                            turn.streamed_reasoning_ids.insert(item_id.to_string());
+                        }
+                        self.emit(AgentEvent::ThoughtChunk { text: delta }).await;
+                    }
+                }
+            }
+            "item/commandExecution/outputDelta" | "item/fileChange/outputDelta" => {
+                if let (Some(turn), Some(item_id), Some(delta)) = (
+                    self.active_turn.as_mut(),
+                    params.get("itemId").and_then(Value::as_str),
+                    extract_delta_text(params),
+                ) {
+                    let entry = turn
+                        .tool_output_buffers
+                        .entry(item_id.to_string())
+                        .or_default();
+                    if entry.len() < TOOL_CONTENT_CAP {
+                        entry.push_str(&delta);
+                    }
+                }
+            }
+            "item/started" => {
+                if let Some(item) = params.get("item") {
+                    if let Some((tool_call_id, event)) = map_item_started(item) {
+                        if let Some(ref mut turn) = self.active_turn {
+                            turn.started_tool_ids.insert(tool_call_id);
+                        }
+                        self.emit(event).await;
+                    }
+                }
+            }
+            "item/completed" => {
+                if let Some(item) = params.get("item") {
+                    let events = self.map_item_completed(item);
+                    for event in events {
+                        self.emit(event).await;
+                    }
+                }
+            }
+            "turn/plan/updated" => {
+                if let Some(plan) = params.get("plan") {
+                    let serialized = truncate_cap(
+                        &serde_json::to_string(plan).unwrap_or_else(|_| "[]".to_string()),
+                        TOOL_CONTENT_CAP,
+                    );
+                    self.emit(AgentEvent::Plan {
+                        entries_json: serialized,
+                    })
+                    .await;
+                }
+            }
+            "serverRequest/resolved" => {
+                if let Some(req_id_val) = params.get("requestId") {
+                    let request_id = rpc_id_string(req_id_val);
+                    if self.pending_approvals.remove(&request_id).is_some() {
+                        self.emit(AgentEvent::QuestionResolved { request_id }).await;
+                        if self.pending_approvals.is_empty() && self.active_turn.is_some() {
+                            self.send_update(Some(AgentSessionStatus::Working), None, None)
+                                .await;
+                        }
+                    }
+                }
+            }
+            "error" => {
+                let will_retry = params
+                    .get("willRetry")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                let message = extract_error_message(params);
+                if will_retry {
+                    tracing::warn!(
+                        session_id = %self.session_id,
+                        error = %message,
+                        "codex transient error (willRetry=true)"
+                    );
+                } else {
+                    if let Some(ref mut turn) = self.active_turn {
+                        turn.emitted_error = true;
+                    }
+                    self.emit(AgentEvent::Error { message }).await;
+                    self.send_update(Some(AgentSessionStatus::Idle), None, None)
+                        .await;
+                }
+            }
+            "turn/completed" => {
+                let turn_val = params.get("turn").unwrap_or(params);
+                let status = turn_val
+                    .get("status")
+                    .and_then(Value::as_str)
+                    .unwrap_or("completed");
+                let already_emitted_error = self
+                    .active_turn
+                    .as_ref()
+                    .map(|t| t.emitted_error)
+                    .unwrap_or(false);
+
+                let stop_reason = match status {
+                    "failed" => {
+                        if !already_emitted_error {
+                            let message = extract_error_message(turn_val);
+                            self.emit(AgentEvent::Error { message }).await;
+                        }
+                        "error"
+                    }
+                    "interrupted" => "cancelled",
+                    _ => "end_turn",
+                };
+
+                // Resolve any leftover pending approvals if the turn ended cleanly/abruptly.
+                let leftover: Vec<String> = self.pending_approvals.drain().map(|(k, _)| k).collect();
+                for request_id in leftover {
+                    self.emit(AgentEvent::QuestionResolved { request_id }).await;
+                }
+
+                self.active_turn = None;
+                self.emit(AgentEvent::TurnEnded {
+                    stop_reason: stop_reason.to_string(),
+                })
+                .await;
+                self.send_update(Some(AgentSessionStatus::Idle), None, None)
+                    .await;
+            }
+            _ => {}
+        }
+    }
+
+    fn map_item_completed(&mut self, item: &Value) -> Vec<AgentEvent> {
+        let mut events = Vec::new();
+        let item_type = item.get("type").and_then(Value::as_str).unwrap_or("");
+        let id = item
+            .get("id")
+            .and_then(Value::as_str)
+            .unwrap_or("item")
+            .to_string();
+
+        match item_type {
+            "agentMessage" | "agent_message" => {
+                let already_streamed = self
+                    .active_turn
+                    .as_ref()
+                    .is_some_and(|t| t.streamed_agent_message_ids.contains(&id));
+                if !already_streamed {
+                    if let Some(text) = item.get("text").and_then(Value::as_str) {
+                        if !text.is_empty() {
+                            events.push(AgentEvent::AgentMessageChunk {
+                                text: text.to_string(),
+                            });
+                        }
+                    }
+                }
+            }
+            "reasoning" => {
+                let already_streamed = self
+                    .active_turn
+                    .as_ref()
+                    .is_some_and(|t| t.streamed_reasoning_ids.contains(&id));
+                if !already_streamed {
+                    if let Some(text) = extract_reasoning_item_text(item) {
+                        events.push(AgentEvent::ThoughtChunk { text });
+                    }
+                }
+            }
+            "commandExecution" | "command_execution" => {
+                self.ensure_tool_started(&id, item, &mut events);
+                let buffered = self.take_tool_buffer(&id);
+                let raw_status = item.get("status").and_then(Value::as_str).unwrap_or("");
+                let exit_code = item
+                    .get("exitCode")
+                    .or_else(|| item.get("exit_code"))
+                    .and_then(Value::as_i64);
+                let is_error = matches!(raw_status, "failed" | "declined")
+                    || exit_code.is_some_and(|code| code != 0);
+                let content = item
+                    .get("aggregatedOutput")
+                    .or_else(|| item.get("aggregated_output"))
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+                    .or(buffered)
+                    .filter(|s| !s.is_empty())
+                    .map(|s| truncate_cap(&s, TOOL_CONTENT_CAP));
+                events.push(AgentEvent::ToolCallUpdate {
+                    tool_call_id: id,
+                    status: Some(if is_error { "error" } else { "completed" }.to_string()),
+                    content,
+                });
+            }
+            "fileChange" | "file_change" => {
+                self.ensure_tool_started(&id, item, &mut events);
+                let buffered = self.take_tool_buffer(&id);
+                let raw_status = item.get("status").and_then(Value::as_str).unwrap_or("");
+                let is_error = matches!(raw_status, "failed" | "declined");
+                let summary = format_file_changes(item).or(buffered);
+                events.push(AgentEvent::ToolCallUpdate {
+                    tool_call_id: id,
+                    status: Some(if is_error { "error" } else { "completed" }.to_string()),
+                    content: summary.map(|s| truncate_cap(&s, TOOL_CONTENT_CAP)),
+                });
+            }
+            "mcpToolCall" | "mcp_tool_call" => {
+                self.ensure_tool_started(&id, item, &mut events);
+                let raw_status = item.get("status").and_then(Value::as_str).unwrap_or("");
+                let err_val = item.get("error").filter(|v| !v.is_null());
+                let is_error = raw_status == "failed" || err_val.is_some();
+                let content = if let Some(err) = err_val {
+                    Some(
+                        err.get("message")
+                            .and_then(Value::as_str)
+                            .map(str::to_string)
+                            .unwrap_or_else(|| err.to_string()),
+                    )
+                } else {
+                    item.get("result")
+                        .filter(|v| !v.is_null())
+                        .map(|r| match r.as_str() {
+                            Some(s) => s.to_string(),
+                            None => serde_json::to_string(r).unwrap_or_default(),
+                        })
+                };
+                events.push(AgentEvent::ToolCallUpdate {
+                    tool_call_id: id,
+                    status: Some(if is_error { "error" } else { "completed" }.to_string()),
+                    content: content
+                        .filter(|s| !s.is_empty())
+                        .map(|s| truncate_cap(&s, TOOL_CONTENT_CAP)),
+                });
+            }
+            "dynamicToolCall" | "dynamic_tool_call" => {
+                self.ensure_tool_started(&id, item, &mut events);
+                let raw_status = item.get("status").and_then(Value::as_str).unwrap_or("");
+                let success = item.get("success").and_then(Value::as_bool);
+                let is_error = raw_status == "failed" || success == Some(false);
+                let content = item
+                    .get("contentItems")
+                    .filter(|v| !v.is_null())
+                    .map(|v| serde_json::to_string(v).unwrap_or_default())
+                    .filter(|s| !s.is_empty())
+                    .map(|s| truncate_cap(&s, TOOL_CONTENT_CAP));
+                events.push(AgentEvent::ToolCallUpdate {
+                    tool_call_id: id,
+                    status: Some(if is_error { "error" } else { "completed" }.to_string()),
+                    content,
+                });
+            }
+            "webSearch" | "web_search" => {
+                self.ensure_tool_started(&id, item, &mut events);
+                let content = item
+                    .get("query")
+                    .and_then(Value::as_str)
+                    .map(|q| truncate_cap(q, TOOL_CONTENT_CAP));
+                events.push(AgentEvent::ToolCallUpdate {
+                    tool_call_id: id,
+                    status: Some("completed".to_string()),
+                    content,
+                });
+            }
+            "collabAgentToolCall" => {
+                self.ensure_tool_started(&id, item, &mut events);
+                let raw_status = item.get("status").and_then(Value::as_str).unwrap_or("");
+                let is_error = raw_status == "failed";
+                events.push(AgentEvent::ToolCallUpdate {
+                    tool_call_id: id,
+                    status: Some(if is_error { "error" } else { "completed" }.to_string()),
+                    content: None,
+                });
+            }
+            _ => {}
+        }
+
+        events
+    }
+
+    fn ensure_tool_started(&mut self, id: &str, item: &Value, events: &mut Vec<AgentEvent>) {
+        let already_started = self
+            .active_turn
+            .as_ref()
+            .is_some_and(|t| t.started_tool_ids.contains(id));
+        if !already_started {
+            if let Some((tid, ev)) = map_item_started(item) {
+                if let Some(ref mut turn) = self.active_turn {
+                    turn.started_tool_ids.insert(tid);
+                }
+                events.push(ev);
+            }
+        }
+    }
+
+    fn take_tool_buffer(&mut self, id: &str) -> Option<String> {
+        self.active_turn
+            .as_mut()
+            .and_then(|t| t.tool_output_buffers.remove(id))
+    }
+
+    async fn handle_unexpected_eof(&mut self) {
+        let Some(mut srv) = self.server.take() else {
+            return;
+        };
+        let status = srv.child.wait().await.ok();
+        let detail = srv.stderr_snapshot();
+
+        let leftover: Vec<String> = self.pending_approvals.drain().map(|(k, _)| k).collect();
+        for request_id in leftover {
+            self.emit(AgentEvent::QuestionResolved { request_id }).await;
+        }
+
+        if self.active_turn.take().is_some() {
+            let message = if detail.is_empty() {
+                format!(
+                    "codex app-server exited unexpectedly (status: {:?})",
+                    status.and_then(|s| s.code())
+                )
+            } else {
+                format!("codex app-server exited unexpectedly: {detail}")
+            };
+            self.emit(AgentEvent::Error { message }).await;
+            self.emit(AgentEvent::TurnEnded {
+                stop_reason: "error".to_string(),
+            })
+            .await;
+            self.send_update(Some(AgentSessionStatus::Idle), None, None)
+                .await;
+        } else {
+            tracing::info!(
+                session_id = %self.session_id,
+                status = ?status,
+                "idle codex app-server exited; will respawn on next prompt"
+            );
+        }
+    }
+
+    async fn release_idle_server(&mut self) {
+        let Some(srv) = self.server.take() else {
+            return;
+        };
+        tracing::info!(
+            session_id = %self.session_id,
+            thread_id = ?self.thread_id,
+            "idle auto-releasing codex app-server child process"
+        );
+        Self::terminate_server(srv).await;
+    }
+
+    async fn shutdown_server(&mut self) {
+        if let Some(srv) = self.server.take() {
+            Self::terminate_server(srv).await;
+        }
+    }
+
+    async fn terminate_server(mut srv: RunningServer) {
+        // Close stdin first so `codex app-server` can exit cleanly on EOF.
+        drop(srv.stdin);
+        let exited = tokio::time::timeout(GRACEFUL_EXIT_TIMEOUT, srv.child.wait()).await;
+        if exited.is_err() {
+            let _ = srv.child.kill().await;
+            let _ = srv.child.wait().await;
+        }
+    }
+
+    fn redact(&self, mut text: String) -> String {
+        for (name, secret) in &self.env_vars {
+            if matches!(
+                name.as_str(),
+                "OFFDESK_SANDBOX_API_URL"
+                    | "OFFDESK_SANDBOX_CUSTOMER_ID"
+                    | "JIASHUN_OUTPUTS_DIR"
+                    | "JIASHUN_GAPS_DIR"
+                    | "JIASHUN_SHARED_DIR"
+                    | "KITIK_CONFIG_DIR"
+            ) {
+                continue;
+            }
+            if secret.len() >= 8 && text.contains(secret.as_str()) {
+                text = text.replace(secret.as_str(), &format!("[REDACTED:{name}]"));
+            }
+        }
+        text
+    }
+
+    async fn emit(&mut self, event: AgentEvent) {
+        let event = match event {
+            AgentEvent::AgentMessageChunk { text } => AgentEvent::AgentMessageChunk {
+                text: self.redact(text),
+            },
+            AgentEvent::ThoughtChunk { text } => AgentEvent::ThoughtChunk {
+                text: self.redact(text),
+            },
+            AgentEvent::ToolCallUpdate {
+                tool_call_id,
+                status,
+                content,
+            } => AgentEvent::ToolCallUpdate {
+                tool_call_id,
+                status,
+                content: content.map(|c| self.redact(c)),
+            },
+            AgentEvent::Error { message } => AgentEvent::Error {
+                message: self.redact(message),
+            },
+            other => other,
+        };
+        self.seq += 1;
+        let _ = self
+            .outbound
+            .send(MachineToHub::AgentSessionEvent {
+                session_id: self.session_id.clone(),
+                seq: self.seq,
+                event,
+            })
+            .await;
+    }
+
+    async fn send_update(
+        &self,
+        status: Option<AgentSessionStatus>,
+        acp_session_id: Option<String>,
+        current_model_id: Option<String>,
+    ) {
+        let _ = self
+            .outbound
+            .send(MachineToHub::AgentSessionUpdate {
+                session_id: self.session_id.clone(),
+                status,
+                title: None,
+                acp_session_id,
+                available_models: None,
+                current_model_id,
+            })
+            .await;
+    }
+}
+
+async fn recv_server_line(server: &mut Option<RunningServer>) -> Option<Option<String>> {
+    match server {
+        Some(srv) => srv.line_rx.recv().await,
+        None => std::future::pending().await,
+    }
+}
+
+fn default_approval_options() -> Vec<AgentQuestionOption> {
+    vec![
+        AgentQuestionOption {
+            id: "accept".to_string(),
+            label: "Allow".to_string(),
+            detail: None,
+        },
+        AgentQuestionOption {
+            id: "acceptForSession".to_string(),
+            label: "Allow for session".to_string(),
+            detail: None,
+        },
+        AgentQuestionOption {
+            id: "decline".to_string(),
+            label: "Deny".to_string(),
+            detail: None,
+        },
+    ]
+}
+
+fn build_server_request_reply(
+    kind: &ServerRequestKind,
+    option_id: Option<&str>,
+    text: Option<&str>,
+) -> Value {
+    match kind {
+        ServerRequestKind::V2Approval => {
+            let decision = match option_id {
+                Some("accept" | "allow" | "allow_once" | "approved") => "accept",
+                Some("acceptForSession" | "allow_always" | "approved_for_session") => {
+                    "acceptForSession"
+                }
+                Some("cancel" | "abort") => "cancel",
+                Some("decline" | "deny" | "reject" | "reject_once" | "denied") => "decline",
+                Some(other) => other,
+                None => {
+                    if text
+                        .map(str::trim)
+                        .is_some_and(|t| {
+                            let lower = t.to_ascii_lowercase();
+                            lower == "y" || lower == "yes" || lower == "allow" || lower == "accept"
+                        })
+                    {
+                        "accept"
+                    } else {
+                        "decline"
+                    }
+                }
+            };
+            json!({ "decision": decision })
+        }
+        ServerRequestKind::LegacyApproval => {
+            let decision = match option_id {
+                Some("accept" | "allow" | "allow_once" | "approved") => json!("approved"),
+                Some("acceptForSession" | "allow_always" | "approved_for_session") => {
+                    json!("approved_for_session")
+                }
+                Some("cancel" | "abort") => json!("abort"),
+                _ => {
+                    let rejection = text
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or("denied by user");
+                    json!({ "denied": { "rejection": rejection } })
+                }
+            };
+            json!({ "decision": decision })
+        }
+        ServerRequestKind::UserInput { question_ids } => {
+            let answer = text
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .or(option_id)
+                .unwrap_or("")
+                .to_string();
+            let mut answers = serde_json::Map::new();
+            for qid in question_ids {
+                answers.insert(qid.clone(), json!({ "answers": [answer] }));
+            }
+            json!({ "answers": Value::Object(answers) })
+        }
+        ServerRequestKind::McpElicitation => {
+            let accepted = matches!(
+                option_id,
+                Some("accept" | "allow" | "allow_once" | "acceptForSession" | "allow_always")
+            );
+            if accepted {
+                let meta = if option_id == Some("acceptForSession") {
+                    json!({ "persist": "session" })
+                } else {
+                    Value::Null
+                };
+                json!({ "action": "accept", "content": null, "_meta": meta })
+            } else {
+                json!({
+                    "action": "cancel",
+                    "content": null,
+                    "_meta": { "codex_approval_cancellation_reason": "user" }
+                })
+            }
+        }
+    }
+}
+
+fn map_item_started(item: &Value) -> Option<(String, AgentEvent)> {
+    let item_type = item.get("type").and_then(Value::as_str)?;
+    let id = item
+        .get("id")
+        .and_then(Value::as_str)
+        .unwrap_or("item")
+        .to_string();
+    match item_type {
+        "commandExecution" | "command_execution" => {
+            let cmd = extract_command_string(item.get("command"));
+            let title = match cmd {
+                Some(c) if !c.is_empty() => format!("Bash: {}", truncate_cap(&c, 80)),
+                _ => "Bash".to_string(),
+            };
+            Some((
+                id.clone(),
+                AgentEvent::ToolCall {
+                    tool_call_id: id,
+                    title,
+                    kind: Some("command".to_string()),
+                    status: "running".to_string(),
+                },
+            ))
+        }
+        "fileChange" | "file_change" => {
+            let title = format_file_changes_title(item);
+            Some((
+                id.clone(),
+                AgentEvent::ToolCall {
+                    tool_call_id: id,
+                    title,
+                    kind: Some("edit".to_string()),
+                    status: "running".to_string(),
+                },
+            ))
+        }
+        "mcpToolCall" | "mcp_tool_call" => {
+            let server = item.get("server").and_then(Value::as_str).unwrap_or("");
+            let tool = item.get("tool").and_then(Value::as_str).unwrap_or("mcp");
+            let title = if server.is_empty() {
+                tool.to_string()
+            } else {
+                format!("{server}/{tool}")
+            };
+            Some((
+                id.clone(),
+                AgentEvent::ToolCall {
+                    tool_call_id: id,
+                    title,
+                    kind: Some("mcp".to_string()),
+                    status: "running".to_string(),
+                },
+            ))
+        }
+        "dynamicToolCall" | "dynamic_tool_call" => {
+            let tool = item.get("tool").and_then(Value::as_str).unwrap_or("tool");
+            Some((
+                id.clone(),
+                AgentEvent::ToolCall {
+                    tool_call_id: id,
+                    title: tool.to_string(),
+                    kind: Some("tool".to_string()),
+                    status: "running".to_string(),
+                },
+            ))
+        }
+        "webSearch" | "web_search" => {
+            let title = match item.get("query").and_then(Value::as_str) {
+                Some(q) if !q.trim().is_empty() => format!("Search: {}", truncate_cap(q.trim(), 80)),
+                _ => "Web search".to_string(),
+            };
+            Some((
+                id.clone(),
+                AgentEvent::ToolCall {
+                    tool_call_id: id,
+                    title,
+                    kind: Some("search".to_string()),
+                    status: "running".to_string(),
+                },
+            ))
+        }
+        "collabAgentToolCall" => {
+            let tool = item.get("tool").and_then(Value::as_str).unwrap_or("agent");
+            Some((
+                id.clone(),
+                AgentEvent::ToolCall {
+                    tool_call_id: id,
+                    title: tool.to_string(),
+                    kind: Some("agent".to_string()),
+                    status: "running".to_string(),
+                },
+            ))
+        }
+        _ => None,
+    }
+}
+
+fn extract_thread_id(result: &Value) -> Option<String> {
+    result
+        .get("thread")
+        .and_then(|t| t.get("id"))
+        .and_then(Value::as_str)
+        .or_else(|| result.get("threadId").and_then(Value::as_str))
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+}
+
+fn extract_thread_model(result: &Value) -> Option<String> {
+    result
+        .get("model")
+        .and_then(Value::as_str)
+        .or_else(|| {
+            result
+                .get("thread")
+                .and_then(|t| t.get("model"))
+                .and_then(Value::as_str)
+        })
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+}
+
+fn extract_turn_id(value: &Value) -> Option<String> {
+    value
+        .get("turn")
+        .and_then(|t| t.get("id"))
+        .and_then(Value::as_str)
+        .or_else(|| value.get("turnId").and_then(Value::as_str))
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+}
+
+fn extract_delta_text(params: &Value) -> Option<String> {
+    params
+        .get("delta")
+        .and_then(Value::as_str)
+        .or_else(|| params.get("text").and_then(Value::as_str))
+        .or_else(|| {
+            params
+                .get("msg")
+                .and_then(|m| m.get("delta"))
+                .and_then(Value::as_str)
+        })
+        .map(str::to_string)
+}
+
+fn extract_error_message(value: &Value) -> String {
+    let err_obj = value.get("error");
+    let primary = err_obj
+        .and_then(|e| e.get("message"))
+        .and_then(Value::as_str)
+        .or_else(|| err_obj.and_then(Value::as_str))
+        .or_else(|| value.get("message").and_then(Value::as_str));
+    let details = err_obj
+        .and_then(|e| e.get("additionalDetails"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    match (primary, details) {
+        (Some(msg), Some(extra)) => format!("{msg} ({extra})"),
+        (Some(msg), None) => msg.to_string(),
+        (None, Some(extra)) => extra.to_string(),
+        (None, None) => "Codex turn failed".to_string(),
+    }
+}
+
+fn extract_reasoning_item_text(item: &Value) -> Option<String> {
+    if let Some(arr) = item.get("summary").and_then(Value::as_array) {
+        let joined: Vec<&str> = arr.iter().filter_map(Value::as_str).collect();
+        if !joined.is_empty() {
+            return Some(joined.join("\n"));
+        }
+    }
+    if let Some(arr) = item.get("content").and_then(Value::as_array) {
+        let joined: Vec<&str> = arr.iter().filter_map(Value::as_str).collect();
+        if !joined.is_empty() {
+            return Some(joined.join("\n"));
+        }
+    }
+    item.get("text")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+}
+
+fn extract_command_string(val: Option<&Value>) -> Option<String> {
+    let val = val?;
+    if let Some(s) = val.as_str() {
+        return Some(s.to_string());
+    }
+    if let Some(arr) = val.as_array() {
+        let parts: Vec<&str> = arr.iter().filter_map(Value::as_str).collect();
+        if !parts.is_empty() {
+            return Some(parts.join(" "));
+        }
+    }
+    None
+}
+
+fn format_file_changes_title(item: &Value) -> String {
+    let paths: Vec<&str> = item
+        .get("changes")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|c| c.get("path").and_then(Value::as_str))
+                .collect()
+        })
+        .unwrap_or_default();
+    if paths.is_empty() {
+        "File change".to_string()
+    } else {
+        format!("Edit: {}", truncate_cap(&paths.join(", "), 80))
+    }
+}
+
+fn format_file_changes(item: &Value) -> Option<String> {
+    let changes = item.get("changes").and_then(Value::as_array)?;
+    let lines: Vec<String> = changes
+        .iter()
+        .filter_map(|c| {
+            let path = c.get("path").and_then(Value::as_str)?;
+            let kind = c
+                .get("kind")
+                .and_then(|k| k.as_str().or_else(|| k.get("type").and_then(Value::as_str)))
+                .unwrap_or("update");
+            Some(format!("{kind}: {path}"))
+        })
+        .collect();
+    if lines.is_empty() {
+        None
+    } else {
+        Some(lines.join("\n"))
+    }
+}
+
+fn rpc_id_string(id: &Value) -> String {
+    match id {
+        Value::String(s) => s.clone(),
+        other => other.to_string(),
+    }
+}
+
+fn truncate_cap(s: &str, max: usize) -> String {
+    if s.len() <= max {
+        return s.to_string();
+    }
+    let mut end = max;
+    while end > 0 && !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}…", &s[..end])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::{Path, PathBuf};
+
+    struct TempTestDir {
+        path: PathBuf,
+    }
+
+    impl TempTestDir {
+        fn new(prefix: &str) -> Self {
+            let path = std::env::temp_dir().join(format!("{prefix}-{}", uuid::Uuid::new_v4()));
+            std::fs::create_dir_all(&path).expect("create temp test dir");
+            Self { path }
+        }
+
+        fn path(&self) -> &Path {
+            &self.path
+        }
+    }
+
+    impl Drop for TempTestDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.path);
+        }
+    }
+
+    /// Write a scripted mock `codex` executable (Python 3) that speaks the
+    /// `codex app-server` JSON-RPC 2.0 protocol and logs every spawn, request,
+    /// response, and clean exit to `log_path`.
+    fn write_mock_codex_binary(dir: &Path, log_path: &Path) -> String {
+        let script_path = dir.join("mock-codex");
+        let script = r#"#!/usr/bin/env python3
+import json
+import os
+import sys
+
+log_path = os.environ["MOCK_CODEX_LOG"]
+mode = os.environ.get("MOCK_CODEX_MODE", "standard")
+pid = os.getpid()
+
+def log(entry):
+    entry["pid"] = pid
+    with open(log_path, "a", encoding="utf-8") as f:
+        f.write(json.dumps(entry) + "\n")
+
+def send(obj):
+    sys.stdout.write(json.dumps(obj) + "\n")
+    sys.stdout.flush()
+
+log({"event": "spawn", "argv": sys.argv[1:]})
+
+if len(sys.argv) < 2 or sys.argv[1] != "app-server":
+    sys.stderr.write(f"unexpected args: {sys.argv[1:]}\n")
+    sys.exit(2)
+
+turn_counter = 0
+active_thread_id = None
+pending_turn = None
+
+for raw_line in sys.stdin:
+    line = raw_line.strip()
+    if not line:
+        continue
+    msg = json.loads(line)
+    log({"event": "recv", "msg": msg})
+
+    method = msg.get("method")
+    rpc_id = msg.get("id")
+    params = msg.get("params") or {}
+
+    # Client response to our server-initiated approval / user-input request.
+    if method is None and rpc_id is not None:
+        if mode == "ask":
+            if rpc_id == 101:
+                # Command approval received -> next send a file change approval.
+                send({
+                    "id": 102,
+                    "method": "item/fileChange/requestApproval",
+                    "params": {
+                        "threadId": active_thread_id,
+                        "turnId": pending_turn,
+                        "itemId": "fc-1",
+                        "reason": "Write summary file",
+                        "grantRoot": "/tmp",
+                        "startedAtMs": 1001,
+                    },
+                })
+            elif rpc_id == 102:
+                # File approval received -> next send a user input request.
+                send({
+                    "id": 103,
+                    "method": "item/tool/requestUserInput",
+                    "params": {
+                        "threadId": active_thread_id,
+                        "turnId": pending_turn,
+                        "itemId": "ui-1",
+                        "isBlocking": True,
+                        "questions": [
+                            {
+                                "id": "q-env",
+                                "header": "Environment",
+                                "question": "Which target environment?",
+                                "options": [
+                                    {"label": "staging", "description": "Staging cluster"},
+                                    {"label": "prod", "description": "Production cluster"},
+                                ],
+                            }
+                        ],
+                    },
+                })
+            elif rpc_id == 103:
+                send({
+                    "method": "item/agentMessage/delta",
+                    "params": {
+                        "threadId": active_thread_id,
+                        "turnId": pending_turn,
+                        "itemId": "msg-approval",
+                        "delta": "All approvals processed.",
+                    },
+                })
+                send({
+                    "method": "turn/completed",
+                    "params": {
+                        "threadId": active_thread_id,
+                        "turn": {"id": pending_turn, "status": "completed"},
+                    },
+                })
+                pending_turn = None
+        continue
+
+    if method == "initialize":
+        send({
+            "id": rpc_id,
+            "result": {
+                "userAgent": "mock-codex/0.180.0",
+                "platformOs": "linux",
+            },
+        })
+    elif method == "initialized":
+        pass
+    elif method == "thread/start":
+        active_thread_id = os.environ.get("MOCK_THREAD_ID", "thr-started-1")
+        send({
+            "id": rpc_id,
+            "result": {
+                "thread": {
+                    "id": active_thread_id,
+                    "model": params.get("model") or "gpt-6.3-astra",
+                },
+                "model": params.get("model") or "gpt-6.3-astra",
+            },
+        })
+    elif method == "thread/resume":
+        if mode == "resume_not_found":
+            send({
+                "id": rpc_id,
+                "error": {"code": -32602, "message": "thread not found"},
+            })
+        else:
+            active_thread_id = params.get("threadId", "thr-resumed-1")
+            send({
+                "id": rpc_id,
+                "result": {
+                    "thread": {"id": active_thread_id},
+                    "model": params.get("model") or "gpt-6.3-astra",
+                },
+            })
+    elif method == "turn/start":
+        turn_counter += 1
+        turn_id = f"turn-{turn_counter}"
+        pending_turn = turn_id
+        send({
+            "id": rpc_id,
+            "result": {"turn": {"id": turn_id, "status": "inProgress"}},
+        })
+        send({
+            "method": "turn/started",
+            "params": {
+                "threadId": active_thread_id,
+                "turn": {"id": turn_id, "status": "inProgress"},
+            },
+        })
+
+        prompt_text = ""
+        inp = params.get("input") or []
+        if inp and isinstance(inp[0], dict):
+            prompt_text = inp[0].get("text", "")
+
+        if mode == "ask":
+            send({
+                "id": 101,
+                "method": "item/commandExecution/requestApproval",
+                "params": {
+                    "threadId": active_thread_id,
+                    "turnId": turn_id,
+                    "itemId": "cmd-1",
+                    "command": "rm -rf /tmp/cache",
+                    "reason": "Clear temporary cache",
+                    "startedAtMs": 1000,
+                },
+            })
+        elif mode == "fail":
+            send({
+                "method": "error",
+                "params": {
+                    "threadId": active_thread_id,
+                    "turnId": turn_id,
+                    "willRetry": False,
+                    "error": {"message": "rate limit exceeded"},
+                },
+            })
+            send({
+                "method": "turn/completed",
+                "params": {
+                    "threadId": active_thread_id,
+                    "turn": {
+                        "id": turn_id,
+                        "status": "failed",
+                        "error": {"message": "rate limit exceeded"},
+                    },
+                },
+            })
+            pending_turn = None
+        elif mode == "cancel" and turn_counter == 1:
+            # Stay active until turn/interrupt arrives.
+            send({
+                "method": "item/agentMessage/delta",
+                "params": {
+                    "threadId": active_thread_id,
+                    "turnId": turn_id,
+                    "itemId": "msg-cancel",
+                    "delta": "Working...",
+                },
+            })
+        else:
+            # Rich streaming turn: reasoning, tools, deltas, completed.
+            send({
+                "method": "item/reasoning/summaryTextDelta",
+                "params": {
+                    "threadId": active_thread_id,
+                    "turnId": turn_id,
+                    "itemId": "rsn-1",
+                    "summaryIndex": 0,
+                    "delta": "Plan step 1. ",
+                },
+            })
+            send({
+                "method": "item/reasoning/textDelta",
+                "params": {
+                    "threadId": active_thread_id,
+                    "turnId": turn_id,
+                    "itemId": "rsn-1",
+                    "contentIndex": 0,
+                    "delta": "Checking files.",
+                },
+            })
+            send({
+                "method": "item/completed",
+                "params": {
+                    "threadId": active_thread_id,
+                    "turnId": turn_id,
+                    "item": {
+                        "id": "rsn-1",
+                        "type": "reasoning",
+                        "summary": ["Plan step 1. "],
+                        "content": ["Checking files."],
+                    },
+                },
+            })
+            send({
+                "method": "item/started",
+                "params": {
+                    "threadId": active_thread_id,
+                    "turnId": turn_id,
+                    "item": {
+                        "id": "cmd-1",
+                        "type": "commandExecution",
+                        "command": "echo hi",
+                        "status": "inProgress",
+                    },
+                },
+            })
+            send({
+                "method": "item/completed",
+                "params": {
+                    "threadId": active_thread_id,
+                    "turnId": turn_id,
+                    "item": {
+                        "id": "cmd-1",
+                        "type": "commandExecution",
+                        "command": "echo hi",
+                        "status": "completed",
+                        "exitCode": 0,
+                        "aggregatedOutput": "hi\n",
+                    },
+                },
+            })
+            send({
+                "method": "item/started",
+                "params": {
+                    "threadId": active_thread_id,
+                    "turnId": turn_id,
+                    "item": {
+                        "id": "mcp-1",
+                        "type": "mcpToolCall",
+                        "server": "github",
+                        "tool": "list_prs",
+                        "status": "inProgress",
+                    },
+                },
+            })
+            send({
+                "method": "item/completed",
+                "params": {
+                    "threadId": active_thread_id,
+                    "turnId": turn_id,
+                    "item": {
+                        "id": "mcp-1",
+                        "type": "mcpToolCall",
+                        "server": "github",
+                        "tool": "list_prs",
+                        "status": "completed",
+                        "result": {"count": 2},
+                    },
+                },
+            })
+            send({
+                "method": "item/agentMessage/delta",
+                "params": {
+                    "threadId": active_thread_id,
+                    "turnId": turn_id,
+                    "itemId": "msg-1",
+                    "delta": f"Reply({params.get('model')}/{params.get('effort')}): ",
+                },
+            })
+            send({
+                "method": "item/agentMessage/delta",
+                "params": {
+                    "threadId": active_thread_id,
+                    "turnId": turn_id,
+                    "itemId": "msg-1",
+                    "delta": prompt_text,
+                },
+            })
+            # Completed agentMessage should NOT duplicate streamed delta text.
+            send({
+                "method": "item/completed",
+                "params": {
+                    "threadId": active_thread_id,
+                    "turnId": turn_id,
+                    "item": {
+                        "id": "msg-1",
+                        "type": "agentMessage",
+                        "text": f"Reply({params.get('model')}/{params.get('effort')}): {prompt_text}",
+                    },
+                },
+            })
+            send({
+                "method": "turn/completed",
+                "params": {
+                    "threadId": active_thread_id,
+                    "turn": {"id": turn_id, "status": "completed"},
+                },
+            })
+            pending_turn = None
+    elif method == "turn/interrupt":
+        send({"id": rpc_id, "result": {}})
+        send({
+            "method": "turn/completed",
+            "params": {
+                "threadId": active_thread_id,
+                "turn": {
+                    "id": params.get("turnId") or pending_turn,
+                    "status": "interrupted",
+                },
+            },
+        })
+        pending_turn = None
+
+log({"event": "exit"})
+"#;
+        std::fs::write(&script_path, script).expect("write mock codex script");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mut perms = std::fs::metadata(&script_path).unwrap().permissions();
+            perms.set_mode(0o755);
+            std::fs::set_permissions(&script_path, perms).unwrap();
+        }
+        let _ = log_path;
+        script_path.to_string_lossy().into_owned()
+    }
+
+    fn read_mock_log(log_path: &Path) -> Vec<Value> {
+        let Ok(content) = std::fs::read_to_string(log_path) else {
+            return Vec::new();
+        };
+        content
+            .lines()
+            .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+            .collect()
+    }
+
+    async fn collect_until(
+        rx: &mut mpsc::Receiver<MachineToHub>,
+        mut done: impl FnMut(&MachineToHub) -> bool,
+    ) -> Vec<MachineToHub> {
+        let mut out = Vec::new();
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        loop {
+            match tokio::time::timeout_at(deadline, rx.recv()).await {
+                Ok(Some(msg)) => {
+                    let finished = done(&msg);
+                    out.push(msg);
+                    if finished {
+                        return out;
+                    }
+                }
+                _ => panic!("timed out waiting for expected message; collected: {out:?}"),
+            }
+        }
+    }
+
+    fn events_of(msgs: &[MachineToHub]) -> Vec<&AgentEvent> {
+        msgs.iter()
+            .filter_map(|m| match m {
+                MachineToHub::AgentSessionEvent { event, .. } => Some(event),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn is_turn_ended_idle(saw_turn_end: &mut bool, msg: &MachineToHub) -> bool {
+        if matches!(
+            msg,
+            MachineToHub::AgentSessionEvent {
+                event: AgentEvent::TurnEnded { .. },
+                ..
+            }
+        ) {
+            *saw_turn_end = true;
+        }
+        *saw_turn_end
+            && matches!(
+                msg,
+                MachineToHub::AgentSessionUpdate {
+                    status: Some(AgentSessionStatus::Idle),
+                    ..
+                }
+            )
+    }
+
+    #[test]
+    fn parse_model_and_effort_variants() {
+        assert_eq!(
+            parse_model_and_effort("gpt-6.3-astra"),
+            (Some("gpt-6.3-astra".to_string()), None)
+        );
+        assert_eq!(
+            parse_model_and_effort("gpt-6.3-astra::high"),
+            (Some("gpt-6.3-astra".to_string()), Some("high".to_string()))
+        );
+        assert_eq!(
+            parse_model_and_effort("gpt-6.3-astra@medium"),
+            (
+                Some("gpt-6.3-astra".to_string()),
+                Some("medium".to_string())
+            )
+        );
+        assert_eq!(parse_model_and_effort("  "), (None, None));
+        assert_eq!(
+            parse_model_and_effort("gpt-6.3-astra::"),
+            (Some("gpt-6.3-astra".to_string()), None)
+        );
+    }
+
+    #[tokio::test]
+    async fn handshake_thread_start_and_streaming_events() {
+        let dir = TempTestDir::new("offdesk-codex-basic");
+        let log_path = dir.path().join("mock.jsonl");
+        let binary = write_mock_codex_binary(dir.path(), &log_path);
+
+        let (tx, mut rx) = mpsc::channel(128);
+        let env = HashMap::from([
+            (
+                "MOCK_CODEX_LOG".to_string(),
+                log_path.to_string_lossy().into_owned(),
+            ),
+            ("MOCK_THREAD_ID".to_string(), "thr-basic-42".to_string()),
+            ("SECRET_TOKEN".to_string(), "super-secret-value".to_string()),
+        ]);
+
+        let handle = spawn_codex_app_server_session(
+            "sess-1".to_string(),
+            binary,
+            dir.path().to_string_lossy().into_owned(),
+            true,
+            None,
+            Some("gpt-6.3-astra".to_string()),
+            0,
+            env,
+            Some("Be concise.".to_string()),
+            None,
+            tx,
+        );
+
+        let ready = collect_until(&mut rx, |m| {
+            matches!(
+                m,
+                MachineToHub::AgentSessionUpdate {
+                    status: Some(AgentSessionStatus::Idle),
+                    acp_session_id: Some(_),
+                    ..
+                }
+            )
+        })
+        .await;
+
+        assert!(ready.iter().any(|m| matches!(
+            m,
+            MachineToHub::AgentSessionUpdate {
+                acp_session_id: Some(tid),
+                current_model_id: Some(model),
+                ..
+            } if tid == "thr-basic-42" && model == "gpt-6.3-astra"
+        )));
+
+        handle
+            .cmd_tx
+            .send(SessionCommand::Prompt {
+                text: "hello super-secret-value".to_string(),
+                system_prompt_delta: None,
+            })
+            .await
+            .unwrap();
+
+        let mut saw_end = false;
+        let turn_msgs = collect_until(&mut rx, |m| is_turn_ended_idle(&mut saw_end, m)).await;
+        let evs = events_of(&turn_msgs);
+
+        assert!(matches!(
+            evs[0],
+            AgentEvent::UserMessage { text } if text == "hello super-secret-value"
+        ));
+        assert!(evs
+            .iter()
+            .any(|e| matches!(e, AgentEvent::ThoughtChunk { text } if text == "Plan step 1. ")));
+        assert!(evs
+            .iter()
+            .any(|e| matches!(e, AgentEvent::ThoughtChunk { text } if text == "Checking files.")));
+        assert!(evs.iter().any(|e| matches!(
+            e,
+            AgentEvent::ToolCall {
+                tool_call_id,
+                kind: Some(kind),
+                status,
+                ..
+            } if tool_call_id == "cmd-1" && kind == "command" && status == "running"
+        )));
+        assert!(evs.iter().any(|e| matches!(
+            e,
+            AgentEvent::ToolCallUpdate {
+                tool_call_id,
+                status: Some(status),
+                content: Some(content),
+            } if tool_call_id == "cmd-1" && status == "completed" && content.contains("hi")
+        )));
+        assert!(evs.iter().any(|e| matches!(
+            e,
+            AgentEvent::ToolCall {
+                tool_call_id,
+                title,
+                kind: Some(kind),
+                ..
+            } if tool_call_id == "mcp-1" && title == "github/list_prs" && kind == "mcp"
+        )));
+
+        // Streamed text chunks should NOT be duplicated by item/completed, and secrets are redacted.
+        let streamed_text: String = evs
+            .iter()
+            .filter_map(|e| match e {
+                AgentEvent::AgentMessageChunk { text } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            streamed_text,
+            "Reply(gpt-6.3-astra/None): hello [REDACTED:SECRET_TOKEN]"
+        );
+
+        assert!(evs.iter().any(|e| matches!(
+            e,
+            AgentEvent::TurnEnded { stop_reason } if stop_reason == "end_turn"
+        )));
+
+        // Verify handshake & thread/start wire requests.
+        let log = read_mock_log(&log_path);
+        let methods: Vec<&str> = log
+            .iter()
+            .filter(|e| e["event"] == "recv")
+            .filter_map(|e| e["msg"]["method"].as_str())
+            .collect();
+        assert_eq!(
+            methods,
+            vec!["initialize", "initialized", "thread/start", "turn/start"]
+        );
+
+        let thread_start = log
+            .iter()
+            .find(|e| e["event"] == "recv" && e["msg"]["method"] == "thread/start")
+            .unwrap();
+        assert_eq!(
+            thread_start["msg"]["params"]["developerInstructions"],
+            "Be concise."
+        );
+        assert_eq!(thread_start["msg"]["params"]["approvalPolicy"], "never");
+
+        handle.cmd_tx.send(SessionCommand::Kill).await.unwrap();
+        collect_until(&mut rx, |m| {
+            matches!(m, MachineToHub::AgentSessionExited { .. })
+        })
+        .await;
+        assert!(handle.ended.load(Ordering::Acquire));
+    }
+
+    #[tokio::test]
+    async fn zero_restart_set_model_and_effort_switching() {
+        let dir = TempTestDir::new("offdesk-codex-model");
+        let log_path = dir.path().join("mock.jsonl");
+        let binary = write_mock_codex_binary(dir.path(), &log_path);
+
+        let (tx, mut rx) = mpsc::channel(128);
+        let env = HashMap::from([(
+            "MOCK_CODEX_LOG".to_string(),
+            log_path.to_string_lossy().into_owned(),
+        )]);
+
+        let handle = spawn_codex_app_server_session(
+            "sess-model".to_string(),
+            binary,
+            dir.path().to_string_lossy().into_owned(),
+            true,
+            None,
+            Some("gpt-6.3-astra".to_string()),
+            0,
+            env,
+            None,
+            None,
+            tx,
+        );
+
+        collect_until(&mut rx, |m| {
+            matches!(
+                m,
+                MachineToHub::AgentSessionUpdate {
+                    acp_session_id: Some(_),
+                    ..
+                }
+            )
+        })
+        .await;
+
+        // Switch model + effort via `::` syntax with zero process restart.
+        handle
+            .cmd_tx
+            .send(SessionCommand::SetModel {
+                model_id: "gpt-6.3-astra::high".to_string(),
+            })
+            .await
+            .unwrap();
+
+        let update = collect_until(&mut rx, |m| {
+            matches!(
+                m,
+                MachineToHub::AgentSessionUpdate {
+                    current_model_id: Some(ref mid),
+                    ..
+                } if mid == "gpt-6.3-astra::high"
+            )
+        })
+        .await;
+        assert!(!update.is_empty());
+
+        handle
+            .cmd_tx
+            .send(SessionCommand::Prompt {
+                text: "turn one".to_string(),
+                system_prompt_delta: None,
+            })
+            .await
+            .unwrap();
+        let mut saw_end = false;
+        let t1 = collect_until(&mut rx, |m| is_turn_ended_idle(&mut saw_end, m)).await;
+        let t1_text: String = events_of(&t1)
+            .iter()
+            .filter_map(|e| match e {
+                AgentEvent::AgentMessageChunk { text } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(t1_text, "Reply(gpt-6.3-astra/high): turn one");
+
+        // Switch again via `@` syntax.
+        handle
+            .cmd_tx
+            .send(SessionCommand::SetModel {
+                model_id: "gpt-6.3-astra@medium".to_string(),
+            })
+            .await
+            .unwrap();
+        handle
+            .cmd_tx
+            .send(SessionCommand::Prompt {
+                text: "turn two".to_string(),
+                system_prompt_delta: None,
+            })
+            .await
+            .unwrap();
+        let mut saw_end2 = false;
+        let t2 = collect_until(&mut rx, |m| is_turn_ended_idle(&mut saw_end2, m)).await;
+        let t2_text: String = events_of(&t2)
+            .iter()
+            .filter_map(|e| match e {
+                AgentEvent::AgentMessageChunk { text } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(t2_text, "Reply(gpt-6.3-astra/medium): turn two");
+
+        // Exactly ONE spawn happened — zero restarts across model/effort switches!
+        let log = read_mock_log(&log_path);
+        let spawns: Vec<i64> = log
+            .iter()
+            .filter(|e| e["event"] == "spawn")
+            .filter_map(|e| e["pid"].as_i64())
+            .collect();
+        assert_eq!(spawns.len(), 1, "expected zero restarts, got spawns: {spawns:?}");
+
+        let turn_starts: Vec<&Value> = log
+            .iter()
+            .filter(|e| e["event"] == "recv" && e["msg"]["method"] == "turn/start")
+            .collect();
+        assert_eq!(turn_starts.len(), 2);
+        assert_eq!(turn_starts[0]["msg"]["params"]["model"], "gpt-6.3-astra");
+        assert_eq!(turn_starts[0]["msg"]["params"]["effort"], "high");
+        assert_eq!(turn_starts[1]["msg"]["params"]["model"], "gpt-6.3-astra");
+        assert_eq!(turn_starts[1]["msg"]["params"]["effort"], "medium");
+
+        handle.cmd_tx.send(SessionCommand::Kill).await.unwrap();
+        collect_until(&mut rx, |m| {
+            matches!(m, MachineToHub::AgentSessionExited { .. })
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn server_initiated_approval_request_and_answer() {
+        let dir = TempTestDir::new("offdesk-codex-approval");
+        let log_path = dir.path().join("mock.jsonl");
+        let binary = write_mock_codex_binary(dir.path(), &log_path);
+
+        let (tx, mut rx) = mpsc::channel(128);
+        let env = HashMap::from([
+            (
+                "MOCK_CODEX_LOG".to_string(),
+                log_path.to_string_lossy().into_owned(),
+            ),
+            ("MOCK_CODEX_MODE".to_string(), "ask".to_string()),
+        ]);
+
+        let handle = spawn_codex_app_server_session(
+            "sess-approval".to_string(),
+            binary,
+            dir.path().to_string_lossy().into_owned(),
+            false,
+            None,
+            None,
+            0,
+            env,
+            None,
+            None,
+            tx,
+        );
+
+        collect_until(&mut rx, |m| {
+            matches!(
+                m,
+                MachineToHub::AgentSessionUpdate {
+                    acp_session_id: Some(_),
+                    ..
+                }
+            )
+        })
+        .await;
+
+        handle
+            .cmd_tx
+            .send(SessionCommand::Prompt {
+                text: "clean cache and deploy".to_string(),
+                system_prompt_delta: None,
+            })
+            .await
+            .unwrap();
+
+        // 1. Command execution approval (id=101)
+        let q1_msgs = collect_until(&mut rx, |m| {
+            matches!(
+                m,
+                MachineToHub::AgentSessionUpdate {
+                    status: Some(AgentSessionStatus::Asked),
+                    ..
+                }
+            )
+        })
+        .await;
+        assert!(events_of(&q1_msgs).iter().any(|e| matches!(
+            e,
+            AgentEvent::Question { request_id, prompt, options }
+                if request_id == "101"
+                && prompt.contains("rm -rf /tmp/cache")
+                && options.iter().any(|o| o.id == "accept")
+                && options.iter().any(|o| o.id == "decline")
+        )));
+
+        handle
+            .cmd_tx
+            .send(SessionCommand::Answer {
+                request_id: "101".to_string(),
+                option_id: Some("accept".to_string()),
+                text: None,
+            })
+            .await
+            .unwrap();
+
+        // 2. File change approval (id=102) -> decline
+        let q2_msgs = collect_until(&mut rx, |m| {
+            matches!(
+                m,
+                MachineToHub::AgentSessionUpdate {
+                    status: Some(AgentSessionStatus::Asked),
+                    ..
+                }
+            )
+        })
+        .await;
+        assert!(events_of(&q2_msgs).iter().any(|e| matches!(
+            e,
+            AgentEvent::QuestionResolved { request_id } if request_id == "101"
+        )));
+        assert!(events_of(&q2_msgs).iter().any(|e| matches!(
+            e,
+            AgentEvent::Question { request_id, .. } if request_id == "102"
+        )));
+
+        handle
+            .cmd_tx
+            .send(SessionCommand::Answer {
+                request_id: "102".to_string(),
+                option_id: Some("decline".to_string()),
+                text: None,
+            })
+            .await
+            .unwrap();
+
+        // 3. Tool user input request (id=103) -> answer with option
+        let q3_msgs = collect_until(&mut rx, |m| {
+            matches!(
+                m,
+                MachineToHub::AgentSessionUpdate {
+                    status: Some(AgentSessionStatus::Asked),
+                    ..
+                }
+            )
+        })
+        .await;
+        assert!(events_of(&q3_msgs).iter().any(|e| matches!(
+            e,
+            AgentEvent::Question { request_id, prompt, options }
+                if request_id == "103"
+                && prompt.contains("Which target environment?")
+                && options.len() == 2
+        )));
+
+        handle
+            .cmd_tx
+            .send(SessionCommand::Answer {
+                request_id: "103".to_string(),
+                option_id: Some("staging".to_string()),
+                text: None,
+            })
+            .await
+            .unwrap();
+
+        let mut saw_end = false;
+        let done_msgs = collect_until(&mut rx, |m| is_turn_ended_idle(&mut saw_end, m)).await;
+        assert!(events_of(&done_msgs).iter().any(|e| matches!(
+            e,
+            AgentEvent::AgentMessageChunk { text } if text == "All approvals processed."
+        )));
+        assert!(events_of(&done_msgs).iter().any(|e| matches!(
+            e,
+            AgentEvent::TurnEnded { stop_reason } if stop_reason == "end_turn"
+        )));
+
+        // Verify exact JSON-RPC replies received by mock server.
+        let log = read_mock_log(&log_path);
+        let r101 = log
+            .iter()
+            .find(|e| e["event"] == "recv" && e["msg"]["id"] == 101)
+            .unwrap();
+        assert_eq!(r101["msg"]["result"]["decision"], "accept");
+
+        let r102 = log
+            .iter()
+            .find(|e| e["event"] == "recv" && e["msg"]["id"] == 102)
+            .unwrap();
+        assert_eq!(r102["msg"]["result"]["decision"], "decline");
+
+        let r103 = log
+            .iter()
+            .find(|e| e["event"] == "recv" && e["msg"]["id"] == 103)
+            .unwrap();
+        assert_eq!(
+            r103["msg"]["result"]["answers"]["q-env"]["answers"],
+            json!(["staging"])
+        );
+
+        handle.cmd_tx.send(SessionCommand::Kill).await.unwrap();
+        collect_until(&mut rx, |m| {
+            matches!(m, MachineToHub::AgentSessionExited { .. })
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn cancel_sends_turn_interrupt_without_killing_server() {
+        let dir = TempTestDir::new("offdesk-codex-cancel");
+        let log_path = dir.path().join("mock.jsonl");
+        let binary = write_mock_codex_binary(dir.path(), &log_path);
+
+        let (tx, mut rx) = mpsc::channel(128);
+        let env = HashMap::from([
+            (
+                "MOCK_CODEX_LOG".to_string(),
+                log_path.to_string_lossy().into_owned(),
+            ),
+            ("MOCK_CODEX_MODE".to_string(), "cancel".to_string()),
+        ]);
+
+        let handle = spawn_codex_app_server_session(
+            "sess-cancel".to_string(),
+            binary,
+            dir.path().to_string_lossy().into_owned(),
+            true,
+            None,
+            None,
+            0,
+            env,
+            None,
+            None,
+            tx,
+        );
+
+        collect_until(&mut rx, |m| {
+            matches!(
+                m,
+                MachineToHub::AgentSessionUpdate {
+                    acp_session_id: Some(_),
+                    ..
+                }
+            )
+        })
+        .await;
+
+        handle
+            .cmd_tx
+            .send(SessionCommand::Prompt {
+                text: "long task".to_string(),
+                system_prompt_delta: None,
+            })
+            .await
+            .unwrap();
+
+        // Wait until first delta arrives (confirming turn is active with turnId).
+        collect_until(&mut rx, |m| {
+            matches!(
+                m,
+                MachineToHub::AgentSessionEvent {
+                    event: AgentEvent::AgentMessageChunk { .. },
+                    ..
+                }
+            )
+        })
+        .await;
+
+        handle.cmd_tx.send(SessionCommand::Cancel).await.unwrap();
+
+        let mut saw_end = false;
+        let cancel_msgs = collect_until(&mut rx, |m| is_turn_ended_idle(&mut saw_end, m)).await;
+        assert!(events_of(&cancel_msgs).iter().any(|e| matches!(
+            e,
+            AgentEvent::TurnEnded { stop_reason } if stop_reason == "cancelled"
+        )));
+
+        // Next prompt still runs on the EXACT SAME warm server PID!
+        handle
+            .cmd_tx
+            .send(SessionCommand::Prompt {
+                text: "follow up".to_string(),
+                system_prompt_delta: None,
+            })
+            .await
+            .unwrap();
+        let mut saw_end2 = false;
+        let follow_msgs = collect_until(&mut rx, |m| is_turn_ended_idle(&mut saw_end2, m)).await;
+        assert!(events_of(&follow_msgs).iter().any(|e| matches!(
+            e,
+            AgentEvent::TurnEnded { stop_reason } if stop_reason == "end_turn"
+        )));
+
+        let log = read_mock_log(&log_path);
+        let spawns: Vec<i64> = log
+            .iter()
+            .filter(|e| e["event"] == "spawn")
+            .filter_map(|e| e["pid"].as_i64())
+            .collect();
+        assert_eq!(spawns.len(), 1, "Cancel must NOT kill codex app-server");
+
+        let interrupt = log
+            .iter()
+            .find(|e| e["event"] == "recv" && e["msg"]["method"] == "turn/interrupt")
+            .expect("turn/interrupt must be sent");
+        assert_eq!(interrupt["msg"]["params"]["turnId"], "turn-1");
+
+        handle.cmd_tx.send(SessionCommand::Kill).await.unwrap();
+        collect_until(&mut rx, |m| {
+            matches!(m, MachineToHub::AgentSessionExited { .. })
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn idle_auto_release_kills_child_and_respawns_with_thread_resume() {
+        let dir = TempTestDir::new("offdesk-codex-idle");
+        let log_path = dir.path().join("mock.jsonl");
+        let binary = write_mock_codex_binary(dir.path(), &log_path);
+
+        let (tx, mut rx) = mpsc::channel(128);
+        let env = HashMap::from([
+            (
+                "MOCK_CODEX_LOG".to_string(),
+                log_path.to_string_lossy().into_owned(),
+            ),
+            ("MOCK_THREAD_ID".to_string(), "thr-serverless-99".to_string()),
+        ]);
+
+        let handle = spawn_codex_app_server_session_with_idle_timeout(
+            "sess-idle".to_string(),
+            binary,
+            dir.path().to_string_lossy().into_owned(),
+            true,
+            None,
+            Some("gpt-6.3-astra".to_string()),
+            0,
+            env,
+            None,
+            None,
+            Duration::from_millis(50),
+            tx,
+        );
+
+        collect_until(&mut rx, |m| {
+            matches!(
+                m,
+                MachineToHub::AgentSessionUpdate {
+                    acp_session_id: Some(ref tid),
+                    ..
+                } if tid == "thr-serverless-99"
+            )
+        })
+        .await;
+
+        // Wait for the 50ms idle timeout to release the child process.
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+        loop {
+            let log = read_mock_log(&log_path);
+            if log.iter().any(|e| e["event"] == "exit") {
+                break;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "child did not exit after idle auto-release timeout; log={log:?}"
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(
+            !handle.ended.load(Ordering::Acquire),
+            "actor must stay alive after idle child release"
+        );
+
+        // Sending a new prompt transparently respawns and calls thread/resume!
+        handle
+            .cmd_tx
+            .send(SessionCommand::Prompt {
+                text: "wake back up".to_string(),
+                system_prompt_delta: None,
+            })
+            .await
+            .unwrap();
+
+        let mut saw_end = false;
+        let wake_msgs = collect_until(&mut rx, |m| is_turn_ended_idle(&mut saw_end, m)).await;
+        assert!(events_of(&wake_msgs).iter().any(|e| matches!(
+            e,
+            AgentEvent::TurnEnded { stop_reason } if stop_reason == "end_turn"
+        )));
+
+        let log = read_mock_log(&log_path);
+        let spawn_pids: Vec<i64> = log
+            .iter()
+            .filter(|e| e["event"] == "spawn")
+            .filter_map(|e| e["pid"].as_i64())
+            .collect();
+        assert_eq!(spawn_pids.len(), 2, "expected initial spawn + respawn");
+        assert_ne!(spawn_pids[0], spawn_pids[1]);
+
+        let resume_req = log
+            .iter()
+            .find(|e| e["event"] == "recv" && e["msg"]["method"] == "thread/resume")
+            .expect("respawn must call thread/resume");
+        assert_eq!(resume_req["pid"], spawn_pids[1]);
+        assert_eq!(resume_req["msg"]["params"]["threadId"], "thr-serverless-99");
+
+        handle.cmd_tx.send(SessionCommand::Kill).await.unwrap();
+        collect_until(&mut rx, |m| {
+            matches!(m, MachineToHub::AgentSessionExited { .. })
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn resume_not_found_falls_back_to_thread_start() {
+        let dir = TempTestDir::new("offdesk-codex-resume-fallback");
+        let log_path = dir.path().join("mock.jsonl");
+        let binary = write_mock_codex_binary(dir.path(), &log_path);
+
+        let (tx, mut rx) = mpsc::channel(128);
+        let env = HashMap::from([
+            (
+                "MOCK_CODEX_LOG".to_string(),
+                log_path.to_string_lossy().into_owned(),
+            ),
+            (
+                "MOCK_CODEX_MODE".to_string(),
+                "resume_not_found".to_string(),
+            ),
+            (
+                "MOCK_THREAD_ID".to_string(),
+                "thr-fresh-fallback".to_string(),
+            ),
+        ]);
+
+        let handle = spawn_codex_app_server_session(
+            "sess-fallback".to_string(),
+            binary,
+            dir.path().to_string_lossy().into_owned(),
+            true,
+            Some("stale-thread-id".to_string()),
+            None,
+            0,
+            env,
+            None,
+            None,
+            tx,
+        );
+
+        let ready = collect_until(&mut rx, |m| {
+            matches!(
+                m,
+                MachineToHub::AgentSessionUpdate {
+                    status: Some(AgentSessionStatus::Idle),
+                    acp_session_id: Some(_),
+                    ..
+                }
+            )
+        })
+        .await;
+
+        assert!(ready.iter().any(|m| matches!(
+            m,
+            MachineToHub::AgentSessionUpdate {
+                acp_session_id: Some(tid),
+                ..
+            } if tid == "thr-fresh-fallback"
+        )));
+
+        let log = read_mock_log(&log_path);
+        let methods: Vec<&str> = log
+            .iter()
+            .filter(|e| e["event"] == "recv")
+            .filter_map(|e| e["msg"]["method"].as_str())
+            .collect();
+        assert_eq!(
+            methods,
+            vec!["initialize", "initialized", "thread/resume", "thread/start"]
+        );
+
+        handle.cmd_tx.send(SessionCommand::Kill).await.unwrap();
+        collect_until(&mut rx, |m| {
+            matches!(m, MachineToHub::AgentSessionExited { .. })
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn error_notification_and_failed_turn_emit_single_error_and_idle() {
+        let dir = TempTestDir::new("offdesk-codex-fail");
+        let log_path = dir.path().join("mock.jsonl");
+        let binary = write_mock_codex_binary(dir.path(), &log_path);
+
+        let (tx, mut rx) = mpsc::channel(128);
+        let env = HashMap::from([
+            (
+                "MOCK_CODEX_LOG".to_string(),
+                log_path.to_string_lossy().into_owned(),
+            ),
+            ("MOCK_CODEX_MODE".to_string(), "fail".to_string()),
+        ]);
+
+        let handle = spawn_codex_app_server_session(
+            "sess-fail".to_string(),
+            binary,
+            dir.path().to_string_lossy().into_owned(),
+            true,
+            None,
+            None,
+            0,
+            env,
+            None,
+            None,
+            tx,
+        );
+
+        collect_until(&mut rx, |m| {
+            matches!(
+                m,
+                MachineToHub::AgentSessionUpdate {
+                    acp_session_id: Some(_),
+                    ..
+                }
+            )
+        })
+        .await;
+
+        handle
+            .cmd_tx
+            .send(SessionCommand::Prompt {
+                text: "trigger error".to_string(),
+                system_prompt_delta: Some("Extra turn context".to_string()),
+            })
+            .await
+            .unwrap();
+
+        let mut saw_end = false;
+        let msgs = collect_until(&mut rx, |m| is_turn_ended_idle(&mut saw_end, m)).await;
+        let evs = events_of(&msgs);
+
+        let errors: Vec<&str> = evs
+            .iter()
+            .filter_map(|e| match e {
+                AgentEvent::Error { message } => Some(message.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(errors, vec!["rate limit exceeded"]);
+        assert!(evs.iter().any(|e| matches!(
+            e,
+            AgentEvent::TurnEnded { stop_reason } if stop_reason == "error"
+        )));
+
+        // Verify system_prompt_delta was prepended to turn/start input text.
+        let log = read_mock_log(&log_path);
+        let turn_start = log
+            .iter()
+            .find(|e| e["event"] == "recv" && e["msg"]["method"] == "turn/start")
+            .unwrap();
+        let input_text = turn_start["msg"]["params"]["input"][0]["text"]
+            .as_str()
+            .unwrap();
+        assert!(input_text.contains("Extra turn context"));
+        assert!(input_text.ends_with("trigger error"));
+
+        handle.cmd_tx.send(SessionCommand::Kill).await.unwrap();
+        collect_until(&mut rx, |m| {
+            matches!(m, MachineToHub::AgentSessionExited { .. })
+        })
+        .await;
+    }
+}

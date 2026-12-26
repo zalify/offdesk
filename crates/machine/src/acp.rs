@@ -395,13 +395,14 @@ impl AcpManager {
         let cwd = crate::hub_conn::expand_tilde(&cwd);
 
         // Fast path: when local `claude`, `codex`, or `agy` CLI is installed and no
-        // explicit `acp_agents` override is configured, use the direct
-        // headless stream-JSON runner (<1s startup instead of ~57s npx ACP).
+        // explicit `acp_agents` override is configured, use the direct driver
+        // (persistent bidirectional `stream-json` for Claude, `codex app-server`
+        // for Codex, headless stream-JSON for Antigravity).
         if let Some(binary) =
             crate::headless_agent::resolve_direct_binary(&self.overrides, agent_kind)
         {
-            let handle = if agent_kind == AgentKind::Claude {
-                crate::claude_stream_json::spawn_claude_stream_json_session(
+            let handle = match agent_kind {
+                AgentKind::Claude => crate::claude_stream_json::spawn_claude_stream_json_session(
                     session_id.clone(),
                     binary,
                     cwd,
@@ -413,9 +414,21 @@ impl AcpManager {
                     system_prompt_extra,
                     sandbox,
                     self.outbound.clone(),
-                )
-            } else {
-                crate::headless_agent::spawn_headless_session(
+                ),
+                AgentKind::Codex => crate::codex_app_server::spawn_codex_app_server_session(
+                    session_id.clone(),
+                    binary,
+                    cwd,
+                    auto_run,
+                    resume_acp_session_id,
+                    requested_model_id,
+                    initial_seq,
+                    env_vars,
+                    system_prompt_extra,
+                    sandbox,
+                    self.outbound.clone(),
+                ),
+                _ => crate::headless_agent::spawn_headless_session(
                     session_id.clone(),
                     agent_kind,
                     binary,
@@ -428,7 +441,7 @@ impl AcpManager {
                     system_prompt_extra,
                     sandbox,
                     self.outbound.clone(),
-                )
+                ),
             };
             self.sessions.lock().unwrap().insert(
                 session_id,
