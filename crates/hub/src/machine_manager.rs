@@ -7125,6 +7125,89 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn agy_bot_folder_trust_prompt_is_auto_answered_by_the_hub() {
+        use offdesk_protocol::{
+            AgentKey, AgentRunStatus, RunAgent, TerminalAttention, AGENT_CHOOSE_CAPABILITY,
+            AGENT_KEYS_CAPABILITY, FOLDER_TRUST_YES,
+        };
+        let pool = test_db();
+        seed_machine(&pool, "user-a", "machine-a");
+        let manager = MachineManager::new(pool.clone());
+        let (_, mut commands) = manager
+            .register_machine_with_capabilities(
+                machine("machine-a"),
+                Some("user-a".into()),
+                vec![AGENT_KEYS_CAPABILITY.into(), AGENT_CHOOSE_CAPABILITY.into()],
+            )
+            .await;
+        manager
+            .handle_machine_message(
+                "machine-a",
+                MachineToHub::ExistingTerminals {
+                    terminals: vec![terminal("machine-a", "term-agy-bot")],
+                },
+            )
+            .await;
+        // Adopt as an active Bot (without explicitly calling `agent_runs::mark_bot` on the
+        // brand-new switched run yet, matching the wake/switch timeline before PromptReady).
+        {
+            let conn = pool.get().unwrap();
+            crate::db::terminal_bots::adopt_terminal(
+                &conn,
+                "user-a",
+                &crate::db::terminal_bots::AdoptRequest {
+                    terminal_id: "term-agy-bot",
+                    name: "AgyBot",
+                    role: None,
+                    handle: Some("agybot"),
+                    space_id: None,
+                    is_manager: false,
+                },
+            )
+            .unwrap();
+        }
+        manager
+            .handle_machine_message(
+                "machine-a",
+                MachineToHub::TerminalAgent {
+                    terminal_id: "term-agy-bot".into(),
+                    agent: Some(RunAgent::Antigravity),
+                },
+            )
+            .await;
+        while commands.try_recv().is_ok() {}
+
+        manager
+            .handle_machine_message(
+                "machine-a",
+                MachineToHub::TerminalAttention {
+                    terminal_id: "term-agy-bot".into(),
+                    attention: Some(TerminalAttention::FolderTrust),
+                },
+            )
+            .await;
+        match commands
+            .try_recv()
+            .expect("the hub auto-trusts Antigravity Bot workspace prompt")
+        {
+            HubToMachine::SendAgentKeys { terminal_id, keys } => {
+                assert_eq!(
+                    (terminal_id.as_str(), keys),
+                    ("term-agy-bot", vec![AgentKey::Choose(FOLDER_TRUST_YES.into())])
+                );
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+        let runs = manager.snapshot_for_user("user-a").await.agent_runs;
+        let run = runs
+            .iter()
+            .find(|run| run.terminal_id.as_deref() == Some("term-agy-bot"))
+            .unwrap();
+        assert!(run.request.is_none(), "owner must not be prompted: {run:?}");
+        assert_ne!(run.status, AgentRunStatus::Waiting);
+    }
+
+    #[tokio::test]
     async fn answers_are_typed_into_the_terminal_once_by_a_controlling_device() {
         use super::agent_runs::{keys_for, AnswerError};
         use offdesk_protocol::{

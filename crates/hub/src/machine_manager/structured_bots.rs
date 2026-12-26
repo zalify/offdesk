@@ -16,7 +16,8 @@ use rusqlite::Connection;
 use super::bot_hibernation::{
     apply_codex_model_effort_argv, format_runtime_handoff_context, resolve_target_engine_and_model,
     strip_effort_suffix, HibernateError, SwitchBotModelOutcome, SwitchBotModelRequest,
-    SwitchRuntimeError, WakeError,
+    SwitchRuntimeError, SwitchRuntimeOutcome, SwitchRuntimeRequest, SwitchTerminalRuntimeOutcome,
+    SwitchTerminalRuntimeRequest, WakeError, SWITCH_TRANSCRIPT_BUDGET,
 };
 use super::{AgentSessionLiveEvent, MachineManager};
 use crate::db::agent_sessions::{self, row_to_info};
@@ -1449,10 +1450,88 @@ impl MachineManager {
         })
     }
 
+    /// Native structured-mode handler for `switch_bot_runtime`: switches a structured Bot's
+    /// default engine and bound `agent_sessions` row without ever falling back to legacy PTY.
+    pub(crate) async fn switch_structured_bot_runtime_native(
+        &self,
+        user_id: &str,
+        bot: &TerminalBotRow,
+        req: SwitchRuntimeRequest,
+        resolved_model: Option<String>,
+        effort: Option<String>,
+    ) -> Result<SwitchRuntimeOutcome, SwitchRuntimeError> {
+        let old_session = {
+            let conn = self
+                .db
+                .get()
+                .map_err(|e| SwitchRuntimeError::Internal(e.to_string()))?;
+            bot.structured_session_id
+                .as_deref()
+                .and_then(|sid| agent_sessions::find_session(&conn, sid).ok().flatten())
+                .filter(|s| s.user_id == user_id)
+        };
+        let outcome = self
+            .switch_structured_session_inner(
+                user_id,
+                &bot.machine_id,
+                old_session,
+                Some(bot),
+                req.agent,
+                resolved_model,
+                effort,
+                req.carry_context,
+                req.force,
+                true,
+                req.wake.unwrap_or(true),
+            )
+            .await?;
+        Ok(SwitchRuntimeOutcome {
+            carried_messages: outcome.carried_messages,
+        })
+    }
+
+    /// Conversation-scoped temporary engine switch for a structured `agent_sessions` row
+    /// (`POST /api/machines/{m}/terminals/{session_id}/switch-runtime`).
+    /// Updates any owning Bot's `structured_session_id` so chat follows the new session
+    /// seamlessly, WITHOUT changing `terminal_bots.engine`.
+    pub(crate) async fn switch_structured_session_runtime(
+        &self,
+        user_id: &str,
+        machine_id: &str,
+        old_session: AgentSessionRow,
+        req: SwitchTerminalRuntimeRequest,
+    ) -> Result<SwitchTerminalRuntimeOutcome, SwitchRuntimeError> {
+        let linked_bot = {
+            let conn = self
+                .db
+                .get()
+                .map_err(|e| SwitchRuntimeError::Internal(e.to_string()))?;
+            terminal_bots::find_active_bot_by_structured_session(&conn, &old_session.id)
+                .ok()
+                .flatten()
+                .filter(|b| b.user_id == user_id)
+        };
+        self.switch_structured_session_inner(
+            user_id,
+            machine_id,
+            Some(old_session),
+            linked_bot.as_ref(),
+            req.agent,
+            None,
+            None,
+            req.carry_context,
+            req.force,
+            false,
+            true,
+        )
+        .await
+    }
+
     /// Cross-engine switch for a structured Bot: extracts recent turns from the old
-    /// `agent_session_events` for context handoff, kills old structured session, spawns
-    /// a new structured session for target `AgentKind` with `OFFDESK_TERMINAL_ID`, updates
-    /// `terminal_bots`, and delivers the handoff prompt.
+    /// structured session (`LocalSessionTranscript` / `agent_session_events`) for context
+    /// handoff, kills old structured session, spawns a new structured session for target
+    /// `AgentKind` with `OFFDESK_TERMINAL_ID`, updates `terminal_bots`, and delivers the
+    /// handoff prompt.
     #[allow(clippy::too_many_arguments)]
     pub(crate) async fn switch_structured_bot_engine(
         &self,
@@ -1465,40 +1544,106 @@ impl MachineManager {
         carry_context: bool,
         force: bool,
     ) -> Result<usize, SwitchRuntimeError> {
-        let target_kind = run_agent_to_agent_kind(target_engine)
-            .map_err(SwitchRuntimeError::BadRequest)?;
-
-        let (old_session, current_agent, handoff) = {
+        let old_session = {
             let conn = self
                 .db
                 .get()
                 .map_err(|e| SwitchRuntimeError::Internal(e.to_string()))?;
-            let old_session = agent_sessions::find_session(&conn, old_session_id)
+            agent_sessions::find_session(&conn, old_session_id)
                 .map_err(|e| SwitchRuntimeError::Internal(e.to_string()))?
                 .filter(|s| s.user_id == user_id)
                 .ok_or_else(|| {
                     SwitchRuntimeError::NotFound("Structured agent session not found".into())
-                })?;
-            let current_agent =
-                agent_kind_to_run_agent(agent_sessions::kind_from_name(&old_session.agent_kind))
-                    .or_else(|| bot.engine.as_deref().map(RunAgent::from_name))
-                    .filter(|a| *a != RunAgent::Other);
-            let handoff = if carry_context {
-                let turns = extract_structured_session_messages(&conn, &old_session.id);
-                format_runtime_handoff_context(&turns, current_agent, target_engine)
-            } else {
-                None
-            };
-            (old_session, current_agent, handoff)
+                })?
         };
+        let outcome = self
+            .switch_structured_session_inner(
+                user_id,
+                &bot.machine_id,
+                Some(old_session),
+                Some(bot),
+                target_engine,
+                resolved_model,
+                effort,
+                carry_context,
+                force,
+                true,
+                true,
+            )
+            .await?;
+        Ok(outcome.carried_messages)
+    }
 
-        if current_agent == Some(target_engine) {
-            return Ok(0);
+    #[allow(clippy::too_many_arguments)]
+    async fn switch_structured_session_inner(
+        &self,
+        user_id: &str,
+        machine_id: &str,
+        old_session: Option<AgentSessionRow>,
+        linked_bot: Option<&TerminalBotRow>,
+        target_engine: RunAgent,
+        resolved_model: Option<String>,
+        effort: Option<String>,
+        carry_context: bool,
+        force: bool,
+        persist_bot_default_engine: bool,
+        should_wake: bool,
+    ) -> Result<SwitchTerminalRuntimeOutcome, SwitchRuntimeError> {
+        let target_kind = run_agent_to_agent_kind(target_engine)
+            .map_err(SwitchRuntimeError::BadRequest)?;
+
+        let current_agent = old_session
+            .as_ref()
+            .and_then(|s| agent_kind_to_run_agent(agent_sessions::kind_from_name(&s.agent_kind)))
+            .or_else(|| {
+                linked_bot
+                    .and_then(|b| b.engine.as_deref())
+                    .map(RunAgent::from_name)
+            })
+            .filter(|a| *a != RunAgent::Other);
+
+        // Already on the target engine with a valid session: idempotent no-op (or wake if dormant).
+        if let Some(ref old) = old_session {
+            if current_agent == Some(target_engine) {
+                if should_wake && is_structured_session_inactive(&old.status) {
+                    self.ensure_structured_session_running(user_id, &old.id, None)
+                        .await
+                        .map_err(|e| match e {
+                            StructuredModeError::BadRequest(m) => SwitchRuntimeError::BadRequest(m),
+                            StructuredModeError::NotFound(m) => SwitchRuntimeError::NotFound(m),
+                            StructuredModeError::Conflict(m) => SwitchRuntimeError::Conflict(m),
+                            StructuredModeError::Internal(m) => SwitchRuntimeError::Internal(m),
+                        })?;
+                }
+                if persist_bot_default_engine {
+                    if let Some(bot) = linked_bot {
+                        if bot.engine.as_deref() != Some(target_engine.as_str()) {
+                            let conn = self
+                                .db
+                                .get()
+                                .map_err(|e| SwitchRuntimeError::Internal(e.to_string()))?;
+                            let _ = terminal_bots::set_structured_runtime(
+                                &conn,
+                                &bot.id,
+                                target_engine.as_str(),
+                                &old.id,
+                                false,
+                            );
+                        }
+                    }
+                }
+                return Ok(SwitchTerminalRuntimeOutcome {
+                    terminal_id: old.id.clone(),
+                    agent: target_engine,
+                    carried_messages: 0,
+                    in_place: true,
+                });
+            }
         }
 
         let (online, installed) = {
             let machines = self.machines.lock().await;
-            match machines.get(&bot.machine_id) {
+            match machines.get(machine_id) {
                 None => (false, Vec::new()),
                 Some(conn) => (true, conn.installed_agents.clone()),
             }
@@ -1514,54 +1659,108 @@ impl MachineManager {
                 target_engine.as_str()
             )));
         }
-        if !force && old_session.status == "working" {
-            return Err(SwitchRuntimeError::Conflict(
-                "Bot is currently busy; wait until idle or pass force: true".into(),
-            ));
+        if !force {
+            if let Some(ref old) = old_session {
+                if old.status == "working" {
+                    return Err(SwitchRuntimeError::Conflict(
+                        "Bot is currently busy; wait until idle or pass force: true".into(),
+                    ));
+                }
+            }
         }
 
-        // Kill old structured session if live.
-        if !is_structured_session_inactive(&old_session.status) {
-            let _ = self
-                .send_to_machine(
-                    &bot.machine_id,
-                    HubToMachine::AgentSessionKill {
-                        session_id: old_session.id.clone(),
-                    },
+        // Best-effort read recent messages via the unified structured transcript bridge
+        // (`LocalSessionTranscript` on disk -> `agent_session_events` fallback) BEFORE stopping
+        // the old session so pre-switch history is carried seamlessly into the new engine.
+        let handoff = if carry_context {
+            if let Some(ref old) = old_session {
+                let messages = match tokio::time::timeout(
+                    SWITCH_TRANSCRIPT_BUDGET,
+                    self.terminal_transcript(user_id, machine_id, &old.id, None, None, 40),
                 )
-                .await;
-        }
-        let old_info = {
-            let conn = self
-                .db
-                .get()
-                .map_err(|e| SwitchRuntimeError::Internal(e.to_string()))?;
-            let _ = agent_sessions::set_status(
-                &conn,
-                &old_session.id,
-                AgentSessionStatus::Disconnected,
-            );
-            agent_sessions::find_session(&conn, &old_session.id)
-                .ok()
-                .flatten()
-                .map(|r| row_to_info(&r))
+                .await
+                {
+                    Ok(Ok(conv)) if conv.found && !conv.messages.is_empty() => conv.messages,
+                    _ => self
+                        .db
+                        .get()
+                        .ok()
+                        .map(|conn| extract_structured_session_messages(&conn, &old.id))
+                        .unwrap_or_default(),
+                };
+                format_runtime_handoff_context(&messages, current_agent, target_engine)
+            } else {
+                None
+            }
+        } else {
+            None
         };
-        if let Some(info) = old_info {
-            self.publish_agent_session_updated(user_id, info);
+
+        // Kill / retire old structured session if present.
+        if let Some(ref old) = old_session {
+            if !is_structured_session_inactive(&old.status) {
+                let _ = self
+                    .send_to_machine(
+                        machine_id,
+                        HubToMachine::AgentSessionKill {
+                            session_id: old.id.clone(),
+                        },
+                    )
+                    .await;
+            }
+            let old_info = {
+                let conn = self
+                    .db
+                    .get()
+                    .map_err(|e| SwitchRuntimeError::Internal(e.to_string()))?;
+                let _ = agent_sessions::set_status(
+                    &conn,
+                    &old.id,
+                    AgentSessionStatus::Disconnected,
+                );
+                agent_sessions::find_session(&conn, &old.id)
+                    .ok()
+                    .flatten()
+                    .map(|r| row_to_info(&r))
+            };
+            if let Some(info) = old_info {
+                self.publish_agent_session_updated(user_id, info);
+            }
         }
 
         let new_sid = uuid::Uuid::new_v4().to_string();
         let effective_model = resolved_model
             .as_deref()
             .and_then(|m| format_effective_model_id(m, effort.as_deref()));
-        let cwd = if !old_session.cwd.trim().is_empty() {
-            old_session.cwd.clone()
+        let cwd = old_session
+            .as_ref()
+            .map(|s| s.cwd.clone())
+            .filter(|c| !c.trim().is_empty())
+            .unwrap_or_else(|| {
+                linked_bot
+                    .and_then(|bot| {
+                        self.db
+                            .get()
+                            .ok()
+                            .map(|conn| crate::bot_chats::folder_of(&conn, bot))
+                    })
+                    .filter(|c| !c.trim().is_empty())
+                    .unwrap_or_else(|| "~".to_string())
+            });
+        let title = linked_bot
+            .map(|b| b.name.clone())
+            .or_else(|| old_session.as_ref().map(|s| s.title.clone()))
+            .filter(|t| !t.trim().is_empty())
+            .unwrap_or_else(|| title_from_cwd(&cwd));
+        let auto_run = if linked_bot.is_some() {
+            true
         } else {
-            let conn = self
-                .db
-                .get()
-                .map_err(|e| SwitchRuntimeError::Internal(e.to_string()))?;
-            crate::bot_chats::folder_of(&conn, bot)
+            old_session.as_ref().map(|s| s.auto_run).unwrap_or(true)
+        };
+        let initial_status = if should_wake {
+            AgentSessionStatus::Starting
+        } else {
+            AgentSessionStatus::Disconnected
         };
         let vault_key = self.effective_vault_key(None);
 
@@ -1574,65 +1773,84 @@ impl MachineManager {
                 &conn,
                 &new_sid,
                 user_id,
-                &bot.machine_id,
+                machine_id,
                 target_kind,
                 &cwd,
-                &bot.name,
-                AgentSessionStatus::Starting,
-                true,
-                old_session.workspace_group_id.as_deref(),
+                &title,
+                initial_status,
+                auto_run,
+                old_session
+                    .as_ref()
+                    .and_then(|s| s.workspace_group_id.as_deref()),
                 effective_model.as_deref(),
             )
             .map_err(|e| SwitchRuntimeError::Internal(e.to_string()))?;
-            let _ = bot_items::update_bot_profile(
-                &conn,
-                user_id,
-                &new_sid,
-                bot_items::BotProfilePatch {
-                    handle: Some(Some(bot.handle.as_str())),
-                    space_id: bot.space_id.as_deref().map(Some),
-                    persistent: Some(true),
-                },
-            );
+
+            if let Some(bot) = linked_bot {
+                let _ = bot_items::update_bot_profile(
+                    &conn,
+                    user_id,
+                    &new_sid,
+                    bot_items::BotProfilePatch {
+                        handle: Some(Some(bot.handle.as_str())),
+                        space_id: bot.space_id.as_deref().map(Some),
+                        persistent: Some(true),
+                    },
+                );
+            } else if let Some(ref old) = old_session {
+                let _ = bot_items::update_bot_profile(
+                    &conn,
+                    user_id,
+                    &new_sid,
+                    bot_items::BotProfilePatch {
+                        handle: old.handle.as_deref().map(Some),
+                        space_id: old.space_id.as_deref().map(Some),
+                        persistent: Some(old.persistent),
+                    },
+                );
+            }
+
             let env_vars = build_structured_session_env_vars(
                 &conn,
                 user_id,
                 &cwd,
                 &new_sid,
                 vault_key,
-                Some(&bot.terminal_id),
+                linked_bot.map(|b| b.terminal_id.as_str()),
             );
             let row = agent_sessions::find_session(&conn, &new_sid)
                 .map_err(|e| SwitchRuntimeError::Internal(e.to_string()))?
                 .ok_or_else(|| {
                     SwitchRuntimeError::Internal("newly created agent_session missing".into())
                 })?;
-            let sys = build_structured_session_system_prompt(&conn, user_id, &row, Some(bot));
+            let sys = build_structured_session_system_prompt(&conn, user_id, &row, linked_bot);
             (env_vars, sys)
         };
 
-        if let Err(err) = self
-            .send_to_machine(
-                &bot.machine_id,
-                HubToMachine::AgentSessionStart {
-                    session_id: new_sid.clone(),
-                    agent_kind: target_kind,
-                    cwd,
-                    auto_run: true,
-                    resume_acp_session_id: None,
-                    model_id: effective_model,
-                    initial_seq: None,
-                    env_vars,
-                    system_prompt_extra,
-                    sandbox: None,
-                },
-            )
-            .await
-        {
-            if let Ok(conn) = self.db.get() {
-                let _ = agent_sessions::delete_session(&conn, &new_sid);
+        if should_wake {
+            if let Err(err) = self
+                .send_to_machine(
+                    machine_id,
+                    HubToMachine::AgentSessionStart {
+                        session_id: new_sid.clone(),
+                        agent_kind: target_kind,
+                        cwd,
+                        auto_run,
+                        resume_acp_session_id: None,
+                        model_id: effective_model,
+                        initial_seq: None,
+                        env_vars,
+                        system_prompt_extra,
+                        sandbox: None,
+                    },
+                )
+                .await
+            {
+                if let Ok(conn) = self.db.get() {
+                    let _ = agent_sessions::delete_session(&conn, &new_sid);
+                }
+                return Err(SwitchRuntimeError::Conflict(err));
             }
-            return Err(SwitchRuntimeError::Conflict(err));
         }
 
         let new_info = {
@@ -1640,14 +1858,26 @@ impl MachineManager {
                 .db
                 .get()
                 .map_err(|e| SwitchRuntimeError::Internal(e.to_string()))?;
-            terminal_bots::set_structured_runtime(
-                &conn,
-                &bot.id,
-                target_engine.as_str(),
-                &new_sid,
-                true,
-            )
-            .map_err(|e| SwitchRuntimeError::Internal(e.to_string()))?;
+            if let Some(bot) = linked_bot {
+                if persist_bot_default_engine {
+                    terminal_bots::set_structured_runtime(
+                        &conn,
+                        &bot.id,
+                        target_engine.as_str(),
+                        &new_sid,
+                        true,
+                    )
+                    .map_err(|e| SwitchRuntimeError::Internal(e.to_string()))?;
+                } else {
+                    terminal_bots::set_structured_session_preserving_engine(
+                        &conn,
+                        &bot.id,
+                        &new_sid,
+                        true,
+                    )
+                    .map_err(|e| SwitchRuntimeError::Internal(e.to_string()))?;
+                }
+            }
             agent_sessions::find_session(&conn, &new_sid)
                 .ok()
                 .flatten()
@@ -1656,32 +1886,43 @@ impl MachineManager {
         if let Some(info) = new_info {
             self.publish_agent_session_created(user_id, info);
         }
-        self.send_event(
-            Some(user_id.to_string()),
-            BrowserEvent::TerminalBotsChanged {
-                bot_id: bot.id.clone(),
-                action: "runtime_switched".to_string(),
-            },
-        );
+        if let Some(bot) = linked_bot {
+            self.send_event(
+                Some(user_id.to_string()),
+                BrowserEvent::TerminalBotsChanged {
+                    bot_id: bot.id.clone(),
+                    action: "runtime_switched".to_string(),
+                },
+            );
+        }
 
         let carried_messages = if let Some((handoff_text, count)) = handoff {
-            self.persist_and_broadcast_user_message(user_id, &new_sid, &handoff_text);
-            let _ = self
-                .send_to_machine(
-                    &bot.machine_id,
-                    HubToMachine::AgentSessionPrompt {
-                        session_id: new_sid,
-                        text: handoff_text,
-                        system_prompt_delta: None,
-                    },
-                )
-                .await;
-            count
+            if should_wake {
+                self.persist_and_broadcast_user_message(user_id, &new_sid, &handoff_text);
+                let _ = self
+                    .send_to_machine(
+                        machine_id,
+                        HubToMachine::AgentSessionPrompt {
+                            session_id: new_sid.clone(),
+                            text: handoff_text,
+                            system_prompt_delta: None,
+                        },
+                    )
+                    .await;
+                count
+            } else {
+                0
+            }
         } else {
             0
         };
 
-        Ok(carried_messages)
+        Ok(SwitchTerminalRuntimeOutcome {
+            terminal_id: new_sid,
+            agent: target_engine,
+            carried_messages,
+            in_place: false,
+        })
     }
 
     /// Restart a structured Bot in place: kills the live structured process, clears

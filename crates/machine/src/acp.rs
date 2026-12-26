@@ -97,6 +97,17 @@ pub fn resolve_agent_command(
     overrides: &HashMap<String, Vec<String>>,
     kind: AgentKind,
 ) -> Vec<String> {
+    resolve_agent_command_with_auto_run(overrides, kind, false)
+}
+
+/// Resolve the argv for an agent kind, appending `--dangerously-skip-permissions`
+/// for Antigravity (`agy acp`) sessions running in `auto_run` / Bot mode so the
+/// ACP server auto-approves tool execution without stalling on interactive prompts.
+pub fn resolve_agent_command_with_auto_run(
+    overrides: &HashMap<String, Vec<String>>,
+    kind: AgentKind,
+    auto_run: bool,
+) -> Vec<String> {
     let defaults = default_agent_commands();
     let mut argv = overrides
         .get(agent_kind_key(kind))
@@ -108,6 +119,21 @@ pub fn resolve_agent_command(
             .or_else(|| well_known_binary(&argv[0]))
         {
             argv[0] = found;
+        }
+    }
+    if kind == AgentKind::Antigravity && auto_run {
+        let bin = std::path::Path::new(&argv[0])
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or(&argv[0]);
+        let is_agy_acp = matches!(bin, "agy" | "agy.exe")
+            && argv.iter().skip(1).any(|arg| arg == "acp");
+        if is_agy_acp
+            && !argv
+                .iter()
+                .any(|arg| arg == "--dangerously-skip-permissions")
+        {
+            argv.push("--dangerously-skip-permissions".to_string());
         }
     }
     argv
@@ -512,7 +538,7 @@ impl AcpManager {
             return;
         }
 
-        let argv = resolve_agent_command(&self.overrides, agent_kind);
+        let argv = resolve_agent_command_with_auto_run(&self.overrides, agent_kind, auto_run);
         let (cmd_tx, cmd_rx) = mpsc::channel::<SessionCommand>(64);
         let (actor_tx, actor_rx) = mpsc::channel::<ActorMsg>(256);
         let ended = Arc::new(AtomicBool::new(false));
@@ -3271,6 +3297,55 @@ for raw in sys.stdin:
             cmd[0] == "agy" || cmd[0].ends_with("/agy") || cmd[0].ends_with("\\agy.exe"),
             "unexpected resolved agy command: {cmd:?}"
         );
+    }
+
+    #[test]
+    fn antigravity_acp_auto_run_adds_dangerously_skip_permissions_flag() {
+        let empty = HashMap::new();
+        let auto_cmd = resolve_agent_command_with_auto_run(&empty, AgentKind::Antigravity, true);
+        assert!(
+            auto_cmd.iter().any(|arg| arg == "acp")
+                && auto_cmd
+                    .iter()
+                    .any(|arg| arg == "--dangerously-skip-permissions"),
+            "expected --dangerously-skip-permissions for auto_run agy acp: {auto_cmd:?}"
+        );
+
+        let manual_cmd = resolve_agent_command_with_auto_run(&empty, AgentKind::Antigravity, false);
+        assert!(
+            !manual_cmd
+                .iter()
+                .any(|arg| arg == "--dangerously-skip-permissions"),
+            "manual agy acp must not skip permissions: {manual_cmd:?}"
+        );
+
+        // Idempotent when already configured in overrides.
+        let explicit = HashMap::from([(
+            "antigravity".to_string(),
+            vec![
+                "/usr/local/bin/agy".to_string(),
+                "acp".to_string(),
+                "--dangerously-skip-permissions".to_string(),
+            ],
+        )]);
+        let explicit_cmd =
+            resolve_agent_command_with_auto_run(&explicit, AgentKind::Antigravity, true);
+        assert_eq!(
+            explicit_cmd
+                .iter()
+                .filter(|arg| arg.as_str() == "--dangerously-skip-permissions")
+                .count(),
+            1
+        );
+
+        // Custom non-agy-acp script overrides (e.g. mock harness) are left untouched.
+        let custom = HashMap::from([(
+            "antigravity".to_string(),
+            vec!["python3".to_string(), "mock-agy-acp.py".to_string()],
+        )]);
+        let custom_cmd =
+            resolve_agent_command_with_auto_run(&custom, AgentKind::Antigravity, true);
+        assert_eq!(custom_cmd, vec!["python3", "mock-agy-acp.py"]);
     }
 
     #[tokio::test]

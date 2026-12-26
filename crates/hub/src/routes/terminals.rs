@@ -1746,13 +1746,16 @@ async fn switch_terminal_runtime(
         )
         .await
     {
-        Ok(outcome) => Json(SwitchTerminalRuntimeResponse {
-            terminal_id: outcome.terminal_id,
-            agent: outcome.agent.as_str().to_string(),
-            carried_messages: outcome.carried_messages,
-            in_place: outcome.in_place,
-        })
-        .into_response(),
+        Ok(outcome) => {
+            crate::db::hot_cache::invalidate_terminal_bots(&state, &auth_user.user_id);
+            Json(SwitchTerminalRuntimeResponse {
+                terminal_id: outcome.terminal_id,
+                agent: outcome.agent.as_str().to_string(),
+                carried_messages: outcome.carried_messages,
+                in_place: outcome.in_place,
+            })
+            .into_response()
+        }
         Err(crate::machine_manager::SwitchRuntimeError::NotFound(m)) => {
             (StatusCode::NOT_FOUND, Json(serde_json::json!({ "error": m }))).into_response()
         }

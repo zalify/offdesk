@@ -274,6 +274,14 @@ describe("Structured vs PTY mode selector and LiveBridge wiring", () => {
     expect(LIVE_BRIDGE_SRC).toContain("switchBotRuntimeMode(");
     expect(LIVE_BRIDGE_SRC).toContain("onSwitchRuntimeMode={handleSwitchBotRuntimeMode}");
   });
+
+  it("follows the new structured session id after switchTerminalRuntime and switchBotRuntime in PrecisionLiveBridge", () => {
+    expect(LIVE_BRIDGE_SRC).toContain("const nextThreadId = res.terminal_id?.trim() || thread.id;");
+    expect(LIVE_BRIDGE_SRC).toContain("if (nextThreadId !== thread.id)");
+    expect(LIVE_BRIDGE_SRC).toContain("setActiveThreadId(nextThreadId);");
+    expect(LIVE_BRIDGE_SRC).toContain("const nextThreadId = resolveBotActiveThreadId(result.bot) || null;");
+    expect(LIVE_BRIDGE_SRC).toContain("a.structuredSessionId === thread.id");
+  });
 });
 
 describe("Wave 3: Bot runtime mode switching UI & structured Bot header", () => {

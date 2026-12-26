@@ -2774,7 +2774,62 @@ export function PrecisionLiveBridge({
         wake: true,
         ...(options.force ? { force: true } : {}),
       });
+      setSharedQueryData<TerminalBot[]>(
+        odkQueryKeys.hubBots(),
+        (prev) => prev.map((b) => (b.id === result.bot.id ? result.bot : b)),
+        [],
+      );
+      const nextThreadId = resolveBotActiveThreadId(result.bot) || null;
       resetRuntimeSwitchClientState(targetTerminalId, targetMachineId);
+      if (nextThreadId && nextThreadId !== targetTerminalId) {
+        resetRuntimeSwitchClientState(nextThreadId, targetMachineId);
+        const existing = taskRefStore.getBySessionId(nextThreadId);
+        const record =
+          existing ??
+          taskRefStore.allocate({
+            sessionId: nextThreadId,
+            title: result.bot.name,
+            cwd: result.bot.cwd || "~",
+            machineId: result.bot.machine_id,
+            agentKind: options.agent,
+            status: "in-progress",
+          });
+        protectSessionRecord(record);
+        if (normalizeBotRuntimeMode(result.bot.runtime_mode) === "structured") {
+          setHubSnapshot((prev) => {
+            if (!prev) return prev;
+            const already = (prev.agent_sessions ?? []).some(
+              (s) => s.id === nextThreadId,
+            );
+            if (already) return prev;
+            return {
+              ...prev,
+              agent_sessions: [
+                {
+                  id: nextThreadId,
+                  machine_id: result.bot.machine_id,
+                  agent_kind: options.agent as AgentKind,
+                  cwd: result.bot.cwd || "~",
+                  title: result.bot.name,
+                  status: "starting" as const,
+                  auto_run: true,
+                  acp_session_id: null,
+                  last_event_seq: 0,
+                  created_at_ms: Date.now(),
+                },
+                ...(prev.agent_sessions ?? []),
+              ],
+            };
+          });
+        }
+        if (
+          activeThreadId === targetTerminalId ||
+          activeThreadId === targetBot?.structured_session_id ||
+          activeThreadId === targetBot?.terminal_id
+        ) {
+          setActiveThreadId(nextThreadId);
+        }
+      }
       await syncFromRealHub();
       const label =
         options.agent === "claude"
@@ -2792,7 +2847,18 @@ export function PrecisionLiveBridge({
             : `Switched runtime to ${label}`,
       );
     },
-    [agentMembers, hubBots, isZh, resetRuntimeSwitchClientState, syncFromRealHub],
+    [
+      activeThreadId,
+      agentMembers,
+      hubBots,
+      isZh,
+      protectSessionRecord,
+      resetRuntimeSwitchClientState,
+      setActiveThreadId,
+      setHubSnapshot,
+      syncFromRealHub,
+      taskRefStore,
+    ],
   );
 
   const handleRestartBot = useCallback(
@@ -3130,6 +3196,7 @@ export function PrecisionLiveBridge({
         agentMembers.find(
           (a) =>
             a.terminalId === thread.id ||
+            a.structuredSessionId === thread.id ||
             Boolean(a.sessionIds?.includes(thread.id)),
         ) ?? null;
       const targetMachineId =
@@ -3144,7 +3211,8 @@ export function PrecisionLiveBridge({
       const targetLabel = formatRuntimeDisplayName(options.agent);
 
       // 1. Primary path (Hub v0.52.0+): true in-place temporary switch keeping the exact
-      //    same terminal_id and leaving any owning Agent's default engine untouched.
+      //    same terminal_id (or seamlessly following the new structured session id) and
+      //    leaving any owning Agent's default engine untouched.
       try {
         const res = await switchTerminalRuntime(targetMachineId, thread.id, {
           agent: options.agent,
@@ -3152,6 +3220,62 @@ export function PrecisionLiveBridge({
           ...(options.force ? { force: true } : {}),
         });
         resetRuntimeSwitchClientState(thread.id, targetMachineId);
+        const nextThreadId = res.terminal_id?.trim() || thread.id;
+        if (nextThreadId !== thread.id) {
+          resetRuntimeSwitchClientState(nextThreadId, targetMachineId);
+          const existing = taskRefStore.getBySessionId(nextThreadId);
+          const record =
+            existing ??
+            taskRefStore.allocate({
+              sessionId: nextThreadId,
+              title: ownerAgent?.name || thread.title || targetLabel,
+              cwd: thread.cwd || recentCwds[0] || "~",
+              machineId: targetMachineId,
+              agentKind: options.agent,
+              status: "in-progress",
+            });
+          protectSessionRecord(record);
+          if (!res.in_place) {
+            setHubSnapshot((prev) => {
+              if (!prev) return prev;
+              const already = (prev.agent_sessions ?? []).some(
+                (s) => s.id === nextThreadId,
+              );
+              if (already) return prev;
+              return {
+                ...prev,
+                agent_sessions: [
+                  {
+                    id: nextThreadId,
+                    machine_id: targetMachineId,
+                    agent_kind: options.agent as AgentKind,
+                    cwd: thread.cwd || recentCwds[0] || "~",
+                    title: ownerAgent?.name || thread.title || targetLabel,
+                    status: "starting" as const,
+                    auto_run: true,
+                    acp_session_id: null,
+                    last_event_seq: 0,
+                    created_at_ms: Date.now(),
+                  },
+                  ...(prev.agent_sessions ?? []),
+                ],
+              };
+            });
+          }
+          if (ownerAgent) {
+            setSharedQueryData<TerminalBot[]>(
+              odkQueryKeys.hubBots(),
+              (prev) =>
+                prev.map((b) =>
+                  b.id === ownerAgent.id
+                    ? { ...b, structured_session_id: nextThreadId }
+                    : b,
+                ),
+              [],
+            );
+          }
+          setActiveThreadId(nextThreadId);
+        }
         await syncFromRealHub();
         showNotice(
           isZh
@@ -3313,7 +3437,9 @@ export function PrecisionLiveBridge({
       isZh,
       messagesByThread,
       primaryMachine?.id,
+      protectSessionRecord,
       recentCwds,
+      resetRuntimeSwitchClientState,
       seedOptimisticTurn,
       setActiveThreadId,
       setHubSnapshot,

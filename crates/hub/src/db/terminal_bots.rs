@@ -1201,6 +1201,42 @@ pub fn set_structured_runtime(
     Ok(changed > 0)
 }
 
+/// Bind a new structured `agent_sessions.id` to a Bot without modifying its persisted
+/// default `engine` preference (used by temporary conversation-scoped engine switches).
+pub fn set_structured_session_preserving_engine(
+    conn: &Connection,
+    bot_id: &str,
+    structured_session_id: &str,
+    clear_agent_session_ref: bool,
+) -> rusqlite::Result<bool> {
+    let now = now_ms();
+    let changed = if clear_agent_session_ref {
+        conn.execute(
+            "UPDATE terminal_bots
+             SET runtime_mode = 'structured',
+                 structured_session_id = ?1,
+                 sleep_state = 'active',
+                 hibernated_at = NULL,
+                 agent_session_ref = NULL,
+                 updated_at = ?2
+             WHERE id = ?3 AND archived_at IS NULL",
+            params![structured_session_id, now, bot_id],
+        )?
+    } else {
+        conn.execute(
+            "UPDATE terminal_bots
+             SET runtime_mode = 'structured',
+                 structured_session_id = ?1,
+                 sleep_state = 'active',
+                 hibernated_at = NULL,
+                 updated_at = ?2
+             WHERE id = ?3 AND archived_at IS NULL",
+            params![structured_session_id, now, bot_id],
+        )?
+    };
+    Ok(changed > 0)
+}
+
 /// Transition a structured Bot back to PTY mode, persisting optional carried-over
 /// `agent_session_ref` + `resume_json` and marking the PTY `hibernated` so the caller
 /// can immediately wake it via `ensure_bot_awake`.

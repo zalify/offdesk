@@ -5639,4 +5639,277 @@ mod tests {
             other => panic!("expected AgentSessionPrompt with handoff, got {other:?}"),
         }
     }
+
+    #[tokio::test]
+    async fn structured_switch_terminal_runtime_preserves_bot_engine_and_carries_context_via_local_transcript() {
+        use offdesk_protocol::{
+            AgentKind, AgentMessage, AgentMessageRole, AgentSessionStatus, HubToMachine,
+            MachineInfo, MachineToHub, RunAgent, LOCAL_SESSIONS_CAPABILITY,
+        };
+
+        let state = test_state();
+        let (_, mut rx) = state
+            .manager
+            .register_machine_with_capabilities(
+                MachineInfo {
+                    id: "m-a".into(),
+                    name: "Machine A".into(),
+                    os: "linux".into(),
+                    home_dir: "/home/dev".into(),
+                    production: false,
+                },
+                Some("user-a".into()),
+                vec![LOCAL_SESSIONS_CAPABILITY.into()],
+            )
+            .await;
+
+        let (st, created) = call(
+            &state,
+            Method::POST,
+            "/api/terminal-bots",
+            None,
+            Some(json!({ "terminal_id": "t1", "name": "GeoLab", "handle": "geolab" })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::CREATED);
+        let bot_id = created["id"].as_str().unwrap().to_string();
+
+        let old_sid = "sess-codex-struct-1";
+        let native_codex_ref = "019d0000-1111-7222-8333-444444444444";
+        {
+            let conn = state.db.get().unwrap();
+            crate::db::agent_sessions::insert_session(
+                &conn,
+                old_sid,
+                "user-a",
+                "m-a",
+                AgentKind::Codex,
+                "/work/demo",
+                "GeoLab",
+                AgentSessionStatus::Idle,
+                true,
+                None,
+                None,
+            )
+            .unwrap();
+            crate::db::agent_sessions::apply_update(
+                &conn,
+                old_sid,
+                None,
+                None,
+                Some(native_codex_ref),
+                None,
+                None,
+            )
+            .unwrap();
+            crate::db::terminal_bots::set_structured_runtime(&conn, &bot_id, "codex", old_sid, false)
+                .unwrap();
+        }
+
+        // Spawn a responder that answers `LocalSessionTranscript` with recent native messages
+        // and records all subsequent `HubToMachine` commands.
+        let mgr = state.manager.clone();
+        let machine_task = tokio::spawn(async move {
+            let mut captured = Vec::new();
+            while let Ok(Some(cmd)) =
+                tokio::time::timeout(std::time::Duration::from_secs(2), rx.recv()).await
+            {
+                match cmd {
+                    HubToMachine::LocalSessionTranscript {
+                        request_id,
+                        agent,
+                        session_id,
+                        ..
+                    } => {
+                        assert_eq!(agent, RunAgent::Codex);
+                        assert_eq!(session_id, native_codex_ref);
+                        mgr.handle_machine_message(
+                            "m-a",
+                            MachineToHub::AgentTranscriptResult {
+                                request_id,
+                                found: true,
+                                usage: None,
+                                reset: false,
+                                has_earlier: Some(false),
+                                swarm_members: vec![],
+                                messages: vec![
+                                    AgentMessage {
+                                        id: "1".into(),
+                                        role: AgentMessageRole::User,
+                                        text: "Analyze search ranking drops".into(),
+                                        at_ms: Some(1_700_000_000_000),
+                                        tool_name: None,
+                                        questions: None,
+                                        plan: None,
+                                    },
+                                    AgentMessage {
+                                        id: "2".into(),
+                                        role: AgentMessageRole::Agent,
+                                        text: "Found 3 regressions in landing page metadata.".into(),
+                                        at_ms: Some(1_700_000_001_000),
+                                        tool_name: None,
+                                        questions: None,
+                                        plan: None,
+                                    },
+                                ],
+                            },
+                        )
+                        .await;
+                    }
+                    other => {
+                        let done = matches!(other, HubToMachine::AgentSessionPrompt { .. });
+                        captured.push(other);
+                        if done {
+                            break;
+                        }
+                    }
+                }
+            }
+            captured
+        });
+
+        // 1. Temporary switch via `switch_terminal_runtime` on `structured_session_id`:
+        //    Codex -> Antigravity. Must NOT return 404, must stay structured, must preserve
+        //    `bot.engine == "codex"`, and must bind `bot.structured_session_id = new_sid`.
+        let outcome = state
+            .manager
+            .switch_terminal_runtime(
+                "user-a",
+                "m-a",
+                old_sid,
+                crate::machine_manager::SwitchTerminalRuntimeRequest {
+                    agent: RunAgent::Antigravity,
+                    carry_context: true,
+                    force: false,
+                },
+            )
+            .await
+            .expect("structured switch_terminal_runtime must succeed");
+
+        assert_ne!(outcome.terminal_id, old_sid);
+        assert_eq!(outcome.agent, RunAgent::Antigravity);
+        assert_eq!(outcome.carried_messages, 2);
+        assert!(!outcome.in_place);
+
+        let cmds = machine_task.await.unwrap();
+        assert!(matches!(
+            &cmds[0],
+            HubToMachine::AgentSessionKill { session_id } if session_id == old_sid
+        ));
+        match &cmds[1] {
+            HubToMachine::AgentSessionStart {
+                session_id,
+                agent_kind,
+                cwd,
+                auto_run,
+                env_vars,
+                ..
+            } => {
+                assert_eq!(session_id, &outcome.terminal_id);
+                assert_eq!(*agent_kind, AgentKind::Antigravity);
+                assert_eq!(cwd, "/work/demo");
+                assert!(*auto_run);
+                assert_eq!(
+                    env_vars.get("OFFDESK_TERMINAL_ID").map(String::as_str),
+                    Some("t1")
+                );
+            }
+            other => panic!("expected AgentSessionStart for Antigravity, got {other:?}"),
+        }
+        match &cmds[2] {
+            HubToMachine::AgentSessionPrompt {
+                session_id, text, ..
+            } => {
+                assert_eq!(session_id, &outcome.terminal_id);
+                assert!(text.contains("Analyze search ranking drops"), "{text}");
+                assert!(
+                    text.contains("Found 3 regressions in landing page metadata."),
+                    "{text}"
+                );
+            }
+            other => panic!("expected AgentSessionPrompt handoff, got {other:?}"),
+        }
+
+        // Verify Bot's default engine is STILL "codex" (temporary switch), while
+        // `runtime_mode` remains "structured" and `structured_session_id` points to the new session!
+        let (bot_after, new_sess, old_sess) = {
+            let conn = state.db.get().unwrap();
+            let bot = crate::db::terminal_bots::get_bot(&conn, "user-a", &bot_id)
+                .unwrap()
+                .unwrap();
+            let new_s = crate::db::agent_sessions::find_session(&conn, &outcome.terminal_id)
+                .unwrap()
+                .unwrap();
+            let old_s = crate::db::agent_sessions::find_session(&conn, old_sid)
+                .unwrap()
+                .unwrap();
+            (bot, new_s, old_s)
+        };
+        assert_eq!(bot_after.runtime_mode, "structured");
+        assert_eq!(
+            bot_after.engine.as_deref(),
+            Some("codex"),
+            "temporary switch must NOT mutate terminal_bots.engine"
+        );
+        assert_eq!(
+            bot_after.structured_session_id.as_deref(),
+            Some(outcome.terminal_id.as_str())
+        );
+        assert_eq!(new_sess.agent_kind, "antigravity");
+        assert_eq!(old_sess.status, "disconnected");
+
+        // 2. Now test `switch_bot_runtime` on a `runtime_mode == "structured"` Bot whose
+        //    `structured_session_id` was cleared/missing: MUST still switch natively on
+        //    structured mode and update `bot.engine` (NEVER fall back to legacy PTY!).
+        let (_, mut rx2) = state
+            .manager
+            .register_machine_with_capabilities(
+                MachineInfo {
+                    id: "m-a".into(),
+                    name: "Machine A".into(),
+                    os: "linux".into(),
+                    home_dir: "/home/dev".into(),
+                    production: false,
+                },
+                Some("user-a".into()),
+                vec![LOCAL_SESSIONS_CAPABILITY.into()],
+            )
+            .await;
+        {
+            let conn = state.db.get().unwrap();
+            crate::db::terminal_bots::update_bot_runtime_mode(&conn, &bot_id, "structured", None)
+                .unwrap();
+        }
+        let (st, sw) = call(
+            &state,
+            Method::POST,
+            &format!("/api/terminal-bots/{bot_id}/switch-runtime"),
+            None,
+            Some(json!({ "agent": "antigravity", "carry_context": false })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK, "{sw}");
+        assert_eq!(sw["bot"]["runtime_mode"], "structured");
+        assert_eq!(sw["bot"]["engine"], "antigravity");
+        let fresh_sid = sw["bot"]["structured_session_id"]
+            .as_str()
+            .expect("must bind a new structured_session_id")
+            .to_string();
+        match rx2.recv().await.unwrap() {
+            HubToMachine::AgentSessionStart {
+                session_id,
+                agent_kind,
+                env_vars,
+                ..
+            } => {
+                assert_eq!(session_id, fresh_sid);
+                assert_eq!(agent_kind, AgentKind::Antigravity);
+                assert_eq!(
+                    env_vars.get("OFFDESK_TERMINAL_ID").map(String::as_str),
+                    Some("t1")
+                );
+            }
+            other => panic!("must start native structured session, never WakeTerminal: {other:?}"),
+        }
+    }
 }
