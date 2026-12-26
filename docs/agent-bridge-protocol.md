@@ -218,7 +218,8 @@ a task on Cloud, then is sent as that task.
 - The hub sends `{ "type": "items", "items": [...] }`, one message at a time: each item has
   `id`, `number` (of its `ODK-<n>`), `list_number` (true: the hub shows the number the task has
   in its list; hubs from before send none, and their tasks get `ODK-<n>`), `on`, `on_id`, `title`, `body`, `done_means`, `status`, `machine`, `bot`
-  (`id`, `name`, `handle`) and `events`: the part of its log the server doesn't have (`seq`,
+  (`id`, `name`, `handle`), `todo` (true: the task is one of the person's to-dos, whose words and
+  dates go as below; the item only says who works on it and how far it is) and `events`: the part of its log the server doesn't have (`seq`,
   `kind`, `actor_kind`, `payload`, `at`; `asked` also has `ask` with its options). Long texts
   are clipped and a diff is never sent. A progress report goes after a minute, once no other
   is merged into it.
@@ -234,6 +235,45 @@ a task on Cloud, then is sent as that task.
   - `{ "kind": "answer", "askId", "option"?, "text"? }` (the option's place, from 0) needs
     `runs:answer` or `runs:approve`.
   - Events these write carry `payload.via: "cloud"`.
+
+## To-dos
+
+The person's to-dos on the hub and their tasks on its Offdesk Cloud are the same list, kept the
+same by the hub, with no app open. Like items, this is only for the hub's Offdesk Cloud
+(`OFFDESK_CLOUD_URL`), never another server, and needs content level `notes` or `conversation`
+and `runs:message`.
+
+It goes over HTTP next to the socket's address (`wss://…/api/bridge` → `https://…/api/bridge/…`),
+with the headers the socket is opened with. The hub asks when a to-do changes on it, when the
+server says `{ "type": "todos_changed" }`, and every minute. A server without these paths answers
+404; the hub asks again an hour later, and the to-dos stay on the hub.
+
+- `POST todos` with `{ "cursor", "changes": [...], "follow": [...], "fetch": [...] }`: `cursor` is from the last
+  answer (null at first), `follow` are team tasks the hub also has, `fetch` are tasks it wants
+  whatever the cursor. A change (up to 100) has the to-do's `id`, its `task_id` once it has one,
+  and one or more of:
+  - `new`: `list_id` (null: the person's own), `number` (of its `ODK-<n>`), `title`, `notes`,
+    `status`, `tags`, `start_date`, `due_date`, `source_id`. The task gets the to-do's id, so
+    sending it twice makes one task.
+  - `set`: only what changed: `title`, `notes` with the `base_version` they were written from,
+    `status`, `start_date`, `due_date`, `recurrence`, `tags_added`, `tags_removed`, `list_id`.
+  - `comments`: `[{ "id", "body" }]`, each posted once.
+  - `deleted: true`: the task goes to the trash. A team's task is never deleted this way.
+- It answers `{ "account", "lists", "results", "tasks", "gone", "cursor", "more" }`. `lists` are
+  where a task can go (`id`, `key`, `name`, `path`). Each result is `{ "id", "task"?, "said"?,
+  "gone"?, "error"? }`; one with an `error` is offered again later and holds up nothing. `tasks`
+  changed since the cursor, `gone` are deleted. At first only open tasks of the person's own list
+  come; a team's come only once the hub has them.
+- Changed on both sides while they were apart, each field keeps the side that changed it. When
+  both changed the same one the hub's is kept, except the notes: there the server's stay, and
+  the hub's are posted as a comment, so nothing written is lost.
+- Another `account` than before: the hub starts over and deletes nothing.
+- A to-do's priority is a tag on the task: `p1` high, `p2` medium, `p3` low.
+- `GET tasks/alike?title=` answers `{ "tasks": [{ "id", "ref", "title", "status", "list" }] }`:
+  open tasks on any of the person's lists that may say the same.
+- `GET tasks?task=` answers one task by ref (`APP-12`, `acme/APP-12`) or id: 404 when there is
+  none, 409 when two teams have that number. `GET tasks/<id>/comments` answers its `comments`.
+- `POST tasks/<id>/attachments?name=` with the file as the body, up to 25 MB.
 
 ## Mentions
 

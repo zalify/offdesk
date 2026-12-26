@@ -250,7 +250,7 @@ fn due_events(events: Vec<WorkItemEvent>, acked: i64, now: i64) -> Vec<WorkItemE
 
 /// The items with something Cloud doesn't have yet, as they're sent. Only of Bots `may_send`
 /// allows (by machine), and not those closed before `since`. One on a to-do waits until the
-/// to-do is a task there (the apps bring it over): it's that task.
+/// to-do is a task there (`todo_cloud`): it's that task.
 pub fn pending(
     conn: &Connection,
     user_id: &str,
@@ -259,7 +259,7 @@ pub fn pending(
     may_send: impl Fn(&str) -> bool,
 ) -> rusqlite::Result<Vec<Value>> {
     let mut stmt = conn.prepare_cached(
-        "SELECT i.id, COALESCE(i.ref_seq, 0), c.on_ref, COALESCE(c.acked_seq, 0), c.on_id
+        "SELECT i.id, COALESCE(i.ref_seq, 0), c.on_ref, COALESCE(c.acked_seq, 0), c.on_id, i.todo_id IS NOT NULL
          FROM bot_work_items i
          LEFT JOIN bot_item_cloud c ON c.item_id = i.id
          WHERE i.user_id = ?1 AND COALESCE(c.gone, 0) = 0 AND COALESCE(c.retry_at, 0) <= ?2
@@ -269,10 +269,10 @@ pub fn pending(
          ORDER BY i.number",
     )?;
     let rows = stmt
-        .query_map(params![user_id, now, since], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))?
-        .collect::<rusqlite::Result<Vec<(String, i64, Option<String>, i64, Option<String>)>>>()?;
+        .query_map(params![user_id, now, since], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)))?
+        .collect::<rusqlite::Result<Vec<(String, i64, Option<String>, i64, Option<String>, bool)>>>()?;
     let (mut out, mut bytes) = (Vec::new(), 0);
-    for (item_id, seq, on, acked, on_id) in rows {
+    for (item_id, seq, on, acked, on_id, is_todo) in rows {
         let Some(item) = find_item(conn, user_id, &item_id)? else {
             continue;
         };
@@ -296,6 +296,10 @@ pub fn pending(
             "done_means": item.done_means, "status": item.status, "machine": machine,
             "bot": { "id": bot.id, "name": bot.name, "handle": bot.handle },
         });
+        // The hub keeps what the person's to-do says itself, and sends it with their list
+        if is_todo {
+            sent["todo"] = json!(true);
+        }
         let mut size = sent.to_string().len();
         let mut shown: Vec<Value> = Vec::new();
         for event in &events {

@@ -498,6 +498,9 @@ pub struct TodoInfo {
     /// What people call it: its Cloud task's number, or `ODK-<n>`.
     #[serde(default, rename = "ref", skip_serializing_if = "Option::is_none")]
     pub task_ref: Option<String>,
+    /// The number this hub gave it, once its Cloud task has another: it still finds it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local_ref: Option<String>,
     /// The Bot that took it on, by the Bot's item (`bot_work_items`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub item_id: Option<String>,
@@ -541,6 +544,9 @@ pub struct TodoInfo {
     pub canceled_at: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub archived_at: Option<i64>,
+    /// The list on Offdesk Cloud it belongs to; none is the person's own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub list_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cloud_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -5714,6 +5720,8 @@ mod tests {
         let todo = TodoInfo {
             id: "td1".into(),
             task_ref: Some("ODK-1".into()),
+            local_ref: None,
+            list_id: None,
             item_id: None,
             user_id: "u1".into(),
             title: "Ship todos #work/v1".into(),

@@ -22,8 +22,14 @@ pub struct TodoInfo {
     /// The item of the Bot that took it on
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub item_id: Option<String>,
+    /// The Hub's own number for it, when its Cloud task has another
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local_ref: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cloud_id: Option<String>,
+    /// Its list on Offdesk Cloud; none is the person's own
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub list_id: Option<String>,
     #[serde(default)]
     pub user_id: String,
     pub title: String,
@@ -94,6 +100,10 @@ pub struct CreateTodoPayload<'a> {
     pub draft_id: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub source_terminal_id: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub list_id: Option<&'a str>,
+    /// Answer with the number it has on Cloud, when there is one.
+    pub wait_cloud: bool,
 }
 
 #[derive(Serialize, Default)]
@@ -116,6 +126,8 @@ pub struct PatchTodoPayload<'a> {
     pub space_id: Option<Option<&'a str>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub draft_id: Option<Option<&'a str>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub list_id: Option<Option<&'a str>>,
 }
 
 #[derive(Debug, Default, Clone)]
@@ -241,6 +253,8 @@ pub struct AddOptions {
     pub space: Option<String>,
     pub no_space: bool,
     pub project: Option<String>,
+    /// A list on Offdesk Cloud, by key or name.
+    pub list: Option<String>,
     pub note: Option<String>,
     pub file: Option<String>,
     pub draft: Option<String>,
@@ -274,6 +288,7 @@ pub struct EditOptions {
     pub space: Option<String>,
     pub no_space: bool,
     pub draft: Option<String>,
+    pub list: Option<String>,
     pub add_tags: Vec<String>,
     pub rm_tags: Vec<String>,
     pub json: bool,
@@ -621,8 +636,16 @@ pub fn format_todo_detail(
 /// A to-do by its number, its id (or its task's on Cloud, or the link), or the start of its id.
 fn pick_todo<'a>(query: &str, all: &'a [TodoInfo]) -> Result<&'a TodoInfo, CliError> {
     let query = query.trim().trim_start_matches("odk://task/");
+    // Nothing is the start of every id
+    if query.is_empty() {
+        return Err(CliError::Usage("which task? Its number, link or id is empty".into()));
+    }
     if let Some(number) = super::task::ref_of(query) {
         if let Some(found) = all.iter().find(|t| t.task_ref.as_deref() == Some(number.as_str())) {
+            return Ok(found);
+        }
+        // The number it had here before its task on Cloud got one
+        if let Some(found) = all.iter().find(|t| t.local_ref.as_deref() == Some(number.as_str())) {
             return Ok(found);
         }
     }
@@ -775,6 +798,10 @@ pub async fn add(client: &HubClient, opts: AddOptions) -> Result<(), CliError> {
         opts.note
     };
 
+    let list = match opts.list.as_deref() {
+        Some(name) => Some(super::task::find_list(client, name).await?),
+        None => None,
+    };
     if !opts.new {
         super::task::check_new(client, &parsed.title).await?;
     }
@@ -785,6 +812,7 @@ pub async fn add(client: &HubClient, opts: AddOptions) -> Result<(), CliError> {
         || !tags.is_empty()
         || opts.space.is_some()
         || opts.project.is_some()
+        || list.is_some()
         || opts.draft.is_some();
     if mine && !listed {
         let action = super::terminal_bots::ItemAction::Add {
@@ -828,6 +856,8 @@ pub async fn add(client: &HubClient, opts: AddOptions) -> Result<(), CliError> {
             space_id: space_id.as_deref(),
             draft_id: draft_id.as_deref(),
             source_terminal_id: source_terminal_id.as_deref(),
+            list_id: list.as_ref().and_then(|l| l.id.as_deref()),
+            wait_cloud: true,
         })
         .await?;
 
@@ -842,6 +872,9 @@ pub async fn add(client: &HubClient, opts: AddOptions) -> Result<(), CliError> {
         let tomorrow = format_iso_date(today_days + 1);
         out_line(&format!("added {}", format_todo_row(&todo, &today, &tomorrow)));
         out_line(&format!("Link: {}", todo.link()));
+        if let Some(list) = list.filter(|l| l.id.is_some() && todo.cloud_id.is_none()) {
+            out_line(&format!("Offdesk Cloud can't be reached right now: it goes on {}'s list, and gets its number there, once it can", list.name));
+        }
     }
     Ok(())
 }
@@ -955,6 +988,7 @@ pub async fn edit(
         || opts.space.is_some()
         || opts.no_space
         || opts.draft.is_some()
+        || opts.list.is_some()
         || !add_tags.is_empty()
         || !rm_tags.is_empty();
 
@@ -1039,6 +1073,11 @@ pub async fn edit(
         None => None,
     };
 
+    let list = match opts.list.as_deref() {
+        Some(name) => Some(super::task::find_list(client, name).await?),
+        None => None,
+    };
+
     let updated = client
         .patch_todo(
             &todo.id,
@@ -1052,6 +1091,7 @@ pub async fn edit(
                 project_group: None,
                 space_id: space_patch.as_ref().map(|o| o.as_deref()),
                 draft_id: draft_patch.as_ref().map(|o| o.as_deref()),
+                list_id: list.as_ref().map(|l| l.id.as_deref()),
             },
         )
         .await?;
@@ -1167,6 +1207,8 @@ pub async fn from_draft(
                 .ok()
                 .filter(|s| !s.trim().is_empty())
                 .as_deref(),
+            list_id: None,
+            wait_cloud: true,
         })
         .await?;
 
@@ -1193,7 +1235,9 @@ mod tests {
             id: "a1b2c3d4-1111-2222-3333-444444444444".into(),
             task_ref: None,
             item_id: None,
+            local_ref: None,
             cloud_id: None,
+            list_id: None,
             user_id: "u1".into(),
             title: "Ship Todo v1".into(),
             notes: "Keep it simple.".into(),

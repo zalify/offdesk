@@ -3,6 +3,7 @@ import { DEFAULT_CLOUD_BASE_URL } from "./cloudClient";
 import {
   getDraft,
   getTodoAttachment,
+  hubSyncsTodos,
   patchTodo,
   updateDraft,
   type DraftInfo,
@@ -61,6 +62,8 @@ export interface CloudMigrationResult {
   migratedAttachments: number;
   skippedDrafts: number;
   skippedTodos: number;
+  /** The to-dos were left to the Hub, which sends them itself. */
+  todosLeftToHub?: boolean;
   errors: Array<{ kind: "draft" | "todo" | "attachment"; id: string; title: string; message: string }>;
 }
 
@@ -261,6 +264,7 @@ export interface MigrateLocalDataOptions {
       attachmentId: string,
     ) => Promise<{ filename: string; mime: string; data_base64: string }>;
     loadDraft?: (draftId: string) => Promise<DraftInfo>;
+    syncsTodos?: () => Promise<boolean>;
   };
 }
 
@@ -313,7 +317,16 @@ async function runMigrateLocalDataToCloud(
   const loadDraft =
     options.hubAdapters?.loadDraft ?? ((draftId) => getDraft(draftId));
 
-  const unmigrated = listUnmigratedLocalItems(todos, drafts);
+  const pending = listUnmigratedLocalItems(todos, drafts);
+  // A Hub that syncs its to-dos would send them, and their files, a second time. When it
+  // can't say, they wait for the next round.
+  const syncsTodos = options.hubAdapters
+    ? (options.hubAdapters.syncsTodos ?? (async () => false))
+    : hubSyncsTodos;
+  const todosLeftToHub = pending.todos.length > 0 && (await syncsTodos().catch(() => true));
+  const unmigrated = todosLeftToHub
+    ? { ...pending, todos: [], total: pending.total - pending.todos.length }
+    : pending;
   const total = unmigrated.total;
   let completed = 0;
   let migratedDrafts = 0;
@@ -508,6 +521,7 @@ async function runMigrateLocalDataToCloud(
     migratedAttachments,
     skippedDrafts: drafts.length - unmigrated.drafts.length,
     skippedTodos: todos.length - unmigrated.todos.length,
+    ...(todosLeftToHub ? { todosLeftToHub } : {}),
     errors,
   };
 }

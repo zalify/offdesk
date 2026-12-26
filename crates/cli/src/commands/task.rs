@@ -113,7 +113,13 @@ pub async fn take(client: &HubClient, todo_id: &str, own: bool, done_means: Opti
 
 /// `offdesk task take`: an own item stays as it is, so saying it twice does no harm.
 pub async fn take_on(client: &HubClient, id: &str, done_means: Option<String>, json: bool) -> Result<(), CliError> {
-    let id = match find(client, id).await? {
+    need_bot(client).await?;
+    let found = match find(client, id).await {
+        Ok(found) => found,
+        // Not on this Hub: it may be on a team's list
+        Err(missing) => Found::Todo(Box::new(from_cloud(client, id).await?.ok_or(missing)?)),
+    };
+    let id = match found {
         Found::Todo(todo) => todo.id,
         Found::Item(item) => match item.todo_id.clone() {
             Some(todo_id) => todo_id,
@@ -126,6 +132,17 @@ pub async fn take_on(client: &HubClient, id: &str, done_means: Option<String>, j
         },
     };
     print(&[item_changed(take(client, &id, false, done_means.as_deref(), "working").await?)?], json)
+}
+
+/// A task that's only on Offdesk Cloud, now also here. `None`: there's no such task there, or no Cloud.
+async fn from_cloud(client: &HubClient, id: &str) -> Result<Option<TodoInfo>, CliError> {
+    let body = json!({ "task": id.trim().trim_start_matches('#').trim_start_matches("odk://task/") });
+    match client.call_bot(Method::POST, "/todos/from-cloud", Some(&body), None).await {
+        Ok(todo) => Ok(Some(todo)),
+        // It's in two places, or Cloud can't be asked. A Hub from before this says neither
+        Err(error) if !is_missing(&error) && (matches!(error, CliError::Usage(_)) || error.to_string().contains("Cloud")) => Err(error),
+        Err(_) => Ok(None),
+    }
 }
 
 /// The Bot's item for a task it starts to work on by saying how it's going. `None`: this isn't
@@ -287,7 +304,7 @@ pub async fn edit(client: &HubClient, item: &WorkItem, opts: todo::EditOptions) 
         None => opts.note.clone(),
     };
     let other = opts.due.is_some() || opts.clear_due || opts.priority.is_some() || opts.space.is_some() || opts.no_space
-        || opts.draft.is_some() || !opts.add_tags.is_empty() || !opts.rm_tags.is_empty();
+        || opts.draft.is_some() || opts.list.is_some() || !opts.add_tags.is_empty() || !opts.rm_tags.is_empty();
     if other || (opts.title.is_none() && body.is_none()) {
         return Err(CliError::Usage(format!("{} is a Bot's own task: only --title and --note can be changed", item.name())));
     }
@@ -383,6 +400,82 @@ pub async fn print_list(
     Ok(())
 }
 
+// --- lists on Offdesk Cloud -----------------------------------------------------------------
+
+/// A list a task can go on. The person's own has no id.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct TaskList {
+    #[serde(default)]
+    pub id: Option<String>,
+    pub key: String,
+    pub name: String,
+    #[serde(default)]
+    pub path: Option<String>,
+}
+
+async fn all_lists(client: &HubClient) -> Result<Vec<TaskList>, CliError> {
+    #[derive(serde::Deserialize)]
+    struct Lists {
+        lists: Vec<TaskList>,
+    }
+    let found: Result<Lists, CliError> = client.call_bot(Method::GET, "/task-lists", None, None).await;
+    let lists = match found {
+        Ok(found) => found.lists,
+        Err(CliError::Network(error)) => return Err(CliError::Network(error)),
+        Err(_) => return Err(CliError::Protocol("this hub has no lists yet — update the hub".into())),
+    };
+    if lists.is_empty() {
+        return Err(CliError::Usage("lists are on Offdesk Cloud, and this hub isn't connected to it; without --list the task goes on the person's own list here".into()));
+    }
+    Ok(lists)
+}
+
+/// A list by its key, name or path (`acme/web`), whatever the case; `personal` is the person's own.
+fn pick_list(lists: &[TaskList], name: &str) -> Result<TaskList, CliError> {
+    let name = name.trim();
+    let same = |other: &str| other.to_lowercase() == name.to_lowercase();
+    let by = |test: &dyn Fn(&TaskList) -> bool| lists.iter().filter(|l| test(l)).cloned().collect::<Vec<_>>();
+    let ways: [&dyn Fn(&TaskList) -> bool; 4] = [
+        &|l| l.id.as_deref() == Some(name) || l.path.as_deref().is_some_and(same),
+        &|l| l.id.is_none() && same("personal"),
+        &|l| same(&l.key),
+        &|l| same(&l.name),
+    ];
+    let say = |l: &TaskList| match &l.path {
+        Some(path) => format!("  {}  {}  ({path})", l.key, l.name),
+        None => format!("  {}  {}", l.key, l.name),
+    };
+    for way in ways {
+        match by(way).as_slice() {
+            [] => {}
+            [one] => return Ok(one.clone()),
+            // Teams of two orgs can have the same key
+            many => {
+                let many: Vec<String> = many.iter().map(say).collect();
+                return Err(CliError::Usage(format!("'{name}' is more than one list; name it by its path:\n{}", many.join("\n"))));
+            }
+        }
+    }
+    let all: Vec<String> = lists.iter().map(say).collect();
+    Err(CliError::Usage(format!("no list '{name}'. There are:\n{}", all.join("\n"))))
+}
+
+pub async fn find_list(client: &HubClient, name: &str) -> Result<TaskList, CliError> {
+    pick_list(&all_lists(client).await?, name)
+}
+
+pub async fn lists(client: &HubClient, json: bool) -> Result<(), CliError> {
+    let lists = all_lists(client).await?;
+    if json {
+        out_line(&json_pretty(&lists)?);
+        return Ok(());
+    }
+    for list in lists {
+        out_line(&format!("{}  {}{}", list.key, list.name, list.path.map(|p| format!("  ({p})")).unwrap_or_default()));
+    }
+    Ok(())
+}
+
 // --- one piece of work, one task ----------------------------------------------------------
 
 /// The letters and digits of a title, without its `#tags`.
@@ -436,13 +529,37 @@ pub async fn check_new(client: &HubClient, title: &str) -> Result<(), CliError> 
         .chain(todos.iter().filter(|t| t.item_id.is_none()).map(|t| (t.name(), &t.title, &t.status)));
     let alike: Vec<String> =
         known.filter(|(_, other, _)| same_work(title, other)).take(3).map(|(name, title, status)| format!("  {name}  {status}  {title}")).collect();
-    let Some(first) = alike.first().and_then(|line| line.split_whitespace().next()) else {
-        return Ok(());
-    };
+    if let Some(first) = alike.first().and_then(|line| line.split_whitespace().next()) {
+        return Err(CliError::Usage(format!(
+            "not added: this looks like a task that's open already\n{}\nWork on that one (`offdesk task take {first}`) or add to it (`offdesk task comment {first} --text \"…\"`). If yours is something else, add it with --new.",
+            alike.join("\n")
+        )));
+    }
+    // The person's teams have lists too, which are only on Cloud
+    let query = query_string(&[("title", title.to_string())]);
+    let there: Vec<Alike> = client.call_bot(Method::GET, &format!("/tasks-alike{query}"), None, None).await.unwrap_or_default();
+    let alike: Vec<&Alike> = there.iter().filter(|t| same_work(title, &t.title)).take(3).collect();
+    let Some(first) = alike.first() else { return Ok(()) };
+    let lines: Vec<String> = alike
+        .iter()
+        .map(|t| format!("  {}  {}  {}{}", t.task_ref, t.status, t.title, t.list.as_ref().map(|l| format!("  ({l})")).unwrap_or_default()))
+        .collect();
     Err(CliError::Usage(format!(
-        "not added: this looks like a task that's open already\n{}\nWork on that one (`offdesk task take {first}`) or add to it (`offdesk task comment {first} --text \"…\"`). If yours is something else, add it with --new.",
-        alike.join("\n")
+        "not added: this looks like a task that's open on Offdesk Cloud already\n{}\nIf it is, work on that one: `offdesk task take {}`. If yours is something else, add it with --new.",
+        lines.join("\n"),
+        first.task_ref
     )))
+}
+
+/// An open task on one of the person's Cloud lists, as the Hub says.
+#[derive(serde::Deserialize)]
+struct Alike {
+    #[serde(rename = "ref")]
+    task_ref: String,
+    title: String,
+    status: String,
+    #[serde(default)]
+    list: Option<String>,
 }
 
 /// `ODK-12` as people type it, for matching a to-do's number.
@@ -454,6 +571,25 @@ pub fn ref_of(raw: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_list_is_found_by_any_of_its_names() {
+        let list = |id: Option<&str>, key: &str, name: &str, path: Option<&str>| TaskList {
+            id: id.map(Into::into), key: key.into(), name: name.into(), path: path.map(Into::into),
+        };
+        let lists = [
+            list(None, "ADA", "Personal", None),
+            list(Some("t1"), "WEB", "Website", Some("acme/web")),
+            list(Some("t2"), "OPS", "Personal", Some("acme/ops")),
+            list(Some("t3"), "WEB", "Site", Some("other/web")),
+        ];
+        let id = |name: &str| pick_list(&lists, name).map(|l| l.id).map_err(|e| e.to_string());
+        for (name, expected) in [("ada", None), ("personal", None), ("ops", Some("t2")), ("website", Some("t1")), ("Other/Web", Some("t3")), ("t1", Some("t1"))] {
+            assert_eq!(id(name).unwrap().as_deref(), expected, "{name}");
+        }
+        assert!(id("web").unwrap_err().contains("acme/web"), "two orgs have the key");
+        assert!(id("nope").unwrap_err().contains("OPS"), "says which there are");
+    }
 
     #[test]
     fn the_same_work_said_twice_is_found_and_other_work_is_not() {
