@@ -33,6 +33,7 @@ import {
 } from "@/lib/threadForks";
 import { useVisualViewport } from "@/lib/hooks";
 import { useI18n } from "@/lib/i18n";
+import { clampListPaneWidth, useListPaneWidth } from "@/lib/listPaneResize";
 import { useDockInset } from "@/lib/useDockInset";
 import { nativePadsSafeArea, usePhoneKeyboardOpen } from "@/lib/usePhoneKeyboardOpen";
 import { isIosWebKit } from "@/lib/iosFocusZoom";
@@ -255,6 +256,7 @@ export function PrecisionMobileShell({
 }: PrecisionMobileShellProps) {
   const { locale } = useI18n();
   const isZh = locale === "zh-CN";
+  const { width: foldableStoredListWidth } = useListPaneWidth("touch");
   const formFactor = resolveMobileFormFactor(viewportWidth, viewportHeight);
   const isFoldable = formFactor === "foldable";
 
@@ -1126,7 +1128,25 @@ export function PrecisionMobileShell({
               {foldablePage}
               {!phoneDockHidden && !pageHasNav ? (
                 <div data-notice-avoid="" className="flex shrink-0 items-center border-t border-border bg-sidebar">
-                  <div className={cn("shrink-0", leftWidth)}>{navBar}</div>
+                  <div
+                    className={cn(
+                      "shrink-0",
+                      foldableStoredListWidth === null && leftWidth,
+                    )}
+                    style={
+                      foldableStoredListWidth !== null
+                        ? {
+                            width: `${clampListPaneWidth({
+                              requested: foldableStoredListWidth,
+                              containerWidth: viewportWidth,
+                              density: "touch",
+                            })}px`,
+                          }
+                        : undefined
+                    }
+                  >
+                    {navBar}
+                  </div>
                   <div className="flex min-w-0 flex-1 justify-end px-3">{dockAccessory}</div>
                 </div>
               ) : null}

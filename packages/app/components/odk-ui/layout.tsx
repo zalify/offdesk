@@ -26,6 +26,11 @@ import { cn } from "@/lib/cn";
 import { useVisualViewport } from "@/lib/hooks";
 import { useI18n } from "@/lib/i18n";
 import { isImeComposingEvent } from "@/lib/imeGuard";
+import {
+  clampListPaneWidth,
+  resolveListPaneBounds,
+  useListPaneWidth,
+} from "@/lib/listPaneResize";
 import { useMobileBackHandler } from "@/lib/mobileBackNavigation";
 import { useDialogOpenInit } from "@/lib/useDialogOpenInit";
 import { useLongPress } from "@/lib/useLongPress";
@@ -257,26 +262,241 @@ export function ListPane({
   hidden?: boolean;
   children?: React.ReactNode;
 }) {
-  const { split, navigation, listWidthClassName } = usePageFrame();
+  const { locale } = useI18n();
+  const isZh = locale === "zh-CN";
+  const { density, split, navigation, listWidthClassName } = usePageFrame();
+  const touch = density === "touch";
+  const { width: storedWidth, setWidth: setStoredWidth } = useListPaneWidth(density);
+  const paneRef = React.useRef<HTMLDivElement | null>(null);
+  const resizerRef = React.useRef<HTMLDivElement | null>(null);
+  const [draggingWidth, setDraggingWidth] = React.useState<number | null>(null);
+  const [containerWidth, setContainerWidth] = React.useState<number>(0);
+
+  const dragRef = React.useRef<{
+    pointerId: number;
+    startX: number;
+    startWidth: number;
+    containerWidth: number;
+    lastWidth: number;
+    moved: boolean;
+  } | null>(null);
+
+  React.useEffect(() => {
+    if (!split || hidden) return;
+    const parent = paneRef.current?.parentElement;
+    if (!parent) return;
+    const sync = () => {
+      setContainerWidth(parent.clientWidth);
+    };
+    sync();
+    if (typeof ResizeObserver !== "undefined") {
+      const ro = new ResizeObserver(sync);
+      ro.observe(parent);
+      return () => ro.disconnect();
+    }
+    window.addEventListener("resize", sync);
+    return () => window.removeEventListener("resize", sync);
+  }, [split, hidden]);
+
+  // Prevent Android WebView / iOS Safari from hijacking horizontal touch drags on the divider.
+  React.useEffect(() => {
+    if (!split || hidden) return;
+    const el = resizerRef.current;
+    if (!el) return;
+    const onTouchMove = (e: TouchEvent) => {
+      if (dragRef.current) {
+        e.preventDefault();
+      }
+    };
+    el.addEventListener("touchmove", onTouchMove, { passive: false });
+    return () => el.removeEventListener("touchmove", onTouchMove);
+  }, [split, hidden]);
+
+  const rawWidth = draggingWidth ?? storedWidth;
+  const effectiveWidth =
+    split && rawWidth !== null
+      ? clampListPaneWidth({
+          requested: rawWidth,
+          containerWidth,
+          density,
+        })
+      : null;
+  const bounds = resolveListPaneBounds(containerWidth, density);
+  const resizing = draggingWidth !== null;
+
+  const handleResizerPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.pointerType === "mouse" && e.button !== 0) return;
+    const pane = paneRef.current;
+    if (!pane) return;
+    e.preventDefault();
+    const startWidth = pane.getBoundingClientRect().width;
+    const parentWidth = pane.parentElement?.clientWidth ?? containerWidth;
+    setContainerWidth(parentWidth);
+    dragRef.current = {
+      pointerId: e.pointerId,
+      startX: e.clientX,
+      startWidth,
+      containerWidth: parentWidth,
+      lastWidth: startWidth,
+      moved: false,
+    };
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {
+      // Ignore synthetic or unsupported pointer capture.
+    }
+    if (e.pointerType === "touch") {
+      try {
+        navigator.vibrate?.(8);
+      } catch {
+        // Haptics are optional.
+      }
+    }
+    setDraggingWidth(
+      clampListPaneWidth({
+        requested: startWidth,
+        containerWidth: parentWidth,
+        density,
+      }),
+    );
+  };
+
+  const handleResizerPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    const drag = dragRef.current;
+    if (!drag || e.pointerId !== drag.pointerId) return;
+    e.preventDefault();
+    const dx = e.clientX - drag.startX;
+    if (Math.abs(dx) >= 2) {
+      drag.moved = true;
+    }
+    const next = clampListPaneWidth({
+      requested: drag.startWidth + dx,
+      containerWidth: drag.containerWidth,
+      density,
+    });
+    drag.lastWidth = next;
+    setDraggingWidth(next);
+  };
+
+  const finishResizerDrag = (e: React.PointerEvent<HTMLDivElement>, commit: boolean) => {
+    const drag = dragRef.current;
+    if (!drag || e.pointerId !== drag.pointerId) return;
+    dragRef.current = null;
+    try {
+      if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+        e.currentTarget.releasePointerCapture(e.pointerId);
+      }
+    } catch {
+      // Ignore release errors.
+    }
+    setDraggingWidth(null);
+    if (commit && drag.moved) {
+      setStoredWidth(drag.lastWidth);
+    }
+  };
+
+  const handleResizerKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    const current =
+      effectiveWidth ?? paneRef.current?.getBoundingClientRect().width ?? 296;
+    const step = e.shiftKey ? 48 : 24;
+    if (e.key === "ArrowLeft") {
+      e.preventDefault();
+      setStoredWidth(
+        clampListPaneWidth({
+          requested: current - step,
+          containerWidth,
+          density,
+        }),
+      );
+    } else if (e.key === "ArrowRight") {
+      e.preventDefault();
+      setStoredWidth(
+        clampListPaneWidth({
+          requested: current + step,
+          containerWidth,
+          density,
+        }),
+      );
+    } else if (e.key === "Home" || e.key === "0") {
+      e.preventDefault();
+      setStoredWidth(null);
+    }
+  };
+
   return (
-    <div
-      role={label ? "region" : undefined}
-      aria-label={label}
-      data-testid={testId}
-      className={cn(
-        "min-h-0 min-w-0 flex-col overflow-hidden",
-        hidden ? "hidden" : "flex",
-        split
-          ? cn(
-              "shrink-0 border-r border-border-outline/80 bg-sidebar/95",
-              listWidthClassName ?? "w-[296px]",
-            )
-          : "flex-1 bg-surface",
-      )}
-    >
-      <ListHiddenContext.Provider value={hidden}>{children}</ListHiddenContext.Provider>
-      {navigation}
-    </div>
+    <>
+      <div
+        ref={paneRef}
+        role={label ? "region" : undefined}
+        aria-label={label}
+        data-testid={testId}
+        style={effectiveWidth !== null ? { width: `${effectiveWidth}px` } : undefined}
+        className={cn(
+          "min-h-0 min-w-0 flex-col overflow-hidden",
+          hidden ? "hidden" : "flex",
+          resizing && "select-none",
+          split
+            ? cn(
+                "shrink-0 border-r border-border-outline/80 bg-sidebar/95",
+                effectiveWidth === null && (listWidthClassName ?? "w-[296px]"),
+              )
+            : "flex-1 bg-surface",
+        )}
+      >
+        <ListHiddenContext.Provider value={hidden}>{children}</ListHiddenContext.Provider>
+        {navigation}
+      </div>
+      {split && !hidden ? (
+        <div
+          ref={resizerRef}
+          role="separator"
+          aria-orientation="vertical"
+          aria-label={isZh ? "拖动调整左右栏宽度" : "Resize list and detail panes"}
+          aria-valuemin={bounds.min}
+          aria-valuemax={bounds.max}
+          aria-valuenow={effectiveWidth ?? undefined}
+          tabIndex={0}
+          title={
+            isZh
+              ? "拖动调整左右宽度（双击恢复默认）"
+              : "Drag to resize (double-click to reset)"
+          }
+          data-testid={testId ? `${testId}-resizer` : "list-pane-resizer"}
+          data-resizing={resizing ? "" : undefined}
+          onPointerDown={handleResizerPointerDown}
+          onPointerMove={handleResizerPointerMove}
+          onPointerUp={(e) => finishResizerDrag(e, true)}
+          onPointerCancel={(e) => finishResizerDrag(e, false)}
+          onDoubleClick={() => setStoredWidth(null)}
+          onKeyDown={handleResizerKeyDown}
+          className={cn(
+            "group relative z-10 flex shrink-0 cursor-col-resize touch-none select-none items-center justify-center focus:outline-none",
+            touch ? "-mx-2.5 w-5" : "-mx-1.5 w-3",
+          )}
+        >
+          <span
+            aria-hidden="true"
+            className={cn(
+              "h-full transition-colors",
+              resizing
+                ? "w-[2px] bg-brand"
+                : "w-px bg-transparent group-hover:w-[2px] group-hover:bg-brand/60 group-focus-visible:w-[2px] group-focus-visible:bg-brand",
+            )}
+          />
+          {touch ? (
+            <span
+              aria-hidden="true"
+              className={cn(
+                "pointer-events-none absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 rounded-full transition-all",
+                resizing
+                  ? "h-14 w-1 bg-brand shadow-xs"
+                  : "h-9 w-[3px] bg-border-strong/50 group-hover:bg-brand/70",
+              )}
+            />
+          ) : null}
+        </div>
+      ) : null}
+    </>
   );
 }
 
