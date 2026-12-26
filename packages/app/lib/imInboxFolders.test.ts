@@ -276,28 +276,29 @@ describe("buildImInboxView", () => {
     return { pins: ids(pins), waiting: ids(waiting), rows: ids(list), done: ids(done) };
   };
 
-  it("puts everything in one list by time, what is pinned, grouped or waiting included", () => {
+  it("puts pinned chats in pins (not duplicated in rows) and the rest in one list by time", () => {
     const { pins, waiting, rows: list, done } = view();
     expect(pins).toEqual(["t-pin"]);
     expect(waiting).toEqual(["t-growth-1"]);
     expect(list.filter((id) => id.startsWith("t-"))).toEqual([
-      "t-pin",
       "t-growth-1",
       "t-growth-2",
       "t-ops-1",
       "t-adhoc",
     ]);
-    expect(list).toHaveLength(rows.length);
+    expect(list).not.toContain("t-pin");
+    expect(list).toHaveLength(rows.length - 1);
     expect(done).toEqual([]);
   });
 
-  it("shows only one group, or only what is new, without taking the pins away", () => {
+  it("shows only one group, unread, or search matches with matching pinned chats included in rows", () => {
     expect(view({ filter: "folder:vip" })).toMatchObject({
       pins: ["t-pin"],
       rows: ["t-pin", "t-growth-1", "t-growth-2"],
     });
     expect(view({ filter: "folder:empty-f" }).rows).toEqual([]);
     expect(view({ filter: "unread" }).rows).toEqual(["t-growth-1", "t-ops-1"]);
+    expect(view({ searching: true }).rows).toContain("t-pin");
   });
 
   it("keeps finished side chats at the end, unless they are pinned, grouped or have news", () => {

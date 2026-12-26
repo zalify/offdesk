@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import {
-  ArrowUpDown,
+  ArrowDown,
+  ArrowUp,
   CopyPlus,
   CornerLeftUp,
   Folder,
@@ -11,8 +12,6 @@ import {
   Pencil,
   Pin,
   PinOff,
-  Plus,
-  Settings2,
   SlidersHorizontal,
   Sparkles,
   Trash2,
@@ -37,14 +36,11 @@ import {
   ListCount,
   ListEmpty,
   ListNotice,
-  ListPins,
   ListRow,
   ListSection,
   NameDialog,
   type ActionsAt,
   type AskChoice,
-  type ListPin,
-  type ListPinAction,
   type ListTone,
 } from "@/components/odk-ui";
 import { answerChoices, waitingRunsByTerminal } from "@/lib/agentRunRequests";
@@ -60,13 +56,12 @@ import {
   type InboxFilter,
 } from "@/lib/imInboxFolders";
 import { formatInboxTime, type ImInboxRow } from "@/lib/imInboxModel";
-import { resolvePinnedRowKey } from "@/lib/pinnedOrder";
+import { moveItemInList, resolvePinnedRowKey } from "@/lib/pinnedOrder";
 import { EMPTY_THREAD_FORKS, canBranch, canUnnest, doneThreadIds, type ThreadForkMap } from "@/lib/threadForks";
 import type { ThreadLiveActivity } from "@/lib/threadLiveActivity";
 import { useImInboxList, useInboxJump } from "@/lib/useImInboxList";
 import { AgentFigure } from "./AgentFigure.web";
 import { AgentPortrait } from "./AgentPortrait.web";
-import { countAgentWork } from "./PrecisionAgentList.web";
 import {
   ConversationAgentLogo,
   resolveConversationAgent,
@@ -123,9 +118,6 @@ export interface PrecisionMessageListProps extends MessageRowHandlers {
   onFilterChange?: (next: InboxFilter) => void;
   /** Back to the whole list, from a search or a filter. */
   onShowAll?: () => void;
-  onNewAgent?: () => void;
-  /** Every agent with its groups and the archived ones, in a list of its own. */
-  onManageAgents?: () => void;
   connection?: { machineName: string; online: boolean } | null;
   onOpenConnection?: () => void;
   /** Stand in for what the Hub holds (tests render without one). */
@@ -136,12 +128,11 @@ export interface PrecisionMessageListProps extends MessageRowHandlers {
 
 const NO_GROUPS: readonly BotGroupSummary[] = [];
 
-/** In the folded map: the pins show unfolded while this is `false`. */
-const PINS = "__pins__";
+const PINNED = "__pinned__";
 const DONE = "__done__";
 
 /**
- * 消息: what the person keeps at hand, what waits for them, and every conversation of the space
+ * 消息: what waits for the person, what they pinned, and every conversation of the space
  * in one list by time. An agent's own chat, a task it is on and a plain chat are all rows of it.
  */
 export function PrecisionMessageList({
@@ -163,8 +154,6 @@ export function PrecisionMessageList({
   filter: chosenFilter = "all",
   onFilterChange,
   onShowAll,
-  onNewAgent,
-  onManageAgents,
   connection,
   onOpenConnection,
   defaultCustomFolders,
@@ -192,7 +181,12 @@ export function PrecisionMessageList({
     initialFolders: defaultCustomFolders,
     initialCollapsed: defaultCollapsedMap,
   });
-  const { listRef, highlightedRowId } = useInboxJump(view.rows);
+  const showPinned = !searching && filter === "all" && view.pins.length > 0;
+  const jumpRows = useMemo(
+    () => (showPinned ? [...view.pins, ...view.rows] : view.rows),
+    [showPinned, view.pins, view.rows],
+  );
+  const { listRef, highlightedRowId } = useInboxJump(jumpRows);
 
   const [rowActions, setRowActions] = useState<{ row: ImInboxRow; at: ActionsAt } | null>(null);
   const [folderActions, setFolderActions] = useState<{
@@ -209,23 +203,16 @@ export function PrecisionMessageList({
   const [deletingFolder, setDeletingFolder] = useState<{ id: string; name: string } | null>(null);
   const [deletingChat, setDeletingChat] = useState<DeleteChatTarget | null>(null);
 
-  // Every agent that isn't pinned by itself, for the unfolded pins
-  const otherAgents = useMemo(() => {
-    const own = new Map(
-      all.flatMap((row) => (row.agent && row.primary ? [[row.agent.id, row] as const] : [])),
-    );
-    return agents.flatMap((agent) => {
-      const row = own.get(agent.id) ?? agentOnlyRow(agent);
-      return row.pinned ? [] : [{ ...row, title: agent.name }];
-    });
-  }, [all, agents]);
-  const pinRows = useMemo(
-    () => new Map([...otherAgents, ...view.pins].map((row) => [row.id, row])),
-    [otherAgents, view.pins],
+  const pinnedSet = useMemo(() => new Set(pinnedThreadIds), [pinnedThreadIds]);
+  const pinnedKeys = useMemo(
+    () => view.pins.map((row) => resolvePinnedRowKey(row, pinnedSet)),
+    [view.pins, pinnedSet],
   );
-  const canSortPins = Boolean(handlers.onReorderPinnedThreads) && view.pins.length > 1;
-  const [sorting, setSorting] = useState(false);
-  const sortingPins = sorting && canSortPins && !searching;
+  const canReorderPinned = Boolean(handlers.onReorderPinnedThreads) && showPinned && view.pins.length > 1;
+  const rowActionPinnedIndex =
+    rowActions?.row.pinned && canReorderPinned
+      ? view.pins.findIndex((p) => p.id === rowActions.row.id)
+      : -1;
 
   const isActive = (row: ImInboxRow): boolean => {
     if (row.kind === "group") {
@@ -279,43 +266,6 @@ export function PrecisionMessageList({
     );
   };
 
-  const toPin = (row: ImInboxRow): ListPin => ({
-    id: row.id,
-    title: row.title,
-    picture: (
-      <RowPicture
-        row={row}
-        size="lg"
-        working={
-          row.agent && row.primary ? countAgentWork(row.agent, threadLiveActivityById) > 0 : undefined
-        }
-      />
-    ),
-    count: unreadOf(row),
-    countLabel: unreadLabel(unreadOf(row), isZh),
-  });
-  const pinActions: ListPinAction[] = [
-    ...(onNewAgent
-      ? [
-          {
-            id: "new-agent",
-            label: isZh ? "新智能体" : "New agent",
-            icon: <Plus />,
-            onSelect: onNewAgent,
-          },
-        ]
-      : []),
-    ...(onManageAgents && agents.length > 0
-      ? [
-          {
-            id: "manage",
-            label: isZh ? "管理" : "Manage",
-            icon: <Settings2 />,
-            onSelect: onManageAgents,
-          },
-        ]
-      : []),
-  ];
   const chips = [
     { id: "all" as InboxFilter, label: isZh ? "全部" : "All" },
     { id: "unread" as InboxFilter, label: isZh ? "未读" : "Unread" },
@@ -325,8 +275,11 @@ export function PrecisionMessageList({
       onOpenActions: (at: ActionsAt) => setFolderActions({ id: folder.id, name: folder.name, at }),
     })),
   ];
+  const pinnedCollapsed = Boolean(collapsedMap[PINNED]);
+  const pinnedUnread = view.pins.filter((row) => unreadOf(row) > 0).length;
   const doneFolded = collapsedMap[DONE] ?? true;
   const narrowed = searching || filter !== "all";
+  const isEmpty = !showPinned && view.rows.length === 0 && view.done.length === 0;
 
   return (
     <>
@@ -338,35 +291,6 @@ export function PrecisionMessageList({
             <OfflineNotice connection={connection} onOpenConnection={onOpenConnection} />
             {searching ? null : (
               <>
-                <ListPins
-                  testId="message-pins"
-                  label={isZh ? "置顶和智能体" : "Pinned chats and agents"}
-                  pins={view.pins.map(toPin)}
-                  others={otherAgents.map(toPin)}
-                  actions={pinActions}
-                  expanded={collapsedMap[PINS] === false}
-                  onToggle={() => toggleCollapsed(PINS, collapsedMap[PINS] !== false)}
-                  onOpen={(id) => {
-                    const row = pinRows.get(id);
-                    if (row) open(row);
-                  }}
-                  onOpenActions={(id, at) => {
-                    const row = pinRows.get(id);
-                    if (row) openActions(row, at);
-                  }}
-                  onReorder={
-                    handlers.onReorderPinnedThreads
-                      ? (ids) => {
-                          const pinned = new Set(pinnedThreadIds);
-                          handlers.onReorderPinnedThreads?.(
-                            ids.map((id) => resolvePinnedRowKey(pinRows.get(id) ?? { id }, pinned)),
-                          );
-                        }
-                      : undefined
-                  }
-                  sorting={sortingPins}
-                  onSortingChange={setSorting}
-                />
                 <WaitingCard
                   rows={view.waiting}
                   threadLiveActivityById={threadLiveActivityById}
@@ -386,8 +310,25 @@ export function PrecisionMessageList({
           </>
         }
       >
+        {showPinned ? (
+          <>
+            <ListSection
+              testId="message-section-__pinned__"
+              label={isZh ? "置顶" : "Pinned"}
+              count={view.pins.length}
+              unread={pinnedUnread}
+              collapsed={pinnedCollapsed}
+              onToggle={() => toggleCollapsed(PINNED, pinnedCollapsed)}
+            >
+              {view.pins.map(renderRow)}
+            </ListSection>
+            {view.rows.length > 0 ? (
+              <div className="mx-3 my-1.5 h-px shrink-0 bg-border/70" aria-hidden="true" />
+            ) : null}
+          </>
+        ) : null}
         {view.rows.map(renderRow)}
-        {view.rows.length === 0 && view.done.length === 0 ? (
+        {isEmpty ? (
           <ListEmpty
             testId="message-list-empty"
             action={
@@ -433,8 +374,22 @@ export function PrecisionMessageList({
         onClose={() => setRowActions(null)}
         threadForks={threadForks}
         folders={folders.customFolders}
-        canReorderPinned={canSortPins}
-        onEnterReorderPinned={() => setSorting(true)}
+        canMovePinUp={rowActionPinnedIndex > 0}
+        canMovePinDown={rowActionPinnedIndex >= 0 && rowActionPinnedIndex < view.pins.length - 1}
+        onMovePinUp={() => {
+          if (rowActionPinnedIndex > 0) {
+            handlers.onReorderPinnedThreads?.(
+              moveItemInList(pinnedKeys, rowActionPinnedIndex, rowActionPinnedIndex - 1),
+            );
+          }
+        }}
+        onMovePinDown={() => {
+          if (rowActionPinnedIndex >= 0 && rowActionPinnedIndex < view.pins.length - 1) {
+            handlers.onReorderPinnedThreads?.(
+              moveItemInList(pinnedKeys, rowActionPinnedIndex, rowActionPinnedIndex + 1),
+            );
+          }
+        }}
         onMoveToFolder={folders.assignRow}
         onNewFolder={(rowId) => setNaming({ what: "new-folder", rowId })}
         onRename={
@@ -553,28 +508,6 @@ const unreadLabel = (count: number, isZh: boolean) =>
 function rowTone(row: ImInboxRow): ListTone {
   if (row.statusTone === "error") return "danger";
   return unreadOf(row) > 0 ? "new" : "default";
-}
-
-/** An agent nobody has talked to yet: it has no conversation in the list. */
-function agentOnlyRow(agent: PrecisionAgentMember): ImInboxRow {
-  return {
-    id: agent.id,
-    kind: "thread",
-    agent,
-    title: agent.name,
-    primary: true,
-    preview: agent.role ?? "",
-    previewIsLive: false,
-    statusTone: "idle",
-    statusLabel: "",
-    pinned: false,
-    unread: false,
-    unreadCount: 0,
-    needsApproval: false,
-    working: false,
-    lastActivityMs: 0,
-    spaceId: agent.spaceId ?? null,
-  };
 }
 
 /** The tool a chat runs on. */
@@ -700,8 +633,10 @@ function MessageActions({
   onClose,
   threadForks,
   folders,
-  canReorderPinned,
-  onEnterReorderPinned,
+  canMovePinUp,
+  canMovePinDown,
+  onMovePinUp,
+  onMovePinDown,
   onMoveToFolder,
   onNewFolder,
   onRename,
@@ -712,8 +647,10 @@ function MessageActions({
   onClose: () => void;
   threadForks: ThreadForkMap;
   folders: ImInboxCustomFoldersState;
-  canReorderPinned: boolean;
-  onEnterReorderPinned: () => void;
+  canMovePinUp: boolean;
+  canMovePinDown: boolean;
+  onMovePinUp: () => void;
+  onMovePinDown: () => void;
   onMoveToFolder: (rowId: string, folderId: string | null) => void;
   onNewFolder: (rowId: string) => void;
   onRename?: (thread: LocalAgentTaskRecord) => void;
@@ -763,13 +700,22 @@ function MessageActions({
               {row.pinned ? (isZh ? "取消置顶" : "Unpin") : isZh ? "置顶" : "Pin"}
             </ActionsItem>
           ) : null}
-          {row.pinned && canReorderPinned ? (
+          {canMovePinUp ? (
             <ActionsItem
-              icon={<ArrowUpDown />}
-              testId="message-reorder-pinned"
-              onSelect={onEnterReorderPinned}
+              icon={<ArrowUp />}
+              testId="message-pin-move-up"
+              onSelect={onMovePinUp}
             >
-              {isZh ? "调整置顶顺序" : "Reorder pinned"}
+              {isZh ? "上移" : "Move up"}
+            </ActionsItem>
+          ) : null}
+          {canMovePinDown ? (
+            <ActionsItem
+              icon={<ArrowDown />}
+              testId="message-pin-move-down"
+              onSelect={onMovePinDown}
+            >
+              {isZh ? "下移" : "Move down"}
             </ActionsItem>
           ) : null}
           {listed ? <ActionsGroup

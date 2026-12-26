@@ -203,20 +203,24 @@ describe("PrecisionMessageList", () => {
     return index;
   };
 
-  it("shows the pins in their order, what waits, then every conversation by time", () => {
+  it("shows what waits, filter chips, the Pinned list-row section in pin order, then unpinned chats by time without duplicates", () => {
     const html = render();
     const order = [
-      "message-pins-term-gamma",
-      "message-pins-term-alpha",
-      "message-pins-toggle",
       "message-waiting-term-beta",
       "messages-filter-all",
-      "message-row-term-delta",
+      "message-section-__pinned__",
+      "message-section-__pinned__-heading",
       "message-row-term-gamma",
-      "message-row-term-beta",
       "message-row-term-alpha",
+      "message-row-term-delta",
+      "message-row-term-beta",
     ].map((id) => at(html, id));
     expect(order).toEqual([...order].sort((a, b) => a - b));
+    expect(html).toContain("置顶");
+    // No icon-grid pins bar and no duplicate rows for pinned chats
+    expect(html).not.toContain('data-testid="message-pins"');
+    expect(html.split('data-testid="message-row-term-gamma"')).toHaveLength(2);
+    expect(html.split('data-testid="message-row-term-alpha"')).toHaveLength(2);
     at(html, "message-row-group:grp-release");
     // An agent that has no open conversation is listed too
     at(html, "message-row-term-sleepy-offline");
@@ -224,18 +228,30 @@ describe("PrecisionMessageList", () => {
     for (const raw of ["hibernated", "waking"]) expect(html.toLowerCase()).not.toContain(raw);
   });
 
-  it("unfolds the pins to every other agent, a new one and their own list", () => {
-    const actions = { onNewAgent: () => {}, onManageAgents: () => {} };
-    const folded = render(actions);
-    expect(folded).not.toContain('data-testid="message-pins-term-delta"');
-    const html = render({ ...actions, defaultCollapsedMap: { __pins__: false } });
-    at(html, "message-pins-term-delta");
-    at(html, "message-pins-action-new-agent");
-    at(html, "message-pins-action-manage");
-    // Pinned ones aren't there twice
-    expect(html.split('data-testid="message-pins-term-gamma"')).toHaveLength(2);
-    // Nothing pinned: the agents are there from the start
-    at(render({ pinnedThreadIds: [] }), "message-pins-term-delta");
+  it("collapses the Pinned section when folded, hides it when empty, and never shows empty state when only pinned chats exist", () => {
+    const collapsed = render({ defaultCollapsedMap: { __pinned__: true } });
+    at(collapsed, "message-section-__pinned__-heading");
+    at(collapsed, "message-section-__pinned__-heading-unread");
+    expect(collapsed).toContain('aria-expanded="false"');
+    expect(collapsed).not.toContain('data-testid="message-row-term-gamma"');
+    expect(collapsed).not.toContain('data-testid="message-row-term-alpha"');
+    at(collapsed, "message-row-term-delta");
+    at(collapsed, "message-row-term-beta");
+
+    const unpinned = render({ pinnedThreadIds: [] });
+    expect(unpinned).not.toContain('data-testid="message-section-__pinned__"');
+    at(unpinned, "message-row-term-gamma");
+    at(unpinned, "message-row-term-alpha");
+
+    const onlyPinned = render({
+      threads: [threadC],
+      agents: [agentGamma],
+      botGroups: [],
+      pinnedThreadIds: ["term-gamma"],
+    });
+    at(onlyPinned, "message-section-__pinned__");
+    at(onlyPinned, "message-row-term-gamma");
+    expect(onlyPinned).not.toContain('data-testid="message-list-empty"');
   });
 
   it("offers answers only with what they are about", () => {
@@ -247,6 +263,7 @@ describe("PrecisionMessageList", () => {
 
   it("shows only unread conversations, those waiting for the user included", () => {
     const html = render({ filter: "unread" });
+    expect(html).not.toContain('data-testid="message-section-__pinned__"');
     at(html, "message-row-term-beta");
     at(html, "message-row-term-gamma");
     expect(html).not.toContain('data-testid="message-row-term-alpha"');
@@ -263,10 +280,13 @@ describe("PrecisionMessageList", () => {
     at(render(vip), "message-row-term-alpha");
     expect(render(vip)).toContain("重点客户");
     const html = render({ ...vip, filter: "folder:vip" });
+    expect(html).not.toContain('data-testid="message-section-__pinned__"');
     at(html, "message-row-term-gamma");
     expect(html).not.toContain('data-testid="message-row-term-alpha"');
-    // A search goes through everything
-    at(render({ ...vip, filter: "folder:vip", query: "Alpha" }), "message-row-term-alpha");
+    // A search goes through everything (including pinned chats) without a separate Pinned section
+    const searched = render({ ...vip, filter: "folder:vip", query: "Alpha" });
+    expect(searched).not.toContain('data-testid="message-section-__pinned__"');
+    at(searched, "message-row-term-alpha");
     // A group deleted on another device doesn't leave an empty list behind
     at(render({ filter: "folder:gone" }), "message-row-term-alpha");
   });

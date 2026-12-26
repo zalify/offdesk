@@ -222,11 +222,9 @@ function buildMockFixture() {
   };
 }
 
-/** Every agent with its groups: behind 管理 in the unfolded pins over the message list. */
+/** Every agent with its groups: behind 智能体 in the messages header. */
 async function openAgentList(page: Page) {
-  const toggle = page.getByTestId("message-pins-toggle");
-  if ((await toggle.getAttribute("aria-expanded")) === "false") await toggle.click();
-  await page.getByTestId("message-pins-action-manage").click();
+  await page.getByTestId("messages-agents").click();
 }
 
 async function setupApiMocks(page: Page, extraDrafts: Record<string, unknown>[] = []) {
@@ -2008,9 +2006,9 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
       await expect(sheet).toBeVisible();
       await sheet.locator('[data-testid="message-pin"]').click();
       await expect(sheet).toHaveCount(0);
-      // It is over the list, and still in it
-      await expect(page.getByTestId("message-pins-term-3")).toBeVisible();
-      await expect(row).toBeVisible();
+      // It moves into the Pinned section at the top of the list (not duplicated below)
+      await expect(page.locator('[data-testid="message-section-__pinned__"]').locator(row)).toBeVisible();
+      await expect(row).toHaveCount(1);
 
       // A new folder, then the row's folder shows in the sheet
       await press(600);

@@ -1044,7 +1044,7 @@ export function PrecisionMobileShell({
       onSelect: handleOpenCreateBotGroup,
     });
   }
-  if (listSegment === "bots" && onNewAgent) {
+  if (onNewAgent) {
     createChoices.push({
       id: "agent",
       icon: <Sparkles />,

@@ -1,5 +1,5 @@
 import React, { useCallback, useState } from "react";
-import { Ellipsis, Plus, Search } from "lucide-react";
+import { Bot, Ellipsis, Plus, Search } from "lucide-react";
 import {
   ListHeader,
   ListHeaderAction,
@@ -15,7 +15,7 @@ import type { ImInboxCollapsedMap, InboxFilter } from "@/lib/imInboxFolders";
 import { PrecisionAgentList, type PrecisionAgentListProps } from "./PrecisionAgentList.web";
 import { PrecisionMessageList, type PrecisionMessageListProps } from "./PrecisionMessageList.web";
 
-/** `bots`: every agent with its groups, opened from the pins. */
+/** `bots`: every agent with its groups, opened from the header. */
 export type MessageSegment = "chat" | "bots";
 
 /** What is typed over the lists. The shell keeps it, so coming back from a chat shows it again. */
@@ -64,7 +64,7 @@ export interface PrecisionMessageColumnProps {
   withoutHeader?: boolean;
   messages: Omit<
     PrecisionMessageListProps,
-    "query" | "filter" | "onFilterChange" | "onShowAll" | "onNewAgent" | "onManageAgents"
+    "query" | "filter" | "onFilterChange" | "onShowAll"
   >;
   /** In place of 消息 while there is nothing at all: how to begin. */
   welcome?: React.ReactNode;
@@ -139,6 +139,15 @@ export function PrecisionMessageColumn({
               <Search />
             </ListHeaderAction>
           ) : null}
+          {chats ? (
+            <ListHeaderAction
+              label={isZh ? "智能体" : "Agents"}
+              data-testid="messages-agents"
+              onClick={() => onSegmentChange("bots")}
+            >
+              <Bot />
+            </ListHeaderAction>
+          ) : null}
           {only ? (
             <ListHeaderAction
               label={only.label}
@@ -193,8 +202,6 @@ export function PrecisionMessageColumn({
           filter={search.filter}
           onFilterChange={search.setFilter}
           onShowAll={search.clear}
-          onNewAgent={agents.onNewAgent}
-          onManageAgents={() => onSegmentChange("bots")}
           defaultCollapsedMap={defaultCollapsedMap}
         />
       ) : (
