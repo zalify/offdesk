@@ -432,8 +432,8 @@ mod tests {
         assert_eq!(cfg.mode, ConsultMode::Auto);
         assert_eq!(cfg.effort, ConsultEffort::High);
         assert!(cfg.allow_fallback);
-        assert_eq!(cfg.max_per_task, 1);
-        assert_eq!(cfg.daily_limit, 20);
+        assert_eq!(cfg.max_per_task, 0);
+        assert_eq!(cfg.daily_limit, 0);
         assert!(cfg.preferred.is_empty());
 
         let updated = SecondBrainConfig {

@@ -39,8 +39,6 @@ export interface SecondBrainFormState {
   effort: ConsultEffort;
   preferredText: string;
   allowFallback: boolean;
-  maxPerTaskText: string;
-  dailyLimitText: string;
 }
 
 export const CONSULT_MODE_OPTIONS: readonly {
@@ -63,18 +61,6 @@ export const CONSULT_EFFORT_OPTIONS: readonly {
   { value: "medium", labelZh: "Medium", labelEn: "Medium" },
 ];
 
-function clampNonNegativeInt(
-  raw: string,
-  fallback: number,
-  max: number,
-): number {
-  const trimmed = raw.trim();
-  if (!trimmed) return fallback;
-  const parsed = Number(trimmed);
-  if (!Number.isFinite(parsed)) return fallback;
-  return Math.max(0, Math.min(max, Math.floor(parsed)));
-}
-
 export function secondBrainConfigToFormState(
   config: SecondBrainConfig,
 ): SecondBrainFormState {
@@ -83,30 +69,19 @@ export function secondBrainConfigToFormState(
     effort: config.effort,
     preferredText: formatPreferredSpec(config.preferred),
     allowFallback: config.allow_fallback,
-    maxPerTaskText: String(config.max_per_task),
-    dailyLimitText: String(config.daily_limit),
   };
 }
 
 export function buildSecondBrainConfigFromForm(
   form: SecondBrainFormState,
-  fallback: SecondBrainConfig = DEFAULT_SECOND_BRAIN_CONFIG,
 ): SecondBrainConfig {
   return {
     mode: form.mode,
     effort: form.effort,
     preferred: parsePreferredSpec(form.preferredText),
     allow_fallback: form.allowFallback,
-    max_per_task: clampNonNegativeInt(
-      form.maxPerTaskText,
-      fallback.max_per_task,
-      20,
-    ),
-    daily_limit: clampNonNegativeInt(
-      form.dailyLimitText,
-      fallback.daily_limit,
-      500,
-    ),
+    max_per_task: 0,
+    daily_limit: 0,
   };
 }
 
@@ -114,13 +89,11 @@ export function isSecondBrainFormDirty(
   form: SecondBrainFormState,
   saved: SecondBrainConfig,
 ): boolean {
-  const next = buildSecondBrainConfigFromForm(form, saved);
+  const next = buildSecondBrainConfigFromForm(form);
   if (
     next.mode !== saved.mode ||
     next.effort !== saved.effort ||
-    next.allow_fallback !== saved.allow_fallback ||
-    next.max_per_task !== saved.max_per_task ||
-    next.daily_limit !== saved.daily_limit
+    next.allow_fallback !== saved.allow_fallback
   ) {
     return true;
   }
@@ -146,9 +119,6 @@ export function SecondBrainSettingsCard({
     secondBrainConfigToFormState(DEFAULT_SECOND_BRAIN_CONFIG),
   );
   const [todayUsed, setTodayUsed] = useState<number>(0);
-  const [dailyLimit, setDailyLimit] = useState<number>(
-    DEFAULT_SECOND_BRAIN_CONFIG.daily_limit,
-  );
   const [saving, setSaving] = useState(false);
   const [savedNotice, setSavedNotice] = useState(false);
   const [errorText, setErrorText] = useState<string | null>(null);
@@ -170,12 +140,6 @@ export function SecondBrainSettingsCard({
           typeof res.today_used === "number" && Number.isFinite(res.today_used)
             ? res.today_used
             : 0,
-        );
-        setDailyLimit(
-          typeof res.daily_limit === "number" &&
-            Number.isFinite(res.daily_limit)
-            ? res.daily_limit
-            : nextConfig.daily_limit,
         );
       })
       .catch((err) => {
@@ -217,14 +181,12 @@ export function SecondBrainSettingsCard({
     setErrorText(null);
     setSavedNotice(false);
     try {
-      const payload = buildSecondBrainConfigFromForm(form, savedConfig);
+      const payload = buildSecondBrainConfigFromForm(form);
       const res = await updateConsultConfig(payload, botId);
       const nextConfig = res.config ?? payload;
       setSavedConfig(nextConfig);
       setForm(secondBrainConfigToFormState(nextConfig));
       if (typeof res.today_used === "number") setTodayUsed(res.today_used);
-      if (typeof res.daily_limit === "number") setDailyLimit(res.daily_limit);
-      else setDailyLimit(nextConfig.daily_limit);
       setSavedNotice(true);
     } catch (err) {
       if (isConsultNotSupportedError(err)) {
@@ -249,12 +211,31 @@ export function SecondBrainSettingsCard({
     setSavedNotice(false);
   }, [savedConfig]);
 
-  const usageTone: StatusDotTone =
+  const usageTone: StatusDotTone = form.mode === "off" ? "idle" : "ok";
+  const effortBadgeLabel =
+    form.effort === "xhigh"
+      ? "XHigh"
+      : form.effort === "medium"
+        ? "Medium"
+        : "High";
+  const modeBadgeLabel =
     form.mode === "off"
-      ? "idle"
-      : dailyLimit > 0 && todayUsed >= dailyLimit
-        ? "wa"
-        : "ok";
+      ? isZh
+        ? "已关闭"
+        : "Off"
+      : form.mode === "manual"
+        ? isZh
+          ? `仅手动 · ${effortBadgeLabel}`
+          : `Manual · ${effortBadgeLabel}`
+        : isZh
+          ? `自动 · ${effortBadgeLabel}`
+          : `Auto · ${effortBadgeLabel}`;
+  const statusBadgeText =
+    form.mode !== "off" && todayUsed > 0
+      ? isZh
+        ? `今日 ${todayUsed} 次`
+        : `${todayUsed} today`
+      : modeBadgeLabel;
 
   const footerNode = unsupported ? null : errorText ? (
     <span role="alert" className="text-xs text-danger">
@@ -303,11 +284,7 @@ export function SecondBrainSettingsCard({
             className="h-6 shrink-0 rounded-full px-2.5 text-[11.5px]"
           >
             <StatusDot tone={usageTone} />
-            <span className="font-mono tabular-nums">
-              {isZh
-                ? `今日已用 ${todayUsed} / ${dailyLimit}`
-                : `Today ${todayUsed} / ${dailyLimit}`}
-            </span>
+            <span className="font-mono tabular-nums">{statusBadgeText}</span>
           </Badge>
         ) : null
       }
@@ -529,59 +506,6 @@ export function SecondBrainSettingsCard({
               aria-labelledby="second-brain-fallback-label"
               data-testid="second-brain-fallback-toggle"
             />
-          </div>
-
-          {/* Auto-trigger quotas */}
-          <div className="grid grid-cols-1 gap-3 border-t border-border-outline pt-3.5 @md:grid-cols-2">
-            <div className="flex flex-col gap-1.5">
-              <label
-                htmlFor="second-brain-max-per-task"
-                className="font-sans text-xs font-medium text-foreground-secondary"
-              >
-                {isZh ? "每任务上限" : "Per-task limit"}
-              </label>
-              <Input
-                id="second-brain-max-per-task"
-                type="number"
-                min={0}
-                max={20}
-                size="sm"
-                value={form.maxPerTaskText}
-                onChange={(e) => {
-                  setForm((prev) => ({
-                    ...prev,
-                    maxPerTaskText: e.target.value,
-                  }));
-                  setSavedNotice(false);
-                }}
-                data-testid="second-brain-max-per-task-input"
-              />
-            </div>
-
-            <div className="flex flex-col gap-1.5">
-              <label
-                htmlFor="second-brain-daily-limit"
-                className="font-sans text-xs font-medium text-foreground-secondary"
-              >
-                {isZh ? "每日共享上限" : "Daily shared limit"}
-              </label>
-              <Input
-                id="second-brain-daily-limit"
-                type="number"
-                min={0}
-                max={500}
-                size="sm"
-                value={form.dailyLimitText}
-                onChange={(e) => {
-                  setForm((prev) => ({
-                    ...prev,
-                    dailyLimitText: e.target.value,
-                  }));
-                  setSavedNotice(false);
-                }}
-                data-testid="second-brain-daily-limit-input"
-              />
-            </div>
           </div>
         </>
       )}

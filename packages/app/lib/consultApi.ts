@@ -79,8 +79,8 @@ export const DEFAULT_SECOND_BRAIN_CONFIG: SecondBrainConfig = {
   preferred: [],
   effort: "high",
   allow_fallback: true,
-  max_per_task: 1,
-  daily_limit: 20,
+  max_per_task: 0,
+  daily_limit: 0,
 };
 
 function currentAuthToken(): string | null {

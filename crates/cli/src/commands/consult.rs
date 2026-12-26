@@ -751,18 +751,25 @@ pub fn format_config_lines(resp: &ConsultConfigResponse, bot_id: Option<&str>) -
     } else {
         resp.config.daily_limit
     };
-    vec![
+    let mut lines = vec![
         format!("Second Brain config ({scope})"),
         format!("  mode:           {}", mode_as_str(resp.config.mode)),
         format!("  effort:         {}", resp.config.effort.as_str()),
         format!("  preferred:      {}", format_prefer_list(&resp.config.preferred)),
         format!("  allow_fallback: {}", resp.config.allow_fallback),
-        format!("  max_per_task:   {}", resp.config.max_per_task),
-        format!(
+    ];
+    if resp.config.max_per_task > 0 {
+        lines.push(format!("  max_per_task:   {}", resp.config.max_per_task));
+    }
+    if daily_limit > 0 {
+        lines.push(format!(
             "  daily_limit:    {} (today used: {} / {})",
-            resp.config.daily_limit, resp.today_used, daily_limit
-        ),
-    ]
+            daily_limit, resp.today_used, daily_limit
+        ));
+    } else {
+        lines.push(format!("  today_used:     {}", resp.today_used));
+    }
+    lines
 }
 
 fn one_line(text: &str, max: usize) -> String {

@@ -1015,14 +1015,14 @@ mod tests {
         let state = test_state();
         let bot_id = adopt_bot(&state, "t1", "Architect").await;
 
-        // Default config: auto + high + allow_fallback + max_per_task=1 + daily_limit=20
+        // Default config: auto + high + allow_fallback + unlimited (0) caps
         let (s, cfg) = call_with_headers(&state, Method::GET, "/api/consult/config", &[], None).await;
         assert_eq!(s, StatusCode::OK, "{cfg}");
         assert_eq!(cfg["config"]["mode"], "auto");
         assert_eq!(cfg["config"]["effort"], "high");
         assert_eq!(cfg["config"]["allow_fallback"], true);
-        assert_eq!(cfg["config"]["max_per_task"], 1);
-        assert_eq!(cfg["config"]["daily_limit"], 20);
+        assert_eq!(cfg["config"]["max_per_task"], 0);
+        assert_eq!(cfg["config"]["daily_limit"], 0);
         assert_eq!(cfg["is_override"], false);
         assert_eq!(cfg["today_used"], 0);
 
@@ -1238,6 +1238,25 @@ mod tests {
             dup["skip_reason"],
             "Recent identical consultation already completed"
         );
+
+        // Enable optional max_per_task=1 -> different question on SAME task hits limit.
+        let (s, _) = call_with_headers(
+            &state,
+            Method::PUT,
+            "/api/consult/config",
+            &[],
+            Some(json!({
+                "config": {
+                    "mode": "auto",
+                    "effort": "high",
+                    "allow_fallback": true,
+                    "max_per_task": 1,
+                    "daily_limit": 0
+                }
+            })),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK);
 
         // Different question on the SAME task hits max_per_task (1).
         let (s, task_cap) = call_with_headers(

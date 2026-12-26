@@ -23,7 +23,7 @@ import {
 } from "./ConsultStatusPill.web";
 
 describe("SecondBrainSettingsCard helpers", () => {
-  it("converts config to form state and back cleanly", () => {
+  it("converts config to form state and back cleanly with unlimited caps", () => {
     const cfg: SecondBrainConfig = {
       mode: "manual",
       preferred: [
@@ -32,8 +32,8 @@ describe("SecondBrainSettingsCard helpers", () => {
       ],
       effort: "xhigh",
       allow_fallback: false,
-      max_per_task: 2,
-      daily_limit: 50,
+      max_per_task: 0,
+      daily_limit: 0,
     };
 
     const form = secondBrainConfigToFormState(cfg);
@@ -42,30 +42,25 @@ describe("SecondBrainSettingsCard helpers", () => {
       effort: "xhigh",
       preferredText: "codex:gpt-6.3-astra, claude",
       allowFallback: false,
-      maxPerTaskText: "2",
-      dailyLimitText: "50",
     });
 
     expect(buildSecondBrainConfigFromForm(form)).toEqual(cfg);
     expect(isSecondBrainFormDirty(form, cfg)).toBe(false);
   });
 
-  it("clamps numeric limits and falls back on invalid inputs", () => {
-    const form = {
-      mode: "auto" as const,
-      effort: "high" as const,
-      preferredText: "",
-      allowFallback: true,
-      maxPerTaskText: "999",
-      dailyLimitText: "not-a-number",
+  it("clears legacy numeric limits when saving from the simplified card", () => {
+    const legacySaved: SecondBrainConfig = {
+      mode: "auto",
+      effort: "high",
+      preferred: [],
+      allow_fallback: true,
+      max_per_task: 1,
+      daily_limit: 20,
     };
-
-    const built = buildSecondBrainConfigFromForm(
-      form,
-      DEFAULT_SECOND_BRAIN_CONFIG,
-    );
-    expect(built.max_per_task).toBe(20);
-    expect(built.daily_limit).toBe(DEFAULT_SECOND_BRAIN_CONFIG.daily_limit);
+    const form = secondBrainConfigToFormState(legacySaved);
+    const built = buildSecondBrainConfigFromForm(form);
+    expect(built.max_per_task).toBe(0);
+    expect(built.daily_limit).toBe(0);
   });
 
   it("detects dirty state accurately and ignores trivial whitespace", () => {
