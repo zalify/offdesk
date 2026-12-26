@@ -116,49 +116,49 @@
 }
 
 .coss-chat-prose .odk-md-table {
+  width: fit-content;
+  max-width: 100%;
   margin: 10px 0;
+  border: 1px solid rgb(var(--color-line-soft));
+  border-radius: 8px;
+  overflow: hidden;
 }
 
+/* Use separated single-pixel inner borders so rounded outer frames and sticky
+   first columns on phones never leave WebKit collapsed-border gaps. */
 .coss-chat-prose table {
-  border-collapse: collapse;
+  border-collapse: separate;
+  border-spacing: 0;
   font-size: 0.8125rem;
+  line-height: 1.65;
 }
 
 .coss-chat-prose th,
 .coss-chat-prose td {
-  border: 1px solid rgb(var(--color-line-soft));
-  padding: 6px 10px;
+  border-right: 1px solid rgb(var(--color-line-soft));
+  border-bottom: 1px solid rgb(var(--color-line-soft));
+  padding: 7px 11px;
   text-align: left;
   vertical-align: top;
+}
+
+.coss-chat-prose th:last-child,
+.coss-chat-prose td:last-child {
+  border-right: 0;
+}
+
+.coss-chat-prose tbody tr:last-child td {
+  border-bottom: 0;
+}
+
+.coss-chat-prose table:not(:has(tbody tr)) thead tr:last-child th {
+  border-bottom: 0;
 }
 
 .coss-chat-prose th {
   background: rgb(var(--color-bg-0));
   font-weight: 600;
   color: rgb(var(--color-fg-0));
-}
-
-/* Phones: the first column sticks while the table scrolls sideways (global.css,
-   `.odk-md-table`). Collapsed borders leave a gap beside a sticky cell in WebKit,
-   so draw the same single-pixel grid with separated borders instead. */
-@media (max-width: 639.98px) {
-  .coss-chat-prose .odk-md-table table {
-    border-collapse: separate;
-    border-spacing: 0;
-  }
-
-  .coss-chat-prose .odk-md-table th,
-  .coss-chat-prose .odk-md-table td {
-    border-width: 0 1px 1px 0;
-  }
-
-  .coss-chat-prose .odk-md-table tr > :first-child {
-    border-left-width: 1px;
-  }
-
-  .coss-chat-prose .odk-md-table thead th {
-    border-top-width: 1px;
-  }
 }
 
 .coss-chat-prose input[type="checkbox"] {
@@ -175,6 +175,8 @@
   color: rgb(var(--color-fg-0));
   overflow-wrap: anywhere;
   word-break: break-word;
+  box-decoration-break: clone;
+  -webkit-box-decoration-break: clone;
 }
 
 .coss-chat-prose pre {
