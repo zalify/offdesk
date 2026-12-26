@@ -26,6 +26,7 @@ describe("The 产出 page", () => {
       ["doc", "文档"],
       ["table", "表格"],
       ["canvas", "画布"],
+      ["slides", "幻灯片"],
       ["memo", "闪念"],
     ]);
     // Nothing is opened on its own: the wide page says to pick one

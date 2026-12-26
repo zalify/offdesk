@@ -65,12 +65,15 @@ import {
 } from "@/components/odk-ui";
 
 import { OpenArtifactTypeIcon } from "./OpenArtifactTypeIcon.web";
+import { OutputChatAction, type OutputMade } from "./PrecisionOutputsParts.web";
 import { SlideDeckViewer, useSlideDeck } from "./SlideDeckViewer.web";
 export { OpenArtifactTypeIcon };
 
 export interface OpenArtifactStageProps {
   artifactId: string;
   isZh: boolean;
+  /** Who made it and when, for the bar, and the way to the chat it came from. */
+  made?: (artifact: OpenArtifactInfo) => OutputMade | null;
   /** Optional override to deliver comments/Ask straight into the active chat composer/session. */
   onSendToAgent?: (text: string) => Promise<void> | void;
   /** Called when the artifact title changes or is deleted. */
@@ -81,6 +84,7 @@ export interface OpenArtifactStageProps {
 export function OpenArtifactStage({
   artifactId,
   isZh,
+  made,
   onSendToAgent,
   onArtifactUpdated,
   onArtifactDeleted,
@@ -253,6 +257,7 @@ export function OpenArtifactStage({
     }
   }, [session, onArtifactDeleted]);
 
+  const maker = session ? made?.(session.artifact) : null;
   const canAskAgent = Boolean(onSendToAgent || session?.artifact.terminal_id);
 
   return (
@@ -263,6 +268,7 @@ export function OpenArtifactStage({
       <DetailBar
         actions={
           <>
+            <OutputChatAction made={maker} />
             {canAskAgent && session ? (
               <Popover open={askOpen} onOpenChange={setAskOpen}>
                 <PopoverTrigger
@@ -355,6 +361,8 @@ export function OpenArtifactStage({
         {session ? (
           <DetailTitle
             value={session.artifact.title}
+            meta={maker?.meta}
+            picture={maker?.picture}
             onRename={(title) => void handleRename(title)}
           />
         ) : null}

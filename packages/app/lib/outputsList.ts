@@ -1,6 +1,6 @@
 import type { DraftDatabase, DraftInfo } from "@/lib/api";
 import { isCanvasDocument } from "@/lib/artifactStage";
-import { draftDisplayTitle } from "@/lib/draftTags";
+import { draftDisplayTitle, excerptFromMarkdown, stripDuplicateLeadingH1 } from "@/lib/draftTags";
 import { formatInboxTime } from "@/lib/imInboxModel";
 import {
   getOpenArtifactTypeMeta,
@@ -8,7 +8,7 @@ import {
   type OpenArtifactType,
 } from "@/lib/openArtifactsApi";
 
-export type OutputKind = "doc" | "table" | "canvas" | "memo";
+export type OutputKind = "doc" | "table" | "canvas" | "slides" | "memo";
 export type OutputsFilter = "all" | OutputKind;
 
 /** What opens it: a draft as a doc or as a memo, a table, or an editor of its own. */
@@ -30,6 +30,10 @@ export interface OutputItem {
   /** Only on Offdesk Cloud: who wrote it is not known here. */
   cloudOnly: boolean;
   rowCount?: number;
+  /** It has no name of its own: `title` is how its text begins. */
+  untitled?: boolean;
+  /** How it begins, for its cover: only what has text of its own. */
+  excerpt?: string;
   /** Lowercase, for the search. */
   searchText: string;
 }
@@ -62,6 +66,9 @@ function fromDraft(draft: DraftLike, source: "doc" | "memo", isZh: boolean): Out
     terminalId: draft.source_terminal_id ?? null,
     botId: null,
     cloudOnly: draft.origin === "cloud",
+    untitled: !draft.title.trim(),
+    excerpt:
+      kind === "canvas" ? undefined : excerptFromMarkdown(stripDuplicateLeadingH1(title, body), 160),
     searchText: [title, body, draft.project_group ?? "", ...(draft.tags ?? [])]
       .join("\n")
       .toLowerCase(),
@@ -109,7 +116,14 @@ export function buildOutputs({
         return {
           key: outputKeyOf("open-artifact", artifact.id),
           source: "open-artifact",
-          kind: type === "sheets" ? "table" : type === "docs" ? "doc" : "canvas",
+          kind:
+            type === "sheets"
+              ? "table"
+              : type === "docs"
+                ? "doc"
+                : type === "slides"
+                  ? "slides"
+                  : "canvas",
           id: artifact.id,
           title: artifact.title,
           updatedAt: artifact.updated_at,
@@ -144,6 +158,8 @@ export function outputTypeLabel(icon: OutputItem["icon"], isZh: boolean): string
       return isZh ? "表格" : "Table";
     case "canvas":
       return isZh ? "画布" : "Canvas";
+    case "slides":
+      return isZh ? "幻灯片" : "Slides";
     default: {
       const meta = getOpenArtifactTypeMeta(icon);
       return isZh ? meta.labelZh : meta.labelEn;
@@ -151,8 +167,14 @@ export function outputTypeLabel(icon: OutputItem["icon"], isZh: boolean): string
   }
 }
 
+/** Under its name on a card, where its picture says who made it: when, and how many rows. */
+export function outputCardMeta(item: OutputItem, nowMs: number, isZh: boolean): string {
+  if (item.source === "table") return outputRowMeta(item, null, nowMs, isZh);
+  return formatInboxTime(item.updatedAt, nowMs, isZh);
+}
+
 /**
- * The second line of a row: who made it and when. A table says how many rows it has instead of
+ * In words, over the thing itself: who made it and when. A table says how many rows it has instead of
  * who, which the Hub doesn't keep; what came from a conversation that is gone says what it is.
  */
 export function outputRowMeta(

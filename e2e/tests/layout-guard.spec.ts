@@ -2653,7 +2653,9 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
     await page.waitForTimeout(400);
     await page.getByText("画布线稿：设置页").first().click();
     await page.waitForTimeout(400);
-    await page.getByRole("button", { name: /^(画布|Canvas)$/ }).first().click();
+    // It opens as a canvas, and there is a way to its text and back
+    await page.getByTestId("doc-view-preview").click();
+    await page.getByTestId("doc-view-canvas").click();
     await page.waitForTimeout(600);
     await expect(page.locator('[aria-label="缩小"], [aria-label="Zoom out"]').first()).toBeVisible();
     allFindings.push(...(await auditLayout(page, "foldable/doc-canvas")));
@@ -2933,6 +2935,39 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
       await expect(page.getByTestId("memo-detail")).toBeVisible();
       await audit("memo");
       await back();
+      await context.close();
+    });
+
+    test(`An output leads back to the chat it came from, on ${screen.name}`, async ({ browser }) => {
+      const context = await browser.newContext({
+        viewport: { width: screen.width, height: screen.height },
+        hasTouch: screen.touch,
+        isMobile: screen.touch,
+        locale: "zh-CN",
+      });
+      const page = await context.newPage();
+      const now = Date.now();
+      const doc = (id: string, source_terminal_id: string | null) => ({
+        id, title: "发布计划", content: "# 发布计划\n\n周五上线，先发给老客户。", user_id: "u1", project_group: "~",
+        source_terminal_id, pinned: false, archived: false, tags: [], inline_tags: [], created_at: now, updated_at: now,
+      });
+      await setupApiMocks(page, [doc("made-1", "term-1"), doc("own-1", null)]);
+      await hideFeedbackHint(page);
+      await page.goto(`${baseUrl}/?token=layout-guard`, { waitUntil: "networkidle" });
+      await page.getByTestId("precision-nav-docs").click();
+
+      // The person's own has no chat behind it
+      await page.getByTestId("output-row-draft:own-1").getByRole("button").click();
+      await expect(page.getByTestId("detail-bar")).toContainText("你 · 刚刚");
+      await expect(page.getByTestId("output-open-chat")).toHaveCount(0);
+      if (screen.name === "phone") await page.getByTestId("detail-back").click();
+
+      await page.getByTestId("output-row-draft:made-1").getByRole("button").click();
+      await expect(page.getByTestId("detail-bar")).toContainText("刚刚");
+      expect(await auditLayout(page, `${screen.name}/output-made`)).toEqual([]);
+      await page.getByTestId("output-open-chat").click();
+      await expect(page.getByTestId("output-open-chat")).toHaveCount(0);
+      await expect(page.locator("textarea:visible").first()).toBeVisible();
       await context.close();
     });
   }

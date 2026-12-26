@@ -53,6 +53,8 @@ import {
   ListLinks,
   ListPins,
   ListRow,
+  ListTile,
+  ListTiles,
   ListSection,
   ListSectionHeading,
   ListState,
@@ -231,6 +233,26 @@ function ExamplePage() {
               </>
             }
           >
+            <ListTiles>
+              {["新年邮件", "首页改版"].map((title, i) => (
+                <ListTile
+                  key={title}
+                  title={title}
+                  meta="刚刚"
+                  cover={
+                    <span
+                      className={`block size-full ${i ? "bg-emerald-200" : "bg-orange-200"}`}
+                    />
+                  }
+                  picture={
+                    <ListAvatar size="xs">
+                      <AgentPortrait agent={{ name: title }} />
+                    </ListAvatar>
+                  }
+                  onOpen={() => {}}
+                />
+              ))}
+            </ListTiles>
             <ListSectionHeading label="普通分组" />
             {shown.length === 0 ? <ListEmpty>没有找到</ListEmpty> : null}
             {shown.map((item) => (
@@ -384,6 +406,9 @@ function ExamplePage() {
               actions={
                 <>
                   <DetailBarButton primary>保存</DetailBarButton>
+                  <DetailBarAction label="去它出自的对话" text="去对话" onClick={() => {}}>
+                    <MessageSquare />
+                  </DetailBarAction>
                   <DetailBarAction label="评论" onClick={() => setPanel("comments")}>
                     <MessageSquare />
                   </DetailBarAction>
@@ -400,6 +425,12 @@ function ExamplePage() {
             >
               <DetailTitle
                 value={open.title}
+                meta="网站开发 · 刚刚"
+                picture={
+                  <ListAvatar size="sm">
+                    <AgentPortrait agent={{ name: "网站开发" }} />
+                  </ListAvatar>
+                }
                 onRename={(title) =>
                   setItems((prev) =>
                     prev.map((item) => (item.id === open.id ? { ...item, title } : item)),
