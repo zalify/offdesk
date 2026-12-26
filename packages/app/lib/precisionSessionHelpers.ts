@@ -145,7 +145,7 @@ export interface CloudWorkspaceOverride {
   tasks?: CloudTaskItem[];
   onMoveToCloud?: (
     task: CloudTaskItem,
-    targetListKey: string,
+    targetListId: string,
   ) => void | Promise<void>;
 }
 

@@ -199,6 +199,8 @@ export function deriveMergedListsAndTasks(params: {
   hubTodos: readonly TodoInfo[];
   cloudLists: readonly CloudTaskList[];
   cloudTasks: readonly CloudTaskItem[];
+  /** The Cloud lists the Hub's Spaces are linked to, known while Cloud can't be reached. */
+  linkedLists?: readonly Pick<CloudTaskList, "id" | "key">[];
   recordsCount: number;
   primaryMachineName?: string;
   isZh: boolean;
@@ -207,6 +209,7 @@ export function deriveMergedListsAndTasks(params: {
     hubTodos,
     cloudLists,
     cloudTasks,
+    linkedLists = [],
     recordsCount,
     primaryMachineName,
     isZh,
@@ -223,6 +226,7 @@ export function deriveMergedListsAndTasks(params: {
       (l) => l.id !== LOCAL_PERSONAL_LIST_ID && l.key === group.toUpperCase(),
     );
   const unifiedPersonalKey = cloudPersonalList?.key ?? "ODK";
+  const personalListId = cloudPersonalList?.id ?? LOCAL_PERSONAL_LIST_ID;
 
   const hubTaskItems: CloudTaskItem[] = hubTodos
     .filter(
@@ -241,6 +245,11 @@ export function deriveMergedListsAndTasks(params: {
         listKey: isDefaultGroup
           ? unifiedPersonalKey
           : (cloudList?.key ?? rawGroup.toUpperCase().slice(0, 6)),
+        listId: isDefaultGroup
+          ? personalListId
+          : (cloudList?.id ??
+            linkedLists.find((l) => l.key === rawGroup.toUpperCase())?.id ??
+            hubGroupListId(rawGroup)),
         teamId: cloudList?.kind === "team" ? cloudList.id : null,
         title: todo.title,
         status: mapTodoStatusToCloud(todo.status),
@@ -250,8 +259,8 @@ export function deriveMergedListsAndTasks(params: {
     });
 
   const hubGroupLists = new Map<string, CloudTaskList>();
-  const localOpenCount = (listKey: string) =>
-    hubTaskItems.filter((t) => t.listKey === listKey && !isTaskEnded(t.status))
+  const localOpenCount = (listId: string) =>
+    hubTaskItems.filter((t) => t.listId === listId && !isTaskEnded(t.status))
       .length;
   if (!cloudPersonalList) {
     hubGroupLists.set(LOCAL_PERSONAL_LIST_ID, {
@@ -260,7 +269,7 @@ export function deriveMergedListsAndTasks(params: {
       key: "ODK",
       name: isZh ? "个人（本地）" : "Personal (Local)",
       kind: "personal",
-      openCount: localOpenCount(unifiedPersonalKey),
+      openCount: localOpenCount(LOCAL_PERSONAL_LIST_ID),
     });
   }
 
@@ -291,7 +300,7 @@ export function deriveMergedListsAndTasks(params: {
 
   const normalizedCloudLists = cloudLists
     .filter((l) => l.id !== LOCAL_PERSONAL_LIST_ID)
-    .map((l) => ({ ...l, openCount: l.openCount + localOpenCount(l.key) }));
+    .map((l) => ({ ...l, openCount: l.openCount + localOpenCount(l.id) }));
 
   const mergedLists: CloudTaskList[] = [
     ...Array.from(hubGroupLists.values()),
@@ -301,11 +310,11 @@ export function deriveMergedListsAndTasks(params: {
   // ODK-* among them
   const mergedTasks: CloudTaskItem[] = [
     ...hubTaskItems,
-    ...cloudTasks.map((task) =>
-      cloudPersonalList && !task.teamId && task.listKey !== cloudPersonalList.key
-        ? { ...task, listKey: cloudPersonalList.key }
-        : task,
-    ),
+    ...cloudTasks.map((task) => ({
+      ...task,
+      listId: task.teamId ?? personalListId,
+      listKey: !task.teamId && cloudPersonalList ? cloudPersonalList.key : task.listKey,
+    })),
   ];
   return { mergedLists, mergedTasks };
 }

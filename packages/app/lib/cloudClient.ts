@@ -18,6 +18,7 @@ import { replaceEqualDeep } from '@tanstack/react-query'
 import { odkQueryClient, odkQueryKeys, setSharedQueryData } from './queryClient'
 import type { StorageAdapter } from './localTaskRefs'
 import { refreshCloudAccessToken } from './cloudOAuth'
+import { isInCloudList } from './taskListId'
 import { isTaskEnded, type TaskCancelScope } from './taskStatus'
 import {
   mapCloudTaskToUnifiedTask,
@@ -273,7 +274,7 @@ export interface CloudWorkspaceState extends CloudWorkspaceSnapshot {
   getHandOffAccess?(minValidityMs?: number): Promise<CloudHandOffAccess | null>
   disconnect(): void
   refresh(options?: { silent?: boolean }): Promise<void>
-  fetchTasksForList(listKey: string): Promise<CloudTaskItem[]>
+  fetchTasksForList(listId: string): Promise<CloudTaskItem[]>
   fetchCanvas(canvasId: string): Promise<CloudFullCanvas>
   promoteLocalTask(params: PromoteLocalTaskParams): Promise<PromoteLocalTaskResult>
   createTask(input: CloudCreateTaskInput): Promise<CloudTaskItem>
@@ -1615,7 +1616,7 @@ export interface CloudWorkspaceController {
   disconnect(): void
   refresh(options?: { silent?: boolean }): Promise<void>
   getHandOffAccess(minValidityMs?: number): Promise<CloudHandOffAccess | null>
-  fetchTasksForList(listKey: string): Promise<CloudTaskItem[]>
+  fetchTasksForList(listId: string): Promise<CloudTaskItem[]>
   fetchCanvas(canvasId: string): Promise<CloudFullCanvas>
   pollActivities(since?: string): Promise<string | null>
   promoteLocalTask(params: PromoteLocalTaskParams): Promise<PromoteLocalTaskResult>
@@ -1791,12 +1792,8 @@ export function createCloudWorkspaceController(
     snapshot = shared
     if (shared.status === 'connected' && shared.tasks !== prevTasks && shared.lists.length > 0) {
       for (const list of shared.lists) {
-        const listTasks = shared.tasks.filter((t) =>
-          list.kind === 'personal'
-            ? !t.teamId || t.listKey === list.key
-            : t.teamId === list.id || t.listKey === list.key,
-        )
-        const qKey = odkQueryKeys.cloudListTasks(shared.baseUrl, list.key)
+        const listTasks = shared.tasks.filter((t) => isInCloudList(t, list))
+        const qKey = odkQueryKeys.cloudListTasks(shared.baseUrl, list.id)
         if (listTasks.length > 0 || odkQueryClient.getQueryData(qKey) !== undefined) {
           setSharedQueryData(qKey, listTasks, [])
         }
@@ -1854,11 +1851,7 @@ export function createCloudWorkspaceController(
       const computeEnrichedLists = (currentTasks: CloudTaskItem[]) =>
         lists.map((list) => {
           const openCount = currentTasks.filter(
-            (t) =>
-              !isTaskEnded(t.status) &&
-              (list.kind === 'personal'
-                ? !t.teamId || t.listKey === list.key
-                : t.teamId === list.id || t.listKey === list.key),
+            (t) => !isTaskEnded(t.status) && isInCloudList(t, list),
           ).length
           return { ...list, openCount }
         })
@@ -1874,11 +1867,7 @@ export function createCloudWorkspaceController(
         incoming: CloudTaskItem[],
       ) => {
         for (const [id, existing] of taskMap.entries()) {
-          const belongsToTarget =
-            targetList.kind === 'personal'
-              ? !existing.teamId || existing.listKey === targetList.key
-              : existing.teamId === targetList.id || existing.listKey === targetList.key
-          if (belongsToTarget) {
+          if (isInCloudList(existing, targetList)) {
             taskMap.delete(id)
           }
         }
@@ -2061,7 +2050,7 @@ export function createCloudWorkspaceController(
     }
   }
 
-  async function fetchTasksForList(listKey: string): Promise<CloudTaskItem[]> {
+  async function fetchTasksForList(listId: string): Promise<CloudTaskItem[]> {
     await ensureFreshToken()
     if (!activeConfig.token) {
       throw new CloudApiError('Cloud session unavailable', {
@@ -2070,35 +2059,30 @@ export function createCloudWorkspaceController(
       })
     }
     const client = createActiveClient()
-    const targetList = snapshot.lists.find(
-      (l) => l.key === listKey || l.id === listKey,
-    )
-    const isPersonal = !targetList || targetList.kind === 'personal'
+    const targetList = snapshot.lists.find((l) => l.id === listId)
+    if (!targetList) {
+      throw new CloudApiError('This list is no longer there', {
+        status: 404,
+        code: 'NOT_FOUND',
+      })
+    }
+    const isPersonal = targetList.kind === 'personal'
     const rawTasks = isPersonal
       ? await client.fetchTasks()
       : await client.fetchTasks(targetList.id)
-    const resolvedKey = targetList?.key ?? listKey
     const normalized: CloudTaskItem[] = rawTasks.map((task) => ({
       ...task,
-      listKey: task.listKey || resolvedKey,
+      listKey: task.listKey || targetList.key,
       teamId: isPersonal ? (task.teamId ?? null) : (task.teamId ?? targetList.id),
     }))
 
     // Merge ONLY this list's slice into snapshot.tasks so other lists stay cached untouched
     const nextTasks = [
-      ...snapshot.tasks.filter((existing) =>
-        isPersonal
-          ? Boolean(existing.teamId) && existing.listKey !== resolvedKey
-          : existing.teamId !== targetList.id && existing.listKey !== resolvedKey,
-      ),
+      ...snapshot.tasks.filter((existing) => !isInCloudList(existing, targetList)),
       ...normalized,
     ]
     const nextLists = snapshot.lists.map((list) => {
-      const matches =
-        isPersonal
-          ? list.kind === 'personal'
-          : list.id === targetList.id || list.key === resolvedKey
-      if (!matches) return list
+      if (list.id !== targetList.id) return list
       return {
         ...list,
         openCount: normalized.filter((t) => !isTaskEnded(t.status)).length,
@@ -2166,7 +2150,8 @@ export function createCloudWorkspaceController(
         code: 'UNAUTHENTICATED',
       })
     }
-    const created = await createActiveClient().createTask(input)
+    const answer = await createActiveClient().createTask(input)
+    const created = { ...answer, teamId: answer.teamId ?? input.teamId ?? null }
     setSnapshot({
       ...snapshot,
       tasks: [created, ...snapshot.tasks.filter((t) => t.id !== created.id)],
@@ -2725,7 +2710,7 @@ export function useCloudWorkspace(
     [controller],
   )
   const fetchTasksForList = useCallback(
-    (listKey: string) => controller.fetchTasksForList(listKey),
+    (listId: string) => controller.fetchTasksForList(listId),
     [controller],
   )
   const fetchCanvas = useCallback(

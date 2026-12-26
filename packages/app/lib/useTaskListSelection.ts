@@ -5,22 +5,22 @@ import { ORG_OVERVIEW_SCOPE_ID, type UnifiedSpace } from "@/lib/unifiedSpaces";
 export const ALL_TASK_LISTS = "ALL";
 
 /** The list a Space's tasks are in; every list for the overview (or an unknown Space). */
-export function taskListKeyForSpace(
+export function taskListIdForSpace(
   spaceId: string | undefined,
   spaces: readonly UnifiedSpace[],
   lists: readonly CloudTaskList[],
-  personalListKey: string,
+  personalListId: string,
 ): string {
   if (!spaceId || spaceId === ORG_OVERVIEW_SCOPE_ID) return ALL_TASK_LISTS;
   const matched = spaces.find((s) => s.id === spaceId);
-  if (matched?.cloudListKey) return matched.cloudListKey;
-  // `cloud:<teamId|key>` ids before the Spaces have loaded
+  if (matched?.cloudListId) return matched.cloudListId;
+  // `cloud:<teamId>` ids before the Spaces have loaded
   if (spaceId.startsWith("cloud:")) {
     const suffix = spaceId.slice("cloud:".length);
-    const list = lists.find((l) => l.id === suffix || l.key === suffix);
-    if (list) return list.key;
+    const list = lists.find((l) => l.id === suffix);
+    if (list) return list.id;
   }
-  return matched ? personalListKey : ALL_TASK_LISTS;
+  return matched ? personalListId : ALL_TASK_LISTS;
 }
 
 /**
@@ -28,18 +28,18 @@ export function taskListKeyForSpace(
  * so it leaves the Space as it is.
  */
 export function spaceIdForTaskList(
-  listKey: string,
+  listId: string,
   spaces: readonly UnifiedSpace[],
-  personalListKey: string,
+  personalListId: string,
 ): string | null {
-  if (listKey === ALL_TASK_LISTS) return ORG_OVERVIEW_SCOPE_ID;
-  if (listKey === "ODK" || listKey === personalListKey) return null;
-  return spaces.find((s) => s.cloudListKey === listKey)?.id ?? null;
+  if (listId === ALL_TASK_LISTS) return ORG_OVERVIEW_SCOPE_ID;
+  if (listId === personalListId) return null;
+  return spaces.find((s) => s.cloudListId === listId)?.id ?? null;
 }
 
 export interface FocusedTask {
   taskId: string;
-  listKey?: string;
+  listId?: string;
   seq: number;
 }
 
@@ -56,20 +56,20 @@ export function useTaskListSelection<T extends FocusedTask>({
   onSelectSpace,
   spaces,
   lists,
-  personalListKey,
+  personalListId,
   focusedTask,
 }: {
   activeSpaceId: string | undefined;
   onSelectSpace?: (spaceId: string) => void;
   spaces: readonly UnifiedSpace[];
   lists: readonly CloudTaskList[];
-  personalListKey: string;
+  personalListId: string;
   focusedTask?: T | null;
 }) {
-  const listKeyFor = (spaceId: string | undefined) =>
-    taskListKeyForSpace(spaceId, spaces, lists, personalListKey);
+  const listIdFor = (spaceId: string | undefined) =>
+    taskListIdForSpace(spaceId, spaces, lists, personalListId);
 
-  const [listKey, setListKey] = useState<string>(() => listKeyFor(activeSpaceId));
+  const [listId, setListId] = useState<string>(() => listIdFor(activeSpaceId));
   const focusSeq = focusedTask?.seq ?? 0;
   // The focus the user has moved on from by picking a list or Space
   const [dismissedFocusSeq, setDismissedFocusSeq] = useState(0);
@@ -77,17 +77,17 @@ export function useTaskListSelection<T extends FocusedTask>({
   const lastSpaceSyncRef = useRef("");
 
   // Follow the Space, also when Spaces and lists finish loading after mount
-  const spaceListKey = listKeyFor(activeSpaceId);
+  const spaceListId = listIdFor(activeSpaceId);
   useEffect(() => {
-    const sig = `${activeSpaceId ?? ORG_OVERVIEW_SCOPE_ID}::${spaceListKey}`;
+    const sig = `${activeSpaceId ?? ORG_OVERVIEW_SCOPE_ID}::${spaceListId}`;
     if (lastSpaceSyncRef.current === sig) return;
     lastSpaceSyncRef.current = sig;
-    setListKey(spaceListKey);
-  }, [activeSpaceId, spaceListKey]);
+    setListId(spaceListId);
+  }, [activeSpaceId, spaceListId]);
 
   const showList = (next: string) => {
-    setListKey(next);
-    const spaceId = spaceIdForTaskList(next, spaces, personalListKey);
+    setListId(next);
+    const spaceId = spaceIdForTaskList(next, spaces, personalListId);
     if (spaceId && spaceId !== (activeSpaceId ?? ORG_OVERVIEW_SCOPE_ID)) {
       onSelectSpace?.(spaceId);
     }
@@ -96,12 +96,12 @@ export function useTaskListSelection<T extends FocusedTask>({
   useEffect(() => {
     if (!focusSeq || appliedFocusSeqRef.current === focusSeq) return;
     appliedFocusSeqRef.current = focusSeq;
-    const target = focusedTask?.listKey;
-    if (target && listKey !== ALL_TASK_LISTS && listKey !== target) showList(target);
+    const target = focusedTask?.listId;
+    if (target && listId !== ALL_TASK_LISTS && listId !== target) showList(target);
   }, [focusSeq]);
 
   return {
-    listKey,
+    listId,
     selectList: (next: string) => {
       setDismissedFocusSeq(focusSeq);
       showList(next);
@@ -109,7 +109,7 @@ export function useTaskListSelection<T extends FocusedTask>({
     /** Picking the current Space again still goes back to its list (from the personal one). */
     selectSpace: (spaceId: string) => {
       setDismissedFocusSeq(focusSeq);
-      setListKey(listKeyFor(spaceId));
+      setListId(listIdFor(spaceId));
       onSelectSpace?.(spaceId);
     },
     /** The task to open, until the user picks another list or Space. */

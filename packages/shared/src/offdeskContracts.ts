@@ -81,7 +81,10 @@ export interface CloudUserProfile {
 export interface CloudTaskItem {
   id: string
   ref: string
+  /** The start of its number, to show. It can be renamed: match lists by `listId`. */
   listKey: string
+  /** The list it's in, by id. */
+  listId?: string
   teamId?: string | null
   title: string
   description?: string | null

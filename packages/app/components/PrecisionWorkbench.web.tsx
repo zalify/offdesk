@@ -78,7 +78,7 @@ import { useMachineModelUsage } from "@/lib/useMachineModelUsage";
 import { useTaskAiSettings } from "@/lib/taskAiEnrich";
 import { useOdkUiStore } from "@/lib/odkUiStore";
 import { useTaskListSelection } from "@/lib/useTaskListSelection";
-import { findPersonalTaskList } from "@/lib/personalTaskList";
+import { personalTaskListId, taskListId } from "@/lib/taskListId";
 
 import { PrecisionDesktopShell } from "./PrecisionDesktopShell.web";
 import { CreateBotGroupDialog } from "./PrecisionBotGroupChat.web";
@@ -334,7 +334,7 @@ export interface PrecisionWorkbenchProps {
   onCreateLocalTask?: (input: {
     title: string;
     notes?: string;
-    projectGroup?: string;
+    listId?: string;
     tags?: string[];
     startDate?: string | null;
     dueDate?: string | null;
@@ -345,7 +345,7 @@ export interface PrecisionWorkbenchProps {
   /** Newly created task to immediately focus in the Tasks detail view (desktop & mobile). */
   focusedTaskTarget?: {
     taskId: string;
-    listKey?: string;
+    listId?: string;
     fromThreadId?: string;
     seq: number;
   } | null;
@@ -383,7 +383,7 @@ export interface PrecisionWorkbenchProps {
     options?: AssignTaskToBotOptions,
   ) => Promise<string | void> | string | void;
   /** Called when the user promotes a local `ODK-*` task to a Cloud list. */
-  onMoveToCloud?: (task: CloudTaskItem, targetListKey: string) => void;
+  onMoveToCloud?: (task: CloudTaskItem, targetListId: string) => void;
   /** Called when the user clicks Open/Start Chat on a Cloud or local task. */
   onOpenTaskChat?: (task: CloudTaskItem) => void;
   /** Optional chat column renderer for the split workspace. */
@@ -721,12 +721,11 @@ export function PrecisionWorkbench({
   const [savedTerminalDark, saveTerminalDark] = useHubPref(TERMINAL_DARK_KEY);
   const terminalDark = savedTerminalDark !== "0";
   const effectiveTaskLists = cloudLists ?? MOCK_CLOUD_TASK_LISTS;
-  const personalTaskList = findPersonalTaskList(effectiveTaskLists);
-  const personalTaskListKey = personalTaskList?.key ?? "ODK";
+  const personalListId = personalTaskListId(effectiveTaskLists);
 
   const {
-    listKey: selectedTaskListKey,
-    selectList: handleSelectTaskListKey,
+    listId: selectedTaskListId,
+    selectList: handleSelectTaskListId,
     selectSpace: handleSelectSpace,
     focusedTask,
   } = useTaskListSelection({
@@ -734,7 +733,7 @@ export function PrecisionWorkbench({
     onSelectSpace,
     spaces: unifiedSpaces,
     lists: effectiveTaskLists,
-    personalListKey: personalTaskListKey,
+    personalListId,
     focusedTask: focusedTaskTarget,
   });
 
@@ -968,7 +967,7 @@ export function PrecisionWorkbench({
           }
           cloudTasks={cloudTasks}
           onOpenCloudTask={(task) =>
-            useOdkUiStore.getState().focusTask(task.id, task.listKey)
+            useOdkUiStore.getState().focusTask(task.id, taskListId(task, personalListId))
           }
         />
       ) : hubConnected ? (
@@ -1172,8 +1171,8 @@ export function PrecisionWorkbench({
             tasks={cloudTasks}
             hubTodos={hubTodos}
             agents={agents}
-            selectedListKey={selectedTaskListKey}
-            onSelectListKey={handleSelectTaskListKey}
+            selectedListId={selectedTaskListId}
+            onSelectListId={handleSelectTaskListId}
             onNewTask={onNewTask}
             focusedTaskId={focusedTask?.taskId ?? null}
             focusedTaskSeq={focusedTask?.seq ?? 0}

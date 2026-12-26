@@ -113,6 +113,7 @@ import {
   taskStatusLabel,
   type TaskCancelScope,
 } from "@/lib/taskStatus";
+import { personalTaskListId, taskListId } from "@/lib/taskListId";
 import { findPersonalTaskList } from "@/lib/personalTaskList";
 import { TaskCancelMenuItems } from "./TaskCancelMenuItems.web";
 import {
@@ -245,7 +246,9 @@ function dueDateBucketLabel(bucket: TaskDueDateBucket, isZh: boolean): string {
 }
 
 export interface FilterCloudTasksOptions {
-  listKey?: TaskListFilter;
+  /** The list to show, by id; the lists tell which one is the person's own. */
+  listId?: TaskListFilter;
+  lists?: readonly CloudTaskList[];
   statusTab?: TaskStatusTab;
   query?: string;
   /** Optional agent or assignee hint used when `statusTab === 'mine'`. */
@@ -310,16 +313,17 @@ export function mergeLocalTasksWithCloudTasks(
   return [...merged, ...cloudTasks];
 }
 
-/** Filter tasks by selected list (`ALL`, `ODK`, `OFF`, `ZAL`, `MKT`, ...), status tab, and free-text query. */
+/** Filter tasks by selected list (its id, or `ALL`), status tab, and free-text query. */
 export function filterCloudTasks(
   tasks: readonly CloudTaskItem[],
   options: FilterCloudTasksOptions = {},
 ): CloudTaskItem[] {
-  const { listKey = "ALL", statusTab = "all", query = "", mineAgentNames } = options;
+  const { listId = "ALL", lists = [], statusTab = "all", query = "", mineAgentNames } = options;
   const normalizedQuery = query.trim().toLowerCase();
+  const personalListId = personalTaskListId(lists);
 
   return tasks.filter((task) => {
-    if (listKey !== "ALL" && task.listKey !== listKey) {
+    if (listId !== "ALL" && taskListId(task, personalListId) !== listId) {
       return false;
     }
 
@@ -359,36 +363,39 @@ export function groupTasksByList(
   lists: readonly CloudTaskList[],
   includeEmpty = false,
 ): GroupedTaskList[] {
+  const personalListId = personalTaskListId(lists);
   const buckets = new Map<string, CloudTaskItem[]>();
   for (const task of tasks) {
-    const arr = buckets.get(task.listKey);
+    const listId = taskListId(task, personalListId);
+    const arr = buckets.get(listId);
     if (arr) {
       arr.push(task);
     } else {
-      buckets.set(task.listKey, [task]);
+      buckets.set(listId, [task]);
     }
   }
 
   const groups: GroupedTaskList[] = [];
-  const seenKeys = new Set<string>();
+  const seenIds = new Set<string>();
 
   for (const list of lists) {
-    seenKeys.add(list.key);
-    const items = buckets.get(list.key) ?? [];
+    seenIds.add(list.id);
+    const items = buckets.get(list.id) ?? [];
     if (includeEmpty || items.length > 0) {
       groups.push({ list, tasks: items });
     }
   }
 
-  for (const [key, items] of buckets.entries()) {
-    if (seenKeys.has(key)) continue;
+  for (const [id, items] of buckets.entries()) {
+    if (seenIds.has(id)) continue;
+    const key = items[0].listKey;
     groups.push({
       list: {
-        id: `list-${key.toLowerCase()}`,
+        id,
         orgSlug: "cloud",
         key,
         name: key,
-        kind: key === "ODK" ? "personal" : "team",
+        kind: id === personalListId ? "personal" : "team",
         openCount: items.filter((t) => !isTaskEnded(t.status)).length,
       },
       tasks: items,
@@ -398,21 +405,23 @@ export function groupTasksByList(
   return groups;
 }
 
-/** Compute task counts per list key plus `ALL` (open or all tasks based on `openOnly`). */
+/** Compute task counts per list id plus `ALL` (open or all tasks based on `openOnly`). */
 export function countTasksByList(
   tasks: readonly CloudTaskItem[],
   lists: readonly CloudTaskList[],
   openOnly = false,
 ): Record<string, number> {
   const counts: Record<string, number> = { ALL: 0 };
+  const personalListId = personalTaskListId(lists);
   for (const list of lists) {
-    counts[list.key] = 0;
+    counts[list.id] = 0;
   }
 
   for (const task of tasks) {
     if (openOnly && isTaskEnded(task.status)) continue;
     counts.ALL += 1;
-    counts[task.listKey] = (counts[task.listKey] ?? 0) + 1;
+    const listId = taskListId(task, personalListId);
+    counts[listId] = (counts[listId] ?? 0) + 1;
   }
 
   return counts;
@@ -816,12 +825,12 @@ export interface CloudMultiListViewProps {
   hubTodos?: readonly TodoInfo[];
   /** Optional local Bots list so tasks can be dispatched to a Bot in one tap. */
   agents?: readonly PrecisionAgentMember[];
-  /** Optional initial selected list key (`ALL`, `ODK`, `OFF`, `ZAL`, `MKT`). */
-  initialListKey?: TaskListFilter;
-  /** Controlled selected list key (when task lists live in the outer left sidebar). */
-  selectedListKey?: TaskListFilter;
-  /** Callback when switching list key from mobile horizontal strip. */
-  onSelectListKey?: (key: TaskListFilter) => void;
+  /** Optional initially selected list, by id, or `ALL`. */
+  initialListId?: TaskListFilter;
+  /** Controlled selected list id (when task lists live in the outer left sidebar). */
+  selectedListId?: TaskListFilter;
+  /** Callback when switching to another list. */
+  onSelectListId?: (id: TaskListFilter) => void;
   /** Optional initial status tab. */
   initialStatusTab?: TaskStatusTab;
   /** Optional search query controlled from parent. */
@@ -866,7 +875,7 @@ export interface CloudMultiListViewProps {
     options?: AssignTaskToBotOptions,
   ) => Promise<string | void> | string | void;
   /** Called when the user promotes a local `ODK-*` task to a Cloud team list. */
-  onMoveToCloud?: (task: CloudTaskItem, targetListKey: string) => void;
+  onMoveToCloud?: (task: CloudTaskItem, targetListId: string) => void;
   /** Called when the user clicks `Open Chat` or `Start Chat` on a task row. */
   onOpenChat?: (task: CloudTaskItem) => void;
   /** Called when the user selects a task row to inspect its stage. */
@@ -883,9 +892,9 @@ export function CloudMultiListView({
   localRecords,
   hubTodos,
   agents,
-  initialListKey = "ALL",
-  selectedListKey: controlledListKey,
-  onSelectListKey,
+  initialListId = "ALL",
+  selectedListId: controlledListId,
+  onSelectListId,
   searchQuery,
   onNewTask,
   focusedTaskId,
@@ -906,11 +915,11 @@ export function CloudMultiListView({
   const { locale, t } = useI18n();
   const isZh = locale === "zh-CN";
 
-  const [internalListKey, setInternalListKey] = useState<TaskListFilter>(initialListKey);
-  const selectedListKey: TaskListFilter = controlledListKey ?? internalListKey;
-  const setSelectedListKey = (next: TaskListFilter) => {
-    setInternalListKey(next);
-    onSelectListKey?.(next);
+  const [internalListId, setInternalListId] = useState<TaskListFilter>(initialListId);
+  const selectedListId: TaskListFilter = controlledListId ?? internalListId;
+  const setSelectedListId = (next: TaskListFilter) => {
+    setInternalListId(next);
+    onSelectListId?.(next);
   };
   const [localQuery, setLocalQuery] = useState("");
   const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
@@ -984,7 +993,7 @@ export function CloudMultiListView({
   const effectiveQuery = searchQuery ?? localQuery;
 
   const personalList = useMemo(() => findPersonalTaskList(lists), [lists]);
-  const personalListKey = personalList?.key ?? "ODK";
+  const personalListId = personalTaskListId(lists);
   const isCloudPersonal = Boolean(
     personalList && personalList.id !== "local-odk",
   );
@@ -1000,30 +1009,30 @@ export function CloudMultiListView({
   }, [focusedTaskId, focusedTaskSeq]);
 
   const activeCloudListObj = useMemo(
-    () => lists.find((l) => l.key === selectedListKey) ?? null,
-    [lists, selectedListKey],
+    () => lists.find((l) => l.id === selectedListId) ?? null,
+    [lists, selectedListId],
   );
 
   // Fetches the list being shown (at most once a minute per list), rather than all of them.
   // What it answers lands in `tasks`, which is what's shown.
   const seededTasksForActiveList = useMemo(() => {
-    const matched = tasks.filter((t) => t.listKey === selectedListKey);
+    const matched = tasks.filter((t) => taskListId(t, personalListId) === selectedListId);
     return matched.length > 0 ? matched : undefined;
-  }, [selectedListKey, tasks]);
+  }, [personalListId, selectedListId, tasks]);
 
   const perListTasksQuery = useQuery<CloudTaskItem[], Error>(
     {
       queryKey: odkQueryKeys.cloudListTasks(
         cloudWorkspace?.baseUrl ?? "",
-        selectedListKey,
+        selectedListId,
       ),
-      queryFn: () => cloudWorkspace!.fetchTasksForList(selectedListKey),
+      queryFn: () => cloudWorkspace!.fetchTasksForList(selectedListId),
       enabled: Boolean(
         cloudWorkspace &&
           cloudWorkspace.status === "connected" &&
           typeof cloudWorkspace.fetchTasksForList === "function" &&
           activeCloudListObj &&
-          selectedListKey !== "ALL" &&
+          selectedListId !== "ALL" &&
           activeCloudListObj.id !== "local-odk",
       ),
       staleTime: 60_000,
@@ -1054,11 +1063,12 @@ export function CloudMultiListView({
   const visibleTasks = useMemo(
     () =>
       filterCloudTasks(allTasks, {
-        listKey: selectedListKey,
+        listId: selectedListId,
+        lists,
         statusTab: "all",
         query: effectiveQuery,
       }),
-    [allTasks, selectedListKey, effectiveQuery],
+    [allTasks, lists, selectedListId, effectiveQuery],
   );
 
   const selectedTask = useMemo(
@@ -1073,9 +1083,9 @@ export function CloudMultiListView({
 
   // Switching to another list closes a task that isn't in it
   useEffect(() => {
-    if (selectedListKey === "ALL" || !selectedTask) return;
-    if (selectedTask.listKey !== selectedListKey) setSelectedTaskId(null);
-  }, [selectedListKey]);
+    if (selectedListId === "ALL" || !selectedTask) return;
+    if (taskListId(selectedTask, personalListId) !== selectedListId) setSelectedTaskId(null);
+  }, [selectedListId]);
 
   const cloudTeamLists = useMemo(
     () => lists.filter((list) => list.kind === "team"),
@@ -1767,21 +1777,21 @@ export function CloudMultiListView({
   const listChoices: TaskListChoice[] = [
     { key: "ALL", name: isZh ? "全部任务" : "All tasks", count: listCounts.ALL ?? 0 },
     {
-      key: personalListKey,
-      code: personalListKey,
+      key: personalListId,
+      code: personalList?.key ?? "ODK",
       name: isCloudPersonal ? (isZh ? "个人" : "Personal") : t("tasks.personalLocal"),
-      count: listCounts[personalListKey] ?? 0,
+      count: listCounts[personalListId] ?? 0,
     },
     ...cloudTeamLists.map((list) => ({
-      key: list.key,
+      key: list.id,
       code: list.key,
       name: list.name,
-      count: listCounts[list.key] ?? 0,
+      count: listCounts[list.id] ?? 0,
     })),
   ];
 
   const refreshTasks = () => {
-    if (selectedListKey === "ALL") void cloudWorkspace?.refresh({ silent: true });
+    if (selectedListId === "ALL") void cloudWorkspace?.refresh({ silent: true });
     else void perListTasksQuery.refetch();
   };
 
@@ -2096,7 +2106,7 @@ export function CloudMultiListView({
                 <TaskListProperty
                   isZh={isZh}
                   name={
-                    lists.find((list) => list.key === task.listKey && list.key !== personalListKey)
+                    cloudTeamLists.find((list) => list.id === taskListId(task, personalListId))
                       ?.name ??
                     (promotable || localTodo || !isCloudPersonal
                       ? t("tasks.personalLocal")
@@ -2120,8 +2130,8 @@ export function CloudMultiListView({
                     promotable && cloudTeamLists.length > 0
                       ? {
                           testId: `move-to-cloud-${task.ref}`,
-                          targets: cloudTeamLists.map((list) => ({ value: list.key, label: list.name })),
-                          onMove: (key) => onMoveToCloud?.(task, key),
+                          targets: cloudTeamLists.map((list) => ({ value: list.id, label: list.name })),
+                          onMove: (id) => onMoveToCloud?.(task, id),
                         }
                       : undefined
                   }
@@ -2865,7 +2875,7 @@ export function CloudMultiListView({
     );
   };
 
-  const selectedList = listChoices.find((list) => list.key === selectedListKey);
+  const selectedList = listChoices.find((list) => list.key === selectedListId);
   const searchLabel = isZh ? "搜索任务" : "Search tasks";
   return (
     <>
@@ -2886,13 +2896,13 @@ export function CloudMultiListView({
                   testId="tasks-list-menu"
                   label={isZh ? "切换列表和分组" : "Switch list and grouping"}
                   title={
-                    selectedListKey === "ALL" || !selectedList ? t("nav.tasks") : selectedList.name
+                    selectedListId === "ALL" || !selectedList ? t("nav.tasks") : selectedList.name
                   }
                 >
                   <TaskListMenuItems
                     lists={listChoices}
-                    selectedKey={selectedListKey}
-                    onSelectList={setSelectedListKey}
+                    selectedKey={selectedListId}
+                    onSelectList={setSelectedListId}
                     groupBy={groupBy}
                     onGroupBy={setGroupBy}
                     onRefresh={cloudWorkspace?.status === "connected" ? refreshTasks : undefined}

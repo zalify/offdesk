@@ -360,7 +360,7 @@ const PrecisionNewTaskDialog = lazyComponent(() =>
 );
 import { useAuth } from "@/lib/auth";
 import { defaultPreferredName } from "@/lib/preferredName";
-import { findPersonalTaskList } from "@/lib/personalTaskList";
+import { personalTaskListId, taskListId } from "@/lib/taskListId";
 import type { PrecisionAgentMember } from "./PrecisionDesktopShell.web";
 import { PrecisionWorkbench } from "./PrecisionWorkbench.web";
 
@@ -1183,6 +1183,9 @@ export function PrecisionLiveBridge({
         hubTodos,
         cloudLists: cloudWorkspace.lists,
         cloudTasks: cloudWorkspace.tasks,
+        linkedLists: hubSpaces.flatMap((s) =>
+          s.cloud_list_id && s.cloud_key ? [{ id: s.cloud_list_id, key: s.cloud_key }] : [],
+        ),
         recordsCount: records.length,
         primaryMachineName: primaryMachine?.name,
         isZh,
@@ -1190,6 +1193,7 @@ export function PrecisionLiveBridge({
     [
       cloudWorkspace.lists,
       cloudWorkspace.tasks,
+      hubSpaces,
       hubTodos,
       isZh,
       primaryMachine?.name,
@@ -1213,6 +1217,7 @@ export function PrecisionLiveBridge({
       hubTodos.length > 0 ||
       effectiveHubConnected);
   const cloudLists = cloudOverride?.lists ?? mergedLists;
+  const personalListId = personalTaskListId(cloudLists);
   const cloudTasks = cloudOverride?.tasks ?? mergedTasks;
 
   const rawUnifiedSpaces = useMemo(
@@ -1686,10 +1691,10 @@ export function PrecisionLiveBridge({
   );
 
   const handleMoveToCloud = useCallback(
-    (task: CloudTaskItem, targetListKey: string) => {
+    (task: CloudTaskItem, targetListId: string) => {
       promoteTaskToCloudList({
         task,
-        targetListKey,
+        targetListId,
         taskRefStore,
         cloudOverride,
         cloudWorkspace,
@@ -1702,7 +1707,7 @@ export function PrecisionLiveBridge({
     async (input: {
       title: string;
       notes?: string;
-      projectGroup?: string;
+      listId?: string;
       tags?: string[];
       startDate?: string | null;
       dueDate?: string | null;
@@ -1712,20 +1717,12 @@ export function PrecisionLiveBridge({
     }, failureAction?: NoticeAction) => {
       const attachments = input.attachments ?? [];
       const isCloud = cloudWorkspace.status === "connected";
+      const targetList = cloudLists.find((l) => l.id === input.listId);
       let resolvedTeamId: string | null = null;
 
       if (isCloud) {
-        if (input.projectGroup) {
-          const matchedList = cloudWorkspace.lists.find(
-            (l) =>
-              l.key === input.projectGroup ||
-              l.id === input.projectGroup ||
-              l.name === input.projectGroup,
-          );
-          if (matchedList) {
-            resolvedTeamId =
-              matchedList.kind === "team" ? matchedList.id : null;
-          }
+        if (input.listId) {
+          resolvedTeamId = targetList?.kind === "team" ? targetList.id : null;
         } else if (activeUnifiedSpace?.cloudListId) {
           resolvedTeamId = activeUnifiedSpace.cloudListId;
         }
@@ -1734,7 +1731,7 @@ export function PrecisionLiveBridge({
       const createTask = async (): Promise<{
         id: string;
         ref?: string;
-        listKey?: string;
+        teamId?: string | null;
         version?: number | null;
       }> => {
         if (isCloud) {
@@ -1751,7 +1748,8 @@ export function PrecisionLiveBridge({
         const created = await createTodo({
           title: input.title,
           notes: input.notes,
-          project_group: input.projectGroup,
+          // The Hub knows a list by its key
+          project_group: targetList?.key,
           due_date: input.dueDate ?? null,
           tags: input.tags ?? [],
         });
@@ -1776,7 +1774,7 @@ export function PrecisionLiveBridge({
         aiEnrich: input.aiEnrich,
         create: createTask,
         onView: (task) =>
-          focusTask(task.id, input.projectGroup || task.listKey || undefined),
+          focusTask(task.id, input.listId ?? taskListId(task, personalListId)),
         failureAction,
       });
       const createdTaskId = created.id;
@@ -1834,7 +1832,7 @@ export function PrecisionLiveBridge({
           attachments: aiImages,
           machineId: targetMachineId,
           cwd: targetCwd,
-          spaceName: activeUnifiedSpace?.name ?? input.projectGroup,
+          spaceName: activeUnifiedSpace?.name ?? targetList?.name,
           recentTaskTitles: recentTitles,
           availableBots,
           locale,
@@ -1910,6 +1908,7 @@ export function PrecisionLiveBridge({
       activeUnifiedSpace?.cloudListId,
       activeUnifiedSpace?.name,
       agentMembers,
+      cloudLists,
       cloudTasks,
       cloudWorkspace,
       effectiveActiveThread?.cwd,
@@ -1917,6 +1916,7 @@ export function PrecisionLiveBridge({
       hubBots,
       isZh,
       locale,
+      personalListId,
       primaryMachine,
       recentCwds,
       resolvedMachines,
@@ -2657,7 +2657,7 @@ export function PrecisionLiveBridge({
           t.id.trim().toLowerCase() === needle,
       );
       if (matchedTask) {
-        focusTask(matchedTask.id, matchedTask.listKey);
+        focusTask(matchedTask.id, taskListId(matchedTask, personalListId));
         return true;
       }
 
@@ -2691,7 +2691,7 @@ export function PrecisionLiveBridge({
             return true;
           }
           if (resolved?.kind === "task") {
-            focusTask(resolved.task.id, resolved.task.listKey);
+            focusTask(resolved.task.id, taskListId(resolved.task, personalListId));
             return true;
           }
         } catch {
@@ -2701,7 +2701,7 @@ export function PrecisionLiveBridge({
 
       return false;
     },
-    [cloudTasks, cloudWorkspace, focusDoc, focusTask, hubDrafts],
+    [cloudTasks, cloudWorkspace, focusDoc, focusTask, hubDrafts, personalListId],
   );
 
   useEffect(() => {
@@ -3808,7 +3808,7 @@ export function PrecisionLiveBridge({
         (t) => t.id === task.taskId || t.ref.toUpperCase() === task.ref,
       );
       if (loaded) {
-        focusTask(loaded.id, loaded.listKey, threadId);
+        focusTask(loaded.id, taskListId(loaded, personalListId), threadId);
         return;
       }
       // Its list hasn't been opened yet
@@ -3820,7 +3820,7 @@ export function PrecisionLiveBridge({
       const found = await cloudWorkspace.resolveCloudRef?.(task.ref).catch(() => null);
       if (found?.kind === "task") {
         dismissNotice(noticeId);
-        focusTask(found.task.id, found.task.listKey, threadId);
+        focusTask(found.task.id, taskListId(found.task, personalListId), threadId);
         return;
       }
       showNotice(
@@ -3830,7 +3830,7 @@ export function PrecisionLiveBridge({
         { id: noticeId, tone: "error" },
       );
     },
-    [cloudTasks, cloudWorkspace, focusTask, isZh],
+    [cloudTasks, cloudWorkspace, focusTask, isZh, personalListId],
   );
   const chatOverviewOf = useCallback(
     (thread: LocalAgentTaskRecord): ChatOverview => {
@@ -5115,11 +5115,7 @@ export function PrecisionLiveBridge({
             open={newTaskOpen}
             onOpenChange={setNewTaskOpen}
             lists={cloudLists}
-            defaultListKey={
-              activeUnifiedSpace?.cloudListKey ??
-              findPersonalTaskList(cloudLists)?.key ??
-              null
-            }
+            defaultListId={activeUnifiedSpace?.cloudListId ?? personalListId}
             onCreate={(payload) =>
               handleCreateLocalTask(payload, {
                 label: isZh ? "重新打开" : "Reopen",

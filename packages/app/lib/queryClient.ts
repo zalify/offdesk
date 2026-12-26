@@ -108,8 +108,8 @@ export const odkQueryKeys = {
   /** A machine file read for a chat thumbnail / preview, as a `blob:` URL. */
   remoteFileBlob: (machineId: string, path: string) =>
     ["odk", "hub", "remote-file-blob", machineId, path] as const,
-  cloudListTasks: (baseUrl: string, listKey: string) =>
-    ["odk", "cloud-list-tasks", baseUrl, listKey] as const,
+  cloudListTasks: (baseUrl: string, listId: string) =>
+    ["odk", "cloud-list-tasks", baseUrl, listId] as const,
   cloudCanvas: (baseUrl: string, canvasId: string) =>
     ["odk", "cloud-canvas", baseUrl, canvasId] as const,
   cloudSharedPage: (baseUrl: string, draftId: string) =>
