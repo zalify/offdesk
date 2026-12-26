@@ -11,6 +11,8 @@
 //! Swarms from idle auto-release, and emits structured `AgentEvent::Plan` updates
 //! whenever the Swarm roster or worker states change.
 
+use std::collections::HashSet;
+use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -359,6 +361,146 @@ impl Drop for AgySwarmObserver {
     }
 }
 
+/// Incremental tracker for in-process Antigravity background tasks and
+/// `schedule` crons/timers recorded in `<brain>/<acp_session_id>/.system_generated/logs/transcript.jsonl`.
+///
+/// Initialized at EOF when an `agy acp` child process becomes ready, so ONLY
+/// tasks/crons created inside the current OS process are tracked (never stale
+/// `RUNNING` lines from earlier processes). Reading only newly appended bytes
+/// keeps idle checks O(delta) even on multi-megabyte transcripts and ensures
+/// long-running crons (like `*/5 * * * *` or daily schedules) never scroll out
+/// of a fixed tail window.
+#[derive(Debug, Default)]
+pub struct AgyBackgroundTaskTracker {
+    transcript_path: Option<PathBuf>,
+    offset: u64,
+    active_tasks: HashSet<String>,
+    active_crons: HashSet<String>,
+}
+
+impl AgyBackgroundTaskTracker {
+    pub fn new_at_eof(acp_session_id: &str, override_brain_dir: Option<&Path>) -> Self {
+        if !is_safe_acp_session_id(acp_session_id) {
+            return Self::default();
+        }
+        let Some(brain_dir) = resolve_agy_brain_dir(override_brain_dir) else {
+            return Self::default();
+        };
+        let transcript_path = companion_transcript_path(&brain_dir, acp_session_id);
+        let offset = std::fs::metadata(&transcript_path)
+            .ok()
+            .filter(|m| m.is_file())
+            .map(|m| m.len())
+            .unwrap_or(0);
+        Self {
+            transcript_path: Some(transcript_path),
+            offset,
+            active_tasks: HashSet::new(),
+            active_crons: HashSet::new(),
+        }
+    }
+
+    /// Consume any new complete JSONL lines appended since the last check and
+    /// return true if this `agy acp` process still owns at least one active
+    /// background task or recurring `schedule` cron/timer.
+    pub fn refresh_and_has_active_work(&mut self) -> bool {
+        let Some(path) = self.transcript_path.as_ref() else {
+            return false;
+        };
+        let Ok(meta) = std::fs::metadata(path) else {
+            return !self.active_tasks.is_empty() || !self.active_crons.is_empty();
+        };
+        if !meta.is_file() {
+            return !self.active_tasks.is_empty() || !self.active_crons.is_empty();
+        }
+        let len = meta.len();
+        if len < self.offset {
+            // File rotated or truncated; restart tracking from byte 0.
+            self.offset = 0;
+            self.active_tasks.clear();
+            self.active_crons.clear();
+        }
+        if len > self.offset {
+            if let Ok(mut file) = std::fs::File::open(path) {
+                if file.seek(SeekFrom::Start(self.offset)).is_ok() {
+                    let mut buf = Vec::with_capacity((len - self.offset).min(1024 * 1024) as usize);
+                    if file.read_to_end(&mut buf).is_ok() {
+                        if let Some(last_nl) = buf.iter().rposition(|&b| b == b'\n') {
+                            let consumed = last_nl + 1;
+                            self.offset += consumed as u64;
+                            let text = String::from_utf8_lossy(&buf[..consumed]);
+                            for line in text.lines() {
+                                self.process_line(line);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        !self.active_tasks.is_empty() || !self.active_crons.is_empty()
+    }
+
+    fn process_line(&mut self, line: &str) {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        let Ok(val) = serde_json::from_str::<serde_json::Value>(trimmed) else {
+            return;
+        };
+        let Some(content) = val.get("content").and_then(serde_json::Value::as_str) else {
+            return;
+        };
+
+        // 1. Background task / schedule started by this process.
+        if let Some(task_id) = extract_started_task_id(content) {
+            self.active_tasks.insert(task_id.to_string());
+            if content.contains("Task Description: Cron:") {
+                self.active_crons.insert(task_id.to_string());
+            }
+        }
+
+        // 2. Task or schedule explicitly cancelled (`manage_task(kill)`).
+        if let Some(task_id) = extract_cancelled_task_id(content) {
+            self.active_tasks.remove(task_id);
+            self.active_crons.remove(task_id);
+        }
+
+        // 3. Background task finished (one-shot command, timer, or max-iterations cron).
+        if let Some(task_id) = extract_finished_task_id(content) {
+            self.active_tasks.remove(task_id);
+            self.active_crons.remove(task_id);
+        }
+    }
+}
+
+fn extract_started_task_id(content: &str) -> Option<&str> {
+    let marker = "Tool is running as a background task with task id:";
+    let rest = content.split_once(marker)?.1.trim_start();
+    let id = rest.split_whitespace().next()?;
+    (!id.is_empty()).then_some(id)
+}
+
+fn extract_cancelled_task_id(content: &str) -> Option<&str> {
+    let marker = "Task \"";
+    let rest = content.split_once(marker)?.1;
+    let (id, after) = rest.split_once("\" cancelled")?;
+    let _ = after;
+    (!id.is_empty()).then_some(id)
+}
+
+fn extract_finished_task_id(content: &str) -> Option<&str> {
+    let marker = "Task id \"";
+    let rest = content.split_once(marker)?.1;
+    let (id, after) = rest.split_once('"')?;
+    let after = after.trim_start();
+    if after.starts_with("finished") || after.starts_with("failed") || after.starts_with("exited") {
+        (!id.is_empty()).then_some(id)
+    } else {
+        None
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -568,6 +710,141 @@ mod tests {
         assert!(!observer.has_active_workers_fresh());
 
         observer.stop();
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn background_task_tracker_tracks_new_crons_and_tasks_incrementally() {
+        use std::io::Write;
+
+        let root = std::env::temp_dir().join(format!(
+            "offdesk-agy-bg-{}",
+            uuid::Uuid::new_v4()
+        ));
+        let brain = root.join("brain");
+        let sid = "conv-bg-1";
+        let transcript = brain
+            .join(sid)
+            .join(".system_generated")
+            .join("logs")
+            .join("transcript.jsonl");
+        std::fs::create_dir_all(transcript.parent().unwrap()).unwrap();
+
+        // Pre-existing historical task from an older process must be ignored.
+        std::fs::write(
+            &transcript,
+            format!(
+                "{}\n",
+                json!({
+                    "step_index": 1,
+                    "type": "GENERIC",
+                    "status": "RUNNING",
+                    "content": "Tool is running as a background task with task id: conv-bg-1/task-old\nTask Description: Cron: */5 * * * *, Prompt: stale"
+                })
+            ),
+        )
+        .unwrap();
+
+        let mut tracker = AgyBackgroundTaskTracker::new_at_eof(sid, Some(&brain));
+        assert!(
+            !tracker.refresh_and_has_active_work(),
+            "historical tasks before process boot must not keep session pinned"
+        );
+
+        // Append a new background command + a new recurring cron.
+        {
+            let mut f = std::fs::OpenOptions::new()
+                .append(true)
+                .open(&transcript)
+                .unwrap();
+            writeln!(
+                f,
+                "{}",
+                json!({
+                    "step_index": 2,
+                    "type": "GENERIC",
+                    "status": "RUNNING",
+                    "content": "Tool is running as a background task with task id: conv-bg-1/task-cmd\nTask Description: sleep 60"
+                })
+            )
+            .unwrap();
+            writeln!(
+                f,
+                "{}",
+                json!({
+                    "step_index": 3,
+                    "type": "GENERIC",
+                    "status": "RUNNING",
+                    "content": "Tool is running as a background task with task id: conv-bg-1/task-cron\nTask Description: Cron: */5 * * * *, Prompt: patrol"
+                })
+            )
+            .unwrap();
+        }
+        assert!(tracker.refresh_and_has_active_work());
+
+        // Background command finishes, but cron is still alive.
+        {
+            let mut f = std::fs::OpenOptions::new()
+                .append(true)
+                .open(&transcript)
+                .unwrap();
+            writeln!(
+                f,
+                "{}",
+                json!({
+                    "step_index": 4,
+                    "type": "SYSTEM_MESSAGE",
+                    "status": "DONE",
+                    "content": "Task id \"conv-bg-1/task-cmd\" finished with result: ok"
+                })
+            )
+            .unwrap();
+        }
+        assert!(
+            tracker.refresh_and_has_active_work(),
+            "active cron must keep background work flag true after command finishes"
+        );
+
+        // Cron fires a trigger notification (not finished) -> must remain active.
+        {
+            let mut f = std::fs::OpenOptions::new()
+                .append(true)
+                .open(&transcript)
+                .unwrap();
+            writeln!(
+                f,
+                "{}",
+                json!({
+                    "step_index": 5,
+                    "type": "SYSTEM_MESSAGE",
+                    "status": "DONE",
+                    "content": "[Message] sender=conv-bg-1/task-cron content=patrol tick"
+                })
+            )
+            .unwrap();
+        }
+        assert!(tracker.refresh_and_has_active_work());
+
+        // Cron is explicitly cancelled -> no active work left.
+        {
+            let mut f = std::fs::OpenOptions::new()
+                .append(true)
+                .open(&transcript)
+                .unwrap();
+            writeln!(
+                f,
+                "{}",
+                json!({
+                    "step_index": 6,
+                    "type": "GENERIC",
+                    "status": "DONE",
+                    "content": "Task \"conv-bg-1/task-cron\" cancelled."
+                })
+            )
+            .unwrap();
+        }
+        assert!(!tracker.refresh_and_has_active_work());
+
         let _ = std::fs::remove_dir_all(&root);
     }
 }

@@ -650,9 +650,11 @@ impl AcpManager {
             reopening: false,
             next_generation: 2,
             process: Some(process),
+            active_tool_calls: std::collections::HashSet::new(),
             swarm_observer: None,
             swarm_observer_config: self.agy_swarm_config.clone(),
             swarm_has_active_workers: false,
+            background_task_tracker: None,
             outbound: self.outbound.clone(),
             self_tx: actor_tx,
             ended: ended.clone(),
@@ -943,9 +945,13 @@ struct SessionActor {
     reopening: bool,
     next_generation: u64,
     process: Option<ChildProcess>,
+    /// Tool calls currently reported as `pending` or `in_progress` via ACP
+    /// `session/update` (including autonomous cron / background wakeups).
+    active_tool_calls: std::collections::HashSet<String>,
     swarm_observer: Option<crate::agy_acp_swarm::AgySwarmObserver>,
     swarm_observer_config: crate::agy_acp_swarm::SwarmObserverConfig,
     swarm_has_active_workers: bool,
+    background_task_tracker: Option<crate::agy_acp_swarm::AgyBackgroundTaskTracker>,
     outbound: mpsc::Sender<MachineToHub>,
     self_tx: mpsc::Sender<ActorMsg>,
     ended: Arc<AtomicBool>,
@@ -1389,6 +1395,42 @@ impl SessionActor {
             return;
         }
         if let Some(event) = map_session_update(&update) {
+            let tool_status_update: Option<(&str, &str)> = match &event {
+                AgentEvent::ToolCall {
+                    tool_call_id,
+                    status,
+                    ..
+                } if !tool_call_id.is_empty() => Some((tool_call_id.as_str(), status.as_str())),
+                AgentEvent::ToolCallUpdate {
+                    tool_call_id,
+                    status: Some(status),
+                    ..
+                } if !tool_call_id.is_empty() => Some((tool_call_id.as_str(), status.as_str())),
+                _ => None,
+            };
+            if let Some((tool_call_id, status)) = tool_status_update {
+                match status {
+                    "pending" | "in_progress" => {
+                        self.active_tool_calls.insert(tool_call_id.to_string());
+                    }
+                    "completed" | "failed" | "cancelled" | "error" => {
+                        self.active_tool_calls.remove(tool_call_id);
+                    }
+                    _ => {}
+                }
+            }
+            // Autonomous `agy acp` wakeups (cron triggers, background command
+            // completions, subagent replies) stream `session/update` without an
+            // incoming `session/prompt` RPC. Resetting the idle timer on every
+            // live update ensures we NEVER kill an agent mid-turn.
+            if self.agent_kind == AgentKind::Antigravity {
+                if !self.active_tool_calls.is_empty() {
+                    self.clear_idle_timer();
+                } else if self.current_status == AgentSessionStatus::Idle {
+                    self.idle_since = Some(tokio::time::Instant::now());
+                    self.maybe_arm_idle_timer();
+                }
+            }
             self.emit_event(event).await;
         }
     }
@@ -1797,6 +1839,12 @@ impl SessionActor {
             return;
         };
         self.stop_swarm_observer();
+        self.background_task_tracker = Some(
+            crate::agy_acp_swarm::AgyBackgroundTaskTracker::new_at_eof(
+                &acp_session_id,
+                self.swarm_observer_config.brain_dir.as_deref(),
+            ),
+        );
         let (tx, mut rx) = mpsc::channel(32);
         let Some(observer) = crate::agy_acp_swarm::AgySwarmObserver::spawn(
             &acp_session_id,
@@ -1822,6 +1870,16 @@ impl SessionActor {
             observer.stop();
         }
         self.swarm_has_active_workers = false;
+        self.background_task_tracker = None;
+    }
+
+    fn has_active_background_work_fresh(&mut self) -> bool {
+        if !self.active_tool_calls.is_empty() {
+            return true;
+        }
+        self.background_task_tracker
+            .as_mut()
+            .is_some_and(|tracker| tracker.refresh_and_has_active_work())
     }
 
     fn has_active_swarm_workers_fresh(&mut self) -> bool {
@@ -1868,7 +1926,7 @@ impl SessionActor {
         {
             return;
         }
-        if self.swarm_has_active_workers {
+        if self.swarm_has_active_workers || !self.active_tool_calls.is_empty() {
             self.clear_idle_timer();
             return;
         }
@@ -1908,9 +1966,10 @@ impl SessionActor {
         {
             return;
         }
-        // Authoritative Swarm check right before releasing: NEVER idle-release
-        // while any Swarm worker is actively working.
-        if self.has_active_swarm_workers_fresh() {
+        // Authoritative check right before releasing: NEVER idle-release while
+        // any Swarm worker, active tool call, background task, or in-process
+        // `schedule` cron/timer is alive inside this `agy acp` process.
+        if self.has_active_swarm_workers_fresh() || self.has_active_background_work_fresh() {
             self.idle_since = None;
             self.schedule_idle_check(timeout);
             return;
@@ -1935,6 +1994,7 @@ impl SessionActor {
             "Idle-releasing Antigravity ACP child process"
         );
         self.stop_swarm_observer();
+        self.active_tool_calls.clear();
         self.idle_released = true;
         self.clear_idle_timer();
         let ChildProcess {
@@ -1956,6 +2016,8 @@ impl SessionActor {
         self.idle_released = false;
         self.reopening = true;
         self.clear_idle_timer();
+        self.active_tool_calls.clear();
+        self.background_task_tracker = None;
         self.pending.clear();
         self.authenticated = false;
         self.resume_acp_session_id = self.acp_session_id.clone();
@@ -3745,6 +3807,164 @@ for raw in sys.stdin:
         assert!(reply2.contains("prompt=second"));
 
         manager.kill("agy-sys").await;
+        collect_until(&mut rx, |m| matches!(m, MachineToHub::AgentSessionExited { .. })).await;
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn antigravity_acp_blocks_idle_release_while_schedule_cron_active() {
+        let root = std::env::temp_dir().join(format!("offdesk-agy-cron-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let Some(script) = write_mock_agy_acp_script(&root) else {
+            let _ = std::fs::remove_dir_all(&root);
+            return;
+        };
+        let state_path = root.join("state.json");
+        let log_path = root.join("rpc.jsonl");
+        let brain_dir = root.join("brain");
+        let transcript_path = brain_dir
+            .join("agy-conv-1")
+            .join(".system_generated")
+            .join("logs")
+            .join("transcript.jsonl");
+        std::fs::create_dir_all(transcript_path.parent().unwrap()).unwrap();
+        // Historical dead cron line from a prior process MUST NOT keep the new process pinned.
+        std::fs::write(
+            &transcript_path,
+            format!(
+                "{}\n",
+                json!({
+                    "step_index": 1,
+                    "type": "GENERIC",
+                    "status": "RUNNING",
+                    "content": "Tool is running as a background task with task id: agy-conv-1/task-old\nTask Description: Cron: */5 * * * *, Prompt: old"
+                })
+            ),
+        )
+        .unwrap();
+
+        let (tx, mut rx) = mpsc::channel(256);
+        let overrides = HashMap::from([(
+            "antigravity".to_string(),
+            vec!["python3".to_string(), script.to_string_lossy().into_owned()],
+        )]);
+        let manager = AcpManager::new(overrides, tx).with_antigravity_test_config(
+            Duration::from_millis(70),
+            crate::agy_acp_swarm::SwarmObserverConfig {
+                brain_dir: Some(brain_dir.clone()),
+                active_poll_interval: Duration::from_millis(20),
+                idle_poll_interval: Duration::from_millis(30),
+            },
+        );
+
+        let env_vars = HashMap::from([
+            ("MOCK_AGY_STATE".to_string(), state_path.to_string_lossy().into_owned()),
+            ("MOCK_AGY_LOG".to_string(), log_path.to_string_lossy().into_owned()),
+        ]);
+
+        manager
+            .start_session(
+                "agy-cron".to_string(),
+                AgentKind::Antigravity,
+                root.to_string_lossy().into_owned(),
+                true,
+                None,
+                None,
+                0,
+                env_vars,
+                None,
+                None,
+            )
+            .await;
+
+        collect_until(&mut rx, session_ready).await;
+
+        // Turn 1 starts on child #1.
+        manager.prompt("agy-cron", "turn 1".to_string(), None).await;
+        let msgs1 = collect_until(&mut rx, is_turn_ended).await;
+        let pid1 = events_of(&msgs1)
+            .into_iter()
+            .find_map(|(_, ev)| match ev {
+                AgentEvent::AgentMessageChunk { text } => {
+                    Some(text.split_whitespace().next().unwrap().to_string())
+                }
+                _ => None,
+            })
+            .expect("turn 1 pid");
+
+        // Append a live recurring `schedule` cron created by this process.
+        {
+            use std::io::Write;
+            let mut f = std::fs::OpenOptions::new()
+                .append(true)
+                .open(&transcript_path)
+                .unwrap();
+            writeln!(
+                f,
+                "{}",
+                json!({
+                    "step_index": 2,
+                    "type": "GENERIC",
+                    "status": "RUNNING",
+                    "content": "Tool is running as a background task with task id: agy-conv-1/task-live\nTask Description: Cron: */5 * * * *, Prompt: patrol"
+                })
+            )
+            .unwrap();
+        }
+
+        // Wait well past the 70ms idle timeout: child #1 MUST remain alive!
+        tokio::time::sleep(Duration::from_millis(220)).await;
+        manager.prompt("agy-cron", "turn 2".to_string(), None).await;
+        let msgs2 = collect_until(&mut rx, is_turn_ended).await;
+        let pid2 = events_of(&msgs2)
+            .into_iter()
+            .find_map(|(_, ev)| match ev {
+                AgentEvent::AgentMessageChunk { text } => {
+                    Some(text.split_whitespace().next().unwrap().to_string())
+                }
+                _ => None,
+            })
+            .expect("turn 2 pid");
+        assert_eq!(pid1, pid2, "active schedule cron must block idle auto-release");
+
+        // Now cancel the cron; subsequent idle window MUST release child #1 cleanly.
+        {
+            use std::io::Write;
+            let mut f = std::fs::OpenOptions::new()
+                .append(true)
+                .open(&transcript_path)
+                .unwrap();
+            writeln!(
+                f,
+                "{}",
+                json!({
+                    "step_index": 3,
+                    "type": "GENERIC",
+                    "status": "DONE",
+                    "content": "Task \"agy-conv-1/task-live\" cancelled."
+                })
+            )
+            .unwrap();
+        }
+
+        tokio::time::sleep(Duration::from_millis(220)).await;
+        manager.prompt("agy-cron", "turn 3".to_string(), None).await;
+        let msgs3 = collect_until(&mut rx, is_turn_ended).await;
+        let pid3 = events_of(&msgs3)
+            .into_iter()
+            .find_map(|(_, ev)| match ev {
+                AgentEvent::AgentMessageChunk { text } => {
+                    Some(text.split_whitespace().next().unwrap().to_string())
+                }
+                _ => None,
+            })
+            .expect("turn 3 pid");
+        assert_ne!(
+            pid1, pid3,
+            "once schedule cron is cancelled, idle auto-release should reclaim child #1"
+        );
+
+        manager.kill("agy-cron").await;
         collect_until(&mut rx, |m| matches!(m, MachineToHub::AgentSessionExited { .. })).await;
         let _ = std::fs::remove_dir_all(&root);
     }
