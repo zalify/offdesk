@@ -52,10 +52,13 @@ import {
   PrecisionMobilePullDownTray,
 } from "./PrecisionMobilePullDownTray.web";
 import {
+  canSwipeBack,
+  swipeBack,
   useMobileBackHandler,
   useMobileBackNavigation,
   type MobileShellModalKind,
 } from "@/lib/mobileBackNavigation";
+import { isTauriIos } from "@/lib/platform";
 import {
   resolveStableActiveThread,
   resolveThreadAgent,
@@ -74,6 +77,7 @@ import {
   DetailBar,
   DetailPane,
   DetailTabs,
+  EdgeBack,
   ListPane,
   type DetailPlace,
   type PageFrame,
@@ -886,6 +890,7 @@ export function PrecisionMobileShell({
   // What any row or menu can open over the page
   const pageOverlays = (
     <>
+    {isTauriIos() ? <EdgeBack canGoBack={canSwipeBack} onBack={swipeBack} /> : null}
 
 
     <PrecisionWorkspaceEditDialogs

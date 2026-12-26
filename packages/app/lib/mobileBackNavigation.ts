@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { isBundledOrigin, isTauriMobile } from "./platform";
 import { claimSamePagePops } from "./samePagePops";
 import type { PrecisionPrimaryView } from "@/components/PrecisionDesktopShell.web";
@@ -247,6 +247,51 @@ export function useMobileBackHandler(active: boolean, onBack: () => void): void 
   }, [active]);
 }
 
+/**
+ * The same for a page that others open within (`PhonePage`). It registers before anything
+ * inside it, so what is open within goes back first.
+ */
+export function useMobileBackPage(open: boolean, onBack: () => void): void {
+  const onBackRef = useRef(onBack);
+  onBackRef.current = onBack;
+
+  useLayoutEffect(() => {
+    if (!open) return;
+    return registerMobileBackHandler(() => onBackRef.current());
+  }, [open]);
+}
+
+// ── The swipe in from the edge (`EdgeBack`) ─────────────────────────────────
+
+const TAB_NAVS: ReadonlySet<PrecisionPrimaryView> = new Set(["chat", "bots", "tasks", "docs", "files"]);
+
+/**
+ * Whether a swipe from the edge does what the back button would. It leaves what is open; it
+ * doesn't go through the tabs or leave the app, which the back button of a phone also does.
+ */
+export function swipeGoesBack(action: MobileBackAction, activeNav: PrecisionPrimaryView): boolean {
+  switch (action.type) {
+    case "warn_exit":
+    case "allow_exit":
+      return false;
+    case "pop_nav_history":
+    case "go_home_nav":
+      return !TAB_NAVS.has(activeNav);
+    default:
+      return true;
+  }
+}
+
+let shellBack: { canSwipe: () => boolean; back: () => void } | null = null;
+
+export function canSwipeBack(): boolean {
+  return shellBack?.canSwipe() ?? false;
+}
+
+export function swipeBack(): void {
+  if (canSwipeBack()) shellBack?.back();
+}
+
 // ── Child DOM overlay detection ─────────────────────────────────────────────
 
 const SHELL_MANAGED_OVERLAY_TESTIDS = new Set([
@@ -267,6 +312,8 @@ export function hasOpenChildOverlayInDom(
   for (const el of nodes) {
     const testId = el.getAttribute("data-testid") ?? "";
     if (SHELL_MANAGED_OVERLAY_TESTIDS.has(testId)) continue;
+    // A page: it is in the stack above, with what is open within it
+    if (el.getAttribute("data-back-page") !== null) continue;
     if (el.getAttribute("aria-hidden") === "true") continue;
     if (el.getAttribute("data-closed") !== null) continue;
     return true;
@@ -477,10 +524,9 @@ export function useMobileBackNavigation(
 
     let releasePopstate: (() => void) | null = null;
 
-    const handleBackPress = (fromNativeBridge: boolean): "handled" | "exit" => {
+    const nextAction = (nowMs: number): MobileBackAction => {
       const cur = optsRef.current;
-      const nowMs = Date.now();
-      const action = decideMobileBackAction({
+      return decideMobileBackAction({
         openShellModal: cur.openShellModal,
         hasOpenChildOverlay: hasOpenChildOverlayInDom(),
         hasSubViewHandler: hasRegisteredMobileBackHandler(),
@@ -493,6 +539,12 @@ export function useMobileBackNavigation(
         lastRootBackAtMs: lastRootBackAtRef.current,
         nowMs,
       });
+    };
+
+    const handleBackPress = (fromNativeBridge: boolean): "handled" | "exit" => {
+      const cur = optsRef.current;
+      const nowMs = Date.now();
+      const action = nextAction(nowMs);
 
       if (action.type === "allow_exit") {
         clearExitWarning();
@@ -578,6 +630,11 @@ export function useMobileBackNavigation(
 
     const nativeHandler = () => handleBackPress(true);
     window.__odkHandleNativeBack = nativeHandler;
+    const swipe = {
+      canSwipe: () => swipeGoesBack(nextAction(Date.now()), optsRef.current.activeNav),
+      back: () => void handleBackPress(true),
+    };
+    shellBack = swipe;
 
     releasePopstate = claimSamePagePops(() => {
       handleBackPress(false);
@@ -590,6 +647,7 @@ export function useMobileBackNavigation(
       if (window.__odkHandleNativeBack === nativeHandler) {
         delete window.__odkHandleNativeBack;
       }
+      if (shellBack === swipe) shellBack = null;
       if (exitHintTimerRef.current !== null) {
         window.clearTimeout(exitHintTimerRef.current);
         exitHintTimerRef.current = null;

@@ -31,7 +31,7 @@ import {
   resolveListPaneBounds,
   useListPaneWidth,
 } from "@/lib/listPaneResize";
-import { useMobileBackHandler } from "@/lib/mobileBackNavigation";
+import { useMobileBackHandler, useMobileBackPage } from "@/lib/mobileBackNavigation";
 import { useDialogOpenInit } from "@/lib/useDialogOpenInit";
 import { useFormFactor } from "@/lib/useIsPhone";
 import { useLongPress } from "@/lib/useLongPress";
@@ -217,6 +217,7 @@ export function PhonePage({
 }) {
   const viewport = useVisualViewport();
   const padded = nativePadsSafeArea();
+  useMobileBackPage(open, onClose);
   // What it showed stays while it slides away
   const shown = React.useRef(children);
   if (open) shown.current = children;
@@ -231,6 +232,7 @@ export function PhonePage({
         side="right"
         showCloseButton={false}
         initialFocus={false}
+        data-back-page=""
         aria-label={title}
         style={
           !padded && viewport && viewport.height > 0
@@ -917,6 +919,9 @@ export function ListDetailPage({
   const hasDetail = Boolean(detail);
   if (expanded && !hasDetail) setExpanded(false);
   const showBack = !split || alwaysBack;
+  useMobileBackHandler(split && hasDetail && alwaysBack, onCloseDetail);
+  // Over the list, it gives the list back first
+  useMobileBackHandler(split && hasDetail && expanded, () => setExpanded(false));
   const frame: DetailFrame = {
     density,
     panel: false,

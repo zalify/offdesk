@@ -90,7 +90,7 @@ A page is built from the named parts in `odk-ui/layout.tsx` and `odk-ui/actions.
 | `DetailProperties`, `DetailProperty` | Under the name, what is known about it (状态, 交给, 截止, 列表) on one plate: four in a row, two where it is narrow. Pressing one changes it, so it goes in a `MenuTrigger`'s `render` |
 | `Meters` | How much of each is used, side by side: a percentage, a bar, and in red what is nearly full |
 | `DetailRows` | `ListRow`s as the content of a detail |
-| `DetailStep` | Around something opened within a detail (a terminal in the list of terminals): back leads to where it was opened |
+| `DetailStep` | Around something opened within a detail (a terminal in the list of terminals): back leads to where it was opened, with the back button and the swipe too |
 | `DetailPanel` | Around a detail shown in a chat's side panel |
 | `DetailPane` | Around the `DetailBar` of what the shell itself holds (a chat, its side panel, Settings): `onBack` (with how many others are `waiting`), `onToggleExpanded`, `onClose` |
 | `DetailTabs` | The views of a side panel, in its `DetailBar`, with how many there are in one |
@@ -111,6 +111,7 @@ A page is built from the named parts in `odk-ui/layout.tsx` and `odk-ui/actions.
 - **What an Agent does now and asks is said at the composer**, once: not in the chat's bar and not as a card among the messages.
 - **Text is one step smaller on the desktop** than on a phone or foldable. The parts do it by themselves; text to read or write takes `var(--odk-text-body)`, lines about it `var(--odk-text-sub)` (`global.css`).
 - Pass icons bare (`<Plus />`): the part gives them their size.
+- **Back is one step at a time**, however it is asked for: the arrow in the bar, Android's back button, or the swipe in from the left edge that `EdgeBack` adds in the iPhone app. The parts above register themselves; anything else that covers the page calls `useMobileBackHandler`.
 - See them all, on each end, on the dev server at `/examples/page-layout.html` (`packages/app/examples/page-layout.tsx`).
 - The chat's bar is `PrecisionLiveChatHeader` on every end; the shell only passes its `place`. A new chat action goes in its ⋯ once. The task a chat is about stands in it as a button with its number (`lib/chatTasks.ts`), and the task's way back leads to the chat.
 - `odk-ui-architecture.test.ts` keeps header rows made by hand out of screens.

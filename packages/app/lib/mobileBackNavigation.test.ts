@@ -3,6 +3,7 @@ import {
   EXIT_CONFIRM_WINDOW_MS,
   decideMobileBackAction,
   hasOpenChildOverlayInDom,
+  swipeGoesBack,
   hasRegisteredMobileBackHandler,
   hasUserActivation,
   invokeTopMobileBackHandler,
@@ -225,11 +226,29 @@ describe("hasOpenChildOverlayInDom", () => {
         fakeDoc([makeNode({ "data-slot": "drawer-popup", "data-closed": "" })]),
       ),
     ).toBe(false);
+    // A page is in the handler stack, so that what is open within it goes back first
+    expect(
+      hasOpenChildOverlayInDom(
+        fakeDoc([makeNode({ "data-slot": "sheet-popup", "data-back-page": "" })]),
+      ),
+    ).toBe(false);
     expect(
       hasOpenChildOverlayInDom(
         fakeDoc([makeNode({ "data-slot": "drawer-popup", "aria-hidden": "true" })]),
       ),
     ).toBe(false);
+  });
+});
+
+describe("swipeGoesBack", () => {
+  it("leaves what is open, and doesn't go through the tabs or leave the app", () => {
+    expect(swipeGoesBack({ type: "run_subview_handler" }, "chat")).toBe(true);
+    expect(swipeGoesBack({ type: "close_stage" }, "chat")).toBe(true);
+    expect(swipeGoesBack({ type: "pop_nav_history", targetNav: "chat" }, "tasks")).toBe(false);
+    expect(swipeGoesBack({ type: "go_home_nav", targetNav: "chat" }, "files")).toBe(false);
+    expect(swipeGoesBack({ type: "warn_exit" }, "chat")).toBe(false);
+    // Settings is a page with a way back, not a tab
+    expect(swipeGoesBack({ type: "pop_nav_history", targetNav: "tasks" }, "settings")).toBe(true);
   });
 });
 
