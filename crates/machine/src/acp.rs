@@ -466,7 +466,7 @@ impl AcpManager {
         resume_acp_session_id: Option<String>,
         requested_model_id: Option<String>,
         initial_seq: u64,
-        env_vars: HashMap<String, String>,
+        mut env_vars: HashMap<String, String>,
         system_prompt_extra: Option<String>,
         sandbox: Option<HeadlessSandboxConfig>,
     ) {
@@ -483,6 +483,8 @@ impl AcpManager {
         // Space directories may be saved as `~/...`; a process's working
         // directory is never shell-expanded, so expand it here.
         let cwd = crate::hub_conn::expand_tilde(&cwd);
+
+        apply_default_session_identity_env(&session_id, sandbox.as_ref(), &mut env_vars);
 
         let linked_terminal_id = env_vars
             .get("OFFDESK_TERMINAL_ID")
@@ -798,6 +800,30 @@ impl AcpManager {
             })
             .await;
     }
+}
+
+/// Mirror PTY terminal identity (`pty_daemon.rs`): every non-sandboxed
+/// structured session exposes `OFFDESK_TERMINAL_ID` and `OFFDESK_SESSION` so
+/// `offdesk run`, `offdesk artifact`, `offdesk note`, etc. work out of the box
+/// even for standalone sessions not created via `structured_bots`. Linked Bots
+/// preserve their Hub-supplied `OFFDESK_TERMINAL_ID` (bot's `terminal_id`) so
+/// `offdesk bot whoami`/`item`/`memory` stay bound.
+fn apply_default_session_identity_env(
+    session_id: &str,
+    sandbox: Option<&HeadlessSandboxConfig>,
+    env_vars: &mut HashMap<String, String>,
+) {
+    if sandbox.is_some() {
+        return;
+    }
+    let effective_tid = env_vars
+        .get("OFFDESK_TERMINAL_ID")
+        .or_else(|| env_vars.get("OFFDESK_SESSION"))
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| session_id.to_string());
+    env_vars.insert("OFFDESK_TERMINAL_ID".to_string(), effective_tid.clone());
+    env_vars.insert("OFFDESK_SESSION".to_string(), effective_tid);
 }
 
 /// One running ACP child process owned by [`SessionActor`].
@@ -4180,5 +4206,33 @@ for raw in sys.stdin:
         manager.kill("agy-queue").await;
         collect_until(&mut rx, |m| matches!(m, MachineToHub::AgentSessionExited { .. })).await;
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn default_session_identity_env_mirrors_pty_and_respects_linked_bot_and_sandbox() {
+        // Standalone non-sandboxed session defaults both vars to session_id.
+        let mut standalone = HashMap::new();
+        apply_default_session_identity_env("sess-standalone", None, &mut standalone);
+        assert_eq!(standalone.get("OFFDESK_TERMINAL_ID").map(String::as_str), Some("sess-standalone"));
+        assert_eq!(standalone.get("OFFDESK_SESSION").map(String::as_str), Some("sess-standalone"));
+
+        // Linked Bot preserves Hub-supplied OFFDESK_TERMINAL_ID and mirrors OFFDESK_SESSION.
+        let mut bot_env = HashMap::from([("OFFDESK_TERMINAL_ID".to_string(), "bot-tid-1".to_string())]);
+        apply_default_session_identity_env("sess-bot", None, &mut bot_env);
+        assert_eq!(bot_env.get("OFFDESK_TERMINAL_ID").map(String::as_str), Some("bot-tid-1"));
+        assert_eq!(bot_env.get("OFFDESK_SESSION").map(String::as_str), Some("bot-tid-1"));
+
+        // Sandboxed session never receives host terminal identity vars.
+        let mut sandboxed = HashMap::new();
+        let cfg = HeadlessSandboxConfig {
+            use_bwrap: true,
+            member_root: "/tmp/sb".to_string(),
+            readonly_dirs: vec![],
+            kitik_config_dir: None,
+            jiashun_gaps_dir: None,
+        };
+        apply_default_session_identity_env("sess-sb", Some(&cfg), &mut sandboxed);
+        assert!(!sandboxed.contains_key("OFFDESK_TERMINAL_ID"));
+        assert!(!sandboxed.contains_key("OFFDESK_SESSION"));
     }
 }
