@@ -21,12 +21,15 @@ import type {
 } from "@/lib/embedChatApi";
 import {
   AssistantMarkdownContent,
+  buildEmbedScrollConversationKey,
   CollapsibleToolStepsCard,
   computeHighestLoadedSeq,
   computeOwnTurnCount,
   ContinueContextChip,
+  createInitialEmbedScrollState,
   detectInterruptedTurn,
   EMBED_ASSISTANT_MESSAGE_CLASS,
+  EMBED_NEAR_BOTTOM_THRESHOLD_PX,
   EMBED_TOPBAR_ACTION_BTN_CLASS,
   EmbedFilesButton,
   EmbedFilesDrawerContent,
@@ -34,15 +37,20 @@ import {
   EmbedTopBar,
   extractEmbedOutputClickFromElement,
   extractKitikNavigateFromElement,
+  isEmbedScrollNearBottom,
   isGlobalEmbedMemory,
   isPeerSessionNewer,
   isPeerSessionWorking,
+  markEmbedUserSentMessage,
   PeerReadOnlyBanner,
   PeerReadOnlyFooter,
   PeerSessionSwitcherBar,
+  performEmbedStreamScrollToBottom,
   resolveDefaultActiveView,
   resolveEmbedCustomerLabel,
+  resolveEmbedScrollTransition,
   resolveStatusIndicator,
+  updateEmbedScrollNearBottom,
 } from "./EmbedChatShell.web";
 
 describe("EmbedChatShell resolveStatusIndicator", () => {
@@ -1058,5 +1066,362 @@ describe("EmbedChatShell ODK-485 outputs file:// & local path link interception"
         closest: () => null,
       } as unknown as EventTarget),
     ).toBeNull();
+  });
+});
+
+describe("EmbedChatShell ODK-538 instant bottom scroll & sticky-bottom auto-follow", () => {
+  it("evaluates near-bottom threshold accurately including zero-overflow containers", () => {
+    expect(EMBED_NEAR_BOTTOM_THRESHOLD_PX).toBe(96);
+    // At exact bottom
+    expect(
+      isEmbedScrollNearBottom({
+        scrollHeight: 1200,
+        scrollTop: 700,
+        clientHeight: 500,
+      }),
+    ).toBe(true);
+    // Exactly at 96px threshold
+    expect(
+      isEmbedScrollNearBottom({
+        scrollHeight: 1200,
+        scrollTop: 604,
+        clientHeight: 500,
+      }),
+    ).toBe(true);
+    // Scrolled up past threshold (97px from bottom)
+    expect(
+      isEmbedScrollNearBottom({
+        scrollHeight: 1200,
+        scrollTop: 603,
+        clientHeight: 500,
+      }),
+    ).toBe(false);
+    // Zero overflow (content shorter than viewport)
+    expect(
+      isEmbedScrollNearBottom({
+        scrollHeight: 320,
+        scrollTop: 0,
+        clientHeight: 500,
+      }),
+    ).toBe(true);
+  });
+
+  it("snaps instantly on customer, session, and peer session switches including async 0 -> N hydration", () => {
+    let state = createInitialEmbedScrollState();
+
+    // 1. Initial mount for customer A: starts empty while loading
+    const custALoadingKey = buildEmbedScrollConversationKey({
+      customerId: "cust-a",
+      viewedSessionId: null,
+      activePeerSessionId: null,
+    });
+    let res = resolveEmbedScrollTransition(state, {
+      conversationKey: custALoadingKey,
+      eventCount: 0,
+      lastEventSeq: 0,
+      isLoading: true,
+    });
+    state = res.nextState;
+    expect(res.action).toBe("none");
+    expect(state.pendingInstantBottom).toBe(true);
+
+    // 2. Async hydration completes with 0 events briefly before replay -> stays armed
+    const custAKey = buildEmbedScrollConversationKey({
+      customerId: "cust-a",
+      viewedSessionId: "sess-a",
+      activePeerSessionId: null,
+    });
+    res = resolveEmbedScrollTransition(state, {
+      conversationKey: custAKey,
+      eventCount: 0,
+      lastEventSeq: 0,
+      isLoading: false,
+    });
+    state = res.nextState;
+    expect(res.action).toBe("none");
+    expect(state.pendingInstantBottom).toBe(true);
+
+    // 3. Events hydrate 0 -> 25 -> snaps instantly and disarms pending flag
+    res = resolveEmbedScrollTransition(state, {
+      conversationKey: custAKey,
+      eventCount: 25,
+      lastEventSeq: 25,
+      isLoading: false,
+    });
+    state = res.nextState;
+    expect(res.action).toBe("instant");
+    expect(state.pendingInstantBottom).toBe(false);
+    expect(state.isNearBottom).toBe(true);
+
+    // User scrolls up to read history in customer A
+    state = updateEmbedScrollNearBottom(state, {
+      scrollHeight: 2000,
+      scrollTop: 400,
+      clientHeight: 500,
+    });
+    expect(state.isNearBottom).toBe(false);
+
+    // 4. Switch to colleague peer session (async 0 -> 40 hydration):
+    //    must reset isNearBottom to true and snap instantly once events populate
+    const peerKey = buildEmbedScrollConversationKey({
+      customerId: "cust-a",
+      viewedSessionId: "peer-1",
+      activePeerSessionId: "peer-1",
+    });
+    res = resolveEmbedScrollTransition(state, {
+      conversationKey: peerKey,
+      eventCount: 0,
+      lastEventSeq: 0,
+      isLoading: true,
+    });
+    state = res.nextState;
+    expect(res.action).toBe("none");
+    expect(state.pendingInstantBottom).toBe(true);
+    expect(state.isNearBottom).toBe(true);
+
+    res = resolveEmbedScrollTransition(state, {
+      conversationKey: peerKey,
+      eventCount: 40,
+      lastEventSeq: 40,
+      isLoading: false,
+    });
+    state = res.nextState;
+    expect(res.action).toBe("instant");
+    expect(state.pendingInstantBottom).toBe(false);
+
+    // 5. Switch back to own session (already cached in memory, synchronous non-empty render):
+    //    must snap instantly on the very first render
+    res = resolveEmbedScrollTransition(state, {
+      conversationKey: custAKey,
+      eventCount: 25,
+      lastEventSeq: 25,
+      isLoading: false,
+    });
+    state = res.nextState;
+    expect(res.action).toBe("instant");
+    expect(state.pendingInstantBottom).toBe(false);
+
+    // 6. Switch to customer B (loading -> 12 events)
+    const custBKey = buildEmbedScrollConversationKey({
+      customerId: "cust-b",
+      viewedSessionId: "sess-b",
+      activePeerSessionId: null,
+    });
+    res = resolveEmbedScrollTransition(state, {
+      conversationKey: custBKey,
+      eventCount: 0,
+      lastEventSeq: 0,
+      isLoading: true,
+    });
+    state = res.nextState;
+    expect(res.action).toBe("none");
+
+    res = resolveEmbedScrollTransition(state, {
+      conversationKey: custBKey,
+      eventCount: 12,
+      lastEventSeq: 12,
+      isLoading: false,
+    });
+    state = res.nextState;
+    expect(res.action).toBe("instant");
+    expect(state.pendingInstantBottom).toBe(false);
+  });
+
+  it("auto-follows same-session incoming events when near bottom and ignores non-event rerenders", () => {
+    const key = buildEmbedScrollConversationKey({
+      customerId: "cust-1",
+      viewedSessionId: "sess-1",
+      activePeerSessionId: null,
+    });
+    let state = resolveEmbedScrollTransition(createInitialEmbedScrollState(), {
+      conversationKey: key,
+      eventCount: 10,
+      lastEventSeq: 10,
+      isLoading: false,
+    }).nextState;
+
+    // Unrelated rerender with same event count/seq -> no scroll
+    let res = resolveEmbedScrollTransition(state, {
+      conversationKey: key,
+      eventCount: 10,
+      lastEventSeq: 10,
+      isLoading: false,
+    });
+    state = res.nextState;
+    expect(res.action).toBe("none");
+
+    // Incoming streaming chunk while near bottom -> follow
+    res = resolveEmbedScrollTransition(state, {
+      conversationKey: key,
+      eventCount: 11,
+      lastEventSeq: 11,
+      isLoading: false,
+    });
+    state = res.nextState;
+    expect(res.action).toBe("follow");
+
+    // Another chunk -> follow
+    res = resolveEmbedScrollTransition(state, {
+      conversationKey: key,
+      eventCount: 12,
+      lastEventSeq: 12,
+      isLoading: false,
+    });
+    state = res.nextState;
+    expect(res.action).toBe("follow");
+  });
+
+  it("does NOT yank scroll when user scrolled up to read history, and resumes when scrolling back near bottom", () => {
+    const key = buildEmbedScrollConversationKey({
+      customerId: "cust-1",
+      viewedSessionId: "sess-1",
+      activePeerSessionId: null,
+    });
+    let state = resolveEmbedScrollTransition(createInitialEmbedScrollState(), {
+      conversationKey: key,
+      eventCount: 10,
+      lastEventSeq: 10,
+      isLoading: false,
+    }).nextState;
+
+    // User scrolls up 300px away from bottom
+    state = updateEmbedScrollNearBottom(state, {
+      scrollHeight: 2000,
+      scrollTop: 1200,
+      clientHeight: 500,
+    });
+    expect(state.isNearBottom).toBe(false);
+
+    // Incoming streaming chunks must NOT yank scroll down
+    for (let seq = 11; seq <= 14; seq += 1) {
+      const res = resolveEmbedScrollTransition(state, {
+        conversationKey: key,
+        eventCount: seq,
+        lastEventSeq: seq,
+        isLoading: false,
+      });
+      state = res.nextState;
+      expect(res.action).toBe("none");
+      expect(state.isNearBottom).toBe(false);
+    }
+
+    // User scrolls back within 40px of bottom -> sticky bottom re-enabled
+    state = updateEmbedScrollNearBottom(state, {
+      scrollHeight: 2400,
+      scrollTop: 1860,
+      clientHeight: 500,
+    });
+    expect(state.isNearBottom).toBe(true);
+
+    // Next incoming chunk follows bottom again
+    const res = resolveEmbedScrollTransition(state, {
+      conversationKey: key,
+      eventCount: 15,
+      lastEventSeq: 15,
+      isLoading: false,
+    });
+    expect(res.action).toBe("follow");
+  });
+
+  it("re-arms sticky bottom follow when user sends a message while scrolled up", () => {
+    const key = buildEmbedScrollConversationKey({
+      customerId: "cust-1",
+      viewedSessionId: "sess-1",
+      activePeerSessionId: null,
+    });
+    let state = resolveEmbedScrollTransition(createInitialEmbedScrollState(), {
+      conversationKey: key,
+      eventCount: 10,
+      lastEventSeq: 10,
+      isLoading: false,
+    }).nextState;
+
+    // User scrolls up to read older history
+    state = updateEmbedScrollNearBottom(state, {
+      scrollHeight: 2000,
+      scrollTop: 200,
+      clientHeight: 500,
+    });
+    expect(state.isNearBottom).toBe(false);
+
+    // User sends a new message -> re-arms forceScrollBottom & sticky nearBottom
+    state = markEmbedUserSentMessage(state);
+    expect(state.forceScrollBottom).toBe(true);
+    expect(state.isNearBottom).toBe(true);
+
+    // First render (e.g. working indicator appears before echoed event) forces scroll down
+    let res = resolveEmbedScrollTransition(state, {
+      conversationKey: key,
+      eventCount: 10,
+      lastEventSeq: 10,
+      isLoading: false,
+    });
+    state = res.nextState;
+    expect(res.action).toBe("follow");
+    expect(state.forceScrollBottom).toBe(false);
+    expect(state.isNearBottom).toBe(true);
+
+    // Subsequent echoed user_message and assistant chunks continue following automatically
+    res = resolveEmbedScrollTransition(state, {
+      conversationKey: key,
+      eventCount: 11,
+      lastEventSeq: 11,
+      isLoading: false,
+    });
+    state = res.nextState;
+    expect(res.action).toBe("follow");
+
+    res = resolveEmbedScrollTransition(state, {
+      conversationKey: key,
+      eventCount: 12,
+      lastEventSeq: 12,
+      isLoading: false,
+    });
+    expect(res.action).toBe("follow");
+  });
+
+  it("performs instantaneous container scrollTop assignment and overrides smooth scrollBehavior", () => {
+    const observedBehaviorDuringWrite: string[] = [];
+    let currentScrollTop = 0;
+    const style = { scrollBehavior: "smooth" };
+    const container = {
+      scrollHeight: 3450,
+      style,
+      get scrollTop() {
+        return currentScrollTop;
+      },
+      set scrollTop(value: number) {
+        observedBehaviorDuringWrite.push(style.scrollBehavior);
+        currentScrollTop = value;
+      },
+    };
+    const scrollIntoView = vi.fn();
+
+    performEmbedStreamScrollToBottom(container, { scrollIntoView });
+
+    expect(observedBehaviorDuringWrite).toEqual(["auto"]);
+    expect(currentScrollTop).toBe(3450);
+    expect(style.scrollBehavior).toBe("smooth");
+    expect(scrollIntoView).not.toHaveBeenCalled();
+
+    // Fallback when container ref is null uses behavior: "instant" (never "smooth")
+    performEmbedStreamScrollToBottom(null, { scrollIntoView });
+    expect(scrollIntoView).toHaveBeenCalledWith({
+      behavior: "instant",
+      block: "end",
+    });
+  });
+
+  it("removes smooth scrollIntoView from EmbedChatShell.web.tsx and wires scroll-auto + useLayoutEffect", () => {
+    const shellPath = path.join(
+      path.dirname(fileURLToPath(import.meta.url)),
+      "EmbedChatShell.web.tsx",
+    );
+    const src = fs.readFileSync(shellPath, "utf8");
+    expect(src).not.toMatch(/scrollIntoView\(\s*\{\s*behavior:\s*["']smooth["']/);
+    expect(src).toContain("React.useLayoutEffect");
+    expect(src).toContain("ref={streamContainerRef}");
+    expect(src).toContain("onScroll={handleStreamScroll}");
+    expect(src).toContain("scroll-auto");
   });
 });
