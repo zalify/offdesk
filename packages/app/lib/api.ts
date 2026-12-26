@@ -1877,7 +1877,15 @@ export const sendChannelMessage = (
     body,
   );
 
-export type VaultCategory = "api_key" | "account" | "token" | "ssh" | "other";
+export type VaultCategory =
+  | "api_key"
+  | "token"
+  | "password"
+  | "ssh_key"
+  | "account"
+  | "ssh"
+  | "other"
+  | (string & {});
 
 export interface VaultSecretSummary {
   id: string;
@@ -1907,6 +1915,24 @@ export const createVaultSecret = (body: {
   secret_value: string;
   notes?: string;
 }) => request<VaultSecretSummary>("POST", "/api/vault", body);
+
+export const updateVaultSecret = (
+  id: string,
+  body: {
+    name?: string;
+    category?: VaultCategory;
+    project_group?: string;
+    env_var?: string | null;
+    username?: string | null;
+    secret_value?: string;
+    notes?: string | null;
+  },
+) =>
+  request<VaultSecretSummary>(
+    "PATCH",
+    `/api/vault/${encodeURIComponent(id)}`,
+    body,
+  );
 
 export const deleteVaultSecret = (id: string) =>
   request<void>("DELETE", `/api/vault/${encodeURIComponent(id)}`);

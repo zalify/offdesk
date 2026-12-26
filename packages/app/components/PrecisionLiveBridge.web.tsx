@@ -44,9 +44,11 @@ import { answerRunRequest } from "@/lib/answerRunRequest";
 import {
   answerBotAsk,
   filterOpenBotAsksForThread,
+  fulfillBotAskSecret,
   isBotAskAlreadyClosedError,
   skipBotAsk,
   type BotAskInfo,
+  type FulfillBotAskSecretPayload,
 } from "@/lib/botAsksApi";
 import {
   adoptTerminalBot,
@@ -2586,6 +2588,51 @@ export function PrecisionLiveBridge({
     ],
   );
 
+  const handleFulfillSecretBotAsk = useCallback(
+    async (ask: BotAskInfo, payload: FulfillBotAskSecretPayload) => {
+      setAnsweringBotAskId(ask.id);
+      setBotAskError(null);
+      const targetThreadId =
+        effectiveActiveThread?.id || ask.terminal_id || "";
+      try {
+        const res = await fulfillBotAskSecret(ask.id, payload);
+        setHubBotAsks((prev) => prev.filter((item) => item.id !== ask.id));
+        const safeReplyLabel =
+          res.ask?.answer_text?.trim() ||
+          (res.secret
+            ? `offdesk vault reveal ${res.secret.id.slice(0, 8)}`
+            : "");
+        if (targetThreadId && safeReplyLabel) {
+          seedOptimisticTurn(targetThreadId, safeReplyLabel);
+        }
+        void syncFromRealHub();
+      } catch (err) {
+        if (isBotAskAlreadyClosedError(err)) {
+          setHubBotAsks((prev) => prev.filter((item) => item.id !== ask.id));
+          void syncFromRealHub();
+        } else {
+          setBotAskError(
+            err instanceof Error
+              ? err.message
+              : isZh
+                ? "加密存入密钥失败，请重试"
+                : "Failed to save encrypted secret",
+          );
+          throw err;
+        }
+      } finally {
+        setAnsweringBotAskId(null);
+      }
+    },
+    [
+      effectiveActiveThread?.id,
+      isZh,
+      seedOptimisticTurn,
+      setHubBotAsks,
+      syncFromRealHub,
+    ],
+  );
+
   const handleSkipBotAsk = useCallback(
     async (ask: BotAskInfo) => {
       setAnsweringBotAskId(ask.id);
@@ -4752,6 +4799,7 @@ export function PrecisionLiveBridge({
                   onAnswerBotAsk={(ask, answer) => {
                     void handleAnswerBotAsk(ask, answer);
                   }}
+                  onFulfillSecretBotAsk={handleFulfillSecretBotAsk}
                   onSkipBotAsk={(ask) => {
                     void handleSkipBotAsk(ask);
                   }}

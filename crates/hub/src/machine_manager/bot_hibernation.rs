@@ -6035,6 +6035,7 @@ mod tests {
                     allow_free_text: true,
                     item: None,
                     terminal: None,
+                    secret_spec: None,
                 },
             )
             .unwrap();

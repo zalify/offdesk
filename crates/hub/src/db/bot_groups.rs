@@ -1961,6 +1961,7 @@ mod tests {
                 allow_free_text: true,
                 item: None,
                 terminal: Some("t1"),
+                secret_spec: None,
             },
         )
         .unwrap();
@@ -1976,6 +1977,7 @@ mod tests {
                 allow_free_text: true,
                 item: None,
                 terminal: Some("t3"),
+                secret_spec: None,
             },
         )
         .unwrap();
