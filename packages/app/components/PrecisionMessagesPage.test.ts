@@ -5,6 +5,8 @@ import type { LocalAgentTaskRecord } from "@offdesk/shared";
 import type { BotGroupSummary } from "@/lib/botGroupsApi";
 import type { ThreadLiveActivity } from "@/lib/threadLiveActivity";
 import { I18nProvider } from "@/lib/i18n";
+import { odkQueryClient, odkQueryKeys } from "@/lib/queryClient";
+import type { BotGroupDetail } from "@/lib/botGroupsApi";
 
 vi.mock("@/lib/odkUiStore", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/odkUiStore")>();
@@ -24,6 +26,7 @@ vi.mock("@/lib/odkUiStore", async (importOriginal) => {
 
 import { useOdkUiStore } from "@/lib/odkUiStore";
 import type { PrecisionAgentMember } from "./PrecisionDesktopShell.web";
+import { PrecisionMobilePullDownTrayContent } from "./PrecisionMobilePullDownTray.web";
 import { PrecisionMobileShell } from "./PrecisionMobileShell.web";
 
 const NOW_MS = 1_700_000_600_000;
@@ -126,6 +129,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  odkQueryClient.clear();
   useOdkUiStore.setState(initialStoreState);
 });
 
@@ -270,5 +274,101 @@ describe("the messages page in PrecisionMobileShell", () => {
     expect(html).toContain('data-testid="message-list"');
     expect(html).toContain('data-testid="foldable-detail-pane"');
     expect(html).toContain("foldable-live-chat");
+  });
+
+  it("renders PrecisionBotGroupChat with a back button on phone and beside the list on foldable when activeBotGroupId is set", () => {
+    const detail: BotGroupDetail = {
+      id: "grp-release",
+      user_id: "u-1",
+      space_id: null,
+      name: "发版作战群",
+      reply_mode: "all",
+      topic: "全端发版协同",
+      isolate_sessions: true,
+      stopped_through_seq: 0,
+      latest_seq: 1,
+      created_at: 1_700_000_000_000,
+      updated_at: 1_700_000_450_000,
+      members: group.members,
+      messages: [group.last_message!],
+      threads: [],
+      pending_asks: [],
+    };
+    odkQueryClient.setQueryData(odkQueryKeys.hubBotGroup("grp-release"), detail);
+
+    const phoneHtml = renderToStaticMarkup(
+      createElement(I18nProvider, {
+        initialPreference: "zh-CN",
+        children: createElement(PrecisionMobileShell, {
+          viewportWidth: 390,
+          viewportHeight: 844,
+          threads: [pinnedThread],
+          agents: [pinnedAgent],
+          botGroups: [group],
+          activeThreadId: "t-pin",
+          activeBotGroupId: "grp-release",
+          onSelectThread: () => {},
+          onSelectBotGroup: () => {},
+          onClearBotGroup: () => {},
+          onCreateBotGroup: () => {},
+          renderChat: () => createElement("div", null, "chat-body"),
+        }),
+      }),
+    );
+
+    expect(phoneHtml).toContain('data-testid="precision-bot-group-chat"');
+    expect(phoneHtml).toContain('data-testid="bot-group-back-btn"');
+    expect(phoneHtml).toContain("发版作战群");
+    expect(phoneHtml).not.toContain('data-testid="precision-mobile-dock"');
+
+    const foldableHtml = renderToStaticMarkup(
+      createElement(I18nProvider, {
+        initialPreference: "zh-CN",
+        children: createElement(PrecisionMobileShell, {
+          viewportWidth: 840,
+          viewportHeight: 900,
+          threads: [pinnedThread],
+          agents: [pinnedAgent],
+          botGroups: [group],
+          activeThreadId: "t-pin",
+          activeBotGroupId: "grp-release",
+          onSelectThread: () => {},
+          onSelectBotGroup: () => {},
+          onClearBotGroup: () => {},
+          onCreateBotGroup: () => {},
+          renderChat: () => createElement("div", null, "foldable-live-chat"),
+        }),
+      }),
+    );
+
+    expect(foldableHtml).toContain('data-testid="foldable-master-pane"');
+    expect(foldableHtml).toContain('data-testid="precision-bot-group-chat"');
+    expect(foldableHtml).toContain("发版作战群");
+  });
+
+  it("exposes a 新建群聊 quick action chip in PrecisionMobilePullDownTray", () => {
+    const html = renderToStaticMarkup(
+      createElement(I18nProvider, {
+        initialPreference: "zh-CN",
+        children: createElement(PrecisionMobilePullDownTrayContent, {
+          open: true,
+          onOpenChange: () => {},
+          agents: [pinnedAgent],
+          threads: [pinnedThread],
+          botGroups: [group],
+          recentEntries: [],
+          unreadOnly: false,
+          onSelectAgent: () => {},
+          onSelectThread: () => {},
+          onSelectBotGroup: () => {},
+          onNewChat: () => {},
+          onNewBotGroup: () => {},
+          onNewAgent: () => {},
+        }),
+      }),
+    );
+
+    expect(html).toContain('data-testid="pulldown-action-new-group"');
+    expect(html).toContain("新建群聊");
   });
 });

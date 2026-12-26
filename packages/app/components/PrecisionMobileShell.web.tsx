@@ -3,6 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 import {
   MessageSquarePlus,
   Sparkles,
+  Users,
 } from "lucide-react";
 import type { LocalAgentTaskRecord, SpaceInfo } from "@offdesk/shared";
 import type { BotGroupSummary } from "@/lib/botGroupsApi";
@@ -97,6 +98,10 @@ import {
   useMessageSearch,
   type CreateChoice,
 } from "./PrecisionMessageColumn.web";
+import {
+  CreateBotGroupDialog,
+  PrecisionBotGroupChat,
+} from "./PrecisionBotGroupChat.web";
 
 export interface PrecisionMobileShellProps {
   /** On top of the phone's dock (a row of its own) or in the foldable's side rail; it takes up room, so it covers nothing. */
@@ -119,6 +124,9 @@ export interface PrecisionMobileShellProps {
   botGroups?: readonly BotGroupSummary[];
   activeBotGroupId?: string | null;
   onSelectBotGroup?: (group: BotGroupSummary) => void;
+  onClearBotGroup?: () => void;
+  onCreateBotGroup?: () => void;
+  onPeekThread?: (threadId: string, fallbackAgentId?: string) => void;
   threadLiveActivityById?: ReadonlyMap<string, ThreadLiveActivity>;
   /** Temporary engine-switch links (child → parent) used to nest chats. */
   threadForks?: ThreadForkMap;
@@ -227,8 +235,11 @@ export function PrecisionMobileShell({
   hubLoading = false,
   spaces = [],
   botGroups = [],
-  activeBotGroupId = null,
+  activeBotGroupId: controlledBotGroupId,
   onSelectBotGroup,
+  onClearBotGroup,
+  onCreateBotGroup,
+  onPeekThread,
   threadLiveActivityById,
   threadForks,
   unifiedSpaces = [],
@@ -295,6 +306,28 @@ export function PrecisionMobileShell({
   const reorderPinnedThreads = useOdkUiStore((s) => s.reorderPinnedThreads);
   const [phoneSpaceSwitcherOpen, setPhoneSpaceSwitcherOpen] = useState(false);
   const [phoneInboxChatOpen, setPhoneInboxChatOpen] = useState(false);
+  const [internalBotGroupId, setInternalBotGroupId] = useState<string | null>(
+    null,
+  );
+  const [internalCreateGroupOpen, setInternalCreateGroupOpen] = useState(false);
+  const resolvedBotGroupId =
+    controlledBotGroupId !== undefined
+      ? controlledBotGroupId
+      : internalBotGroupId;
+  const activeBotGroupId = activeNav === "chat" ? resolvedBotGroupId : null;
+  const clearBotGroup = useCallback(() => {
+    if (controlledBotGroupId === undefined) {
+      setInternalBotGroupId(null);
+    }
+    onClearBotGroup?.();
+  }, [controlledBotGroupId, onClearBotGroup]);
+  const handleOpenCreateBotGroup = useCallback(() => {
+    if (onCreateBotGroup) {
+      onCreateBotGroup();
+    } else {
+      setInternalCreateGroupOpen(true);
+    }
+  }, [onCreateBotGroup]);
   // What is typed over the message and agent lists
   const messageSearch = useMessageSearch();
   const jumpToNextUnread = useOdkUiStore((s) => s.jumpToNextUnread);
@@ -510,6 +543,7 @@ export function PrecisionMobileShell({
       recordRecentMobileEntry(
         owner ? { kind: "agent", id: owner.id } : { kind: "thread", id: rec.id },
       );
+      clearBotGroup();
       setSelectedAgentId(owner ? owner.id : null);
       onSelectThread(rec);
       setManageAgentsOpen(false);
@@ -517,12 +551,13 @@ export function PrecisionMobileShell({
       setBotChatOpen(false);
       setPhoneInboxChatOpen(true);
     },
-    [agentByTerminalId, onSelectThread, setSelectedAgentId],
+    [agentByTerminalId, clearBotGroup, onSelectThread, setSelectedAgentId],
   );
 
   const handleSelectInboxAgent = useCallback(
     (agent: PrecisionAgentMember) => {
       recordRecentMobileEntry({ kind: "agent", id: agent.id });
+      clearBotGroup();
       setSelectedAgentId(agent.id);
       const matched = resolveAgentPrimaryThread(agent, sortedThreads);
       if (matched) {
@@ -535,19 +570,27 @@ export function PrecisionMobileShell({
       setBotChatOpen(false);
       setPhoneInboxChatOpen(true);
     },
-    [onSelectAgent, onSelectThread, setSelectedAgentId, sortedThreads],
+    [clearBotGroup, onSelectAgent, onSelectThread, setSelectedAgentId, sortedThreads],
   );
 
   const handleSelectInboxBotGroup = useCallback(
     (group: BotGroupSummary) => {
+      if (controlledBotGroupId === undefined) {
+        setInternalBotGroupId(group.id);
+      }
       onSelectBotGroup?.(group);
       setManageAgentsOpen(false);
       setAgentWorkspaceOpen(false);
       setBotChatOpen(false);
       setPhoneInboxChatOpen(true);
     },
-    [onSelectBotGroup],
+    [controlledBotGroupId, onSelectBotGroup],
   );
+
+  const handleCloseBotGroup = useCallback(() => {
+    clearBotGroup();
+    setPhoneInboxChatOpen(false);
+  }, [clearBotGroup]);
 
   const activeAgent = useMemo(
     () =>
@@ -568,17 +611,23 @@ export function PrecisionMobileShell({
   const phoneMainRef = useRef<HTMLElement | null>(null);
   const dockRef = useRef<HTMLElement | null>(null);
   const hasPhoneInboxEntries =
-    sortedThreads.length > 0 || agents.length > 0 || scopedBotGroups.length > 0;
+    sortedThreads.length > 0 ||
+    agents.length > 0 ||
+    scopedBotGroups.length > 0 ||
+    Boolean(activeBotGroupId);
+  const showingPhoneBotGroup =
+    !isFoldable && activeNav === "chat" && Boolean(activeBotGroupId);
   const showingPhoneInbox =
     !isFoldable &&
     activeNav === "chat" &&
     hasPhoneInboxEntries &&
-    !phoneInboxChatOpen;
+    !phoneInboxChatOpen &&
+    !showingPhoneBotGroup;
   const showingPhoneInboxChat =
     !isFoldable &&
     activeNav === "chat" &&
     hasPhoneInboxEntries &&
-    phoneInboxChatOpen;
+    (phoneInboxChatOpen || showingPhoneBotGroup);
   const phoneShowsComposer =
     (activeNav === "chat" && !showingPhoneInbox) ||
     (activeNav === "bots" &&
@@ -660,7 +709,12 @@ export function PrecisionMobileShell({
   const clearSearch = messageSearch.clear;
   const handleSelectNav = useCallback(
     (nav: PrecisionPrimaryView) => {
-      if (nav === "chat" && activeNav === "chat" && phoneInboxChatOpen) {
+      if (
+        nav === "chat" &&
+        activeNav === "chat" &&
+        (phoneInboxChatOpen || Boolean(activeBotGroupId))
+      ) {
+        clearBotGroup();
         setPhoneInboxChatOpen(false);
         return;
       }
@@ -669,6 +723,7 @@ export function PrecisionMobileShell({
         return;
       }
       clearSearch();
+      clearBotGroup();
       setActiveNav(nav);
       setManageAgentsOpen(false);
       setPhoneInboxChatOpen(false);
@@ -682,7 +737,15 @@ export function PrecisionMobileShell({
         setAgentWorkspaceOpen(false);
       }
     },
-    [activeNav, clearSearch, jumpToNextUnread, phoneInboxChatOpen, setActiveNav],
+    [
+      activeBotGroupId,
+      activeNav,
+      clearBotGroup,
+      clearSearch,
+      jumpToNextUnread,
+      phoneInboxChatOpen,
+      setActiveNav,
+    ],
   );
 
   const handleSelectListSegment = (next: "chat" | "bots") => {
@@ -730,11 +793,17 @@ export function PrecisionMobileShell({
     }
   }, []);
 
-  // Phone IM inbox conversation: pressing Android Back pops 1 level back to the Inbox list
+  // Phone IM inbox conversation (or group chat): pressing Android Back pops 1 level back to the Inbox list
   // (after an open stage sheet is dismissed first).
   useMobileBackHandler(
-    showingPhoneInboxChat && !stageSheetOpen,
-    () => setPhoneInboxChatOpen(false),
+    (showingPhoneInboxChat || showingPhoneBotGroup) && !stageSheetOpen,
+    () => {
+      if (activeBotGroupId) {
+        handleCloseBotGroup();
+      } else {
+        setPhoneInboxChatOpen(false);
+      }
+    },
   );
 
   // Over the list, whose own search also takes the back button
@@ -821,6 +890,58 @@ export function PrecisionMobileShell({
       onUploadSpaceLogo={onUploadSpaceLogo}
       onRemoveSpaceLogo={onRemoveSpaceLogo}
     />
+    <PrecisionMobilePullDownTray
+      open={pullDownTrayOpen}
+      onOpenChange={setPullDownTrayOpen}
+      agents={scopedAgents}
+      threads={regularThreads}
+      botGroups={scopedBotGroups}
+      recentEntries={recentMobileEntries}
+      unreadOnly={messageSearch.filter === "unread"}
+      onSelectAgent={handleSelectInboxAgent}
+      onSelectThread={handleSelectInboxThread}
+      onSelectBotGroup={handleSelectInboxBotGroup}
+      onNewChat={
+        onNewChat
+          ? () => {
+              clearBotGroup();
+              onNewChat();
+              if (!isFoldable) setPhoneInboxChatOpen(true);
+            }
+          : undefined
+      }
+      onNewBotGroup={handleOpenCreateBotGroup}
+      onNewAgent={onNewAgent}
+      onManageAgents={() => {
+        clearBotGroup();
+        setBotChatOpen(false);
+        setAgentWorkspaceOpen(false);
+        setPhoneInboxChatOpen(false);
+        setFoldableStageOpen(false);
+        setManageAgentsOpen(true);
+      }}
+      onToggleUnreadOnly={() => {
+        setActiveNav("chat");
+        messageSearch.setFilter(
+          messageSearch.filter === "unread" ? "all" : "unread",
+        );
+      }}
+      nativeSafeAreaHandled={nativeSafeAreaHandled}
+    />
+    {onCreateBotGroup === undefined ? (
+      <CreateBotGroupDialog
+        open={internalCreateGroupOpen}
+        onOpenChange={setInternalCreateGroupOpen}
+        agents={scopedAgents.length > 0 ? scopedAgents : agents}
+        spaceId={activeSpaceObj?.localSpaceId ?? null}
+        onCreated={(created) => {
+          setInternalBotGroupId(created.id);
+          onSelectBotGroup?.(created);
+          setActiveNav("chat");
+          setPhoneInboxChatOpen(true);
+        }}
+      />
+    ) : null}
     </>
   );
 
@@ -897,9 +1018,18 @@ export function PrecisionMobileShell({
       icon: <MessageSquarePlus />,
       label: isZh ? "新对话" : "New chat",
       onSelect: () => {
+        clearBotGroup();
         onNewChat();
         if (!isFoldable) setPhoneInboxChatOpen(true);
       },
+    });
+  }
+  if (listSegment === "chat") {
+    createChoices.push({
+      id: "group",
+      icon: <Users />,
+      label: isZh ? "新建群聊" : "New group chat",
+      onSelect: handleOpenCreateBotGroup,
     });
   }
   if (listSegment === "bots" && onNewAgent) {
@@ -932,7 +1062,7 @@ export function PrecisionMobileShell({
           activeBotGroupId,
           onSelectThread: handleSelectInboxThread,
           onSelectAgent: handleSelectInboxAgent,
-          onSelectBotGroup: onSelectBotGroup ? handleSelectInboxBotGroup : undefined,
+          onSelectBotGroup: handleSelectInboxBotGroup,
           connection,
           onOpenConnection: onRelayClick,
           nowMs,
@@ -1096,6 +1226,24 @@ export function PrecisionMobileShell({
         <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
           {manageAgentsContent}
         </div>
+      </section>
+    ) : activeBotGroupId ? (
+      <section
+        data-testid="foldable-detail-pane"
+        className="box-border flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-background-secondary"
+      >
+        <PrecisionBotGroupChat
+          groupId={activeBotGroupId}
+          agents={agents}
+          compact
+          onBack={
+            foldableListCollapsed
+              ? () => setFoldableListCollapsed(false)
+              : undefined
+          }
+          onPeekThread={onPeekThread}
+          onGroupDeleted={handleCloseBotGroup}
+        />
       </section>
     ) : (
       <>
@@ -1298,11 +1446,13 @@ export function PrecisionMobileShell({
   // The message and agent lists, and a first run with nothing to list yet
   const showingListHeader =
     !manageAgentsOpen &&
+    !showingPhoneBotGroup &&
     (showingPhoneInbox || showingBotsRoster || (activeNav === "chat" && !hasPhoneInboxEntries));
   /** A conversation opened from a list has the screen to itself, with a back button. */
   const phoneChatFillsScreen =
     manageAgentsOpen ||
     showingPhoneInboxChat ||
+    showingPhoneBotGroup ||
     showingBotsWorkspace ||
     (activeNav === "bots" && botChatOpen);
   // An artifact preview in full screen has its own toolbar in place of the chat's bar
@@ -1411,7 +1561,16 @@ export function PrecisionMobileShell({
             },
             onEnterThreadMode: () => setBotChatOpen(true),
           })
-        ) : showingListHeader ? null : showingConversation
+        ) : showingListHeader ? null : showingPhoneBotGroup && activeBotGroupId ? (
+          <PrecisionBotGroupChat
+            groupId={activeBotGroupId}
+            agents={agents}
+            compact
+            onBack={handleCloseBotGroup}
+            onPeekThread={onPeekThread}
+            onGroupDeleted={handleCloseBotGroup}
+          />
+        ) : showingConversation
           ? phoneChat
           : activeNav === "tasks" || activeNav === "docs" || activeNav === "files"
             ? (
@@ -1497,39 +1656,6 @@ export function PrecisionMobileShell({
       </Sheet>
 
       {pageOverlays}
-      <PrecisionMobilePullDownTray
-        open={pullDownTrayOpen}
-        onOpenChange={setPullDownTrayOpen}
-        agents={scopedAgents}
-        threads={regularThreads}
-        botGroups={scopedBotGroups}
-        recentEntries={recentMobileEntries}
-        unreadOnly={messageSearch.filter === "unread"}
-        onSelectAgent={handleSelectInboxAgent}
-        onSelectThread={handleSelectInboxThread}
-        onSelectBotGroup={onSelectBotGroup ? handleSelectInboxBotGroup : undefined}
-        onNewChat={
-          onNewChat
-            ? () => {
-                onNewChat();
-                if (!isFoldable) setPhoneInboxChatOpen(true);
-              }
-            : undefined
-        }
-        onNewAgent={onNewAgent}
-        onManageAgents={() => {
-          setBotChatOpen(false);
-          setAgentWorkspaceOpen(false);
-          setPhoneInboxChatOpen(false);
-          setFoldableStageOpen(false);
-          setManageAgentsOpen(true);
-        }}
-        onToggleUnreadOnly={() => {
-          setActiveNav("chat");
-          messageSearch.setFilter(messageSearch.filter === "unread" ? "all" : "unread");
-        }}
-        nativeSafeAreaHandled={nativeSafeAreaHandled}
-      />
       {exitHintToast}
     </div>
   );
