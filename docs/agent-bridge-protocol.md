@@ -246,7 +246,7 @@ and `runs:message`.
 It goes over HTTP next to the socket's address (`wss://…/api/bridge` → `https://…/api/bridge/…`),
 with the headers the socket is opened with. The hub asks when a to-do changes on it, when the
 server says `{ "type": "todos_changed" }`, and every minute. A server without these paths answers
-404; the hub asks again an hour later, and the to-dos stay on the hub.
+404 (or 403 `origin_mismatch`); the hub asks again an hour later, and the to-dos stay on the hub.
 
 - `POST todos` with `{ "cursor", "changes": [...], "follow": [...], "fetch": [...] }`: `cursor` is from the last
   answer (null at first), `follow` are team tasks the hub also has, `fetch` are tasks it wants

@@ -23,7 +23,7 @@ use crate::db::{now_ms, DbPool};
 use crate::AppState;
 
 const EVERY: Duration = Duration::from_secs(60);
-/// A server from before this answers 404; it's tried again this often.
+/// A server from before this is tried again this often.
 const TOO_OLD: Duration = Duration::from_secs(60 * 60);
 /// Changes come in twos and threes (made, taken, commented): they go together.
 const SETTLE: Duration = Duration::from_millis(if cfg!(test) { 50 } else { 700 });
@@ -37,6 +37,8 @@ struct Sync {
     hub: String,
     /// The server is from before these requests.
     old: AtomicBool,
+    /// A round went through on this connection.
+    works: AtomicBool,
     nudged: AtomicBool,
     nudge: Notify,
     /// Rounds asked for (`now`), and the last one done.
@@ -98,6 +100,7 @@ pub(super) fn start(state: &AppState, bridge: &Integration, hub: &str) -> Option
         key: bridge.secret.clone(),
         hub: hub.to_string(),
         old: AtomicBool::new(false),
+        works: AtomicBool::new(false),
         nudged: AtomicBool::new(false),
         nudge: Notify::new(),
         asked: AtomicU64::new(0),
@@ -154,7 +157,10 @@ async fn keep(state: AppState, user_id: String, sync: Arc<Sync>) {
         let result = round(&state, &user_id, &sync).await;
         sync.old.store(matches!(result, Err(Failed::TooOld)), Ordering::SeqCst);
         let wait = match result {
-            Ok(()) => EVERY,
+            Ok(()) => {
+                sync.works.store(true, Ordering::SeqCst);
+                EVERY
+            }
             Err(Failed::TooOld) => TOO_OLD,
             Err(Failed::Other(error)) => {
                 tracing::warn!("todos on Cloud: {error}");
@@ -224,6 +230,11 @@ async fn round(state: &AppState, user_id: &str, sync: &Sync) -> Result<(), Faile
     Ok(())
 }
 
+/// A server without these requests doesn't know the address, or takes them for a web page's.
+fn is_too_old(status: u16, error: &str) -> bool {
+    status == 404 || (status == 403 && error == "origin_mismatch")
+}
+
 /// Sends the changes and takes all of what's new there. False: from the start again.
 async fn exchange(state: &AppState, user_id: &str, sync: &Sync, out: &mut Outgoing) -> Result<bool, Failed> {
     let sent = Arc::new(std::mem::take(&mut out.sent));
@@ -233,7 +244,7 @@ async fn exchange(state: &AppState, user_id: &str, sync: &Sync, out: &mut Outgoi
         let cursor = in_db(&state.db, move |conn| todo_cloud::cursor(conn, &user)).await?;
         let body = json!({ "cursor": cursor, "changes": changes, "follow": out.follow, "fetch": out.fetch });
         let answer: Answer = match sync.request(Method::POST, "todos", &[], Some(&body), ROUND_TIMEOUT).await {
-            Err((404, _)) => return Err(Failed::TooOld),
+            Err((status, error)) if is_too_old(status, &error) => return Err(Failed::TooOld),
             other => other.map_err(|(status, error)| format!("{error} ({status})"))?,
         };
         changes = Vec::new();
@@ -338,9 +349,10 @@ impl Sync {
 
 // --- for the hub's own API ------------------------------------------------------------------
 
-/// Whether this person's to-dos are kept the same with their Cloud right now.
+/// Whether this person's to-dos are kept the same with their Cloud right now. Not before a
+/// round went through: until then the apps still send them.
 pub fn is_syncing(user_id: &str) -> bool {
-    of(user_id).is_some_and(|sync| !sync.old.load(Ordering::SeqCst))
+    of(user_id).is_some_and(|sync| sync.works.load(Ordering::SeqCst) && !sync.old.load(Ordering::SeqCst))
 }
 
 /// Runs a round and waits for it, though not long. What was written before is there then,
@@ -437,6 +449,12 @@ mod tests {
         assert_eq!(url("https://app.offdesk.so/api/bridge"), None);
     }
 
+    #[test]
+    fn a_cloud_from_before_this_is_left_alone() {
+        assert!(is_too_old(404, "not_found") && is_too_old(403, "origin_mismatch"));
+        assert!(!is_too_old(403, "You're not a member of that list") && !is_too_old(0, "Cloud can't be reached"));
+    }
+
     /// A Cloud that has the tasks it's sent, and a list of its own.
     #[derive(Clone, Default)]
     struct Fake {
@@ -529,6 +547,7 @@ mod tests {
         // Waited for, it has its number there at once
         new("made-here-1");
         now(user).await;
+        assert!(is_syncing(user));
         assert_eq!(titled("made-here-1").unwrap().task_ref.as_deref(), Some("ADA-1"));
         assert_eq!(alike(user, "x").await[0].task_ref, "APP-1");
 
