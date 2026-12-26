@@ -198,16 +198,31 @@ impl MachineManager {
                             AgentRunStatus::Done,
                         )?);
                     }
+                    // While a terminal is still waking or mid-runtime-switch (before
+                    // `TerminalPromptReady` confirms the TUI is ready), open the run as
+                    // `Starting` (not `Working`) when there is no attention prompt so
+                    // browsers never get stuck on "Thinking & working..." while the new
+                    // engine is booting or sitting idle at its prompt.
+                    let waking = !self.terminal_ready_for_prompt_delivery(&db, terminal_id);
+                    let initial_status = if waking && attention.is_none() {
+                        AgentRunStatus::Starting
+                    } else {
+                        AgentRunStatus::Working
+                    };
                     let run = agent_runs::insert(
                         &db,
                         machine_id,
                         terminal_id,
                         agent,
                         &cwd,
-                        AgentRunStatus::Working,
+                        initial_status,
                     )?;
                     inherit(&db, &run.id, latest.as_ref())?;
-                    changed.extend(begin(&db, &run.id, attention)?);
+                    if waking && attention.is_none() {
+                        changed.push(run);
+                    } else {
+                        changed.extend(begin(&db, &run.id, attention)?);
+                    }
                 }
                 // The agent left the foreground: it exited (the exit code isn't known yet)
                 (Some(run), None) if run.ended_at.is_none() => {

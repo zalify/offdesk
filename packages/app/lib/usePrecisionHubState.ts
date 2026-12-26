@@ -415,9 +415,13 @@ export function buildLiveItemsFromSnapshot(params: {
   // A terminal keeps its ended runs: after an engine switch (Claude Code → Antigravity)
   // the conversation's engine is the run still open, else the one started last (OFF-218).
   const runAgentRankByTerminalId = new Map<string, number>();
+  const openRunTerminalIds = new Set<string>();
   for (const run of snapshot.agent_runs ?? []) {
     if (run.terminal_id && run.agent && run.agent !== "other") {
       const isOpen = run.status !== "done" && !run.ended_at_ms;
+      if (isOpen) {
+        openRunTerminalIds.add(run.terminal_id);
+      }
       const rank = (isOpen ? 1e15 : 0) + (run.started_at_ms ?? 0);
       const prevRank = runAgentRankByTerminalId.get(run.terminal_id);
       if (prevRank === undefined || rank >= prevRank) {
@@ -591,7 +595,13 @@ export function buildLiveItemsFromSnapshot(params: {
     if (bot.terminal_id) {
       const existing = mergedById.get(bot.terminal_id);
       if (existing) {
-        if (existing.agentKind === "terminal" && bot.engine) {
+        // When a Bot has no open run yet (e.g. immediately after switching engines
+        // before the new engine's run opens), trust `bot.engine` over a stale ended run.
+        if (
+          bot.engine &&
+          (existing.agentKind === "terminal" ||
+            !openRunTerminalIds.has(bot.terminal_id))
+        ) {
           existing.agentKind = bot.engine;
         }
       } else {

@@ -380,7 +380,7 @@ export function PrecisionChatComposer({
     setPendingEffort(null);
     setQueuedSwitch({});
     setInlineConfirmCmd(null);
-  }, [prefsKey]);
+  }, [agentBrand, prefsKey]);
 
   // Clear pending model indicator once live sessionUsage catches up
   useEffect(() => {

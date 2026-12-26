@@ -44,10 +44,16 @@ pub(crate) fn sanitize_prompt_body(body: &str) -> String {
     }
 }
 
+/// Minimum character length above which a single-line prompt is sent as a
+/// bracketed `AgentKey::Paste` (when the machine supports it) instead of raw
+/// `AgentKey::Text`, preventing rapid-input paste-burst detectors in Codex/TUI
+/// agents from swallowing the trailing `Enter`.
+pub(crate) const PASTE_THRESHOLD_CHARS: usize = 120;
+
 /// The keys that type `body` into an agent and send it. A node that pastes
-/// (`AGENT_PASTE_CAPABILITY`) gets a multi-line or long message as one paste, line breaks
-/// kept, up to `MAX_PASTE_CHARS`; otherwise it is typed as one line
-/// (`sanitize_prompt_body`). `None` when there is nothing to send.
+/// (`AGENT_PASTE_CAPABILITY`) gets a multi-line or long message (> `PASTE_THRESHOLD_CHARS`)
+/// as one bracketed paste, line breaks kept, up to `MAX_PASTE_CHARS`; otherwise it is typed
+/// as one line (`sanitize_prompt_body`). `None` when there is nothing to send.
 pub(crate) fn prompt_keys(body: &str, paste: bool) -> Option<Vec<AgentKey>> {
     let key = if paste {
         let text: String = body
@@ -64,7 +70,7 @@ pub(crate) fn prompt_keys(body: &str, paste: bool) -> Option<Vec<AgentKey>> {
         if text.is_empty() {
             return None;
         }
-        if text.contains('\n') || text.chars().count() > 2000 {
+        if text.contains('\n') || text.chars().count() > PASTE_THRESHOLD_CHARS {
             AgentKey::Paste(text.chars().take(offdesk_protocol::MAX_PASTE_CHARS).collect())
         } else {
             AgentKey::Text(text.to_string())
@@ -737,6 +743,9 @@ mod tests {
         );
         let long = "长".repeat(3000);
         assert_eq!(prompt_keys(&long, true), Some(vec![AgentKey::Paste(long.clone()), AgentKey::Enter]));
+        // Single-line messages longer than PASTE_THRESHOLD_CHARS also use bracketed Paste
+        let medium = "长".repeat(150);
+        assert_eq!(prompt_keys(&medium, true), Some(vec![AgentKey::Paste(medium), AgentKey::Enter]));
         // One short line is still typed
         assert_eq!(prompt_keys("ok", true), Some(vec![AgentKey::Text("ok".into()), AgentKey::Enter]));
         // Escape sequences can't ride along

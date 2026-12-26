@@ -233,6 +233,8 @@ pub(super) struct PendingBotModelSwitch {
     pub terminal_id: String,
     pub machine_id: String,
     pub target_engine: RunAgent,
+    pub model: Option<String>,
+    pub effort: Option<String>,
     pub cross_engine: bool,
     pub carry_context: bool,
     pub control_commands: Vec<String>,
@@ -390,6 +392,11 @@ pub(crate) fn resolve_target_engine_and_model(
 
 /// Build the exact CLI control slash command(s) (`/model ...`, `/effort ...`) to apply
 /// `model` and/or `effort` inside `agent`.
+///
+/// Note: Codex CLI (`0.180+`) does NOT accept `/model <id>` (opens an interactive picker)
+/// and has no `/effort` slash command; Codex model/effort changes MUST be passed as CLI
+/// launch/resume flags (`--model <id>`, `-c model_reasoning_effort=<effort>`) via
+/// `apply_codex_model_effort_argv`, so this returns an empty vec for `RunAgent::Codex`.
 pub(crate) fn format_model_control_commands(
     agent: RunAgent,
     current_model: Option<&str>,
@@ -433,7 +440,7 @@ pub(crate) fn format_model_control_commands(
             }
             Vec::new()
         }
-        RunAgent::Claude | RunAgent::Codex => {
+        RunAgent::Claude => {
             let mut cmds = Vec::new();
             if let Some(m) = model {
                 cmds.push(format!("/model {m}"));
@@ -443,19 +450,91 @@ pub(crate) fn format_model_control_commands(
             }
             cmds
         }
-        RunAgent::Other => Vec::new(),
+        RunAgent::Codex | RunAgent::Other => Vec::new(),
     }
+}
+
+/// Update a Codex launch/resume argv with `--model <model>` and/or
+/// `-c model_reasoning_effort=<effort>`, stripping any prior conflicting model or
+/// reasoning-effort flags so repeated switches never accumulate stale arguments.
+/// When `base_argv` is empty (fresh Codex launch) and at least one override is requested,
+/// seeds `["codex", ...]` so the node launches Codex with the requested flags and injects
+/// Bot permission/notify options on wake.
+pub(crate) fn apply_codex_model_effort_argv(
+    base_argv: &[String],
+    model: Option<&str>,
+    effort: Option<&str>,
+) -> Vec<String> {
+    let model = model.map(str::trim).filter(|s| !s.is_empty());
+    let effort = effort.map(str::trim).filter(|s| !s.is_empty());
+    if model.is_none() && effort.is_none() {
+        return base_argv.to_vec();
+    }
+
+    let is_effort_cfg = |val: &str| {
+        val.trim_start()
+            .strip_prefix("model_reasoning_effort")
+            .is_some_and(|rest| rest.trim_start().starts_with('='))
+    };
+
+    let mut out = Vec::with_capacity(base_argv.len() + 4);
+    if base_argv.is_empty() {
+        out.push("codex".to_string());
+    } else {
+        let mut i = 0;
+        while i < base_argv.len() {
+            let tok = &base_argv[i];
+            if model.is_some() {
+                if tok == "--model" || tok == "-m" {
+                    i += if i + 1 < base_argv.len() { 2 } else { 1 };
+                    continue;
+                }
+                if tok.starts_with("--model=") || tok.starts_with("-m=") {
+                    i += 1;
+                    continue;
+                }
+            }
+            if effort.is_some() {
+                if (tok == "-c" || tok == "--config")
+                    && base_argv.get(i + 1).is_some_and(|v| is_effort_cfg(v))
+                {
+                    i += 2;
+                    continue;
+                }
+                if tok
+                    .strip_prefix("-c=")
+                    .or_else(|| tok.strip_prefix("--config="))
+                    .is_some_and(is_effort_cfg)
+                {
+                    i += 1;
+                    continue;
+                }
+            }
+            out.push(tok.clone());
+            i += 1;
+        }
+    }
+
+    if let Some(m) = model {
+        out.push("--model".to_string());
+        out.push(m.to_string());
+    }
+    if let Some(e) = effort {
+        out.push("-c".to_string());
+        out.push(format!("model_reasoning_effort={e}"));
+    }
+    out
 }
 
 /// Budget for fetching the old runtime's recent transcript before switching.
 const SWITCH_TRANSCRIPT_BUDGET: Duration = Duration::from_secs(5);
 /// Maximum number of recent user/assistant turns to carry across a runtime switch.
-const MAX_CARRIED_TURNS: usize = 16;
+const MAX_CARRIED_TURNS: usize = 10;
 /// Maximum characters per carried turn snippet.
-const MAX_TURN_SNIPPET_CHARS: usize = 160;
-/// Maximum characters for the complete single-line handoff prompt.
-/// Kept strictly under `AgentKey::Text`'s 2000-char wire validation limit.
-const MAX_HANDOFF_LINE_CHARS: usize = 1800;
+const MAX_TURN_SNIPPET_CHARS: usize = 140;
+/// Maximum characters for the complete handoff prompt.
+/// Kept concise for crisp Paste delivery while still passing `AgentKey::Text` fallback validation.
+const MAX_HANDOFF_LINE_CHARS: usize = 1200;
 /// Maximum characters packed into a post-hibernation memory extraction input.
 const MAX_EXTRACTION_INPUT_CHARS: usize = 12_000;
 /// Maximum messages requested when reading offline delta transcripts for memory extraction.
@@ -704,6 +783,25 @@ impl MachineManager {
         if !DEFERRED_CROSS_ENGINE_GRACE.is_zero() {
             tokio::time::sleep(DEFERRED_CROSS_ENGINE_GRACE).await;
         }
+        if !pending.cross_engine && pending.target_engine == RunAgent::Codex {
+            if let Err(err) = self
+                .apply_codex_model_effort_in_place(
+                    &pending.user_id,
+                    &pending.bot_id,
+                    pending.model.as_deref(),
+                    pending.effort.as_deref(),
+                )
+                .await
+            {
+                tracing::warn!(
+                    bot_id = %pending.bot_id,
+                    terminal_id = %pending.terminal_id,
+                    error = ?err,
+                    "deferred in-place codex model/effort switch failed"
+                );
+            }
+            return;
+        }
         if !pending.control_commands.is_empty() {
             self.pending_post_wake_controls
                 .lock()
@@ -711,7 +809,7 @@ impl MachineManager {
                 .insert(pending.terminal_id.clone(), pending.control_commands.clone());
         }
         if let Err(err) = self
-            .switch_bot_runtime(
+            .switch_bot_runtime_inner(
                 &pending.user_id,
                 &pending.bot_id,
                 SwitchRuntimeRequest {
@@ -719,6 +817,16 @@ impl MachineManager {
                     carry_context: pending.carry_context,
                     wake: Some(true),
                     force: true,
+                },
+                if pending.target_engine == RunAgent::Codex {
+                    pending.model.as_deref()
+                } else {
+                    None
+                },
+                if pending.target_engine == RunAgent::Codex {
+                    pending.effort.as_deref()
+                } else {
+                    None
                 },
             )
             .await
@@ -735,6 +843,123 @@ impl MachineManager {
                 "deferred cross-engine bot runtime switch failed"
             );
         }
+    }
+
+    /// Apply a model and/or reasoning effort override on a Codex Bot by updating its
+    /// `resume_json.argv` with `--model <id>` / `-c model_reasoning_effort=<effort>` and
+    /// gracefully hibernating + waking in place (`codex resume <sid> --model ... -c ...`),
+    /// preserving the active Codex session id.
+    async fn apply_codex_model_effort_in_place(
+        &self,
+        user_id: &str,
+        bot_id: &str,
+        model: Option<&str>,
+        effort: Option<&str>,
+    ) -> Result<(), SwitchRuntimeError> {
+        let bot = {
+            let conn = self
+                .db
+                .get()
+                .map_err(|e| SwitchRuntimeError::Internal(e.to_string()))?;
+            terminal_bots::get_bot(&conn, user_id, bot_id)
+                .map_err(|e| SwitchRuntimeError::Internal(e.to_string()))?
+                .filter(|b| b.archived_at.is_none())
+                .ok_or_else(|| SwitchRuntimeError::NotFound("Bot not found".into()))?
+        };
+        if bot.sleep_state == BotSleepState::Active {
+            self.hibernate_bot_inner(user_id, bot_id, false)
+                .await
+                .map_err(|e| match e {
+                    HibernateError::NotFound(m) => SwitchRuntimeError::NotFound(m),
+                    HibernateError::Conflict(m) => SwitchRuntimeError::Conflict(m),
+                    HibernateError::Internal(m) => SwitchRuntimeError::Internal(m),
+                })?;
+        }
+        {
+            let conn = self
+                .db
+                .get()
+                .map_err(|e| SwitchRuntimeError::Internal(e.to_string()))?;
+            let fresh_bot = terminal_bots::get_bot(&conn, user_id, bot_id)
+                .map_err(|e| SwitchRuntimeError::Internal(e.to_string()))?
+                .filter(|b| b.archived_at.is_none())
+                .ok_or_else(|| SwitchRuntimeError::NotFound("Bot not found".into()))?;
+            let session = terminal_sessions::find_by_id(&conn, &fresh_bot.terminal_id)
+                .ok()
+                .flatten();
+            let old_snap = fresh_bot.parsed_resume();
+            let base_argv = old_snap
+                .as_ref()
+                .map(|s| s.argv.clone())
+                .filter(|a| !a.is_empty())
+                .unwrap_or_else(|| {
+                    Self::synthesize_resume_argv(
+                        Some(RunAgent::Codex),
+                        fresh_bot.agent_session_ref.as_deref(),
+                    )
+                });
+            let next_argv = apply_codex_model_effort_argv(&base_argv, model, effort);
+            let cwd = old_snap
+                .as_ref()
+                .map(|s| s.cwd.clone())
+                .filter(|c| !c.is_empty())
+                .or_else(|| session.as_ref().map(|s| s.cwd.clone()))
+                .unwrap_or_else(|| "~".to_string());
+            let cols = old_snap
+                .as_ref()
+                .map(|s| s.cols)
+                .filter(|&c| c > 0)
+                .or_else(|| {
+                    session
+                        .as_ref()
+                        .and_then(|s| u16::try_from(s.cols).ok())
+                        .filter(|&c| c > 0)
+                })
+                .unwrap_or(120);
+            let rows = old_snap
+                .as_ref()
+                .map(|s| s.rows)
+                .filter(|&r| r > 0)
+                .or_else(|| {
+                    session
+                        .as_ref()
+                        .and_then(|s| u16::try_from(s.rows).ok())
+                        .filter(|&r| r > 0)
+                })
+                .unwrap_or(36);
+            let new_snap = BotResumeSnapshot {
+                agent: Some(RunAgent::Codex),
+                argv: next_argv,
+                cwd,
+                cols,
+                rows,
+                bot: old_snap.as_ref().map(|s| s.bot).unwrap_or(true),
+                manager: fresh_bot.is_manager,
+                permission_mode: old_snap
+                    .as_ref()
+                    .and_then(|s| s.permission_mode)
+                    .or(Some(AgentPermissionMode::Auto)),
+            };
+            let resume_json = serde_json::to_string(&new_snap)
+                .map_err(|e| SwitchRuntimeError::Internal(e.to_string()))?;
+            conn.execute(
+                "UPDATE terminal_bots SET resume_json = ?1, updated_at = ?2 WHERE id = ?3 AND archived_at IS NULL",
+                rusqlite::params![&resume_json, now_ms(), &fresh_bot.id],
+            )
+            .map_err(|e| SwitchRuntimeError::Internal(e.to_string()))?;
+            let _ = conn.execute(
+                "UPDATE terminal_sessions SET resume_json = ?1 WHERE id = ?2 AND destroyed_at IS NULL",
+                rusqlite::params![&resume_json, &fresh_bot.terminal_id],
+            );
+        }
+        self.ensure_bot_awake(bot_id).await.map_err(|e| match e {
+            WakeError::NotFound => SwitchRuntimeError::NotFound("Bot not found".into()),
+            WakeError::MachineOffline(m)
+            | WakeError::Unsupported(m)
+            | WakeError::Conflict(m) => SwitchRuntimeError::Conflict(m),
+            WakeError::Internal(m) => SwitchRuntimeError::Internal(m),
+        })?;
+        Ok(())
     }
 
     /// Inspect a Bot's current engine, live model (best-effort from transcript), and its
@@ -909,7 +1134,9 @@ impl MachineManager {
         }
 
         let cross_engine = current_agent != Some(target_engine);
-        if cross_engine && !supported {
+        let codex_flag_override = target_engine == RunAgent::Codex
+            && (resolved_model.is_some() || effort.is_some());
+        if (cross_engine || codex_flag_override) && !supported {
             return Err(SwitchRuntimeError::Conflict(
                 "Machine does not support terminal hibernation/runtime switching".into(),
             ));
@@ -962,7 +1189,7 @@ impl MachineManager {
             &installed_agents,
         );
 
-        if !cross_engine && control_commands.is_empty() {
+        if !cross_engine && control_commands.is_empty() && !codex_flag_override {
             return Ok(SwitchBotModelOutcome {
                 bot_id: bot.id,
                 terminal_id: bot.terminal_id,
@@ -991,6 +1218,8 @@ impl MachineManager {
                 terminal_id: bot.terminal_id.clone(),
                 machine_id: bot.machine_id.clone(),
                 target_engine,
+                model: resolved_model.clone(),
+                effort: effort.clone(),
                 cross_engine,
                 carry_context: req.carry_context,
                 control_commands,
@@ -1036,7 +1265,7 @@ impl MachineManager {
                     .insert(bot.terminal_id.clone(), control_commands);
             }
             let outcome = match self
-                .switch_bot_runtime(
+                .switch_bot_runtime_inner(
                     user_id,
                     bot_id,
                     SwitchRuntimeRequest {
@@ -1044,6 +1273,16 @@ impl MachineManager {
                         carry_context: req.carry_context,
                         wake: Some(true),
                         force: false,
+                    },
+                    if target_engine == RunAgent::Codex {
+                        resolved_model.as_deref()
+                    } else {
+                        None
+                    },
+                    if target_engine == RunAgent::Codex {
+                        effort.as_deref()
+                    } else {
+                        None
                     },
                 )
                 .await
@@ -1071,6 +1310,40 @@ impl MachineManager {
                     "Switched runtime to {} (carried {} messages)",
                     target_engine.as_str(),
                     outcome.carried_messages,
+                ),
+            });
+        }
+
+        // Same-engine Codex model/effort switch: update resume_json argv (`--model`,
+        // `-c model_reasoning_effort=...`) and gracefully hibernate+wake in place so
+        // `codex resume <sid>` reloads with the new model/effort (Codex TUI has no
+        // non-interactive `/model <id>` or `/effort` slash command).
+        if codex_flag_override {
+            let was_sleeping = matches!(
+                bot.sleep_state,
+                BotSleepState::Hibernated | BotSleepState::WakeFailed
+            );
+            self.apply_codex_model_effort_in_place(
+                user_id,
+                &bot.id,
+                resolved_model.as_deref(),
+                effort.as_deref(),
+            )
+            .await?;
+            return Ok(SwitchBotModelOutcome {
+                bot_id: bot.id,
+                terminal_id: bot.terminal_id,
+                status: if was_sleeping { "queued" } else { "applied" },
+                previous_engine: current_agent,
+                target_engine,
+                model: resolved_model.clone(),
+                effort: effort.clone(),
+                cross_engine: false,
+                carried_messages: 0,
+                message: format!(
+                    "Restarting codex in place with model={} effort={}",
+                    resolved_model.as_deref().unwrap_or("unchanged"),
+                    effort.as_deref().unwrap_or("unchanged"),
                 ),
             });
         }
@@ -1153,7 +1426,10 @@ impl MachineManager {
             return false;
         };
 
-        if pending.cross_engine {
+        if pending.cross_engine
+            || (pending.target_engine == RunAgent::Codex
+                && (pending.model.is_some() || pending.effort.is_some()))
+        {
             if let Some(tx) = self.deferred_runtime_switch_tx.get() {
                 if tx.send(pending).is_ok() {
                     return true;
@@ -1161,7 +1437,7 @@ impl MachineManager {
             } else {
                 tracing::warn!(
                     terminal_id,
-                    "deferred_runtime_switch_tx not initialized; skipping deferred cross-engine switch"
+                    "deferred_runtime_switch_tx not initialized; skipping deferred runtime/codex model switch"
                 );
             }
             return true;
@@ -2590,6 +2866,18 @@ impl MachineManager {
         bot_id: &str,
         req: SwitchRuntimeRequest,
     ) -> Result<SwitchRuntimeOutcome, SwitchRuntimeError> {
+        self.switch_bot_runtime_inner(user_id, bot_id, req, None, None)
+            .await
+    }
+
+    async fn switch_bot_runtime_inner(
+        &self,
+        user_id: &str,
+        bot_id: &str,
+        req: SwitchRuntimeRequest,
+        codex_model: Option<&str>,
+        codex_effort: Option<&str>,
+    ) -> Result<SwitchRuntimeOutcome, SwitchRuntimeError> {
         if req.agent == RunAgent::Other {
             return Err(SwitchRuntimeError::BadRequest(
                 "target agent must be claude, codex, or antigravity".into(),
@@ -2754,6 +3042,12 @@ impl MachineManager {
                 })?;
         }
 
+        // 2b. Settle any remaining open runs (e.g. when switching an already-hibernated
+        //     or wake_failed Bot that still had a lingering Working/Waiting run) and clear
+        //     in-memory foreground agent tracking so browsers immediately leave "Working".
+        self.end_terminal_runs_cleanly(Some(user_id.to_string()), &bot.terminal_id);
+        self.agents_here.lock().unwrap().remove(&bot.terminal_id);
+
         // 3. Re-read fresh snapshot (populated by `TerminalHibernated` if active) and rewrite
         //    `resume_json` to target the new runtime with empty `resume_argv`, clear
         //    `agent_session_ref`, update `engine`, and set `dossier_notices`.
@@ -2798,9 +3092,16 @@ impl MachineManager {
                         .filter(|&r| r > 0)
                 })
                 .unwrap_or(36);
+            let new_argv = if req.agent == RunAgent::Codex
+                && (codex_model.is_some() || codex_effort.is_some())
+            {
+                apply_codex_model_effort_argv(&[], codex_model, codex_effort)
+            } else {
+                Vec::new()
+            };
             let new_snap = BotResumeSnapshot {
                 agent: Some(req.agent),
-                argv: Vec::new(),
+                argv: new_argv,
                 cwd,
                 cols,
                 rows,
@@ -2823,6 +3124,11 @@ impl MachineManager {
                 dossier_notices,
             )
             .map_err(|e| SwitchRuntimeError::Internal(e.to_string()))?;
+            let _ = terminal_sessions::set_runtime_target(
+                &conn,
+                &fresh_bot.terminal_id,
+                &resume_json,
+            );
 
             if let Some((handoff_line, count)) = handoff {
                 bot_messages::queue_context_handoff_id(
@@ -3065,6 +3371,26 @@ impl MachineManager {
                         HibernateError::Conflict(m) => SwitchRuntimeError::Conflict(m),
                         HibernateError::Internal(m) => SwitchRuntimeError::Internal(m),
                     })?;
+            }
+        }
+
+        // Ensure any lingering open Working/Waiting runs are settled cleanly and
+        // clear stale session ref / foreground agent tracking before waking into the new engine.
+        self.end_terminal_runs_cleanly(Some(user_id.to_string()), terminal_id);
+        self.agents_here.lock().unwrap().remove(terminal_id);
+        if let Ok(conn) = self.db.get() {
+            let new_snap = BotResumeSnapshot {
+                agent: Some(req.agent),
+                argv: Vec::new(),
+                cwd: cwd.clone(),
+                cols,
+                rows,
+                bot: bot_owner.is_some(),
+                manager: bot_owner.as_ref().is_some_and(|b| b.is_manager),
+                permission_mode: Some(AgentPermissionMode::Auto),
+            };
+            if let Ok(resume_json) = serde_json::to_string(&new_snap) {
+                let _ = terminal_sessions::set_runtime_target(&conn, terminal_id, &resume_json);
             }
         }
 
@@ -3783,6 +4109,7 @@ impl MachineManager {
     ) {
         self.cancel_hibernate_watchdog(&terminal_id);
         self.sub_session_states.lock().unwrap().remove(&terminal_id);
+        self.agents_here.lock().unwrap().remove(&terminal_id);
         if freed_bytes > 0 {
             self.bot_last_freed_bytes
                 .lock()
@@ -4402,7 +4729,7 @@ impl MachineManager {
             .unwrap()
             .remove(&terminal_id);
 
-        let (bot, sub_bot, ensured_run) = {
+        let (bot, sub_bot, ensured_runs) = {
             let Ok(db) = self.db.get() else { return };
             let was_session_hibernated =
                 terminal_sessions::is_hibernated(&db, &terminal_id).unwrap_or(false);
@@ -4417,6 +4744,105 @@ impl MachineManager {
                 .as_ref()
                 .filter(|b| b.terminal_id == terminal_id)
                 .cloned();
+
+            // Settle or create an `Idle` run on `TerminalPromptReady`:
+            // - If an open run from a PREVIOUS engine lingered, close it `Done` and open a
+            //   fresh `Idle` run for `effective_agent`.
+            // - If `TerminalAgent` fired before `TerminalPromptReady` and opened the run as
+            //   `Starting` or `Working` (with no open approval/question request), transition
+            //   it to `Idle` and broadcast `AgentRunUpdated` so browsers never get stuck on
+            //   "Thinking & working..." when the new engine is actually sitting at its prompt.
+            let settle_idle_run = |db: &rusqlite::Connection,
+                                   effective_agent: Option<RunAgent>,
+                                   cwd: &str,
+                                   mark_bot: bool,
+                                   mark_manager: bool|
+             -> Vec<offdesk_protocol::AgentRunInfo> {
+                let latest_open = agent_runs::latest_for_terminal(db, &terminal_id)
+                    .ok()
+                    .flatten()
+                    .filter(|r| r.ended_at.is_none());
+                let mut updates = Vec::new();
+                if let Some(open_run) = latest_open {
+                    let mismatched_engine = effective_agent.is_some_and(|a| {
+                        a != RunAgent::Other && open_run.agent != a
+                    });
+                    if mismatched_engine {
+                        if let Ok(Some(ended)) =
+                            agent_runs::set_status(db, &open_run.id, AgentRunStatus::Done)
+                        {
+                            if let Ok(info) = agent_runs::to_info(db, &ended) {
+                                updates.push(info);
+                            }
+                        }
+                        if let Some(agent) = effective_agent {
+                            if let Ok(run) = agent_runs::insert(
+                                db,
+                                machine_id,
+                                &terminal_id,
+                                agent,
+                                cwd,
+                                AgentRunStatus::Idle,
+                            ) {
+                                if mark_bot {
+                                    let _ = agent_runs::mark_bot(db, &run.id);
+                                }
+                                if mark_manager {
+                                    let _ = agent_runs::mark_manager(db, &run.id);
+                                }
+                                if let Ok(info) = agent_runs::to_info(db, &run) {
+                                    updates.push(info);
+                                }
+                            }
+                        }
+                    } else {
+                        if mark_bot {
+                            let _ = agent_runs::mark_bot(db, &open_run.id);
+                        }
+                        if mark_manager {
+                            let _ = agent_runs::mark_manager(db, &open_run.id);
+                        }
+                        let has_open_req = agent_runs::open_request(db, &open_run.id)
+                            .ok()
+                            .flatten()
+                            .is_some();
+                        if !has_open_req
+                            && matches!(
+                                open_run.status,
+                                AgentRunStatus::Starting | AgentRunStatus::Working
+                            )
+                        {
+                            if let Ok(Some(settled)) =
+                                agent_runs::set_status(db, &open_run.id, AgentRunStatus::Idle)
+                            {
+                                if let Ok(info) = agent_runs::to_info(db, &settled) {
+                                    updates.push(info);
+                                }
+                            }
+                        }
+                    }
+                } else if let Some(agent) = effective_agent {
+                    if let Ok(run) = agent_runs::insert(
+                        db,
+                        machine_id,
+                        &terminal_id,
+                        agent,
+                        cwd,
+                        AgentRunStatus::Idle,
+                    ) {
+                        if mark_bot {
+                            let _ = agent_runs::mark_bot(db, &run.id);
+                        }
+                        if mark_manager {
+                            let _ = agent_runs::mark_manager(db, &run.id);
+                        }
+                        if let Ok(info) = agent_runs::to_info(db, &run) {
+                            updates.push(info);
+                        }
+                    }
+                }
+                updates
+            };
 
             if let Some(bot) = primary_bot {
                 let transitioned = terminal_bots::compare_and_set_sleep_state(
@@ -4444,35 +4870,18 @@ impl MachineManager {
                     .or_else(|| snap.as_ref().and_then(|s| s.agent))
                     .or_else(|| bot.engine.as_deref().map(RunAgent::from_name))
                     .or_else(|| latest_open.as_ref().map(|r| r.agent));
-                let mut created_run = None;
-                if let Some(open_run) = &latest_open {
-                    if transitioned {
-                        let _ = agent_runs::mark_bot(&db, &open_run.id);
-                        if bot.is_manager {
-                            let _ = agent_runs::mark_manager(&db, &open_run.id);
-                        }
-                    }
-                } else if let Some(agent) = effective_agent {
-                    let cwd = snap
-                        .as_ref()
-                        .map(|s| s.cwd.clone())
-                        .or_else(|| session_row.as_ref().map(|s| s.cwd.clone()))
-                        .unwrap_or_default();
-                    if let Ok(run) = agent_runs::insert(
-                        &db,
-                        machine_id,
-                        &terminal_id,
-                        agent,
-                        &cwd,
-                        AgentRunStatus::Idle,
-                    ) {
-                        let _ = agent_runs::mark_bot(&db, &run.id);
-                        if bot.is_manager {
-                            let _ = agent_runs::mark_manager(&db, &run.id);
-                        }
-                        created_run = agent_runs::to_info(&db, &run).ok();
-                    }
-                }
+                let cwd = snap
+                    .as_ref()
+                    .map(|s| s.cwd.clone())
+                    .or_else(|| session_row.as_ref().map(|s| s.cwd.clone()))
+                    .unwrap_or_default();
+                let updates = settle_idle_run(
+                    &db,
+                    effective_agent,
+                    &cwd,
+                    true,
+                    bot.is_manager,
+                );
                 if transitioned
                     && pending_switch.is_none()
                     && effective_agent == Some(RunAgent::Claude)
@@ -4487,36 +4896,20 @@ impl MachineManager {
                         );
                     }
                 }
-                (transitioned.then_some(bot), None, created_run)
+                (transitioned.then_some(bot), None, updates)
             } else if let Some(ref sw) = pending_switch {
-                let latest_open = agent_runs::latest_for_terminal(&db, &terminal_id)
-                    .ok()
-                    .flatten()
-                    .filter(|r| r.ended_at.is_none());
-                let mut created_run = None;
-                if latest_open.is_none() {
-                    let cwd = session_row
-                        .as_ref()
-                        .map(|s| s.cwd.clone())
-                        .unwrap_or_default();
-                    if let Ok(run) = agent_runs::insert(
-                        &db,
-                        machine_id,
-                        &terminal_id,
-                        sw.agent,
-                        &cwd,
-                        AgentRunStatus::Idle,
-                    ) {
-                        if sw.is_bot {
-                            let _ = agent_runs::mark_bot(&db, &run.id);
-                        }
-                        if sw.is_manager {
-                            let _ = agent_runs::mark_manager(&db, &run.id);
-                        }
-                        created_run = agent_runs::to_info(&db, &run).ok();
-                    }
-                }
-                (None, None, created_run)
+                let cwd = session_row
+                    .as_ref()
+                    .map(|s| s.cwd.clone())
+                    .unwrap_or_default();
+                let updates = settle_idle_run(
+                    &db,
+                    Some(sw.agent),
+                    &cwd,
+                    sw.is_bot,
+                    sw.is_manager,
+                );
+                (None, None, updates)
             } else if let Some(bot) =
                 matched_bot.filter(|_| was_sub_waking || was_session_hibernated)
             {
@@ -4533,34 +4926,19 @@ impl MachineManager {
                     .and_then(|s| s.agent)
                     .or_else(|| bot.engine.as_deref().map(RunAgent::from_name))
                     .or_else(|| latest_open.as_ref().map(|r| r.agent));
-                let mut created_run = None;
-                if let Some(open_run) = &latest_open {
-                    let _ = agent_runs::mark_bot(&db, &open_run.id);
-                    if bot.is_manager {
-                        let _ = agent_runs::mark_manager(&db, &open_run.id);
-                    }
-                } else if let Some(agent) = effective_agent {
-                    let cwd = snap
-                        .as_ref()
-                        .map(|s| s.cwd.clone())
-                        .or_else(|| session_row.as_ref().map(|s| s.cwd.clone()))
-                        .unwrap_or_default();
-                    if let Ok(run) = agent_runs::insert(
-                        &db,
-                        machine_id,
-                        &terminal_id,
-                        agent,
-                        &cwd,
-                        AgentRunStatus::Idle,
-                    ) {
-                        let _ = agent_runs::mark_bot(&db, &run.id);
-                        if bot.is_manager {
-                            let _ = agent_runs::mark_manager(&db, &run.id);
-                        }
-                        created_run = agent_runs::to_info(&db, &run).ok();
-                    }
-                }
-                (None, Some(bot), created_run)
+                let cwd = snap
+                    .as_ref()
+                    .map(|s| s.cwd.clone())
+                    .or_else(|| session_row.as_ref().map(|s| s.cwd.clone()))
+                    .unwrap_or_default();
+                let updates = settle_idle_run(
+                    &db,
+                    effective_agent,
+                    &cwd,
+                    true,
+                    bot.is_manager,
+                );
+                (None, Some(bot), updates)
             } else if was_sub_waking || was_session_hibernated {
                 let latest_open = agent_runs::latest_for_terminal(&db, &terminal_id)
                     .ok()
@@ -4574,33 +4952,19 @@ impl MachineManager {
                     .as_ref()
                     .and_then(|s| s.agent)
                     .or_else(|| latest_open.as_ref().map(|r| r.agent));
-                let mut created_run = None;
-                if latest_open.is_none() {
-                    if let Some(agent) = effective_agent {
-                        let cwd = snap
-                            .as_ref()
-                            .map(|s| s.cwd.clone())
-                            .or_else(|| session_row.as_ref().map(|s| s.cwd.clone()))
-                            .unwrap_or_default();
-                        if let Ok(run) = agent_runs::insert(
-                            &db,
-                            machine_id,
-                            &terminal_id,
-                            agent,
-                            &cwd,
-                            AgentRunStatus::Idle,
-                        ) {
-                            created_run = agent_runs::to_info(&db, &run).ok();
-                        }
-                    }
-                }
-                (None, None, created_run)
+                let cwd = snap
+                    .as_ref()
+                    .map(|s| s.cwd.clone())
+                    .or_else(|| session_row.as_ref().map(|s| s.cwd.clone()))
+                    .unwrap_or_default();
+                let updates = settle_idle_run(&db, effective_agent, &cwd, false, false);
+                (None, None, updates)
             } else {
                 return;
             }
         };
 
-        if let Some(run) = ensured_run {
+        if !ensured_runs.is_empty() {
             let user_id = bot
                 .as_ref()
                 .or(sub_bot.as_ref())
@@ -4614,7 +4978,9 @@ impl MachineManager {
                             .map(|m| m.user_id)
                     })
                 });
-            self.send_event(user_id, BrowserEvent::AgentRunUpdated { run });
+            for run in ensured_runs {
+                self.send_event(user_id.clone(), BrowserEvent::AgentRunUpdated { run });
+            }
         }
 
         let post_wake_controls = self
@@ -4637,18 +5003,7 @@ impl MachineManager {
 
         if let Some(sw) = pending_switch {
             if let Some(handoff_text) = sw.handoff {
-                let _ = self
-                    .send_to_machine(
-                        machine_id,
-                        HubToMachine::SendAgentKeys {
-                            terminal_id: terminal_id.clone(),
-                            keys: vec![
-                                offdesk_protocol::AgentKey::Text(handoff_text),
-                                offdesk_protocol::AgentKey::Enter,
-                            ],
-                        },
-                    )
-                    .await;
+                let _ = self.type_body(machine_id, &terminal_id, handoff_text).await;
             }
         }
 
@@ -7794,5 +8149,488 @@ mod tests {
                 .unwrap()
         };
         assert_eq!(bot_after.sleep_state, BotSleepState::Waking);
+    }
+
+    #[tokio::test]
+    async fn switch_bot_runtime_settles_runs_uses_paste_after_prompt_ready_and_settles_early_agent_to_idle(
+    ) {
+        use offdesk_protocol::{
+            InstalledAgent, AGENT_PASTE_CAPABILITY, AGENT_TRANSCRIPT_CAPABILITY,
+        };
+
+        let pool = test_pool();
+        let manager = Arc::new(MachineManager::new(pool.clone()));
+        let mut events = manager.subscribe_events();
+        let (_conn_id, mut rx) = manager
+            .register_machine_with_capabilities(
+                machine_info("m1"),
+                Some("u1".into()),
+                vec![
+                    TERMINAL_HIBERNATE_CAPABILITY.into(),
+                    AGENT_TRANSCRIPT_CAPABILITY.into(),
+                    AGENT_KEYS_CAPABILITY.into(),
+                    AGENT_PASTE_CAPABILITY.into(),
+                ],
+            )
+            .await;
+        manager
+            .handle_machine_message(
+                "m1",
+                MachineToHub::InstalledAgents {
+                    agents: vec![
+                        InstalledAgent {
+                            agent: RunAgent::Claude,
+                            version: None,
+                            models: vec![],
+                        },
+                        InstalledAgent {
+                            agent: RunAgent::Codex,
+                            version: None,
+                            models: vec![],
+                        },
+                    ],
+                },
+            )
+            .await;
+        manager
+            .handle_machine_message(
+                "m1",
+                MachineToHub::ExistingTerminals {
+                    terminals: vec![live_term("t-geo", Some(now_ms()))],
+                },
+            )
+            .await;
+        let bot = {
+            let conn = pool.get().unwrap();
+            let b = adopt_terminal(
+                &conn,
+                "u1",
+                &AdoptRequest {
+                    terminal_id: "t-geo",
+                    name: "GEO Lab",
+                    role: None,
+                    handle: Some("geo"),
+                    space_id: None,
+                    is_manager: false,
+                },
+            )
+            .unwrap();
+            let run = agent_runs::insert(
+                &conn,
+                "m1",
+                "t-geo",
+                RunAgent::Claude,
+                "/work/geo",
+                AgentRunStatus::Working,
+            )
+            .unwrap();
+            let _ = agent_runs::mark_bot(&conn, &run.id);
+            conn.execute(
+                "UPDATE terminal_bots SET engine = 'claude', agent_session_ref = 'old-claude-sess' WHERE id = ?1",
+                [&b.id],
+            )
+            .unwrap();
+            conn.execute(
+                "UPDATE terminal_sessions SET agent_session_ref = 'old-claude-sess' WHERE id = 't-geo'",
+                [],
+            )
+            .unwrap();
+            b
+        };
+        manager
+            .agents_here
+            .lock()
+            .unwrap()
+            .insert("t-geo".into(), "m1".into());
+
+        let mgr = manager.clone();
+        let responder = tokio::spawn(async move {
+            while let Some(cmd) = rx.recv().await {
+                match cmd {
+                    HubToMachine::AgentTranscript { request_id, .. } => {
+                        mgr.handle_machine_message(
+                            "m1",
+                            MachineToHub::AgentTranscriptResult {
+                                request_id,
+                                found: true,
+                                usage: None,
+                                reset: false,
+                                has_earlier: None,
+                                messages: vec![
+                                    AgentMessage {
+                                        id: "1:0".into(),
+                                        role: AgentMessageRole::User,
+                                        text: "报告数据你都有是吗".into(),
+                                        at_ms: Some(100),
+                                        tool_name: None,
+                                        questions: None,
+                                        plan: None,
+                                    },
+                                    AgentMessage {
+                                        id: "2:0".into(),
+                                        role: AgentMessageRole::Agent,
+                                        text: "对，报告和底层原始数据基本都在本地，我都能直接读，不花额度。".into(),
+                                        at_ms: Some(200),
+                                        tool_name: None,
+                                        questions: None,
+                                        plan: None,
+                                    },
+                                ],
+                            },
+                        )
+                        .await;
+                    }
+                    HubToMachine::HibernateTerminal {
+                        request_id,
+                        terminal_id,
+                        ..
+                    } => {
+                        mgr.on_terminal_hibernated(
+                            "m1",
+                            request_id,
+                            terminal_id,
+                            vec!["claude".into(), "--resume".into(), "old-claude-sess".into()],
+                            Some(RunAgent::Claude),
+                            Some("old-claude-sess".into()),
+                            "/work/geo".into(),
+                            120,
+                            36,
+                            128_000,
+                        )
+                        .await;
+                    }
+                    HubToMachine::WakeTerminal { agent, .. } => {
+                        assert_eq!(agent, Some(RunAgent::Codex));
+                        break;
+                    }
+                    other => panic!("unexpected command: {other:?}"),
+                }
+            }
+            rx
+        });
+
+        let outcome = manager
+            .switch_bot_runtime(
+                "u1",
+                &bot.id,
+                SwitchRuntimeRequest {
+                    agent: RunAgent::Codex,
+                    carry_context: true,
+                    wake: Some(true),
+                    force: true,
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(outcome.carried_messages, 2);
+        let mut rx = responder.await.unwrap();
+
+        // 1. Old Working Claude run is settled as Done, `agents_here` is cleared, and
+        //    BOTH `terminal_bots.agent_session_ref` AND `terminal_sessions.agent_session_ref` are NULL.
+        assert!(!manager.agents_here.lock().unwrap().contains_key("t-geo"));
+        {
+            let conn = pool.get().unwrap();
+            let run = agent_runs::latest_for_terminal(&conn, "t-geo")
+                .unwrap()
+                .unwrap();
+            assert_eq!(run.agent, RunAgent::Claude);
+            assert_eq!(run.status, AgentRunStatus::Done);
+            assert!(run.ended_at.is_some());
+            let ts = terminal_sessions::find_by_id(&conn, "t-geo")
+                .unwrap()
+                .unwrap();
+            assert_eq!(ts.agent_session_ref, None);
+        }
+
+        // 2. Node sends `TerminalWoke` AND early `TerminalAgent(Codex)` BEFORE `TerminalPromptReady`.
+        //    - Early `TerminalAgent` MUST open as `Starting` (NOT `Working`).
+        //    - `context_handoff` MUST remain held until `TerminalPromptReady`.
+        manager
+            .handle_machine_message(
+                "m1",
+                MachineToHub::TerminalWoke {
+                    request_id: "w-geo".into(),
+                    terminal_id: "t-geo".into(),
+                },
+            )
+            .await;
+        manager
+            .handle_machine_message(
+                "m1",
+                MachineToHub::TerminalAgent {
+                    terminal_id: "t-geo".into(),
+                    agent: Some(RunAgent::Codex),
+                },
+            )
+            .await;
+        {
+            let conn = pool.get().unwrap();
+            let run = agent_runs::latest_for_terminal(&conn, "t-geo")
+                .unwrap()
+                .unwrap();
+            assert_eq!(run.agent, RunAgent::Codex);
+            assert_eq!(
+                run.status,
+                AgentRunStatus::Starting,
+                "early TerminalAgent during wake must not show Working"
+            );
+        }
+        assert_eq!(manager.deliver_due_bot_messages().await, 0);
+        assert!(rx.try_recv().is_err(), "handoff must wait for TerminalPromptReady");
+
+        // Drain earlier events before TerminalPromptReady.
+        while events.try_recv().is_ok() {}
+
+        // 3. `TerminalPromptReady` transitions the Codex run to `Idle` (broadcasting
+        //    `AgentRunUpdated { status: Idle }`) AND delivers `context_handoff` via `AgentKey::Paste`!
+        manager
+            .handle_machine_message(
+                "m1",
+                MachineToHub::TerminalPromptReady {
+                    terminal_id: "t-geo".into(),
+                },
+            )
+            .await;
+        {
+            let conn = pool.get().unwrap();
+            let run = agent_runs::latest_for_terminal(&conn, "t-geo")
+                .unwrap()
+                .unwrap();
+            assert_eq!(run.agent, RunAgent::Codex);
+            assert_eq!(
+                run.status,
+                AgentRunStatus::Idle,
+                "TerminalPromptReady must settle Starting/Working run to Idle"
+            );
+        }
+        let mut saw_idle_event = false;
+        while let Ok(env) = events.try_recv() {
+            if let BrowserEvent::AgentRunUpdated { run } = env.event {
+                if run.terminal_id.as_deref() == Some("t-geo")
+                    && run.agent == RunAgent::Codex
+                    && run.status == AgentRunStatus::Idle
+                {
+                    saw_idle_event = true;
+                }
+            }
+        }
+        assert!(
+            saw_idle_event,
+            "expected BrowserEvent::AgentRunUpdated(Codex, Idle) on TerminalPromptReady"
+        );
+        match rx.try_recv().expect("SendAgentKeys context_handoff") {
+            HubToMachine::SendAgentKeys { terminal_id, keys } => {
+                assert_eq!(terminal_id, "t-geo");
+                assert_eq!(keys.len(), 2);
+                match &keys[0] {
+                    AgentKey::Paste(body) => {
+                        assert!(body.contains("从 Claude 切换为 Codex"), "{body}");
+                        assert!(body.contains("报告数据你都有是吗"), "{body}");
+                    }
+                    other => panic!("expected AgentKey::Paste for context_handoff, got {other:?}"),
+                }
+                assert_eq!(keys[1], AgentKey::Enter);
+            }
+            other => panic!("expected SendAgentKeys, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn codex_model_effort_argv_updates_flags_without_slash_commands() {
+        // format_model_control_commands never emits /model or /effort for Codex.
+        assert!(format_model_control_commands(
+            RunAgent::Codex,
+            None,
+            Some("gpt-6.3-astra"),
+            Some("high"),
+            &[],
+        )
+        .is_empty());
+
+        // Fresh launch builds `codex --model ... -c model_reasoning_effort=...`.
+        assert_eq!(
+            apply_codex_model_effort_argv(&[], Some("gpt-6.3-astra"), Some("high")),
+            vec![
+                "codex",
+                "--model",
+                "gpt-6.3-astra",
+                "-c",
+                "model_reasoning_effort=high",
+            ]
+        );
+
+        // Resume replaces existing --model / -c model_reasoning_effort cleanly without duplicates.
+        let prev = vec![
+            "codex".into(),
+            "resume".into(),
+            "sess-123".into(),
+            "--model".into(),
+            "gpt-6.2-sol".into(),
+            "-c".into(),
+            "model_reasoning_effort=low".into(),
+            "--yolo".into(),
+        ];
+        assert_eq!(
+            apply_codex_model_effort_argv(&prev, Some("gpt-6.3-astra"), Some("xhigh")),
+            vec![
+                "codex",
+                "resume",
+                "sess-123",
+                "--yolo",
+                "--model",
+                "gpt-6.3-astra",
+                "-c",
+                "model_reasoning_effort=xhigh",
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn switch_bot_model_same_engine_codex_restarts_in_place_with_resume_flags() {
+        use offdesk_protocol::InstalledAgent;
+
+        let pool = test_pool();
+        let manager = Arc::new(MachineManager::new(pool.clone()));
+        let (_conn_id, mut rx) = manager
+            .register_machine_with_capabilities(
+                machine_info("m1"),
+                Some("u1".into()),
+                vec![
+                    TERMINAL_HIBERNATE_CAPABILITY.into(),
+                    AGENT_KEYS_CAPABILITY.into(),
+                ],
+            )
+            .await;
+        manager
+            .handle_machine_message(
+                "m1",
+                MachineToHub::InstalledAgents {
+                    agents: vec![InstalledAgent {
+                        agent: RunAgent::Codex,
+                        version: Some("0.180.0".into()),
+                        models: vec![],
+                    }],
+                },
+            )
+            .await;
+        manager
+            .handle_machine_message(
+                "m1",
+                MachineToHub::ExistingTerminals {
+                    terminals: vec![live_term("t-codex", Some(now_ms()))],
+                },
+            )
+            .await;
+        let bot = {
+            let conn = pool.get().unwrap();
+            let b = adopt_terminal(
+                &conn,
+                "u1",
+                &AdoptRequest {
+                    terminal_id: "t-codex",
+                    name: "Codex Bot",
+                    role: None,
+                    handle: Some("codexbot"),
+                    space_id: None,
+                    is_manager: false,
+                },
+            )
+            .unwrap();
+            agent_runs::insert(
+                &conn,
+                "m1",
+                "t-codex",
+                RunAgent::Codex,
+                "/work/repo",
+                AgentRunStatus::Idle,
+            )
+            .unwrap();
+            conn.execute(
+                "UPDATE terminal_bots SET engine = 'codex', agent_session_ref = 'sess-codex-1' WHERE id = ?1",
+                [&b.id],
+            )
+            .unwrap();
+            b
+        };
+
+        let mgr = manager.clone();
+        let responder = tokio::spawn(async move {
+            let Some(HubToMachine::HibernateTerminal {
+                request_id,
+                terminal_id,
+                require_idle,
+            }) = rx.recv().await
+            else {
+                panic!("expected HibernateTerminal for Codex model switch");
+            };
+            assert_eq!(terminal_id, "t-codex");
+            assert!(!require_idle);
+            mgr.on_terminal_hibernated(
+                "m1",
+                request_id,
+                terminal_id,
+                vec!["codex".into(), "resume".into(), "sess-codex-1".into()],
+                Some(RunAgent::Codex),
+                Some("sess-codex-1".into()),
+                "/work/repo".into(),
+                120,
+                36,
+                128_000,
+            )
+            .await;
+
+            let Some(HubToMachine::WakeTerminal {
+                terminal_id,
+                agent,
+                resume_argv,
+                ..
+            }) = rx.recv().await
+            else {
+                panic!("expected WakeTerminal with updated Codex flags");
+            };
+            assert_eq!(terminal_id, "t-codex");
+            assert_eq!(agent, Some(RunAgent::Codex));
+            assert_eq!(
+                resume_argv,
+                vec![
+                    "codex",
+                    "resume",
+                    "sess-codex-1",
+                    "--model",
+                    "gpt-6.2-sol",
+                    "-c",
+                    "model_reasoning_effort=medium",
+                ]
+            );
+            assert!(
+                rx.try_recv().is_err(),
+                "must NOT send /model or /effort slash commands to Codex PTY"
+            );
+        });
+
+        let outcome = manager
+            .switch_bot_model(
+                "u1",
+                &bot.id,
+                SwitchBotModelRequest {
+                    engine: Some(RunAgent::Codex),
+                    model: Some("gpt-6.2-sol".into()),
+                    effort: Some("medium".into()),
+                    carry_context: true,
+                },
+                false,
+            )
+            .await
+            .unwrap();
+        assert_eq!(outcome.status, "applied");
+        assert!(!outcome.cross_engine);
+        responder.await.unwrap();
+
+        // Active Codex session_ref is preserved across same-engine model/effort reload!
+        let conn = pool.get().unwrap();
+        let updated = terminal_bots::find_bot_by_id(&conn, &bot.id)
+            .unwrap()
+            .unwrap();
+        assert_eq!(updated.agent_session_ref.as_deref(), Some("sess-codex-1"));
     }
 }

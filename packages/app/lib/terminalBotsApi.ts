@@ -410,6 +410,47 @@ export async function restartBot(
   return res.bot;
 }
 
+export interface SwitchBotModelInput {
+  engine?: BotRuntimeAgent;
+  model?: string;
+  effort?: string;
+  carry_context?: boolean;
+}
+
+export interface SwitchBotModelResult {
+  bot_id: string;
+  terminal_id: string;
+  status: "applied" | "queued" | "noop";
+  previous_engine?: string | null;
+  target_engine: string;
+  model?: string | null;
+  effort?: string | null;
+  cross_engine: boolean;
+  carried_messages: number;
+  message: string;
+}
+
+/**
+ * Switch a Bot's model, reasoning effort, and/or engine via Hub.
+ * For Codex, Hub updates `resume_json` flags (`--model`, `-c model_reasoning_effort=...`)
+ * and gracefully restarts in place via `codex resume` instead of sending unsupported slash commands.
+ */
+export function switchBotModel(
+  id: string,
+  input: SwitchBotModelInput,
+): Promise<SwitchBotModelResult> {
+  const body: SwitchBotModelInput = {};
+  if (input.engine !== undefined) body.engine = input.engine;
+  if (input.model !== undefined) body.model = input.model;
+  if (input.effort !== undefined) body.effort = input.effort;
+  if (input.carry_context !== undefined) body.carry_context = input.carry_context;
+  return orchRequest<SwitchBotModelResult>(
+    "POST",
+    `/api/terminal-bots/${encodeURIComponent(id)}/model`,
+    body,
+  );
+}
+
 /** Switch a Bot's underlying agent runtime (e.g. antigravity <-> codex <-> claude), keeping its terminal_id and dossier. */
 export function switchBotRuntime(
   id: string,

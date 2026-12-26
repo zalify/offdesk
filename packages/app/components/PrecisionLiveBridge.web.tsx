@@ -52,12 +52,14 @@ import {
   setSideChatState,
   startAgentRun,
   startSideChat,
+  switchBotModel,
   switchBotRuntime,
   switchTerminalRuntime,
   reloadTerminal,
   type RestartBotOptions,
   type TerminalBot,
 } from "@/lib/terminalBotsApi";
+import { writeThreadComposerPrefs } from "@/lib/composerEngineControls";
 import {
   chatReloadActionKey,
   chatReloadAvailability,
@@ -2669,6 +2671,40 @@ export function PrecisionLiveBridge({
     };
   }, [cloudWorkspace.baseUrl, handleOpenCloudLink]);
 
+  const resetRuntimeSwitchClientState = useCallback(
+    (terminalId: string | null | undefined, machineId: string | null | undefined) => {
+      if (terminalId) {
+        clearThreadTranscript(terminalId);
+        writeThreadComposerPrefs(terminalId, {
+          model: undefined,
+          effort: undefined,
+        });
+        setHubSnapshot((prev) => {
+          if (!prev?.agent_runs?.length) return prev;
+          const now = Date.now();
+          let changed = false;
+          const nextRuns = prev.agent_runs.map((run) => {
+            if (run.terminal_id !== terminalId || run.ended_at_ms) return run;
+            changed = true;
+            return {
+              ...run,
+              status: "done" as const,
+              ended_at_ms: now,
+              updated_at_ms: now,
+            };
+          });
+          return changed ? { ...prev, agent_runs: nextRuns } : prev;
+        });
+      }
+      if (machineId) {
+        void odkQueryClient.invalidateQueries({
+          queryKey: ["offdesk", "machine-agents", machineId],
+        });
+      }
+    },
+    [clearThreadTranscript, setHubSnapshot],
+  );
+
   const handleSwitchAgentRuntime = useCallback(
     async (
       agentId: string,
@@ -2678,12 +2714,22 @@ export function PrecisionLiveBridge({
         force?: boolean;
       },
     ) => {
+      const targetBot =
+        hubBots.find((b) => b.id === agentId) ?? null;
+      const targetMember =
+        agentMembers.find((a) => a.id === agentId) ?? null;
+      const targetTerminalId =
+        targetBot?.terminal_id ?? targetMember?.terminalId ?? null;
+      const targetMachineId =
+        targetBot?.machine_id ?? targetMember?.machineId ?? null;
+
       const result = await switchBotRuntime(agentId, {
         agent: options.agent,
         carry_context: options.carryContext,
         wake: true,
         ...(options.force ? { force: true } : {}),
       });
+      resetRuntimeSwitchClientState(targetTerminalId, targetMachineId);
       await syncFromRealHub();
       const label =
         options.agent === "claude"
@@ -2701,7 +2747,7 @@ export function PrecisionLiveBridge({
             : `Switched runtime to ${label}`,
       );
     },
-    [isZh, syncFromRealHub],
+    [agentMembers, hubBots, isZh, resetRuntimeSwitchClientState, syncFromRealHub],
   );
 
   const handleRestartBot = useCallback(
@@ -2944,6 +2990,7 @@ export function PrecisionLiveBridge({
           carry_context: options.carryContext,
           ...(options.force ? { force: true } : {}),
         });
+        resetRuntimeSwitchClientState(thread.id, targetMachineId);
         await syncFromRealHub();
         showNotice(
           isZh
@@ -3875,12 +3922,74 @@ export function PrecisionLiveBridge({
                     setComposerValueForThread(activeThread?.id ?? "__new__", next)
                   }
                   onSend={(finalText) => handleSendMessage(activeThread, finalText)}
-                  onSwitchModel={(_modelId, command) =>
-                    handleRunControlCommand(activeThread, command)
-                  }
-                  onSwitchEffort={(_effortId, command) =>
-                    handleRunControlCommand(activeThread, command)
-                  }
+                  onSwitchModel={(modelId, command) => {
+                    const activeBrand = activeThread
+                      ? resolveConversationAgent({
+                          agentKind: activeThread.agentKind,
+                          title: activeThread.title,
+                        })
+                      : null;
+                    const primaryBot = activeThread
+                      ? hubBots.find(
+                          (b) => !b.archived_at && b.terminal_id === activeThread.id,
+                        )
+                      : null;
+                    if (activeBrand === "codex" && primaryBot) {
+                      return switchBotModel(primaryBot.id, {
+                        engine: "codex",
+                        model: modelId,
+                      })
+                        .then(() => {
+                          void syncFromRealHub();
+                          return true;
+                        })
+                        .catch((err) => {
+                          showNotice(
+                            err instanceof Error
+                              ? err.message
+                              : isZh
+                                ? "切换 Codex 模型失败"
+                                : "Failed to switch Codex model",
+                          );
+                          return false;
+                        });
+                    }
+                    return handleRunControlCommand(activeThread, command);
+                  }}
+                  onSwitchEffort={(effortId, command) => {
+                    const activeBrand = activeThread
+                      ? resolveConversationAgent({
+                          agentKind: activeThread.agentKind,
+                          title: activeThread.title,
+                        })
+                      : null;
+                    const primaryBot = activeThread
+                      ? hubBots.find(
+                          (b) => !b.archived_at && b.terminal_id === activeThread.id,
+                        )
+                      : null;
+                    if (activeBrand === "codex" && primaryBot) {
+                      return switchBotModel(primaryBot.id, {
+                        engine: "codex",
+                        effort: effortId,
+                      })
+                        .then(() => {
+                          void syncFromRealHub();
+                          return true;
+                        })
+                        .catch((err) => {
+                          showNotice(
+                            err instanceof Error
+                              ? err.message
+                              : isZh
+                                ? "切换 Codex 思考强度失败"
+                                : "Failed to switch Codex reasoning effort",
+                          );
+                          return false;
+                        });
+                    }
+                    return handleRunControlCommand(activeThread, command);
+                  }}
                   onRunSlashCommand={(command) =>
                     handleRunControlCommand(activeThread, command)
                   }

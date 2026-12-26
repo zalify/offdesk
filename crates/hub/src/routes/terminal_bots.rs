@@ -3248,7 +3248,7 @@ mod tests {
     #[tokio::test]
     async fn bot_model_route_supports_self_deferred_cross_engine_switch_with_post_wake_model() {
         use offdesk_protocol::{
-            AgentKey, AgentModelOption, AgentRunStatus, AgentSignal, HubToMachine, InstalledAgent,
+            AgentModelOption, AgentRunStatus, AgentSignal, HubToMachine, InstalledAgent,
             MachineInfo, MachineToHub, RunAgent, TerminalInfo, TERMINAL_HIBERNATE_CAPABILITY,
         };
 
@@ -3352,8 +3352,9 @@ mod tests {
         assert!(rx.try_recv().is_err(), "must not hibernate while Bot is still mid-turn");
 
         // Now Bot finishes replying (`AgentSignal::Idle`).
-        // Deferred worker runs HibernateTerminal -> WakeTerminal(Codex) -> TerminalPromptReady
-        // flushes `/model gpt-6.3-astra` and `/effort high`!
+        // Deferred worker runs HibernateTerminal -> WakeTerminal(Codex) passing
+        // `--model gpt-6.3-astra -c model_reasoning_effort=high` directly in `resume_argv`
+        // (never sending `/model` or `/effort` slash commands into Codex's PTY)!
         let mgr = state.manager.clone();
         let responder = tokio::spawn(async move {
             let Some(HubToMachine::HibernateTerminal { request_id, terminal_id, .. }) = rx.recv().await else {
@@ -3378,7 +3379,16 @@ mod tests {
                 panic!("expected WakeTerminal(Codex)");
             };
             assert_eq!(agent, Some(RunAgent::Codex));
-            assert!(resume_argv.is_empty());
+            assert_eq!(
+                resume_argv,
+                vec![
+                    "codex",
+                    "--model",
+                    "gpt-6.3-astra",
+                    "-c",
+                    "model_reasoning_effort=high",
+                ]
+            );
 
             mgr.handle_machine_message(
                 "m-a",
@@ -3396,15 +3406,10 @@ mod tests {
             )
             .await;
 
-            let mut sent_cmds = Vec::new();
-            for _ in 0..2 {
-                if let Some(HubToMachine::SendAgentKeys { keys, .. }) = rx.recv().await {
-                    if let Some(AgentKey::Text(t)) = keys.first() {
-                        sent_cmds.push(t.clone());
-                    }
-                }
-            }
-            assert_eq!(sent_cmds, vec!["/model gpt-6.3-astra", "/effort high"]);
+            assert!(
+                rx.try_recv().is_err(),
+                "must NOT send /model or /effort slash commands to Codex PTY"
+            );
         });
 
         state
