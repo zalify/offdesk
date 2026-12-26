@@ -221,6 +221,19 @@ pub fn set_status(
     apply_update(conn, id, Some(status), None, None, None, None)
 }
 
+/// Persist the user's chosen model on the session row so both live snapshots
+/// and subsequent auto-resumes after idle release/node restart remember it.
+pub fn set_model(conn: &Connection, id: &str, model_id: &str) -> rusqlite::Result<()> {
+    let now = now_ms();
+    conn.execute(
+        "UPDATE agent_sessions
+         SET requested_model_id = ?1, current_model_id = ?1, updated_at = ?2
+         WHERE id = ?3",
+        params![model_id, now, id],
+    )?;
+    Ok(())
+}
+
 /// A machine-assigned event seq is only ever interesting if it advances the
 /// stored watermark (a resumed session restarts its seq at 1).
 pub fn bump_last_event_seq(conn: &Connection, id: &str, seq: u64) -> rusqlite::Result<()> {

@@ -26,9 +26,11 @@ import {
   deleteTodo,
   getDeviceId,
   getSettings,
+  openAgentSessionTerminal,
   patchTodo,
   renameTerminal,
   requestControl,
+  setAgentSessionModel,
   terminalWsUrl,
   updateSettings,
   updateSpace,
@@ -59,7 +61,12 @@ import {
   type RestartBotOptions,
   type TerminalBot,
 } from "@/lib/terminalBotsApi";
-import { writeThreadComposerPrefs } from "@/lib/composerEngineControls";
+import {
+  getComposerEngineSpec,
+  readThreadComposerPrefs,
+  splitModelEffort,
+  writeThreadComposerPrefs,
+} from "@/lib/composerEngineControls";
 import {
   chatReloadActionKey,
   chatReloadAvailability,
@@ -3451,6 +3458,93 @@ export function PrecisionLiveBridge({
     [isDesktopFormFactor, terminalThreadIds, threadHasTerminal, threadMainViews],
   );
 
+  const [openingTerminalSessionId, setOpeningTerminalSessionId] = useState<
+    string | null
+  >(null);
+
+  const handleOpenSessionTerminal = useCallback(
+    async (record: LocalAgentTaskRecord) => {
+      if (openingTerminalSessionId === record.id) return;
+      setOpeningTerminalSessionId(record.id);
+      const deviceId = getDeviceId();
+      const machineId = record.machineId || primaryMachine?.id || "";
+      try {
+        if (machineId) {
+          try {
+            await requestControl(machineId, deviceId);
+          } catch {
+            // Best-effort control lease acquisition
+          }
+        }
+        const res = await openAgentSessionTerminal(record.id, { deviceId });
+        const openedTerm = res.terminal;
+        if (openedTerm) {
+          setHubSnapshot((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  terminals: [
+                    openedTerm,
+                    ...(prev.terminals ?? []).filter(
+                      (t) => t.id !== openedTerm.id,
+                    ),
+                  ],
+                }
+              : prev,
+          );
+        }
+        const allocated =
+          taskRefStore.getBySessionId(res.terminal_id) ??
+          taskRefStore.allocate({
+            sessionId: res.terminal_id,
+            title:
+              openedTerm?.title ||
+              record.title ||
+              res.agent_kind ||
+              "Terminal",
+            cwd: openedTerm?.cwd || record.cwd,
+            machineId: res.machine_id || machineId,
+            agentKind: res.agent_kind || record.agentKind || "terminal",
+            status: "in-progress",
+          });
+        protectSessionRecord(allocated);
+        useOdkUiStore.getState().requestFitOnOpen(res.terminal_id);
+        setThreadMainView(res.terminal_id, "terminal");
+        setActiveThreadId(res.terminal_id);
+        if (!openedTerm) {
+          void syncFromRealHub();
+        }
+        showNotice(
+          isZh ? "已在终端中打开该对话" : "Opened conversation in terminal",
+        );
+      } catch (err) {
+        showNotice(
+          err instanceof Error
+            ? err.message
+            : isZh
+              ? "在终端中打开失败，请重试"
+              : "Failed to open in terminal",
+          { tone: "error" },
+        );
+      } finally {
+        setOpeningTerminalSessionId((prev) =>
+          prev === record.id ? null : prev,
+        );
+      }
+    },
+    [
+      isZh,
+      openingTerminalSessionId,
+      primaryMachine?.id,
+      protectSessionRecord,
+      setActiveThreadId,
+      setHubSnapshot,
+      setThreadMainView,
+      syncFromRealHub,
+      taskRefStore,
+    ],
+  );
+
   // The stage's Terminal tab: when the main column already shows this terminal, a
   // second view of it would fight it over the PTY size, so point there instead.
   const renderStageTerminal = useCallback(
@@ -3653,6 +3747,21 @@ export function PrecisionLiveBridge({
         ) ??
         effectiveChatBrowsers.find(browserNeedsPerson) ??
         null;
+      const activeAgentSession = activeThread
+        ? (hubSnapshot?.agent_sessions ?? []).find(
+            (s) => s.id === activeThread.id,
+          ) ?? null
+        : null;
+      const baseSessionUsage = activeThread
+        ? (usageByThread[activeThread.id] ?? null)
+        : null;
+      const effectiveSessionUsage =
+        activeAgentSession?.current_model_id && !baseSessionUsage?.model
+          ? {
+              ...(baseSessionUsage ?? {}),
+              model: activeAgentSession.current_model_id,
+            }
+          : baseSessionUsage;
 
       return (
         <div
@@ -3735,6 +3844,13 @@ export function PrecisionLiveBridge({
             onSelectMainView={(view) => {
               if (activeThread) setThreadMainView(activeThread.id, view);
             }}
+            onOpenSessionTerminal={
+              activeAgentSession ? handleOpenSessionTerminal : undefined
+            }
+            sessionAcpId={activeAgentSession?.acp_session_id ?? null}
+            openingSessionTerminal={Boolean(
+              activeThread && openingTerminalSessionId === activeThread.id,
+            )}
             onBranchThread={(record) => {
               void handleBranchThread(record).catch((err) =>
                 showNotice(err instanceof Error ? err.message : String(err)),
@@ -3880,9 +3996,8 @@ export function PrecisionLiveBridge({
                     }
                     return base;
                   })()}
-                  sessionUsage={
-                    activeThread ? (usageByThread[activeThread.id] ?? null) : null
-                  }
+                  sessionModels={activeAgentSession?.available_models ?? null}
+                  sessionUsage={effectiveSessionUsage}
                   swarmMembers={
                     activeThread ? swarmMembersByThread[activeThread.id] : undefined
                   }
@@ -3923,6 +4038,51 @@ export function PrecisionLiveBridge({
                   }
                   onSend={(finalText) => handleSendMessage(activeThread, finalText)}
                   onSwitchModel={(modelId, command) => {
+                    if (activeAgentSession) {
+                      const currentEffort =
+                        splitModelEffort(activeAgentSession.current_model_id)
+                          .effort ??
+                        readThreadComposerPrefs(activeAgentSession.id).effort ??
+                        undefined;
+                      const persisted =
+                        currentEffort && !modelId.includes("::")
+                          ? `${modelId}::${currentEffort}`
+                          : modelId;
+                      return setAgentSessionModel(
+                        activeAgentSession.id,
+                        modelId,
+                        currentEffort,
+                        getDeviceId(),
+                      )
+                        .then(() => {
+                          setHubSnapshot((prev) =>
+                            prev
+                              ? {
+                                  ...prev,
+                                  agent_sessions: (
+                                    prev.agent_sessions ?? []
+                                  ).map((s) =>
+                                    s.id === activeAgentSession.id
+                                      ? { ...s, current_model_id: persisted }
+                                      : s,
+                                  ),
+                                }
+                              : prev,
+                          );
+                          return true;
+                        })
+                        .catch((err) => {
+                          showNotice(
+                            err instanceof Error
+                              ? err.message
+                              : isZh
+                                ? "切换模型失败"
+                                : "Failed to switch model",
+                            { tone: "error" },
+                          );
+                          return false;
+                        });
+                    }
                     const activeBrand = activeThread
                       ? resolveConversationAgent({
                           agentKind: activeThread.agentKind,
@@ -3957,6 +4117,59 @@ export function PrecisionLiveBridge({
                     return handleRunControlCommand(activeThread, command);
                   }}
                   onSwitchEffort={(effortId, command) => {
+                    if (activeAgentSession) {
+                      const activeBrand = activeThread
+                        ? resolveConversationAgent({
+                            agentKind: activeThread.agentKind,
+                            title: activeThread.title,
+                          })
+                        : null;
+                      const parsed = splitModelEffort(
+                        activeAgentSession.current_model_id,
+                      );
+                      const baseModel =
+                        parsed.modelId ||
+                        readThreadComposerPrefs(activeAgentSession.id).model ||
+                        getComposerEngineSpec(activeBrand ?? "claude")
+                          ?.models[0]?.id ||
+                        "";
+                      if (!baseModel) return false;
+                      const persisted = `${baseModel}::${effortId}`;
+                      return setAgentSessionModel(
+                        activeAgentSession.id,
+                        baseModel,
+                        effortId,
+                        getDeviceId(),
+                      )
+                        .then(() => {
+                          setHubSnapshot((prev) =>
+                            prev
+                              ? {
+                                  ...prev,
+                                  agent_sessions: (
+                                    prev.agent_sessions ?? []
+                                  ).map((s) =>
+                                    s.id === activeAgentSession.id
+                                      ? { ...s, current_model_id: persisted }
+                                      : s,
+                                  ),
+                                }
+                              : prev,
+                          );
+                          return true;
+                        })
+                        .catch((err) => {
+                          showNotice(
+                            err instanceof Error
+                              ? err.message
+                              : isZh
+                                ? "切换推理强度失败"
+                                : "Failed to switch reasoning effort",
+                            { tone: "error" },
+                          );
+                          return false;
+                        });
+                    }
                     const activeBrand = activeThread
                       ? resolveConversationAgent({
                           agentKind: activeThread.agentKind,
@@ -4194,6 +4407,7 @@ export function PrecisionLiveBridge({
       handleAnswerRunRequest,
       handleDispatchMentionToAgent,
       handleBranchThread,
+      handleOpenSessionTerminal,
       handleRenameThread,
       handleRestartBot,
       handleResolveSideChat,
@@ -4202,14 +4416,17 @@ export function PrecisionLiveBridge({
       handleSkipBotAsk,
       hubBotAsks,
       hubDrafts,
+      hubSnapshot?.agent_sessions,
       interruptThread,
       isDark,
       isZh,
       messagesByThread,
+      openingTerminalSessionId,
       queuedByThread,
       removeQueuedItem,
       resolveThreadAgentActivity,
       setComposerValueForThread,
+      setHubSnapshot,
       steerQueuedItem,
       transcriptLoadingId,
       threadForks,

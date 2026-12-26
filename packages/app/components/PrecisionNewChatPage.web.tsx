@@ -1,6 +1,6 @@
 import { useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { Check, ChevronDown, FolderPlus, Folder, GitBranch, Laptop } from "lucide-react";
+import { Check, ChevronDown, FolderPlus, Folder, GitBranch, Laptop, Sparkles, Terminal } from "lucide-react";
 import type { LocalAgentTaskRecord } from "@offdesk/shared";
 import {
   Button,
@@ -52,6 +52,8 @@ const DRAFT_KEY = "new:chat";
 /** Rows of who it can go to before 更多: two on a phone. */
 const SHOWN_AGENTS = 8;
 
+export type NewChatSessionMode = "pty" | "structured";
+
 export interface NewChatStart {
   machineId: string;
   tool: NewChatTool;
@@ -61,6 +63,7 @@ export interface NewChatStart {
   title?: string;
   model?: string;
   effort?: string;
+  sessionMode?: NewChatSessionMode;
 }
 
 /**
@@ -101,6 +104,7 @@ export function PrecisionNewChatPage({
   const [pickedTool, setPickedTool] = useState<NewChatTool | null>(null);
   const [pickedMachine, setPickedMachine] = useState<string | null>(null);
   const [pickedFolder, setPickedFolder] = useState<string | null>(null);
+  const [sessionMode, setSessionMode] = useState<NewChatSessionMode>("pty");
   const [worktree, setWorktree] = useState(false);
   const [namingFolder, setNamingFolder] = useState(false);
   const [starting, setStarting] = useState(false);
@@ -171,9 +175,10 @@ export function PrecisionNewChatPage({
           machineId,
           tool,
           cwd,
-          worktree,
+          worktree: sessionMode === "pty" ? worktree : false,
           prompt: text,
           title,
+          sessionMode,
           ...startOptionsFromPrefs(readThreadComposerPrefs(prefsKey)),
         });
       }
@@ -259,6 +264,7 @@ export function PrecisionNewChatPage({
                   folders={folders}
                   machines={machines}
                   machineId={machineId}
+                  sessionMode={sessionMode}
                   worktree={worktree}
                   onFolder={setPickedFolder}
                   onOtherFolder={() => setNamingFolder(true)}
@@ -266,6 +272,7 @@ export function PrecisionNewChatPage({
                     setPickedMachine(id);
                     setPickedFolder(null);
                   }}
+                  onSessionMode={setSessionMode}
                   onWorktree={setWorktree}
                   isZh={isZh}
                 />
@@ -338,10 +345,12 @@ function PlaceMenu({
   folders,
   machines,
   machineId,
+  sessionMode,
   worktree,
   onFolder,
   onOtherFolder,
   onMachine,
+  onSessionMode,
   onWorktree,
   isZh,
 }: {
@@ -349,15 +358,17 @@ function PlaceMenu({
   folders: readonly string[];
   machines: readonly NewChatMachineOption[];
   machineId: string;
+  sessionMode: NewChatSessionMode;
   worktree: boolean;
   onFolder: (cwd: string) => void;
   onOtherFolder: () => void;
   onMachine: (id: string) => void;
+  onSessionMode: (mode: NewChatSessionMode) => void;
   onWorktree: (next: boolean) => void;
   isZh: boolean;
 }) {
   const shown = folders.includes(cwd) ? folders : [cwd, ...folders];
-  const Icon = worktree ? GitBranch : Folder;
+  const Icon = sessionMode === "structured" ? Sparkles : worktree ? GitBranch : Folder;
   return (
     <Menu>
       <MenuTrigger
@@ -377,6 +388,30 @@ function PlaceMenu({
         <ChevronDown aria-hidden="true" className="size-3 opacity-60" />
       </MenuTrigger>
       <MenuPopup align="start" className="max-h-[min(440px,60dvh)] w-[280px] max-w-[calc(100vw-1rem)]">
+        <MenuGroup>
+          <MenuGroupLabel>{isZh ? "运行模式" : "Session mode"}</MenuGroupLabel>
+          <MenuItem
+            data-testid="new-chat-mode-structured"
+            onClick={() => onSessionMode("structured")}
+          >
+            <Sparkles aria-hidden="true" />
+            <span className="min-w-0 flex-1 truncate">
+              {isZh ? "原生结构化模式（免终端，秒切模型）" : "Structured Native (no PTY)"}
+            </span>
+            {sessionMode === "structured" ? <Check aria-hidden="true" /> : null}
+          </MenuItem>
+          <MenuItem
+            data-testid="new-chat-mode-pty"
+            onClick={() => onSessionMode("pty")}
+          >
+            <Terminal aria-hidden="true" />
+            <span className="min-w-0 flex-1 truncate">
+              {isZh ? "终端 PTY 模式" : "Terminal PTY"}
+            </span>
+            {sessionMode === "pty" ? <Check aria-hidden="true" /> : null}
+          </MenuItem>
+        </MenuGroup>
+        <MenuSeparator />
         <MenuGroup>
           <MenuGroupLabel>{isZh ? "文件夹" : "Folder"}</MenuGroupLabel>
           {shown.map((path) => (
@@ -416,14 +451,18 @@ function PlaceMenu({
             </MenuGroup>
           </>
         ) : null}
-        <MenuSeparator />
-        <MenuCheckboxItem
-          checked={worktree}
-          onCheckedChange={onWorktree}
-          data-testid="new-chat-worktree"
-        >
-          {isZh ? "单独开一份代码来改" : "Work in a separate copy"}
-        </MenuCheckboxItem>
+        {sessionMode === "pty" ? (
+          <>
+            <MenuSeparator />
+            <MenuCheckboxItem
+              checked={worktree}
+              onCheckedChange={onWorktree}
+              data-testid="new-chat-worktree"
+            >
+              {isZh ? "单独开一份代码来改" : "Work in a separate copy"}
+            </MenuCheckboxItem>
+          </>
+        ) : null}
       </MenuPopup>
     </Menu>
   );

@@ -1409,6 +1409,7 @@ export interface PrecisionChatPaneProps {
   fallbackMessages: readonly HubChatMessage[];
   isLoadingTranscript: boolean;
   agentActivity?: ChatAgentActivity;
+  sessionModels?: readonly { model_id: string; name: string }[] | null;
   sessionUsage?: SessionUsageSummary | null;
   swarmMembers?: readonly SwarmMemberInfo[];
   queuedPrompts?: readonly ChatQueuedPrompt[];
@@ -1535,6 +1536,7 @@ export function PrecisionChatPane({
   earlierMessages = "none",
   onLoadEarlierMessages,
   agentActivity,
+  sessionModels,
   sessionUsage,
   swarmMembers,
   queuedPrompts = [],
@@ -3364,6 +3366,7 @@ export function PrecisionChatPane({
             : "terminal"
         }
         botSleepState={botSleepState}
+        sessionModels={sessionModels}
         sessionUsage={sessionUsage}
         agentActivity={agentActivity}
         queuedPrompts={queuedPrompts}

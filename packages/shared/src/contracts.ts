@@ -576,7 +576,7 @@ export interface UpgradeAcceptedResponse {
 
 // ── Agent sessions (ACP) — mirrors crates/protocol/src/lib.rs ──
 
-export type AgentKind = "claude" | "codex" | "grok" | "kimi"
+export type AgentKind = "claude" | "codex" | "antigravity" | "grok" | "kimi"
 
 export type AgentSessionStatus =
   | "starting"

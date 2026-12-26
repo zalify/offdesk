@@ -6,7 +6,9 @@ use axum::{
     Router,
 };
 use serde::{Deserialize, Serialize};
-use offdesk_protocol::{AgentKind, AgentSessionInfo, AgentSessionStatus, HubToMachine, MachineInfo};
+use offdesk_protocol::{
+    AgentKind, AgentSessionInfo, AgentSessionStatus, HubToMachine, MachineInfo, TerminalInfo,
+};
 
 use crate::auth::AuthUser;
 use crate::db::agent_sessions::{self, row_to_info};
@@ -92,7 +94,35 @@ pub struct SeenRequest {
 pub struct SetModelRequest {
     pub model_id: String,
     #[serde(default)]
+    pub effort: Option<String>,
+    #[serde(default)]
     pub device_id: Option<String>,
+}
+
+#[derive(Deserialize, Default)]
+pub struct OpenTerminalRequest {
+    #[serde(default)]
+    pub device_id: Option<String>,
+    #[serde(default = "default_open_terminal_cols")]
+    pub cols: u16,
+    #[serde(default = "default_open_terminal_rows")]
+    pub rows: u16,
+}
+
+fn default_open_terminal_cols() -> u16 {
+    120
+}
+
+fn default_open_terminal_rows() -> u16 {
+    36
+}
+
+#[derive(Serialize)]
+pub struct OpenTerminalResponse {
+    pub terminal_id: String,
+    pub machine_id: String,
+    pub agent_kind: AgentKind,
+    pub terminal: TerminalInfo,
 }
 
 #[derive(Serialize)]
@@ -170,6 +200,81 @@ async fn load_owned_session(
         load_owned_session_conn(conn, &uid, &mid, &sid)
     })
     .await
+}
+
+/// Load a session row by `session_id` alone and verify ownership (404 on mismatch).
+async fn load_owned_session_by_id(
+    state: &AppState,
+    user_id: &str,
+    session_id: &str,
+) -> Result<AgentSessionRow, (StatusCode, String)> {
+    let uid = user_id.to_string();
+    let sid = session_id.to_string();
+    db_blocking(state, move |conn| {
+        agent_sessions::find_session(conn, &sid)
+            .map_err(db_error)?
+            .filter(|row| row.user_id == uid)
+            .ok_or_else(|| (StatusCode::NOT_FOUND, "Agent session not found".to_string()))
+    })
+    .await
+}
+
+/// Session statuses indicating the underlying process is no longer live on the node
+/// (idle release, exit, node disconnect, or runtime error) and should be transparently
+/// auto-resumed on the next prompt.
+fn is_session_inactive(status: &str) -> bool {
+    matches!(status, "disconnected" | "error" | "exited")
+}
+
+/// Combine optional `effort` into `model_id` (`"<model_id>::<effort>"`) when not
+/// already encoded so both Codex (`codex_app_server`) and Claude/Antigravity
+/// drivers receive a single persisted `model_id`.
+pub(crate) fn format_effective_model_id(model_id: &str, effort: Option<&str>) -> Option<String> {
+    let clean_model = model_id.trim();
+    if clean_model.is_empty() {
+        return None;
+    }
+    let clean_effort = effort.map(str::trim).filter(|e| !e.is_empty());
+    match clean_effort {
+        Some(eff) if !clean_model.contains("::") => Some(format!("{clean_model}::{eff}")),
+        _ => Some(clean_model.to_string()),
+    }
+}
+
+fn shell_quote_arg(arg: &str) -> String {
+    if !arg.is_empty()
+        && arg
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-' | b':' | b'/' | b'@'))
+    {
+        return arg.to_string();
+    }
+    format!("'{}'", arg.replace('\'', "'\\''"))
+}
+
+/// Build the CLI startup command to pop a structured `agent_session` into a live
+/// PTY terminal resuming the exact same conversation when `acp_session_id` is known.
+pub(crate) fn build_open_terminal_command(
+    agent_kind: AgentKind,
+    acp_session_id: Option<&str>,
+) -> String {
+    let sid = acp_session_id.map(str::trim).filter(|s| !s.is_empty());
+    match agent_kind {
+        AgentKind::Claude => match sid {
+            Some(id) => format!("claude --resume {}", shell_quote_arg(id)),
+            None => "claude".to_string(),
+        },
+        AgentKind::Codex => match sid {
+            Some(id) => format!("codex resume {}", shell_quote_arg(id)),
+            None => "codex".to_string(),
+        },
+        AgentKind::Antigravity => match sid {
+            Some(id) => format!("agy --conversation {}", shell_quote_arg(id)),
+            None => "agy".to_string(),
+        },
+        AgentKind::Kimi => "kimi".to_string(),
+        AgentKind::Grok => "grok".to_string(),
+    }
 }
 
 /// Default title: the last path segment of the cwd (falling back to the cwd
@@ -322,6 +427,12 @@ async fn dispatch_session_resume(
     machine_id: &str,
     row: &AgentSessionRow,
 ) -> Result<(), (StatusCode, String)> {
+    if row.cwd.trim().is_empty() {
+        return Err((
+            StatusCode::CONFLICT,
+            "Agent session has no working directory to resume in".to_string(),
+        ));
+    }
     let vault_key = crate::db::vault::derive_vault_key(&state.jwt_secret);
     let project_group = title_from_cwd(&row.cwd);
     let handle = crate::bot_routing::effective_bot_handle(row);
@@ -378,6 +489,11 @@ async fn dispatch_session_resume(
     })
     .await?;
 
+    let resume_model_id = row
+        .current_model_id
+        .clone()
+        .or_else(|| row.requested_model_id.clone());
+
     state
         .manager
         .send_to_machine(
@@ -388,7 +504,7 @@ async fn dispatch_session_resume(
                 cwd: row.cwd.clone(),
                 auto_run: row.auto_run,
                 resume_acp_session_id: row.acp_session_id.clone(),
-                model_id: None,
+                model_id: resume_model_id,
                 initial_seq: Some(row.last_event_seq.max(0) as u64),
                 env_vars,
                 system_prompt_extra,
@@ -414,21 +530,22 @@ async fn dispatch_session_resume(
     Ok(())
 }
 
-async fn prompt_agent_session(
-    State(state): State<AppState>,
-    auth_user: AuthUser,
-    Path((machine_id, session_id)): Path<(String, String)>,
-    Json(req): Json<PromptRequest>,
+async fn dispatch_prompt_for_session(
+    state: &AppState,
+    auth_user: &AuthUser,
+    row: AgentSessionRow,
+    req: PromptRequest,
 ) -> Result<StatusCode, (StatusCode, String)> {
-    let row = load_owned_session(&state, &auth_user.user_id, &machine_id, &session_id).await?;
+    let machine_id = row.machine_id.clone();
+    let session_id = row.id.clone();
     ensure_control(
-        &state,
+        state,
         &auth_user.user_id,
         &machine_id,
         req.device_id.as_deref(),
     )?;
-    if matches!(row.status.as_str(), "disconnected" | "error") {
-        dispatch_session_resume(&state, &auth_user.user_id, &machine_id, &row).await?;
+    if is_session_inactive(&row.status) {
+        dispatch_session_resume(state, &auth_user.user_id, &machine_id, &row).await?;
     }
     state
         .manager
@@ -443,6 +560,26 @@ async fn prompt_agent_session(
         .await
         .map_err(|e| (StatusCode::CONFLICT, e))?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+async fn prompt_agent_session(
+    State(state): State<AppState>,
+    auth_user: AuthUser,
+    Path((machine_id, session_id)): Path<(String, String)>,
+    Json(req): Json<PromptRequest>,
+) -> Result<StatusCode, (StatusCode, String)> {
+    let row = load_owned_session(&state, &auth_user.user_id, &machine_id, &session_id).await?;
+    dispatch_prompt_for_session(&state, &auth_user, row, req).await
+}
+
+async fn prompt_agent_session_by_id(
+    State(state): State<AppState>,
+    auth_user: AuthUser,
+    Path(session_id): Path<String>,
+    Json(req): Json<PromptRequest>,
+) -> Result<StatusCode, (StatusCode, String)> {
+    let row = load_owned_session_by_id(&state, &auth_user.user_id, &session_id).await?;
+    dispatch_prompt_for_session(&state, &auth_user, row, req).await
 }
 
 async fn answer_agent_session(
@@ -477,9 +614,61 @@ async fn answer_agent_session(
     Ok(StatusCode::NO_CONTENT)
 }
 
-/// Switch the session's model; the machine answers session/set_model and the
-/// confirmed model lands via the agent_session_update relay. Lease-gated like
-/// prompt.
+/// Switch the session's model (and optional effort); persists the chosen model
+/// in SQLite so auto-resume after idle release/restart preserves it, and relays
+/// `AgentSessionSetModel` immediately when the session is live on the node.
+async fn dispatch_set_model_for_session(
+    state: &AppState,
+    auth_user: &AuthUser,
+    row: AgentSessionRow,
+    req: SetModelRequest,
+) -> Result<StatusCode, (StatusCode, String)> {
+    let machine_id = row.machine_id.clone();
+    let session_id = row.id.clone();
+    ensure_control(
+        state,
+        &auth_user.user_id,
+        &machine_id,
+        req.device_id.as_deref(),
+    )?;
+    let Some(effective_model_id) =
+        format_effective_model_id(&req.model_id, req.effort.as_deref())
+    else {
+        return Err((StatusCode::BAD_REQUEST, "model_id is required".to_string()));
+    };
+
+    if !is_session_inactive(&row.status) {
+        state
+            .manager
+            .send_to_machine(
+                &machine_id,
+                HubToMachine::AgentSessionSetModel {
+                    session_id: session_id.clone(),
+                    model_id: effective_model_id.clone(),
+                },
+            )
+            .await
+            .map_err(|e| (StatusCode::CONFLICT, e))?;
+    }
+
+    let sid = session_id.clone();
+    let persisted_model = effective_model_id.clone();
+    let updated_info = db_blocking(state, move |conn| {
+        agent_sessions::set_model(conn, &sid, &persisted_model).map_err(db_error)?;
+        Ok(agent_sessions::find_session(conn, &sid)
+            .ok()
+            .flatten()
+            .map(|updated| row_to_info(&updated)))
+    })
+    .await?;
+    if let Some(info) = updated_info {
+        state
+            .manager
+            .publish_agent_session_updated(&auth_user.user_id, info);
+    }
+    Ok(StatusCode::NO_CONTENT)
+}
+
 async fn set_agent_session_model(
     State(state): State<AppState>,
     auth_user: AuthUser,
@@ -487,27 +676,141 @@ async fn set_agent_session_model(
     Json(req): Json<SetModelRequest>,
 ) -> Result<StatusCode, (StatusCode, String)> {
     let row = load_owned_session(&state, &auth_user.user_id, &machine_id, &session_id).await?;
+    dispatch_set_model_for_session(&state, &auth_user, row, req).await
+}
+
+async fn set_agent_session_model_by_id(
+    State(state): State<AppState>,
+    auth_user: AuthUser,
+    Path(session_id): Path<String>,
+    Json(req): Json<SetModelRequest>,
+) -> Result<StatusCode, (StatusCode, String)> {
+    let row = load_owned_session_by_id(&state, &auth_user.user_id, &session_id).await?;
+    dispatch_set_model_for_session(&state, &auth_user, row, req).await
+}
+
+/// Chat -> Terminal takeover bridge: spawns a real PTY terminal on the session's
+/// machine in its `cwd`, resuming the exact same engine conversation when
+/// `acp_session_id` is available.
+async fn dispatch_open_terminal_for_session(
+    state: &AppState,
+    auth_user: &AuthUser,
+    row: AgentSessionRow,
+    req: OpenTerminalRequest,
+) -> Result<Json<OpenTerminalResponse>, (StatusCode, String)> {
+    let machine_id = row.machine_id.clone();
     ensure_control(
-        &state,
+        state,
         &auth_user.user_id,
         &machine_id,
         req.device_id.as_deref(),
     )?;
-    if matches!(row.status.as_str(), "disconnected" | "error") {
-        return Err(not_live_error());
+    if row.cwd.trim().is_empty() {
+        return Err((
+            StatusCode::CONFLICT,
+            "Agent session has no working directory".to_string(),
+        ));
     }
-    state
+    crate::routes::terminals::ensure_machine_row(state, &auth_user.user_id, &machine_id).await?;
+
+    let agent_kind = agent_sessions::kind_from_name(&row.agent_kind);
+    let startup_command = build_open_terminal_command(agent_kind, row.acp_session_id.as_deref());
+    let opened_by = crate::routes::terminals::opener_for(auth_user, None);
+    let cols = if req.cols == 0 {
+        default_open_terminal_cols()
+    } else {
+        req.cols
+    };
+    let rows = if req.rows == 0 {
+        default_open_terminal_rows()
+    } else {
+        req.rows
+    };
+
+    let terminal = state
         .manager
-        .send_to_machine(
+        .create_terminal(
             &machine_id,
-            HubToMachine::AgentSessionSetModel {
-                session_id,
-                model_id: req.model_id,
-            },
+            &row.cwd,
+            cols,
+            rows,
+            Some(startup_command),
+            opened_by,
         )
         .await
         .map_err(|e| (StatusCode::CONFLICT, e))?;
-    Ok(StatusCode::NO_CONTENT)
+
+    let group_id = match row.workspace_group_id.clone() {
+        Some(gid) => {
+            let uid = auth_user.user_id.clone();
+            let mid = machine_id.clone();
+            let check_gid = gid.clone();
+            let valid = db_blocking(state, move |conn| {
+                crate::db::workspace_groups::workspace_group_belongs_to_machine(
+                    conn, &uid, &mid, &check_gid,
+                )
+                .map_err(db_error)
+            })
+            .await?;
+            if valid {
+                gid
+            } else {
+                crate::routes::terminals::auto_create_workspace_group_in_space(
+                    state,
+                    &auth_user.user_id,
+                    &machine_id,
+                    &terminal.cwd,
+                    row.space_id.as_deref(),
+                )
+                .await?
+            }
+        }
+        None => {
+            crate::routes::terminals::auto_create_workspace_group_in_space(
+                state,
+                &auth_user.user_id,
+                &machine_id,
+                &terminal.cwd,
+                row.space_id.as_deref(),
+            )
+            .await?
+        }
+    };
+
+    let terminal = state
+        .manager
+        .set_terminal_workspace_group(&auth_user.user_id, &machine_id, &terminal.id, Some(group_id))
+        .await
+        .unwrap_or(terminal);
+
+    Ok(Json(OpenTerminalResponse {
+        terminal_id: terminal.id.clone(),
+        machine_id,
+        agent_kind,
+        terminal,
+    }))
+}
+
+async fn open_agent_session_terminal(
+    State(state): State<AppState>,
+    auth_user: AuthUser,
+    Path((machine_id, session_id)): Path<(String, String)>,
+    body: Option<Json<OpenTerminalRequest>>,
+) -> Result<Json<OpenTerminalResponse>, (StatusCode, String)> {
+    let row = load_owned_session(&state, &auth_user.user_id, &machine_id, &session_id).await?;
+    dispatch_open_terminal_for_session(&state, &auth_user, row, body.map(|b| b.0).unwrap_or_default())
+        .await
+}
+
+async fn open_agent_session_terminal_by_id(
+    State(state): State<AppState>,
+    auth_user: AuthUser,
+    Path(session_id): Path<String>,
+    body: Option<Json<OpenTerminalRequest>>,
+) -> Result<Json<OpenTerminalResponse>, (StatusCode, String)> {
+    let row = load_owned_session_by_id(&state, &auth_user.user_id, &session_id).await?;
+    dispatch_open_terminal_for_session(&state, &auth_user, row, body.map(|b| b.0).unwrap_or_default())
+        .await
 }
 
 async fn cancel_agent_session(
@@ -558,7 +861,7 @@ async fn resume_agent_session(
         &machine_id,
         params.get("device_id").map(String::as_str),
     )?;
-    if !matches!(row.status.as_str(), "disconnected" | "error") {
+    if !is_session_inactive(&row.status) {
         return Err((
             StatusCode::CONFLICT,
             "Agent session is still running".to_string(),
@@ -753,6 +1056,18 @@ pub fn router() -> Router<AppState> {
     Router::new()
         .route("/api/agent-sessions", get(list_agent_sessions))
         .route(
+            "/api/agent-sessions/{session_id}/prompt",
+            post(prompt_agent_session_by_id),
+        )
+        .route(
+            "/api/agent-sessions/{session_id}/model",
+            post(set_agent_session_model_by_id),
+        )
+        .route(
+            "/api/agent-sessions/{session_id}/open-terminal",
+            post(open_agent_session_terminal_by_id),
+        )
+        .route(
             "/api/machines/{machine_id}/agent-sessions",
             post(create_agent_session),
         )
@@ -771,6 +1086,10 @@ pub fn router() -> Router<AppState> {
         .route(
             "/api/machines/{machine_id}/agent-sessions/{session_id}/model",
             post(set_agent_session_model),
+        )
+        .route(
+            "/api/machines/{machine_id}/agent-sessions/{session_id}/open-terminal",
+            post(open_agent_session_terminal),
         )
         .route(
             "/api/machines/{machine_id}/agent-sessions/{session_id}/resume",
@@ -1380,7 +1699,8 @@ mod tests {
                 if id == session_id && model_id == "fake-model-b"
         ));
 
-        // A disconnected session refuses with 409, like prompt.
+        // A disconnected/exited session still persists the chosen model in DB so
+        // the next auto-resume starts with it (serverless style, zero wasted spawn).
         state
             .manager
             .handle_machine_message(
@@ -1395,10 +1715,20 @@ mod tests {
             &state,
             Method::POST,
             &uri,
-            Some(json!({"model_id": "fake-model-b", "device_id": "device-a"})),
+            Some(json!({"model_id": "fake-model-c", "device_id": "device-a"})),
         )
         .await;
-        assert_eq!(status, StatusCode::CONFLICT);
+        assert_eq!(status, StatusCode::NO_CONTENT);
+        assert!(
+            cmd_rx.try_recv().is_err(),
+            "inactive session should persist model without sending SetModel to a dead process"
+        );
+        let conn = state.db.get().unwrap();
+        let row = crate::db::agent_sessions::find_session(&conn, &session_id)
+            .unwrap()
+            .unwrap();
+        assert_eq!(row.requested_model_id.as_deref(), Some("fake-model-c"));
+        assert_eq!(row.current_model_id.as_deref(), Some("fake-model-c"));
     }
 
     #[tokio::test]
@@ -1467,5 +1797,304 @@ mod tests {
         assert_eq!(session.current_model_id.as_deref(), Some("fake-model-b"));
         assert_eq!(session.available_models.len(), 2, "list untouched by None");
         assert_eq!(session.status, offdesk_protocol::AgentSessionStatus::Idle);
+    }
+
+    #[tokio::test]
+    async fn prompt_auto_resumes_exited_session_with_acp_id_model_and_seq() {
+        let (state, mut cmd_rx) = state_with_machine().await;
+        let (body, _) = create_session(
+            &state,
+            &mut cmd_rx,
+            json!({"agent_kind": "claude", "model_id": "claude-opus-5-5"}),
+        )
+        .await;
+        let session_id = body["id"].as_str().unwrap().to_string();
+
+        // Simulate prior conversation history and an explicit "exited" row status.
+        state
+            .manager
+            .handle_machine_message(
+                "machine-a",
+                MachineToHub::AgentSessionUpdate {
+                    session_id: session_id.clone(),
+                    status: Some(offdesk_protocol::AgentSessionStatus::Idle),
+                    title: None,
+                    acp_session_id: Some("claude-sess-77".to_string()),
+                    available_models: None,
+                    current_model_id: Some("claude-opus-5-5".to_string()),
+                },
+            )
+            .await;
+        state
+            .manager
+            .handle_machine_message(
+                "machine-a",
+                MachineToHub::AgentSessionEvent {
+                    session_id: session_id.clone(),
+                    seq: 12,
+                    event: AgentEvent::AgentMessageChunk {
+                        text: "previous reply".to_string(),
+                    },
+                },
+            )
+            .await;
+        {
+            let conn = state.db.get().unwrap();
+            conn.execute(
+                "UPDATE agent_sessions SET status = 'exited' WHERE id = ?1",
+                rusqlite::params![&session_id],
+            )
+            .unwrap();
+        }
+
+        // Sending a prompt via the session-id route auto-resumes + forwards prompt.
+        let (status, body) = request(
+            &state,
+            Method::POST,
+            &format!("/api/agent-sessions/{session_id}/prompt"),
+            Some(json!({"text": "continue where we left off", "device_id": "device-a"})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::NO_CONTENT, "auto-resume prompt failed: {body}");
+
+        match cmd_rx.recv().await.unwrap() {
+            HubToMachine::AgentSessionStart {
+                session_id: start_sid,
+                agent_kind,
+                cwd,
+                resume_acp_session_id,
+                model_id,
+                initial_seq,
+                ..
+            } => {
+                assert_eq!(start_sid, session_id);
+                assert_eq!(agent_kind, offdesk_protocol::AgentKind::Claude);
+                assert_eq!(cwd, "/work/repo");
+                assert_eq!(resume_acp_session_id.as_deref(), Some("claude-sess-77"));
+                assert_eq!(model_id.as_deref(), Some("claude-opus-5-5"));
+                assert_eq!(initial_seq, Some(12));
+            }
+            other => panic!("expected AgentSessionStart first, got {other:?}"),
+        }
+
+        match cmd_rx.recv().await.unwrap() {
+            HubToMachine::AgentSessionPrompt {
+                session_id: prompt_sid,
+                text,
+                ..
+            } => {
+                assert_eq!(prompt_sid, session_id);
+                assert_eq!(text, "continue where we left off");
+            }
+            other => panic!("expected AgentSessionPrompt second, got {other:?}"),
+        }
+
+        let conn = state.db.get().unwrap();
+        let row = crate::db::agent_sessions::find_session(&conn, &session_id)
+            .unwrap()
+            .unwrap();
+        assert_eq!(row.status, "starting");
+    }
+
+    #[tokio::test]
+    async fn set_model_by_id_persists_model_with_effort_and_survives_resume() {
+        let (state, mut cmd_rx) = state_with_machine().await;
+        let (body, _) = create_session(
+            &state,
+            &mut cmd_rx,
+            json!({"agent_kind": "codex"}),
+        )
+        .await;
+        let session_id = body["id"].as_str().unwrap().to_string();
+
+        let (status, body) = request(
+            &state,
+            Method::POST,
+            &format!("/api/agent-sessions/{session_id}/model"),
+            Some(json!({
+                "model_id": "gpt-6.3-astra",
+                "effort": "high",
+                "device_id": "device-a"
+            })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::NO_CONTENT, "set model failed: {body}");
+
+        match cmd_rx.recv().await.unwrap() {
+            HubToMachine::AgentSessionSetModel {
+                session_id: sid,
+                model_id,
+            } => {
+                assert_eq!(sid, session_id);
+                assert_eq!(model_id, "gpt-6.3-astra::high");
+            }
+            other => panic!("expected AgentSessionSetModel, got {other:?}"),
+        }
+
+        {
+            let conn = state.db.get().unwrap();
+            let row = crate::db::agent_sessions::find_session(&conn, &session_id)
+                .unwrap()
+                .unwrap();
+            assert_eq!(row.requested_model_id.as_deref(), Some("gpt-6.3-astra::high"));
+            assert_eq!(row.current_model_id.as_deref(), Some("gpt-6.3-astra::high"));
+        }
+
+        // After idle exit, auto-resume sends the persisted model+effort back to the node.
+        state
+            .manager
+            .handle_machine_message(
+                "machine-a",
+                MachineToHub::AgentSessionExited {
+                    session_id: session_id.clone(),
+                    reason: "idle release".to_string(),
+                },
+            )
+            .await;
+        let (status, _) = request(
+            &state,
+            Method::POST,
+            &format!("/api/agent-sessions/{session_id}/prompt"),
+            Some(json!({"text": "next turn", "device_id": "device-a"})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::NO_CONTENT);
+
+        match cmd_rx.recv().await.unwrap() {
+            HubToMachine::AgentSessionStart { model_id, .. } => {
+                assert_eq!(model_id.as_deref(), Some("gpt-6.3-astra::high"));
+            }
+            other => panic!("expected AgentSessionStart with persisted model, got {other:?}"),
+        }
+        assert!(matches!(
+            cmd_rx.recv().await.unwrap(),
+            HubToMachine::AgentSessionPrompt { text, .. } if text == "next turn"
+        ));
+    }
+
+    #[tokio::test]
+    async fn open_terminal_builds_resume_commands_for_claude_codex_and_antigravity() {
+        assert_eq!(
+            super::build_open_terminal_command(
+                offdesk_protocol::AgentKind::Claude,
+                Some("sess-claude-1"),
+            ),
+            "claude --resume sess-claude-1"
+        );
+        assert_eq!(
+            super::build_open_terminal_command(offdesk_protocol::AgentKind::Claude, None),
+            "claude"
+        );
+        assert_eq!(
+            super::build_open_terminal_command(
+                offdesk_protocol::AgentKind::Codex,
+                Some("thread-codex-2"),
+            ),
+            "codex resume thread-codex-2"
+        );
+        assert_eq!(
+            super::build_open_terminal_command(offdesk_protocol::AgentKind::Codex, Some("   ")),
+            "codex"
+        );
+        assert_eq!(
+            super::build_open_terminal_command(
+                offdesk_protocol::AgentKind::Antigravity,
+                Some("conv-agy-3"),
+            ),
+            "agy --conversation conv-agy-3"
+        );
+        assert_eq!(
+            super::build_open_terminal_command(offdesk_protocol::AgentKind::Antigravity, None),
+            "agy"
+        );
+
+        let (state, mut cmd_rx) = state_with_machine().await;
+
+        let cases = [
+            ("claude", Some("sess-claude-1"), "claude --resume sess-claude-1"),
+            ("codex", Some("thread-codex-2"), "codex resume thread-codex-2"),
+            ("antigravity", Some("conv-agy-3"), "agy --conversation conv-agy-3"),
+            ("claude", None, "claude"),
+        ];
+
+        for (idx, (kind, acp_id, expected_cmd)) in cases.iter().enumerate() {
+            let (body, _) =
+                create_session(&state, &mut cmd_rx, json!({"agent_kind": kind})).await;
+            let session_id = body["id"].as_str().unwrap().to_string();
+            if let Some(acp) = acp_id {
+                state
+                    .manager
+                    .handle_machine_message(
+                        "machine-a",
+                        MachineToHub::AgentSessionUpdate {
+                            session_id: session_id.clone(),
+                            status: Some(offdesk_protocol::AgentSessionStatus::Idle),
+                            title: None,
+                            acp_session_id: Some((*acp).to_string()),
+                            available_models: None,
+                            current_model_id: None,
+                        },
+                    )
+                    .await;
+            }
+
+            // Lease check: missing device_id is 403.
+            let (status, _) = request(
+                &state,
+                Method::POST,
+                &format!("/api/agent-sessions/{session_id}/open-terminal"),
+                Some(json!({})),
+            )
+            .await;
+            assert_eq!(status, StatusCode::FORBIDDEN);
+
+            // Spawn fake machine responder for CreateTerminal.
+            let mgr = state.manager.clone();
+            let expected_term_id = format!("term-open-{idx}");
+            let term_id_for_task = expected_term_id.clone();
+            let expected_cmd_owned = (*expected_cmd).to_string();
+            let responder = tokio::spawn(async move {
+                let cmd = cmd_rx.recv().await.expect("CreateTerminal command");
+                match cmd {
+                    HubToMachine::CreateTerminal {
+                        request_id,
+                        cwd,
+                        startup_command,
+                        ..
+                    } => {
+                        assert_eq!(cwd, "/work/repo");
+                        assert_eq!(startup_command.as_deref(), Some(expected_cmd_owned.as_str()));
+                        mgr.handle_machine_message(
+                            "machine-a",
+                            MachineToHub::TerminalCreated {
+                                request_id,
+                                terminal_id: term_id_for_task,
+                                title: "resumed".to_string(),
+                                cwd,
+                                cols: 120,
+                                rows: 36,
+                            },
+                        )
+                        .await;
+                    }
+                    other => panic!("expected CreateTerminal, got {other:?}"),
+                }
+                cmd_rx
+            });
+
+            let (status, body) = request(
+                &state,
+                Method::POST,
+                &format!("/api/agent-sessions/{session_id}/open-terminal"),
+                Some(json!({"device_id": "device-a"})),
+            )
+            .await;
+            cmd_rx = responder.await.unwrap();
+
+            assert_eq!(status, StatusCode::OK, "open-terminal failed for {kind}: {body}");
+            assert_eq!(body["terminal_id"], expected_term_id);
+            assert_eq!(body["machine_id"], "machine-a");
+            assert_eq!(body["agent_kind"], *kind);
+        }
     }
 }

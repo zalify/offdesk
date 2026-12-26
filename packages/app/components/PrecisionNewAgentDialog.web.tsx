@@ -36,6 +36,8 @@ import {
   DialogTitle,
   InlineMachineUsageStrip,
   Input,
+  SegmentedControl,
+  SegmentedControlItem,
   Select,
   SelectItem,
   SelectPopup,
@@ -45,6 +47,7 @@ import {
 } from "@/components/odk-ui";
 
 export type NewAgentEngine = "antigravity" | "claude" | "codex";
+export type NewAgentSessionMode = "pty" | "structured";
 
 export interface NewChatMachineOption {
   id: string;
@@ -59,6 +62,7 @@ export interface NewAgentPayload {
   worktree?: boolean;
   model?: string;
   effort?: string;
+  sessionMode?: NewAgentSessionMode;
   name: string;
   handle?: string;
   role?: string;
@@ -109,6 +113,7 @@ export function PrecisionNewAgentDialog({
   );
   const modelUsage = useMachineModelUsage(open);
   const [engine, setEngine] = useState<NewAgentEngine>("antigravity");
+  const [sessionMode, setSessionMode] = useState<NewAgentSessionMode>("pty");
   const [cwd, setCwd] = useState<string>(defaultCwd || recentCwds[0] || "~");
   const [worktree, setWorktree] = useState<boolean>(false);
   const [agentName, setAgentName] = useState<string>("");
@@ -136,6 +141,7 @@ export function PrecisionNewAgentDialog({
     if (!justOpened) return;
     setError(null);
     setSubmitting(false);
+    setSessionMode("pty");
     setWorktree(false);
     setAgentName("");
     setAgentHandle("");
@@ -283,9 +289,10 @@ export function PrecisionNewAgentDialog({
         machineId: machineId.trim(),
         engine,
         cwd: cwd.trim(),
-        worktree: worktree || undefined,
+        worktree: sessionMode === "pty" && worktree ? true : undefined,
         model: selectedModel || undefined,
         effort: selectedEffort || undefined,
+        sessionMode,
         name: agentName.trim(),
         handle: normalizeCompactAgentHandle(agentHandle) || undefined,
         role: agentRole.trim() || undefined,
@@ -497,6 +504,45 @@ export function PrecisionNewAgentDialog({
           ) : null}
         </div>
 
+        {/* Session mode selector: Structured Native vs Terminal PTY */}
+        <div className="flex flex-col gap-1.5">
+          <label className="text-xs font-medium text-foreground-secondary">
+            {isZh ? "运行模式" : "Session mode"}
+          </label>
+          <SegmentedControl
+            size="sm"
+            aria-label={isZh ? "运行模式" : "Session mode"}
+            data-testid="new-agent-session-mode"
+            className="w-full"
+          >
+            <SegmentedControlItem
+              aria-pressed={sessionMode === "structured"}
+              data-testid="new-agent-mode-structured"
+              onClick={() => setSessionMode("structured")}
+              className="flex-1 justify-center text-xs"
+            >
+              {isZh ? "原生结构化模式（免终端，秒切模型）" : "Structured Native (no PTY)"}
+            </SegmentedControlItem>
+            <SegmentedControlItem
+              aria-pressed={sessionMode === "pty"}
+              data-testid="new-agent-mode-pty"
+              onClick={() => setSessionMode("pty")}
+              className="flex-1 justify-center text-xs"
+            >
+              {isZh ? "终端 PTY 模式" : "Terminal PTY"}
+            </SegmentedControlItem>
+          </SegmentedControl>
+          <div className="text-[11px] text-foreground-muted">
+            {sessionMode === "structured"
+              ? isZh
+                ? "直接走原生协议（免终端，秒切模型），支持闲置休眠后发消息自动无感恢复，随时可切入终端接管。"
+                : "Runs natively without a PTY — instant model switch, serverless auto-resume on prompt, and 1-click Open in Terminal."
+              : isZh
+                ? "在独立 PTY 终端中运行，支持交互式 TUI 与独立 Git 工作区。"
+                : "Runs in a dedicated PTY terminal with interactive TUI and optional git worktree."}
+          </div>
+        </div>
+
         {/* Model & Effort selectors (populated dynamically from the selected machine's CLI) */}
         {activeEngineSpec && activeEngineSpec.models.length > 0 ? (
           <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
@@ -614,20 +660,22 @@ export function PrecisionNewAgentDialog({
           ) : null}
         </div>
 
-        <div className="flex">
-          <ActionChip
-            active={worktree}
-            onClick={() => setWorktree((v) => !v)}
-            className="h-7 rounded-lg px-2.5 text-xs"
-          >
-            <GitBranch
-              size={13}
-              strokeWidth={1.8}
-              className={worktree ? "text-brand" : undefined}
-            />
-            <span>{isZh ? "单独开一份代码来改" : "Work in a separate copy"}</span>
-          </ActionChip>
-        </div>
+        {sessionMode === "pty" ? (
+          <div className="flex">
+            <ActionChip
+              active={worktree}
+              onClick={() => setWorktree((v) => !v)}
+              className="h-7 rounded-lg px-2.5 text-xs"
+            >
+              <GitBranch
+                size={13}
+                strokeWidth={1.8}
+                className={worktree ? "text-brand" : undefined}
+              />
+              <span>{isZh ? "单独开一份代码来改" : "Work in a separate copy"}</span>
+            </ActionChip>
+          </div>
+        ) : null}
 
         {error ? (
           <div className="rounded-lg bg-danger/10 px-3 py-2 text-xs text-danger">
