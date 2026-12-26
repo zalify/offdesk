@@ -218,7 +218,12 @@ impl MachineManager {
         let (agent_is_running, sleep_state) = match self.db.get() {
             Ok(conn) => {
                 let running = agent_running(&conn, terminal_id);
-                let sleep = self.terminal_sleep_state(&conn, terminal_id);
+                let mut sleep = self.terminal_sleep_state(&conn, terminal_id);
+                if sleep == BotSleepState::Active
+                    && !self.terminal_ready_for_prompt_delivery(&conn, terminal_id)
+                {
+                    sleep = BotSleepState::Waking;
+                }
                 (running, sleep)
             }
             Err(_) => (false, BotSleepState::Active),
@@ -656,11 +661,15 @@ impl MachineManager {
                     }
                 }
                 let sent = if claimed.len() == 1 {
-                    if claimed[0].kind == "group_turn" {
-                        let body = bot_messages::delivery_text(claimed[0]);
-                        self.type_body(&machine_id, &target_terminal_id, body).await
+                    let raw = bot_messages::delivery_text(claimed[0]);
+                    if claimed[0].kind == "group_turn"
+                        || claimed[0].kind == "context_handoff"
+                        || raw.contains('\n')
+                        || raw.chars().count() > crate::prompt_queue::PASTE_THRESHOLD_CHARS
+                    {
+                        self.type_body(&machine_id, &target_terminal_id, raw).await
                     } else {
-                        let line = sanitize_prompt_body(&bot_messages::delivery_text(claimed[0]));
+                        let line = sanitize_prompt_body(&raw);
                         self.type_line(&machine_id, &target_terminal_id, line).await
                     }
                 } else {
@@ -1851,5 +1860,88 @@ mod tests {
             }
             other => panic!("expected SendAgentKeys to t-sub-new, got {other:?}"),
         }
+    }
+
+    #[tokio::test]
+    async fn context_handoff_uses_bracketed_paste_and_waits_for_prompt_ready() {
+        let mut f = fixture(Some(RunAgent::Codex), false).await;
+        let (_id, rx) = f
+            .manager
+            .register_machine_with_capabilities(
+                info(),
+                Some("u1".into()),
+                vec![
+                    AGENT_KEYS_CAPABILITY.to_string(),
+                    offdesk_protocol::AGENT_PASTE_CAPABILITY.to_string(),
+                ],
+            )
+            .await;
+        f.rx = rx;
+        f.manager
+            .handle_machine_message("m1", MachineToHub::ExistingTerminals { terminals: vec![term()] })
+            .await;
+
+        let (bot_id, msg_id) = {
+            let conn = f.manager.db.get().unwrap();
+            let probe = crate::db::terminal_bots::find_bot_for_terminal(&conn, "u1", "t1")
+                .unwrap()
+                .unwrap();
+            // Simulate Bot in `waking` state (right after `TerminalWoke`, before `TerminalPromptReady`).
+            crate::db::terminal_bots::compare_and_set_sleep_state(
+                &conn,
+                &probe.id,
+                &[BotSleepState::Active],
+                BotSleepState::Waking,
+                None,
+            )
+            .unwrap();
+            let handoff_text = format!(
+                "[Offdesk] 你的运行引擎已从 Claude 切换为 Codex。请先运行 offdesk dossier 读取你的档案，然后无缝继续之前的工作。最近对话上下文：{}",
+                "用户：继续整理数据并输出结论 | Bot：收到，正在核对 21,955 条记录。".repeat(4)
+            );
+            let id = bot_messages::queue_context_handoff_id(&conn, "u1", &probe.id, &handoff_text)
+                .unwrap()
+                .unwrap();
+            (probe.id, id)
+        };
+
+        // 1. Even after `TerminalWoke` makes the terminal reachable, `context_handoff` MUST hold
+        //    as `held_waking` until `TerminalPromptReady` confirms the new engine's TUI is mounted!
+        f.manager
+            .handle_machine_message(
+                "m1",
+                MachineToHub::TerminalWoke {
+                    request_id: "w-handoff".into(),
+                    terminal_id: "t1".into(),
+                },
+            )
+            .await;
+        assert_eq!(f.manager.deliver_due_bot_messages().await, 0);
+        assert_eq!(msg_status(&f, &msg_id), "held_waking");
+        assert!(f.rx.try_recv().is_err(), "must NOT type context_handoff before TerminalPromptReady");
+
+        // 2. Once `TerminalPromptReady` arrives, `context_handoff` flushes immediately via
+        //    `AgentKey::Paste` + `AgentKey::Enter` (NOT raw `AgentKey::Text`)!
+        f.manager
+            .handle_machine_message(
+                "m1",
+                MachineToHub::TerminalPromptReady {
+                    terminal_id: "t1".into(),
+                },
+            )
+            .await;
+        assert_eq!(msg_status(&f, &msg_id), "delivered");
+        let (terminal, sent) = keys(f.rx.try_recv().expect("SendAgentKeys context_handoff"));
+        assert_eq!(terminal, "t1");
+        assert_eq!(sent.len(), 2);
+        match &sent[0] {
+            AgentKey::Paste(body) => {
+                assert!(body.contains("从 Claude 切换为 Codex"), "{body}");
+                assert!(body.contains("offdesk dossier"), "{body}");
+            }
+            other => panic!("expected AgentKey::Paste for context_handoff, got {other:?}"),
+        }
+        assert_eq!(sent[1], AgentKey::Enter);
+        let _ = bot_id;
     }
 }

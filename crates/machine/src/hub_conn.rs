@@ -2290,6 +2290,8 @@ async fn handle_hub_message(
             let pty = pty.clone();
             let attach_mgr = attach_mgr.clone();
             let send_tx = send_tx.clone();
+            let path_cache = transcript_path_cache.clone();
+            let transcript_cmd_tx = transcript_cmd_tx.clone();
             tokio::spawn(async move {
                 let attach_subscribers = attach_mgr.subscriber_count(&terminal_id).await;
                 let last_human_input_ms = attach_mgr.last_typed_input(&terminal_id);
@@ -2307,6 +2309,12 @@ async fn handle_hub_message(
 
                 match result {
                     Ok(outcome) => {
+                        path_cache.invalidate(&terminal_id);
+                        let _ = transcript_cmd_tx.send(
+                            crate::transcript_watcher::WatcherCommand::Invalidate {
+                                terminal_id: terminal_id.clone(),
+                            },
+                        );
                         if !require_idle {
                             attach_mgr.close_session(&terminal_id).await;
                         }
@@ -2354,6 +2362,8 @@ async fn handle_hub_message(
         } => {
             let pty = pty.clone();
             let send_tx = send_tx.clone();
+            let path_cache = transcript_path_cache.clone();
+            let transcript_cmd_tx = transcript_cmd_tx.clone();
             let mut signals_rx = agent_signals.subscribe();
             tokio::spawn(async move {
                 let pty_for_wake = pty.clone();
@@ -2389,6 +2399,15 @@ async fn handle_hub_message(
                         return;
                     }
                 };
+
+                // Clear any cached pre-switch transcript path so AgentTranscript and
+                // TranscriptWatcher never serve the previous engine's JSONL file after wake.
+                path_cache.invalidate(&terminal_id);
+                let _ = transcript_cmd_tx.send(
+                    crate::transcript_watcher::WatcherCommand::Invalidate {
+                        terminal_id: terminal_id.clone(),
+                    },
+                );
 
                 let _ = send_tx
                     .send(OutboundHubMessage::Json(MachineToHub::TerminalWoke {

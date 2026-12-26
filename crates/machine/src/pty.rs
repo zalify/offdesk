@@ -3402,11 +3402,15 @@ fn screen_has_codex_ready_ui(screen: &str) -> bool {
         .take(10)
         .any(|line| {
             let lc = line.to_ascii_lowercase();
+            // Require an interactive prompt or bottom TUI status bar — never match
+            // the top startup banner ("OpenAI Codex") alone, which prints before
+            // Codex finishes mounting its input reader and warnings footer.
             line.starts_with('›')
                 || line.starts_with('❯')
                 || lc.contains("? for shortcuts")
                 || lc.contains("context left")
-                || lc.contains("openai codex")
+                || lc.contains("^x b cycle")
+                || lc.contains("f2 to view")
         })
 }
 
@@ -4217,10 +4221,14 @@ fn is_switch_command(keys: &[offdesk_protocol::AgentKey]) -> bool {
 }
 
 /// How long to let the agent take in what was just typed before an Enter: a long paste
-/// takes a moment to land (Claude folds it into "[Pasted text]").
+/// or long text burst takes a moment to land so the TUI (e.g. Codex paste-burst guard or
+/// Claude "[Pasted text]" folding) commits the input before receiving Enter.
 fn settle_ms(key: &offdesk_protocol::AgentKey) -> u64 {
     use offdesk_protocol::AgentKey;
     match key {
+        AgentKey::Text(text) if text.len() > 120 => {
+            (250 + text.len() as u64 / 20).min(1_500)
+        }
         AgentKey::Text(_) => 150,
         AgentKey::Paste(text) => (150 + text.len() as u64 / 40).min(1_500),
         _ => 0,
@@ -4594,6 +4602,7 @@ mod tests {
         use offdesk_protocol::AgentKey;
         assert_eq!(bracketed_paste("a\nb"), b"\x1b[200~a\nb\x1b[201~".to_vec());
         assert_eq!(settle_ms(&AgentKey::Text("hi".into())), 150);
+        assert!(settle_ms(&AgentKey::Text("x".repeat(1_000))) >= 300);
         assert_eq!(settle_ms(&AgentKey::Paste("hi".into())), 150);
         assert_eq!(settle_ms(&AgentKey::Paste("x".repeat(20_000))), 650);
         assert_eq!(settle_ms(&AgentKey::Enter), 0);
@@ -5773,6 +5782,20 @@ mod tests {
         assert!(!codex_gate.poll(Some(RunAgent::Codex), &shell_echo));
         assert!(!codex_gate.poll(Some(RunAgent::Codex), &shell_echo));
 
+        // Codex top startup banner alone ("OpenAI Codex (v0.180.0)") must NOT pass
+        // before its interactive prompt or bottom status bar mounts.
+        let codex_banner_only = PromptReadySample {
+            detected_agent: Some(RunAgent::Codex),
+            screen: Some(
+                ">_ OpenAI Codex (v0.180.0)\n~/Offdesk/outputs/geo-research\npermissions: YOLO mode"
+                    .into(),
+            ),
+            has_open_session: false,
+            ..Default::default()
+        };
+        assert!(!codex_gate.poll(Some(RunAgent::Codex), &codex_banner_only));
+        assert!(!codex_gate.poll(Some(RunAgent::Codex), &codex_banner_only));
+
         // Once Codex TUI renders its prompt/footer, passes after 2 polls (400ms).
         let codex_tui = PromptReadySample {
             detected_agent: Some(RunAgent::Codex),
@@ -5782,6 +5805,20 @@ mod tests {
         };
         assert!(!codex_gate.poll(Some(RunAgent::Codex), &codex_tui));
         assert!(codex_gate.poll(Some(RunAgent::Codex), &codex_tui));
+
+        // Codex v0.180.0 footer ("Local  ^x b cycle" / "4 warnings · f2 to view") also passes in 2 polls.
+        let mut codex_180_gate = PromptReadyGate::new();
+        let codex_180_tui = PromptReadySample {
+            detected_agent: Some(RunAgent::Codex),
+            screen: Some(
+                ">_ OpenAI Codex (v0.180.0)\nLocal  ^x b cycle\nGPT-6.3 Astra high\n4 warnings · f2 to view"
+                    .into(),
+            ),
+            has_open_session: false,
+            ..Default::default()
+        };
+        assert!(!codex_180_gate.poll(Some(RunAgent::Codex), &codex_180_tui));
+        assert!(codex_180_gate.poll(Some(RunAgent::Codex), &codex_180_tui));
 
         // Unknown future Codex TUI still passes via 20-poll (4.0s) idle safety net.
         let mut fallback_gate = PromptReadyGate::new();

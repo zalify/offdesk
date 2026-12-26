@@ -15,6 +15,7 @@ import {
   formatCompactTokens,
   formatShortModelLabel,
   isDestructiveSlashCommand,
+  isModelCompatibleWithEngine,
   resolveEffectiveModelAndEffort,
   type ComposerEngineSpec,
   type SessionUsageSummary,
@@ -510,7 +511,13 @@ export function PrecisionComposerControls({
     resolved.effortSource !== "none"
       ? `${resolved.modelLabel} · ${resolved.effortDisplay}`
       : resolved.modelLabel;
-  const liveModelId = (sessionUsage?.model ?? "").trim();
+  const liveModelId = isModelCompatibleWithEngine(
+    spec.engine,
+    sessionUsage?.model,
+    spec.models,
+  )
+    ? (sessionUsage?.model ?? "").trim()
+    : "";
 
   const usageMetrics = computeUsageMetrics(sessionUsage);
   const supportsCompact = spec.slashCommands.some(

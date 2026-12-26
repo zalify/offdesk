@@ -483,10 +483,66 @@ export interface ResolvedModelAndEffort {
 }
 
 /**
+ * Returns `false` when `rawModel` clearly belongs to a different agent engine than
+ * `engine` (e.g. a stale `claude-opus-5-6` cached before switching to `codex`, or a
+ * stale `gpt-6.3-astra` after switching to `claude` or `antigravity`).
+ *
+ * - `codex` runs OpenAI / GPT / Codex models — never Claude or Gemini models.
+ * - `claude` runs Claude models — never GPT / Codex or Gemini models.
+ * - `antigravity` / `gemini` runs both Gemini and Claude models — never GPT / Codex models.
+ */
+export function isModelCompatibleWithEngine(
+  engine: ComposerEngineSpec["engine"],
+  rawModel: string | null | undefined,
+  knownModels?: readonly EngineModelOption[],
+): boolean {
+  const trimmed = (rawModel ?? "").trim();
+  if (!trimmed) return true;
+  if (trimmed === DEFAULT_MODEL_ID) return true;
+  const lower = trimmed.toLowerCase();
+  const baseLower = splitModelEffort(trimmed).modelId.toLowerCase();
+  if (
+    knownModels?.some(
+      (m) => m.id.toLowerCase() === lower || m.id.toLowerCase() === baseLower,
+    )
+  ) {
+    return true;
+  }
+
+  const isClaudeFamily =
+    lower.startsWith("claude-") ||
+    lower.includes("opus") ||
+    lower.includes("sonnet") ||
+    lower.includes("haiku") ||
+    lower.includes("fable");
+  const isGeminiFamily = lower.includes("gemini");
+  const isCodexFamily =
+    lower.startsWith("gpt-") ||
+    lower.includes("codex") ||
+    /^o[134](?:$|-)/.test(lower);
+
+  switch (engine) {
+    case "codex":
+      return !isClaudeFamily && !isGeminiFamily;
+    case "claude":
+      return !isCodexFamily && !isGeminiFamily;
+    case "antigravity":
+    case "gemini":
+      return !isCodexFamily;
+    default:
+      return true;
+  }
+}
+
+/**
  * Resolve trustworthy model & effort state with strict priority:
  * - Model: pending switch > live CLI session model > saved local preference > spec default
  * - Effort: pending switch > effort the live model id carries (`gemini-4-neon-high`) >
  *   saved explicit choice > matched model's defaultEffort > fallback
+ *
+ * Models that belong to a different engine (e.g. a stale `claude-opus-5-6` carried over
+ * right after switching a Bot from Claude to Codex) are ignored so the composer never
+ * displays a cross-engine model pill.
  */
 export function resolveEffectiveModelAndEffort(params: {
   spec: ComposerEngineSpec;
@@ -499,13 +555,35 @@ export function resolveEffectiveModelAndEffort(params: {
 }): ResolvedModelAndEffort {
   const {
     spec,
-    liveModel,
-    pendingModel,
-    savedModel,
+    liveModel: rawLiveModel,
+    pendingModel: rawPendingModel,
+    savedModel: rawSavedModel,
     pendingEffort,
     savedEffort,
     isZh,
   } = params;
+
+  const liveModel = isModelCompatibleWithEngine(
+    spec.engine,
+    rawLiveModel,
+    spec.models,
+  )
+    ? rawLiveModel
+    : null;
+  const pendingModel = isModelCompatibleWithEngine(
+    spec.engine,
+    rawPendingModel,
+    spec.models,
+  )
+    ? rawPendingModel
+    : null;
+  const savedModel = isModelCompatibleWithEngine(
+    spec.engine,
+    rawSavedModel,
+    spec.models,
+  )
+    ? rawSavedModel
+    : null;
 
   const inferModelId = (raw: string | null | undefined): string => {
     const lower = (raw ?? "").trim().toLowerCase();

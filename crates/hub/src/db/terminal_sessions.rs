@@ -146,6 +146,24 @@ pub fn clear_hibernated(conn: &Connection, id: &str) -> rusqlite::Result<()> {
     Ok(())
 }
 
+/// Update `resume_json` and clear stale `agent_session_ref` when a terminal
+/// switches coding-agent runtime, so offline transcript lookups never fall back
+/// to the previous engine's session file.
+pub fn set_runtime_target(
+    conn: &Connection,
+    id: &str,
+    resume_json: &str,
+) -> rusqlite::Result<()> {
+    conn.execute(
+        "UPDATE terminal_sessions
+         SET resume_json = ?1,
+             agent_session_ref = NULL
+         WHERE id = ?2 AND destroyed_at IS NULL",
+        params![resume_json, id],
+    )?;
+    Ok(())
+}
+
 /// Whether a terminal session is currently marked hibernated (and not destroyed).
 pub fn is_hibernated(conn: &Connection, id: &str) -> rusqlite::Result<bool> {
     let flag: Option<bool> = conn

@@ -3038,6 +3038,49 @@ export function usePrecisionTranscripts({
       delete next[threadId];
       return next;
     });
+    setBackgroundTailByThread((prev) => {
+      if (!(threadId in prev)) return prev;
+      const next = { ...prev };
+      delete next[threadId];
+      return next;
+    });
+    setUsageByThread((prev) => {
+      if (!(threadId in prev)) return prev;
+      const next = { ...prev };
+      delete next[threadId];
+      return next;
+    });
+    setPendingTurnSinceByThread((prev) => {
+      if (!(threadId in prev)) return prev;
+      const next = { ...prev };
+      delete next[threadId];
+      return next;
+    });
+    setSendingByThread((prev) => {
+      if (!(threadId in prev)) return prev;
+      const next = { ...prev };
+      delete next[threadId];
+      return next;
+    });
+    setInterruptedAtByThread((prev) => {
+      if (!(threadId in prev)) return prev;
+      const next = { ...prev };
+      delete next[threadId];
+      return next;
+    });
+    setSendErrorByThread((prev) => {
+      if (!(threadId in prev)) return prev;
+      const next = { ...prev };
+      delete next[threadId];
+      return next;
+    });
+    setUnconfirmedTextByThread((prev) => {
+      if (!(threadId in prev)) return prev;
+      const next = { ...prev };
+      delete next[threadId];
+      return next;
+    });
+    persistOptimisticTurn(threadId, null);
     delete transcriptTailRef.current[threadId];
     delete readToRef.current[threadId];
     delete earlierCountRef.current[threadId];
@@ -3059,6 +3102,64 @@ export function usePrecisionTranscripts({
         q.queryKey[3] === threadId,
     });
   }, []);
+
+  // Automatically clear stale cached model/usage & pending-turn spinner when an
+  // existing thread switches engines (e.g. Claude -> Codex via CLI or another tab).
+  const prevEngineByThreadRef = useRef<Map<string, string>>(new Map());
+  useEffect(() => {
+    const normalizeEngine = (raw?: string | null): string | null => {
+      const lower = (raw ?? "").trim().toLowerCase();
+      if (!lower || lower === "terminal" || lower === "other") return null;
+      if (lower.includes("codex")) return "codex";
+      if (lower.includes("antigravity") || lower === "agy" || lower.includes("gemini")) {
+        return "antigravity";
+      }
+      if (lower.includes("claude")) return "claude";
+      return null;
+    };
+    const nextById = new Map<string, string>();
+    for (const bot of hubBots ?? []) {
+      if (bot.archived_at || !bot.terminal_id) continue;
+      const eng = normalizeEngine(bot.engine);
+      if (eng) nextById.set(bot.terminal_id, eng);
+    }
+    for (const run of hubSnapshot?.agent_runs ?? []) {
+      if (!run.terminal_id || run.ended_at_ms || run.status === "done") continue;
+      const eng = normalizeEngine(run.agent);
+      if (eng) nextById.set(run.terminal_id, eng);
+    }
+    const switchedIds: string[] = [];
+    for (const [tid, eng] of nextById.entries()) {
+      const prev = prevEngineByThreadRef.current.get(tid);
+      if (prev && prev !== eng) {
+        switchedIds.push(tid);
+      }
+      prevEngineByThreadRef.current.set(tid, eng);
+    }
+    if (switchedIds.length === 0) return;
+    setUsageByThread((prev) => {
+      let changed = false;
+      const next = { ...prev };
+      for (const tid of switchedIds) {
+        if (tid in next) {
+          delete next[tid];
+          changed = true;
+        }
+      }
+      return changed ? next : prev;
+    });
+    setPendingTurnSinceByThread((prev) => {
+      let changed = false;
+      const next = { ...prev };
+      for (const tid of switchedIds) {
+        if (tid in next) {
+          delete next[tid];
+          changed = true;
+        }
+      }
+      return changed ? next : prev;
+    });
+  }, [hubBots, hubSnapshot?.agent_runs]);
 
   const retryLastUnconfirmed = useCallback(
     (thread: LocalAgentTaskRecord) => {

@@ -7,6 +7,7 @@ import {
   getComposerEngineSpec,
   isDestructiveSlashCommand,
   isInstantControlSlashCommand,
+  isModelCompatibleWithEngine,
   mergeSessionUsage,
   resolveComposerEngineBrand,
   resolveEffectiveModelAndEffort,
@@ -262,14 +263,59 @@ describe("a session that switched to Antigravity (OFF-218)", () => {
 
   it("names a model the list doesn't have, without the effort in its name", () => {
     const resolved = resolveEffectiveModelAndEffort({
-      spec: getComposerEngineSpec("claude")!,
-      liveModel: "gemini-4-neon-high",
+      spec: getComposerEngineSpec("antigravity")!,
+      liveModel: "gemini-5-nova-high",
       isZh: true,
     });
     expect(resolved.matchedModel).toBeUndefined();
-    expect(resolved.modelLabel).toBe("Gemini 4 Neon");
+    expect(resolved.modelLabel).toBe("Gemini 5 Nova");
     expect(resolved.effortDisplay).toBe("High");
     expect(formatModelLabel("claude-fable-5-2")).toBe("Fable 5.2");
+  });
+
+  it("never displays a stale Claude model on Codex or a stale GPT model on Claude/Antigravity after runtime switch", () => {
+    const codexSpec = getComposerEngineSpec("codex")!;
+    const claudeSpec = getComposerEngineSpec("claude")!;
+    const agySpec = getComposerEngineSpec("antigravity")!;
+
+    expect(isModelCompatibleWithEngine("codex", "claude-opus-5-6")).toBe(false);
+    expect(isModelCompatibleWithEngine("codex", "gpt-6.3-astra")).toBe(true);
+    expect(isModelCompatibleWithEngine("claude", "gpt-6.3-astra")).toBe(false);
+    expect(isModelCompatibleWithEngine("antigravity", "gpt-6.3-astra")).toBe(false);
+    expect(isModelCompatibleWithEngine("antigravity", "claude-opus-5-5-high")).toBe(true);
+
+    // Switched Claude -> Codex while stale `claude-opus-5-6` is still in usage/prefs:
+    // MUST fall back to Codex's model (`GPT-6.3-Astra · High`), NEVER `Opus 5.6 · Default`!
+    const codexResolved = resolveEffectiveModelAndEffort({
+      spec: codexSpec,
+      liveModel: "claude-opus-5-6",
+      savedModel: "claude-opus-5-6",
+      isZh: false,
+    });
+    expect(codexResolved.modelLabel).toBe("GPT-6.3-Astra");
+    expect(codexResolved.modelLabel).not.toContain("Opus");
+    expect(codexResolved.effortDisplay).toBe("High");
+    expect(codexResolved.modelSource).toBe("default");
+
+    // Switched Codex -> Claude while stale `gpt-6.3-astra` is still cached:
+    const claudeResolved = resolveEffectiveModelAndEffort({
+      spec: claudeSpec,
+      liveModel: "gpt-6.3-astra",
+      savedModel: "gpt-6.3-astra",
+      isZh: false,
+    });
+    expect(claudeResolved.modelLabel).toBe("Opus 5.5");
+    expect(claudeResolved.modelLabel).not.toContain("GPT");
+    expect(claudeResolved.modelSource).toBe("default");
+
+    // Switched Codex -> Antigravity while stale `gpt-6.3-astra` is still cached:
+    const agyResolved = resolveEffectiveModelAndEffort({
+      spec: agySpec,
+      liveModel: "gpt-6.3-astra",
+      isZh: false,
+    });
+    expect(agyResolved.modelLabel).toBe("Gemini 4 Neon");
+    expect(agyResolved.modelSource).toBe("default");
   });
 
   it("keeps a switch that waits for the turn to end ahead of the live effort", () => {

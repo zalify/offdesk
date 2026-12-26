@@ -675,4 +675,98 @@ describe("buildThreadLiveActivityMap", () => {
     expect(activity?.summary).not.toContain("`");
     expect(activity?.summary).toBe("正在思考与执行…");
   });
+
+  it("clears stale Thinking & working state once a runtime switch settles the old run to done and opens an idle run on the new engine", () => {
+    const thread = makeThread("t-geo", "GEO 实验室", now - 2_000);
+    // Before switch settles: open Claude working run shows Thinking & working.
+    const before = buildThreadLiveActivityMap({
+      threads: [thread],
+      hubSnapshot: {
+        snapshot_seq: 9,
+        machines: [],
+        terminals: [
+          {
+            id: "t-geo",
+            machine_id: "mac-1",
+            title: "GEO 实验室",
+            cwd: "/home/chareice/Offdesk/outputs/geo-research",
+            cols: 120,
+            rows: 36,
+            reachable: true,
+            last_activity_ms: now - 1_000,
+          },
+        ],
+        machine_stats: [],
+        control_leases: [],
+        agent_runs: [
+          {
+            id: "r-old-claude",
+            machine_id: "mac-1",
+            terminal_id: "t-geo",
+            agent: "claude",
+            cwd: "/home/chareice/Offdesk/outputs/geo-research",
+            status: "working",
+            started_at_ms: now - 162_000,
+            updated_at_ms: now - 1_000,
+          },
+        ],
+      },
+      transcriptsByThread: {},
+      isZh: false,
+      nowMs: now,
+    });
+    expect(before.get("t-geo")?.state).toBe("working");
+
+    // After runtime switch: old Claude run is `done` (`ended_at_ms` set) and new Codex run is `idle`
+    // (with cleared pendingTurnSince & cleared stale transcript).
+    const after = buildThreadLiveActivityMap({
+      threads: [{ ...thread, agentKind: "codex" }],
+      hubSnapshot: {
+        snapshot_seq: 10,
+        machines: [],
+        terminals: [
+          {
+            id: "t-geo",
+            machine_id: "mac-1",
+            title: "GEO 实验室",
+            cwd: "/home/chareice/Offdesk/outputs/geo-research",
+            cols: 120,
+            rows: 36,
+            reachable: true,
+            last_activity_ms: now - 500,
+          },
+        ],
+        machine_stats: [],
+        control_leases: [],
+        agent_runs: [
+          {
+            id: "r-old-claude",
+            machine_id: "mac-1",
+            terminal_id: "t-geo",
+            agent: "claude",
+            cwd: "/home/chareice/Offdesk/outputs/geo-research",
+            status: "done",
+            started_at_ms: now - 162_000,
+            updated_at_ms: now - 2_000,
+            ended_at_ms: now - 2_000,
+          },
+          {
+            id: "r-new-codex",
+            machine_id: "mac-1",
+            terminal_id: "t-geo",
+            agent: "codex",
+            cwd: "/home/chareice/Offdesk/outputs/geo-research",
+            status: "idle",
+            started_at_ms: now - 1_000,
+            updated_at_ms: now - 500,
+          },
+        ],
+      },
+      transcriptsByThread: {},
+      pendingTurnSinceByThread: {},
+      isZh: false,
+      nowMs: now,
+    });
+    expect(after.has("t-geo")).toBe(false);
+  });
 });
