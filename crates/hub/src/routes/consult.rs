@@ -434,23 +434,6 @@ async fn run_consult_route(
                 .map_err(db_err)?
                 {
                     Some("Recent identical consultation already completed".into())
-                } else if effective_config.max_per_task > 0
-                    && bot_consult::count_task_completed(
-                        conn,
-                        &uid,
-                        bot_id.as_deref(),
-                        task_ref.as_deref(),
-                        terminal_id.as_deref(),
-                    )
-                    .map_err(db_err)?
-                        >= effective_config.max_per_task
-                {
-                    Some("Task auto-consult limit reached".into())
-                } else if effective_config.daily_limit > 0
-                    && bot_consult::count_today_completed(conn, &uid, now).map_err(db_err)?
-                        >= effective_config.daily_limit
-                {
-                    Some("Daily auto-consult limit reached".into())
                 } else {
                     None
                 }
@@ -797,16 +780,18 @@ async fn get_config_route(
                 return Err(err_resp(StatusCode::NOT_FOUND, "bot not found"));
             }
         }
-        let (config, is_override) =
+        let (mut config, is_override) =
             bot_consult::resolve_config_with_override_flag(conn, &uid, bot_id.as_deref())
                 .map_err(db_err)?;
+        // Retired artificial numeric quotas: always report unlimited (0) even for legacy V1 rows.
+        config.max_per_task = 0;
+        config.daily_limit = 0;
         let today_used = bot_consult::count_today_completed(conn, &uid, now).map_err(db_err)?;
-        let daily_limit = config.daily_limit;
         Ok(ConsultConfigResponse {
             config,
             is_override,
             today_used,
-            daily_limit,
+            daily_limit: 0,
         })
     })
     .await?;
@@ -849,16 +834,18 @@ async fn put_config_route(
             let next = body.config.unwrap_or_default();
             bot_consult::set_user_config(conn, &uid, &next).map_err(db_err)?;
         }
-        let (config, is_override) =
+        let (mut config, is_override) =
             bot_consult::resolve_config_with_override_flag(conn, &uid, bot_id.as_deref())
                 .map_err(db_err)?;
+        // Retired artificial numeric quotas: always report unlimited (0) even for legacy V1 rows.
+        config.max_per_task = 0;
+        config.daily_limit = 0;
         let today_used = bot_consult::count_today_completed(conn, &uid, now).map_err(db_err)?;
-        let daily_limit = config.daily_limit;
         Ok(ConsultConfigResponse {
             config,
             is_override,
             today_used,
-            daily_limit,
+            daily_limit: 0,
         })
     })
     .await?;
@@ -1239,8 +1226,8 @@ mod tests {
             "Recent identical consultation already completed"
         );
 
-        // Enable optional max_per_task=1 -> different question on SAME task hits limit.
-        let (s, _) = call_with_headers(
+        // Legacy numeric quotas (max_per_task=1, daily_limit=1) are retired and normalized to 0.
+        let (s, legacy_resp) = call_with_headers(
             &state,
             Method::PUT,
             "/api/consult/config",
@@ -1251,64 +1238,15 @@ mod tests {
                     "effort": "high",
                     "allow_fallback": true,
                     "max_per_task": 1,
-                    "daily_limit": 0
-                }
-            })),
-        )
-        .await;
-        assert_eq!(s, StatusCode::OK);
-
-        // Different question on the SAME task hits max_per_task (1).
-        let (s, task_cap) = call_with_headers(
-            &state,
-            Method::POST,
-            "/api/consult",
-            &[(TERMINAL_ID_HEADER, "t1")],
-            Some(json!({
-                "reason": "tradeoff",
-                "question": "Different question on same task?",
-                "task_ref": "ODK-42"
-            })),
-        )
-        .await;
-        assert_eq!(s, StatusCode::OK);
-        assert_eq!(task_cap["status"], "skipped");
-        assert_eq!(task_cap["skip_reason"], "Task auto-consult limit reached");
-
-        // Lower daily_limit to 1 -> different question on different task hits daily limit.
-        let (s, _) = call_with_headers(
-            &state,
-            Method::PUT,
-            "/api/consult/config",
-            &[],
-            Some(json!({
-                "config": {
-                    "mode": "auto",
-                    "effort": "high",
-                    "allow_fallback": true,
-                    "max_per_task": 5,
                     "daily_limit": 1
                 }
             })),
         )
         .await;
         assert_eq!(s, StatusCode::OK);
-
-        let (s, day_cap) = call_with_headers(
-            &state,
-            Method::POST,
-            "/api/consult",
-            &[(TERMINAL_ID_HEADER, "t1")],
-            Some(json!({
-                "reason": "high_risk",
-                "question": "Another task question?",
-                "task_ref": "ODK-99"
-            })),
-        )
-        .await;
-        assert_eq!(s, StatusCode::OK);
-        assert_eq!(day_cap["status"], "skipped");
-        assert_eq!(day_cap["skip_reason"], "Daily auto-consult limit reached");
+        assert_eq!(legacy_resp["config"]["max_per_task"], 0);
+        assert_eq!(legacy_resp["config"]["daily_limit"], 0);
+        assert_eq!(legacy_resp["daily_limit"], 0);
 
         // Logs endpoint reports today_used == 1 and includes the completed + skipped logs.
         let (s, logs_resp) =
