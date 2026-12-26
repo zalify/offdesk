@@ -325,4 +325,98 @@ describe("uiUpdates", () => {
     stop();
     unsubMsg();
   });
+
+  it("auto-checks for OTA updates on foreground resume/focus with cooldown and periodic interval", async () => {
+    vi.useFakeTimers();
+    const docListeners = new Map<string, Set<() => void>>();
+    const winListeners = new Map<string, Set<() => void>>();
+    let visibilityState: "visible" | "hidden" = "visible";
+
+    vi.stubGlobal("document", {
+      get visibilityState() {
+        return visibilityState;
+      },
+      getElementById: () => null,
+      addEventListener: (event: string, fn: () => void) => {
+        if (!docListeners.has(event)) docListeners.set(event, new Set());
+        docListeners.get(event)!.add(fn);
+      },
+      removeEventListener: (event: string, fn: () => void) => {
+        docListeners.get(event)?.delete(fn);
+      },
+    });
+    vi.stubGlobal("window", {
+      addEventListener: (event: string, fn: () => void) => {
+        if (!winListeners.has(event)) winListeners.set(event, new Set());
+        winListeners.get(event)!.add(fn);
+      },
+      removeEventListener: (event: string, fn: () => void) => {
+        winListeners.get(event)?.delete(fn);
+      },
+    });
+
+    let uiCheckCalls = 0;
+    mocks.invoke.mockImplementation(async (cmd: string) => {
+      if (cmd === "ui_status") return baseStatus();
+      if (cmd === "ui_check") {
+        uiCheckCalls += 1;
+        return baseStatus();
+      }
+      return null;
+    });
+
+    const stop = ui.startUiUpdateLifecycle();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(uiCheckCalls).toBe(0);
+
+    // Focus immediately after boot is throttled by the 2-minute cooldown.
+    for (const fn of winListeners.get("focus") ?? []) fn();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(uiCheckCalls).toBe(0);
+
+    // After 2 minutes, returning to foreground triggers a silent ui_check.
+    await vi.advanceTimersByTimeAsync(ui.AUTO_CHECK_COOLDOWN_MS);
+    visibilityState = "visible";
+    for (const fn of docListeners.get("visibilitychange") ?? []) fn();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(uiCheckCalls).toBe(1);
+
+    // Immediate focus right after is throttled again.
+    for (const fn of winListeners.get("focus") ?? []) fn();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(uiCheckCalls).toBe(1);
+
+    // Staying in foreground for 5 minutes triggers the periodic background check.
+    await vi.advanceTimersByTimeAsync(ui.AUTO_CHECK_INTERVAL_MS);
+    expect(uiCheckCalls).toBe(2);
+
+    stop();
+  });
+
+  it("manual checkUiUpdate re-arms auto-reload and shows feedback toast when already up to date", async () => {
+    vi.useFakeTimers();
+    mocks.invoke.mockImplementation(async (cmd: string) => {
+      if (cmd === "ui_status") return baseStatus({ phase: "ready", pendingVersion: "rc-3" });
+      if (cmd === "ui_check") return baseStatus({ phase: "idle", pendingVersion: null });
+      return null;
+    });
+
+    const notices: WorkspaceMessage[] = [];
+    const unsubMsg = subscribeWorkspaceMessages((msg) => notices.push(msg));
+
+    const stop = ui.startUiUpdateLifecycle();
+    await vi.advanceTimersByTimeAsync(0);
+
+    // User cancels rc-3 countdown
+    notices.at(-1)!.action!.run();
+    expect(ui.getUiUpdateState().cancelledVersion).toBe("rc-3");
+
+    // Manual check clears cancelledVersion and displays an up-to-date toast
+    await ui.checkUiUpdate();
+    expect(ui.getUiUpdateState().cancelledVersion).toBeNull();
+    expect(notices.at(-1)?.text).toContain("up to date");
+
+    stop();
+    unsubMsg();
+  });
 });

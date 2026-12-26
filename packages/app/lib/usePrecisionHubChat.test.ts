@@ -321,6 +321,44 @@ describe("dispatchHubChatMessage", () => {
     expect(offlineRes.delivered).toBe(false);
     expect(offlineRes.error).toBe("Network offline");
   });
+
+  it("acquires machine control and retries once when /agent-sessions/{id}/prompt returns 403 or 409", async () => {
+    const fetchImpl = vi
+      .fn<HubFetchLike>()
+      .mockResolvedValueOnce(
+        new Response("Take control of the machine first", { status: 403 }),
+      )
+      .mockResolvedValueOnce(jsonResponse({ ok: true }, 200))
+      .mockResolvedValueOnce(new Response(null, { status: 204 }));
+
+    const result = await dispatchHubChatMessage(
+      {
+        sessionId: "sess-structured",
+        machineId: "mac-studio",
+        text: "ping",
+        deviceId: "dev-99",
+      },
+      {
+        fetchImpl,
+        baseUrl: "http://127.0.0.1:9090",
+        token: "tok-xyz",
+      },
+    );
+
+    expect(result.delivered).toBe(true);
+    expect(fetchImpl).toHaveBeenCalledTimes(3);
+    expect(fetchImpl).toHaveBeenNthCalledWith(
+      2,
+      "http://127.0.0.1:9090/api/mode/control",
+      expect.objectContaining({
+        method: "POST",
+        body: JSON.stringify({
+          machine_id: "mac-studio",
+          device_id: "dev-99",
+        }),
+      }),
+    );
+  });
 });
 
 describe("startHubAgentInFolder", () => {

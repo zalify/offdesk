@@ -304,13 +304,14 @@ describe("Seamless deduplication across Hub state, Inbox, Pull-Down Tray, Stacke
     expect(search.agents.map((a) => a.id)).toEqual(["bot-1"]);
     expect(search.threads).toEqual([]);
 
-    // Structured Bot thread is NOT terminal-backed even if snapshot.agent_sessions hasn't synced yet
+    // Structured Bot thread routes through sendPromptToLiveTerminal (/queue/steer)
+    // even before snapshot.agent_sessions has synced so sending never splits into hubChat.
     expect(
       isTerminalBackedThread(
         { id: "sess-struct-1", agentKind: "claude" },
         { terminals: [], agent_sessions: [] },
         [bot],
       ),
-    ).toBe(false);
+    ).toBe(true);
   });
 });

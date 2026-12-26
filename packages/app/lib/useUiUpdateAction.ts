@@ -9,6 +9,8 @@ import {
 } from "./uiUpdates";
 
 export interface UiUpdateAction {
+  /** Whether the native Tauri Web UI OTA bridge is enabled on this shell. */
+  enabled: boolean;
   /** Checking, downloading, verifying or applying. */
   inProgress: boolean;
   /** A downloaded UI bundle is waiting; one tap reloads into it. */
@@ -82,6 +84,7 @@ export function useUiUpdateAction(isZh: boolean): UiUpdateAction {
   }, [enabled, inProgress, readyToApply]);
 
   return {
+    enabled,
     inProgress,
     readyToApply,
     hasError: Boolean(status?.error),
