@@ -225,3 +225,52 @@ describe("renderSafeMarkdownHtml({ enableKitikLinks }) (ODK-467)", () => {
     expect(html).toContain("kitik://message/01J9Z123456789");
   });
 });
+
+describe("renderSafeMarkdownHtml safe <br> rendering", () => {
+  it("renders <br>, <br/>, <br />, and <BR> in paragraphs as <br />", () => {
+    const html = renderSafeMarkdownHtml(
+      "第一行 <br>第二行 <br/>第三行 <br />第四行 <BR>第五行",
+    );
+    expect(html).toBe(
+      "<p>第一行 <br />第二行 <br />第三行 <br />第四行 <br />第五行</p>\n",
+    );
+  });
+
+  it("keeps <br> escaped inside inline code spans and fenced code blocks", () => {
+    const md = [
+      "行内代码 `<br>` 与 `<br />` 应原样展示。",
+      "",
+      "```html",
+      "<div><br><br /></div>",
+      "```",
+    ].join("\n");
+
+    const html = renderSafeMarkdownHtml(md);
+    expect(html).toContain("<code>&lt;br&gt;</code>");
+    expect(html).toContain("<code>&lt;br /&gt;</code>");
+    expect(html).toContain(
+      '<pre><code class="language-html">&lt;div&gt;&lt;br&gt;&lt;br /&gt;&lt;/div&gt;\n</code></pre>',
+    );
+    expect(html).not.toContain("<br />");
+  });
+
+  it("keeps dangerous raw HTML and <br> with attributes strictly escaped", () => {
+    const md = [
+      '<br onclick="alert(1)">',
+      "<br style='color:red'>",
+      "<script>alert(1)</script>",
+      '<img src="x" onerror="alert(1)">',
+      "<div>a<br>b</div>",
+    ].join("\n\n");
+
+    const html = renderSafeMarkdownHtml(md);
+    expect(html).not.toContain("<script");
+    expect(html).not.toContain("<img");
+    expect(html).not.toContain("<div");
+    expect(html).not.toContain("<br");
+    expect(html).toContain("&lt;br onclick=&quot;alert(1)&quot;&gt;");
+    expect(html).toContain("&lt;script&gt;alert(1)&lt;/script&gt;");
+    expect(html).toContain("&lt;img src=&quot;x&quot; onerror=&quot;alert(1)&quot;&gt;");
+    expect(html).toContain("&lt;div&gt;a&lt;br&gt;b&lt;/div&gt;");
+  });
+});

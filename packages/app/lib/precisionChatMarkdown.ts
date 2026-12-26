@@ -1183,9 +1183,17 @@ export interface RenderSafeMarkdownOptions {
   enableKitikLinks?: boolean;
 }
 
+const SAFE_BR_HTML_RE = /^<br[ \t]*\/?>$/i;
+
 const SAFE_MARKED_RENDERER = (() => {
   const renderer = new marked.Renderer();
-  renderer.html = ({ text }: { text: string }) => escapeHtml(text);
+  renderer.html = ({ text }: { text: string }) => {
+    // Allow plain line-break tags (`<br>`, `<br/>`, `<br />`, case-insensitive)
+    // commonly used inside Markdown table cells and prose while keeping all
+    // other raw HTML (including `<br onclick=...>`) strictly escaped.
+    if (SAFE_BR_HTML_RE.test(text.trim())) return "<br />";
+    return escapeHtml(text);
+  };
   return renderer;
 })();
 
