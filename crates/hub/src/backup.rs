@@ -50,6 +50,29 @@ pub fn backup(database: &Path, target: &Path) -> Result<u64, String> {
     result
 }
 
+/// A copy of the database as it was before its rows got task ids (`db::task_ids`), kept beside
+/// it: the first start of a hub that adds them. That only adds columns, so a copy that can't be
+/// made (a full disk) is no reason not to start.
+pub fn before_task_ids(conn: &Connection, database: &Path) {
+    let is_there = |name: &str| {
+        conn.query_row("SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1)", [name], |r| {
+            r.get::<_, bool>(0)
+        })
+        .unwrap_or(false)
+    };
+    if !is_there("bot_work_items") || is_there("task_refs") {
+        return;
+    }
+    let target = database.with_extension("before-task-ids.db");
+    if target.exists() {
+        return;
+    }
+    match backup(database, &target) {
+        Ok(_) => tracing::info!("kept a copy of the database from before task ids at {}", target.display()),
+        Err(error) => tracing::warn!("could not copy the database before adding task ids: {error}"),
+    }
+}
+
 fn copy_into(database: &Path, partial: &Path) -> Result<u64, String> {
     let partial_str = partial.to_str().ok_or("the target path is not valid UTF-8")?;
     // Read-only: never creates, migrates or checkpoints the source.
@@ -147,6 +170,29 @@ mod tests {
         fs::write(&database, "not a database ".repeat(100)).unwrap();
         assert!(backup(&database, &target).is_err());
         assert_eq!(names(&dir), ["hub.db"]);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn the_database_is_copied_once_before_it_gets_task_ids() {
+        let dir = temp_dir();
+        let database = dir.join("hub.db");
+        let copy = dir.join("hub.before-task-ids.db");
+        let conn = Connection::open(&database).unwrap();
+        before_task_ids(&conn, &database);
+        assert!(!copy.exists(), "a new hub has nothing to keep");
+        conn.execute_batch("CREATE TABLE bot_work_items (id TEXT); INSERT INTO bot_work_items VALUES ('a');").unwrap();
+        before_task_ids(&conn, &database);
+        let kept = || Connection::open(&copy).unwrap().query_row("SELECT count(*) FROM bot_work_items", [], |r| r.get::<_, i64>(0)).unwrap();
+        assert_eq!(kept(), 1);
+        conn.execute_batch("INSERT INTO bot_work_items VALUES ('b');").unwrap();
+        before_task_ids(&conn, &database);
+        assert_eq!(kept(), 1, "the first copy stays as it was");
+        fs::remove_file(&copy).unwrap();
+        conn.execute_batch("CREATE TABLE task_refs (ref TEXT);").unwrap();
+        before_task_ids(&conn, &database);
+        assert!(!copy.exists(), "it has them already");
+        drop(conn);
         fs::remove_dir_all(dir).unwrap();
     }
 }

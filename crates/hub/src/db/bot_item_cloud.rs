@@ -9,8 +9,9 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 
 use super::bot_item_progress::PROGRESS_MERGE_MS;
-use super::bot_work_items::{clip, find_item, is_open_status, list_events_for_view, WorkItemEvent, WorkItemRow};
+use super::bot_work_items::{clip, find_item, find_item_by_id, is_open_status, list_events_for_view, WorkItemEvent, WorkItemRow};
 use super::terminal_bots::get_bot;
+use super::task_ids::{self, OnTask};
 use super::{local_task_refs, settings};
 
 /// One message's items, events per item and bytes (a server takes up to 1 MiB).
@@ -57,21 +58,6 @@ pub fn task_of(
     .optional()
 }
 
-/// The Cloud task a conversation was started on (`OFF-187`), while its work goes on.
-pub fn conversation_ref(conn: &Connection, terminal_id: &str) -> rusqlite::Result<Option<String>> {
-    let on: Option<String> = conn
-        .query_row(
-            "SELECT external_ref FROM agent_runs WHERE terminal_id = ?1 ORDER BY started_at DESC, rowid DESC LIMIT 1",
-            params![terminal_id],
-            |r| r.get(0),
-        )
-        .optional()?
-        .flatten();
-    Ok(on
-        .and_then(|on| LocalTaskRef::parse_ref(&on))
-        .map(|(prefix, seq)| LocalTaskRef::format_ref(&prefix, seq)))
-}
-
 /// What the first thing a Bot takes on in a conversation started on a Cloud task is.
 #[derive(Debug, PartialEq)]
 pub enum FirstOn {
@@ -80,23 +66,28 @@ pub enum FirstOn {
     /// The Bot has an open item for the task: that one, from now on also this conversation's.
     Has(Box<WorkItemRow>),
     /// The new item is that task (`bind`).
-    Is(String),
+    Is(OnTask),
 }
 
 pub fn first_on_task(conn: &Connection, user_id: &str, bot_id: &str, terminal_id: &str) -> rusqlite::Result<FirstOn> {
-    let Some(on) = conversation_ref(conn, terminal_id)? else {
+    let Some(on) = task_ids::of_terminal(conn, terminal_id)? else {
         return Ok(FirstOn::Another);
     };
     let taken: bool = conn.query_row(
-        "SELECT EXISTS (SELECT 1 FROM bot_item_cloud WHERE terminal_id = ?1 AND COALESCE(task_ref, on_ref) = ?2)",
-        params![terminal_id, on],
+        "SELECT EXISTS (SELECT 1 FROM bot_item_cloud WHERE terminal_id = ?1 AND
+            CASE WHEN COALESCE(task_id, on_id) IS NOT NULL AND ?3 IS NOT NULL THEN COALESCE(task_id, on_id) = ?3 ELSE COALESCE(task_ref, on_ref) = ?2 END)",
+        params![terminal_id, on.number, on.id],
         |r| r.get(0),
     )?;
     if taken {
         return Ok(FirstOn::Another);
     }
-    Ok(match find_item(conn, user_id, &on)? {
-        Some(item) if item.task_ref == on && item.bot_id == bot_id && is_open_status(&item.status) => {
+    let item = match &on.id {
+        Some(id) => find_item_by_id(conn, user_id, id)?,
+        None => find_item(conn, user_id, &on.number)?.filter(|item| item.task_ref == on.number),
+    };
+    Ok(match item {
+        Some(item) if item.bot_id == bot_id && is_open_status(&item.status) => {
             conn.execute(
                 "INSERT INTO bot_item_cloud (item_id, terminal_id) VALUES (?1, ?2)
                  ON CONFLICT(item_id) DO UPDATE SET terminal_id = excluded.terminal_id",
@@ -109,10 +100,10 @@ pub fn first_on_task(conn: &Connection, user_id: &str, bot_id: &str, terminal_id
 }
 
 /// Makes a new item the Cloud task `on`, which its conversation was started on.
-pub fn bind(conn: &Connection, item_id: &str, on: &str, terminal_id: &str) -> rusqlite::Result<()> {
+pub fn bind(conn: &Connection, item_id: &str, on: &OnTask, terminal_id: &str) -> rusqlite::Result<()> {
     conn.execute(
-        "INSERT INTO bot_item_cloud (item_id, on_ref, terminal_id) VALUES (?1, ?2, ?3)",
-        params![item_id, on, terminal_id],
+        "INSERT INTO bot_item_cloud (item_id, on_ref, on_id, terminal_id) VALUES (?1, ?2, ?3, ?4)",
+        params![item_id, on.number, on.id, terminal_id],
     )?;
     Ok(())
 }
@@ -163,6 +154,9 @@ pub fn acknowledge(
             error = excluded.error, retry_at = excluded.retry_at",
         params![ack.id, user_id, ack.task_id, ack.task_ref, ack.seq, ack.gone, ack.error, retry_at],
     )?;
+    if ack.task_id.is_some() {
+        task_ids::fill(conn)?;
+    }
     // Another computer's items take numbers there too
     if let Some((prefix, seq)) = ack.task_ref.as_deref().and_then(LocalTaskRef::parse_ref) {
         if prefix == DEFAULT_LOCAL_TASK_PREFIX {
@@ -262,7 +256,7 @@ pub fn pending(
     may_send: impl Fn(&str) -> bool,
 ) -> rusqlite::Result<Vec<Value>> {
     let mut stmt = conn.prepare_cached(
-        "SELECT i.id, COALESCE(i.ref_seq, 0), c.on_ref, COALESCE(c.acked_seq, 0)
+        "SELECT i.id, COALESCE(i.ref_seq, 0), c.on_ref, COALESCE(c.acked_seq, 0), c.on_id
          FROM bot_work_items i
          LEFT JOIN bot_item_cloud c ON c.item_id = i.id
          WHERE i.user_id = ?1 AND COALESCE(c.gone, 0) = 0 AND COALESCE(c.retry_at, 0) <= ?2
@@ -271,10 +265,10 @@ pub fn pending(
          ORDER BY i.number",
     )?;
     let rows = stmt
-        .query_map(params![user_id, now, since], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
-        .collect::<rusqlite::Result<Vec<(String, i64, Option<String>, i64)>>>()?;
+        .query_map(params![user_id, now, since], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))?
+        .collect::<rusqlite::Result<Vec<(String, i64, Option<String>, i64, Option<String>)>>>()?;
     let (mut out, mut bytes) = (Vec::new(), 0);
-    for (item_id, seq, on, acked) in rows {
+    for (item_id, seq, on, acked, on_id) in rows {
         let Some(item) = find_item(conn, user_id, &item_id)? else {
             continue;
         };
@@ -294,7 +288,7 @@ pub fn pending(
             )
             .optional()?;
         let mut sent = json!({
-            "id": item.id, "number": seq, "on": on, "title": item.title, "body": item.body,
+            "id": item.id, "number": seq, "list_number": true, "on": on, "on_id": on_id, "title": item.title, "body": item.body,
             "done_means": item.done_means, "status": item.status, "machine": machine,
             "bot": { "id": bot.id, "name": bot.name, "handle": bot.handle },
         });
@@ -423,9 +417,9 @@ mod tests {
         let first = |terminal: &str| first_on_task(&conn, "u1", bot_id, terminal).unwrap();
         assert_eq!(first("t1"), FirstOn::Another, "no run yet");
         run_on(&conn, "r1", "t1", Some("OFF-216"), 1);
-        assert_eq!(first("t1"), FirstOn::Is("OFF-216".into()));
+        assert_eq!(first("t1"), FirstOn::Is(OnTask { number: "OFF-216".into(), id: None }));
         let id = make(&conn, &bot, "merge the two");
-        bind(&conn, &id, "OFF-216", "t1").unwrap();
+        bind(&conn, &id, &OnTask { number: "OFF-216".into(), id: None }, "t1").unwrap();
         let item = find_item(&conn, "u1", "off-216").unwrap().unwrap();
         assert_eq!((item.id.as_str(), item.task_ref.as_str(), item.assigned), (id.as_str(), "OFF-216", true));
         assert_eq!(all(&conn)[0]["on"], "OFF-216");
@@ -444,7 +438,7 @@ mod tests {
         run_on(&conn, "r3", "t3", Some("todo:abc"), 3);
         assert_eq!(first("t3"), FirstOn::Another);
         run_on(&conn, "r4", "t1", None, 4);
-        assert_eq!(conversation_ref(&conn, "t1").unwrap(), None);
+        assert_eq!(task_ids::of_terminal(&conn, "t1").unwrap(), None);
     }
 
     #[test]

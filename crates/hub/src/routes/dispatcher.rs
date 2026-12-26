@@ -252,6 +252,7 @@ async fn send_message(
         prompt: Some(prompt),
         label: Some(DISPATCHER_NAME.to_string()),
         external_ref: None,
+        task_id: None,
         permission_mode: Some(AgentPermissionMode::Auto),
         resume: None,
         device_id: body.device_id.clone(),

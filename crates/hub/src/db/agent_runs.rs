@@ -26,6 +26,8 @@ pub struct AgentRunRow {
     pub report: Option<AgentRunReport>,
     pub label: Option<String>,
     pub external_ref: Option<String>,
+    /// The id of the task `external_ref` names (`task_ids`); the database fills it in.
+    pub task_id: Option<String>,
     pub parent_run_id: Option<String>,
     pub orchestration_id: Option<String>,
     pub role: Option<String>,
@@ -33,7 +35,7 @@ pub struct AgentRunRow {
 
 const COLUMNS: &str = "id, machine_id, terminal_id, agent, cwd, status, started_at, updated_at, \
      ended_at, progress_done, progress_total, progress_current, report_kind, report_text, \
-     report_link, report_at, label, external_ref, parent_run_id, orchestration_id, role";
+     report_link, report_at, label, external_ref, parent_run_id, orchestration_id, role, task_id";
 /// Events kept per run; older ones are trimmed on insert.
 const EVENTS_PER_RUN: i64 = 500;
 /// Prompts, notes and current steps are cut to this many characters.
@@ -87,6 +89,7 @@ fn map_row(row: &rusqlite::Row) -> rusqlite::Result<AgentRunRow> {
         parent_run_id: row.get(18)?,
         orchestration_id: row.get(19)?,
         role: row.get(20)?,
+        task_id: row.get(21)?,
     })
 }
 
@@ -171,6 +174,7 @@ pub fn insert(
         report: None,
         label: None,
         external_ref: None,
+        task_id: None,
         parent_run_id: None,
         orchestration_id: None,
         role: None,
@@ -193,7 +197,7 @@ pub fn insert_started(
     external_ref: Option<&str>,
 ) -> rusqlite::Result<AgentRunRow> {
     let now = now_ms();
-    let row = AgentRunRow {
+    let mut row = AgentRunRow {
         id: id.to_string(),
         machine_id: machine_id.to_string(),
         terminal_id: Some(terminal_id.to_string()),
@@ -207,11 +211,13 @@ pub fn insert_started(
         report: None,
         label: label.map(str::to_string),
         external_ref: external_ref.map(str::to_string),
+        task_id: None,
         parent_run_id: None,
         orchestration_id: None,
         role: None,
     };
     insert_row(conn, &row)?;
+    row.task_id = conn.query_row("SELECT task_id FROM agent_runs WHERE id = ?1", params![id], |r| r.get(0))?;
     Ok(row)
 }
 
@@ -675,6 +681,7 @@ pub fn to_info(conn: &Connection, row: &AgentRunRow) -> rusqlite::Result<AgentRu
         report: row.report.clone(),
         label: row.label.clone(),
         external_ref: row.external_ref.clone(),
+        task_id: row.task_id.clone(),
         title,
         parent_run_id: row.parent_run_id.clone(),
         orchestration_id: row.orchestration_id.clone(),

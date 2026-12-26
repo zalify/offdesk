@@ -643,6 +643,7 @@ mod tests {
             report: None,
             label: None,
             external_ref: None,
+            task_id: None,
             title: None,
             parent_run_id: parent.map(str::to_string),
             orchestration_id: Some("orch-12345678".into()),

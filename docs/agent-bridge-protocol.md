@@ -90,7 +90,7 @@ shows the error and keeps retrying with backoff. Messages are JSON text frames w
 { "type": "answer", "command_id": "…", "run_id": "…", "request_id": "…",
   "option_id": "2" }                            // or "text": "…", or "approve": true|false
 { "type": "start", "command_id": "…", "machine_id": "…", "agent": "claude", "cwd": "~/work/shop",
-  "prompt": "…", "label": "…", "external_ref": "…", "permission_mode": "ask",
+  "prompt": "…", "label": "…", "external_ref": "…", "task_id": "…", "permission_mode": "ask",
   "resume": "…" }                               // optional: continue that session
 { "type": "message", "command_id": "…", "run_id": "…", "text": "…" }
 { "type": "messages", "command_id": "…", "run_id": "…", "after": "…", "limit": 100 }
@@ -184,20 +184,38 @@ server; it runs on the person's machine, locked down to what the share grants.
   member's own runs, only while the share is active and under its monthly limit, audited
   as `share:<bot>:<member>`. Answers are as for the plain commands.
 
+## Task ids
+
+A task's number (`external_ref`, `ref`) is for people: its key can be renamed, a moved task gets
+another one, and two teams can have the same. Its id is the task. So where a message names a
+task by number, it also says the id when the sender knows it: `task_id` on `start` and on runs,
+`task.id` on `mention`, `on_id` on an item. The id wins; the number is only used without one.
+
+The hub keeps the ids next to the numbers in its database. For numbers it has no id for (from
+before it kept them, or that an app or a person gave), it asks its Offdesk Cloud, and only that:
+
+- `{ "type": "resolve_refs", "refs": ["OFF-187", …] }`, up to 200, one message at a time.
+- The server answers `{ "type": "refs", "refs": [{ "ref", "task_id", "list_id" }] }`
+  (`list_id` null: the person's own list), or for one it can't place `{ "ref", "error" }`:
+  `missing` when no task the person can open has it, `ambiguous` when two do. It never picks.
+  Those rows stay as they are, and the hub asks again a day later.
+
 ## Work items
 
 A Bot keeps its work as items (`offdesk item`, #51), each called `ODK-<n>` on the hub. Once
-the hub is connected they are tasks of the person's own list on its Offdesk Cloud, under the
-same ref when it's free there. Teams don't see them. Items go only to the hub's Offdesk Cloud
+the hub is connected they are tasks of the person's own list on its Offdesk Cloud, with the
+item's id as theirs and that list's next number, which the hub shows from then on (`ref` in
+the answer); `ODK-<n>` still finds them on both. Teams don't see them. Items go only to the hub's Offdesk Cloud
 (`OFFDESK_CLOUD_URL`), never to another server, only for Bots on machines the bridge reaches,
 and only at content level `notes` or `conversation`. Items closed before the first time they
 could be sent stay on the hub.
 
 One piece of work is one task: the first item a Bot adds in a conversation started on a Cloud
-task (`external_ref`) has `on`, that task's ref, and becomes that task instead of a new one.
+task (`external_ref`) has `on` and `on_id`, that task's ref and id, and becomes that task instead of a new one.
 
 - The hub sends `{ "type": "items", "items": [...] }`, one message at a time: each item has
-  `id`, `number` (of its `ODK-<n>`), `on`, `title`, `body`, `done_means`, `status`, `machine`, `bot`
+  `id`, `number` (of its `ODK-<n>`), `list_number` (true: the hub shows the number the task has
+  in its list; hubs from before send none, and their tasks get `ODK-<n>`), `on`, `on_id`, `title`, `body`, `done_means`, `status`, `machine`, `bot`
   (`id`, `name`, `handle`) and `events`: the part of its log the server doesn't have (`seq`,
   `kind`, `actor_kind`, `payload`, `at`; `asked` also has `ask` with its options). Long texts
   are clipped and a diff is never sent. A progress report goes after a minute, once no other
@@ -226,7 +244,7 @@ and `runs:message`.
   [{ "id", "name", "handle", "machine_id" }] }`: every Bot this bridge may start (its machine,
   agent and folder). One missing from the list can't be mentioned any more.
 - For each Bot a comment mentions, the server sends `{ "type": "mention", "mention_id",
-  "bot_id", "task": { "ref", "title", "description" }, "comment": { "text", "files" } }`
+  "bot_id", "task": { "id", "ref", "title", "description" }, "comment": { "text", "files" } }`
   (`files`: how many were posted with it), when the comment is posted, on every connection and
   with every ping, until the hub answers `{ "type": "mention_ack", "mention_id", "ok",
   "run_id"?, "error"? }`.

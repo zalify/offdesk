@@ -1190,6 +1190,10 @@ pub struct StartAgentRun {
     /// `OFFDESK_EXTERNAL_REF`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub external_ref: Option<String>,
+    /// The id of the task `external_ref` names, when the caller knows it: the number can be
+    /// renamed, the id can't.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task_id: Option<String>,
     /// None: the agent's own settings decide.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub permission_mode: Option<AgentPermissionMode>,
@@ -2674,6 +2678,9 @@ pub struct AgentRunInfo {
     /// The starter's own reference (an issue, a task).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub external_ref: Option<String>,
+    /// The id of the task `external_ref` names, once it's known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task_id: Option<String>,
     /// What the agent calls its session while it runs: its terminal's title as the agent
     /// set it (Claude Code names the conversation). How to tell runs apart that weren't
     /// started with a label.

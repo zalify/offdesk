@@ -7666,6 +7666,7 @@ mod tests {
             prompt: Some(prompt.into()),
             label: Some(" fix tax ".into()),
             external_ref: Some("ZAL-12".into()),
+            task_id: Some("task-12".into()),
             permission_mode: Some(AgentPermissionMode::Ask),
             resume: None,
             device_id: None,
@@ -7720,6 +7721,7 @@ mod tests {
         assert_eq!((run.id.as_str(), terminal.id.as_str()), (agent_start.run_id.as_str(), "term-s"));
         assert_eq!(run.status, AgentRunStatus::Starting);
         assert_eq!((run.label.as_deref(), run.external_ref.as_deref()), (Some("fix tax"), Some("ZAL-12")));
+        assert_eq!(run.task_id.as_deref(), Some("task-12"), "the task itself, whatever its number becomes");
 
         // The shell comes first: still starting; then claude shows up and works
         let agent = |agent| MachineToHub::TerminalAgent { terminal_id: "term-s".into(), agent };

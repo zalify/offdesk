@@ -437,6 +437,7 @@ pub fn spawn_request(
         prompt: None,
         label: Some(args.name.clone()),
         external_ref: None,
+        task_id: None,
         permission_mode: Some(AgentPermissionMode::Auto),
         resume: None,
         device_id: None,

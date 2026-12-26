@@ -1086,6 +1086,7 @@ impl Server {
                         prompt: a.prompt,
                         label: a.label,
                         external_ref: a.external_ref,
+                        task_id: None,
                         permission_mode: a.permission_mode,
                         resume: None,
                         device_id: None,

@@ -617,6 +617,7 @@ async fn run(args: Args) -> Option<shutdown::Stopped> {
     let pool = db::create_pool(&database).expect("Failed to create database pool");
     {
         let conn = pool.get().expect("Failed to get database connection");
+        backup::before_task_ids(&conn, Path::new(&database));
         db::init_db(&conn).expect("Failed to initialize database");
     }
     tracing::info!("Database initialized at {database}");

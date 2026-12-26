@@ -53,6 +53,7 @@ pub mod side_chats;
 pub mod space_coordinator;
 pub mod space_members;
 pub mod spaces;
+pub mod task_ids;
 pub mod terminal_bots;
 pub mod terminal_sessions;
 pub mod todos;
@@ -87,6 +88,7 @@ pub fn create_pool(path: &str) -> Result<DbPool, Box<dyn std::error::Error>> {
 }
 
 pub fn init_db(conn: &Connection) -> rusqlite::Result<()> {
+    task_ids::drop_triggers(conn)?;
     crate::composer::init(conn)?;
     crate::secure::store::init(conn)?;
     crate::db::open_artifacts::init(conn)?;
@@ -970,6 +972,8 @@ pub fn init_db(conn: &Connection) -> rusqlite::Result<()> {
     prompt_queue::init_schema(conn)?;
     space_coordinator::init_schema(conn)?;
     embed_sessions::init_schema(conn)?;
+    // After the tables whose numbers it gives ids
+    task_ids::init_schema(conn)?;
 
     // Startup recovery: mark all machines offline
     conn.execute("UPDATE machines SET status = 'offline'", [])?;
