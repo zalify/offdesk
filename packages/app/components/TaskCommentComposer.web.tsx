@@ -227,6 +227,8 @@ export function TaskCommentComposer({
   members,
   isZh,
   files,
+  seat,
+  ask,
 }: {
   value: string;
   onChange: (next: string) => void;
@@ -239,6 +241,10 @@ export function TaskCommentComposer({
   isZh: boolean;
   /** Images, videos and files to post with the comment (absent: a local task, text only). */
   files?: StagedTaskFiles;
+  /** Who did the task, on the box: a `ComposerSeat`. */
+  seat?: React.ReactNode;
+  /** What waits for the person, first in the box: a `ComposerAsk`. */
+  ask?: React.ReactNode;
 }) {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [dragging, setDragging] = useState(false);
@@ -304,13 +310,15 @@ export function TaskCommentComposer({
           }}
         />
       ) : null}
-      <ComposerCard compact dragging={dragging}>
+      {seat}
+      <ComposerCard compact={!ask} dragging={dragging}>
+        {ask}
         {files && (fileCount > 0 || files.problem) ? (
           <div className="px-3 pt-2.5">
             <StagedTaskFileList staged={files} isZh={isZh} disabled={busy} />
           </div>
         ) : null}
-        <div className="relative">
+        <div className={cn("relative", ask && "py-1")}>
           <ComposerTextarea
             compact
             flushStart={!files}

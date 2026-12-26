@@ -3597,7 +3597,7 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
 
       await detail.getByTestId("task-detail-status-menu").click();
       await page.getByRole("menuitem", { name: "待审核" }).click();
-      await expect(detail.getByTestId("task-detail-status-menu")).toHaveText("等你审核");
+      await expect(detail.getByTestId("task-detail-status-menu")).toContainText("等你审核");
       await expect(approve).toBeVisible();
 
       // The comment box is at the bottom, inside the screen, and nothing reaches past its side
@@ -3627,13 +3627,26 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
         await expect(detail.getByTestId("detail-expand")).toHaveCount(0);
       }
 
+      // It stands over the list, and there only; approved, it can be taken back
+      const waiting = page.getByTestId("task-waiting-OFF-1");
+      if (name !== "phone") {
+        await expect(waiting).toBeVisible();
+        await expect(page.getByTestId("task-row-OFF-1")).toHaveCount(0);
+      }
       await approve.click();
-      await expect(detail.getByTestId("task-detail-status-menu")).toHaveText("已完成");
+      await expect(detail.getByTestId("task-detail-status-menu")).toContainText("已完成");
       await expect(approve).toHaveCount(0);
-      expect(patches).toEqual([
-        { id: "task-OFF-1", status: "in-review" },
-        { id: "task-OFF-1", status: "done" },
-      ]);
+      await expect(waiting).toHaveCount(0);
+      await page.getByTestId("offdesk-notice").locator("button", { hasText: "撤销" }).click();
+      await expect(approve).toBeVisible();
+
+      // 还要改 puts it back to work, and the cursor where to say what
+      await detail.getByTestId("task-detail-send-back").click();
+      await expect(detail.getByTestId("task-comment-input")).toBeFocused();
+      await expect(detail.getByTestId("task-detail-status-menu")).toContainText("进行中");
+      expect(patches).toEqual(
+        ["in-review", "done", "in-review", "in-progress"].map((status) => ({ id: "task-OFF-1", status })),
+      );
 
       // On a phone it is a page of its own, with a way back
       if (name === "phone") {
@@ -3642,6 +3655,13 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
         await expect(detail).toHaveCount(0);
         await expect(list).toBeVisible();
       }
+
+      // From the list it is one press
+      await page.getByTestId("task-row-OFF-1").getByRole("button", { name: "状态：进行中" }).click();
+      await page.getByRole("menuitem", { name: "待审核" }).click();
+      await waiting.getByRole("button", { name: "通过" }).click();
+      await expect(waiting).toHaveCount(0);
+      expect(patches.at(-1)).toEqual({ id: "task-OFF-1", status: "done" });
       await context.close();
     });
   }
@@ -3679,7 +3699,7 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
     await expect(start).toHaveValue("2026-12-24");
     await day("2026-12-28").click();
     await expect(calendar).toBeHidden();
-    await expect(dates).toHaveText("12月28日");
+    await expect(dates).toContainText("12月28日");
 
     // A start after the end takes the end along; Esc closes and keeps the task open
     await dates.click();

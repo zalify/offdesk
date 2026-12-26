@@ -33,12 +33,15 @@ import {
   DetailBarMenu,
   DetailBody,
   DetailPane,
+  DetailProperties,
+  DetailProperty,
   DetailTabs,
   DetailTitle,
   FilterChips,
   ListAsk,
   ListAskRow,
   ListAsks,
+  ListAsksMore,
   ListAvatar,
   ListBody,
   ListCount,
@@ -117,6 +120,7 @@ function ExamplePage() {
   const [items, setItems] = useState<
     { id: string; kind: "doc" | "table"; title: string; meta: string }[]
   >([...ITEMS]);
+  const [moreAsks, setMoreAsks] = useState(false);
   const [kind, setKind] = useState<"all" | "doc" | "table">("all");
   const [query, setQuery] = useState("");
   const [openId, setOpenId] = useState<string | null>(null);
@@ -211,6 +215,7 @@ function ExamplePage() {
                     open="看看"
                     onOpen={() => {}}
                   />
+                  <ListAsksMore count={2} open={moreAsks} onToggle={() => setMoreAsks((on) => !on)} />
                 </ListAsks>
                 <FilterChips
                   testId="example"
@@ -403,6 +408,14 @@ function ExamplePage() {
               />
             </DetailBar>
             <DetailBody className="gap-3">
+              <DetailProperties>
+                <DetailProperty label="状态">进行中</DetailProperty>
+                <DetailProperty label="交给">数据分析</DetailProperty>
+                <DetailProperty label="截止">周五</DetailProperty>
+                <DetailProperty label="列表" disabled>
+                  Acme 网站
+                </DetailProperty>
+              </DetailProperties>
               <p className="m-0 text-sm leading-relaxed">返回、展开、按钮大小都由组件决定。</p>
             </DetailBody>
             <ComposerDock>

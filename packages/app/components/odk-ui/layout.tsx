@@ -1961,6 +1961,58 @@ export function DetailBody({
   );
 }
 
+/** What is known about the thing shown, as a plate of `DetailProperty`: two in a row, or all of them. */
+export function DetailProperties({ testId, children }: { testId?: string; children?: React.ReactNode }) {
+  return (
+    <div className="@container/properties min-w-0 shrink-0">
+      <div
+        data-testid={testId}
+        className="grid grid-cols-2 gap-px overflow-hidden rounded-[14px] border border-border bg-border shadow-xs/5 [&>*:last-child:nth-child(odd)]:col-span-2 @min-[440px]/properties:auto-cols-fr @min-[440px]/properties:grid-flow-col @min-[440px]/properties:grid-cols-none @min-[440px]/properties:[&>*:last-child:nth-child(odd)]:col-span-1"
+      >
+        {children}
+      </div>
+    </div>
+  );
+}
+
+/**
+ * One of them: its name over its value. It is pressed to change the value, so it goes in a
+ * `MenuTrigger`'s or `PopoverTrigger`'s `render`; `disabled`, it only says it.
+ */
+export function DetailProperty({
+  label,
+  disabled,
+  children,
+  className,
+  ...props
+}: React.ComponentProps<typeof UnstyledAction> & { label: string }) {
+  const touch = useDetailFrame().density === "touch";
+  return (
+    <div className="flex min-w-0 bg-surface">
+      <UnstyledAction
+        disabled={disabled}
+        className={cn(
+          "flex min-w-0 flex-1 flex-col items-start gap-0.5 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring data-[popup-open]:bg-accent disabled:cursor-default",
+          touch ? "px-3.5 py-2.5" : "px-3 py-2",
+          !disabled && "hover:bg-accent",
+          className,
+        )}
+        {...props}
+      >
+        <span className="text-xs leading-4 text-muted-foreground">{label}</span>
+        <span
+          className={cn(
+            "flex w-full min-w-0 items-center gap-1.5 leading-5 font-medium text-foreground [&_svg]:shrink-0",
+            touch ? "text-sm" : "text-[13px]",
+          )}
+        >
+          {children}
+        </span>
+      </UnstyledAction>
+    </div>
+  );
+}
+
 /** `ListRow`s (or `ListEmpty`) as the content of a detail, in the same column as `DetailBody`. */
 export function DetailRows({ testId, children }: { testId?: string; children?: React.ReactNode }) {
   const touch = useDetailFrame().density === "touch";
