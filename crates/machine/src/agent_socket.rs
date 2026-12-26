@@ -10,6 +10,7 @@ use std::time::Duration;
 use offdesk_protocol::{LocalAgentReport, MachineToHub};
 use tokio::sync::broadcast;
 
+use crate::acp::AcpManager;
 use crate::pty::{tmux_socket, PtyManager};
 
 /// Longest line accepted (a question with its options fits easily).
@@ -48,7 +49,11 @@ pub fn accept(report: &LocalAgentReport, our_socket: &str) -> Result<(), &'stati
 /// Listens on the agent socket until the node exits; each accepted report goes to
 /// `signals` for whichever hub connection is up (none: it's dropped).
 #[cfg(unix)]
-pub fn spawn(pty: Arc<PtyManager>, signals: broadcast::Sender<MachineToHub>) {
+pub fn spawn(
+    pty: Arc<PtyManager>,
+    acp: Option<Arc<AcpManager>>,
+    signals: broadcast::Sender<MachineToHub>,
+) {
     use tokio::io::AsyncReadExt;
     let path = offdesk_protocol::agent_socket_path();
     tokio::spawn(async move {
@@ -64,6 +69,7 @@ pub fn spawn(pty: Arc<PtyManager>, signals: broadcast::Sender<MachineToHub>) {
                 continue;
             };
             let pty = pty.clone();
+            let acp = acp.clone();
             let signals = signals.clone();
             tokio::spawn(async move {
                 let mut line = Vec::new();
@@ -72,7 +78,7 @@ pub fn spawn(pty: Arc<PtyManager>, signals: broadcast::Sender<MachineToHub>) {
                 if tokio::time::timeout(READ_TIMEOUT, read).await.is_err() {
                     return;
                 }
-                handle(line, pty, signals).await;
+                handle(line, pty, acp, signals).await;
             });
         }
     });
@@ -81,7 +87,11 @@ pub fn spawn(pty: Arc<PtyManager>, signals: broadcast::Sender<MachineToHub>) {
 /// Windows: tokio has no AF_UNIX listener there, so a thread accepts on a
 /// `uds_windows` socket (Windows 10 1803+) and hands each line to the runtime.
 #[cfg(windows)]
-pub fn spawn(pty: Arc<PtyManager>, signals: broadcast::Sender<MachineToHub>) {
+pub fn spawn(
+    pty: Arc<PtyManager>,
+    acp: Option<Arc<AcpManager>>,
+    signals: broadcast::Sender<MachineToHub>,
+) {
     use std::io::Read;
     let path = offdesk_protocol::agent_socket_path();
     let runtime = tokio::runtime::Handle::current();
@@ -98,6 +108,7 @@ pub fn spawn(pty: Arc<PtyManager>, signals: broadcast::Sender<MachineToHub>) {
                 continue;
             };
             let pty = pty.clone();
+            let acp = acp.clone();
             let signals = signals.clone();
             let runtime = runtime.clone();
             std::thread::spawn(move || {
@@ -106,13 +117,18 @@ pub fn spawn(pty: Arc<PtyManager>, signals: broadcast::Sender<MachineToHub>) {
                 if (&stream).take(MAX_REPORT_BYTES).read_to_end(&mut line).is_err() {
                     return;
                 }
-                runtime.spawn(handle(line, pty, signals));
+                runtime.spawn(handle(line, pty, acp, signals));
             });
         }
     });
 }
 
-async fn handle(line: Vec<u8>, pty: Arc<PtyManager>, signals: broadcast::Sender<MachineToHub>) {
+async fn handle(
+    line: Vec<u8>,
+    pty: Arc<PtyManager>,
+    acp: Option<Arc<AcpManager>>,
+    signals: broadcast::Sender<MachineToHub>,
+) {
     let Ok(report) = serde_json::from_slice::<LocalAgentReport>(line.trim_ascii()) else {
         return;
     };
@@ -123,7 +139,9 @@ async fn handle(line: Vec<u8>, pty: Arc<PtyManager>, signals: broadcast::Sender<
     let pane = report.tmux_pane.clone();
     let named = report.terminal_id.clone();
     let terminal = tokio::task::spawn_blocking(move || match named {
-        Some(id) => pty.list_terminal_ids().contains(&id).then_some(id),
+        Some(id) => (pty.list_terminal_ids().contains(&id)
+            || acp.as_ref().is_some_and(|m| m.has_terminal_or_session(&id)))
+        .then_some(id),
         None => pty.terminal_for_pane(&pane),
     })
     .await;

@@ -276,7 +276,8 @@ pub(crate) fn build_structured_session_env_vars(
                 .filter(|tid| !tid.trim().is_empty())
         });
     if let Some(tid) = terminal_id {
-        env_vars.insert("OFFDESK_TERMINAL_ID".to_string(), tid);
+        env_vars.insert("OFFDESK_TERMINAL_ID".to_string(), tid.clone());
+        env_vars.insert("OFFDESK_SESSION".to_string(), tid);
     }
     env_vars
 }

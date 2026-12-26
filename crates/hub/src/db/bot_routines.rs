@@ -646,7 +646,24 @@ fn execute(conn: &Connection, routine: &RoutineRow, run_id: &str, now: i64) -> r
                 // Headless patrol/tidy/study runs on the node using cwd; accept hibernated
                 // terminals (`hibernated_at IS NOT NULL`) without waking their PTY.
                 Some(t) if t.destroyed_at.is_none() || t.hibernated_at.is_some() => t.cwd,
-                _ => return failed("the Bot's terminal is gone, so there is no directory to run in"),
+                _ => match bot
+                    .structured_session_id
+                    .as_deref()
+                    .filter(|_| bot.runtime_mode == "structured")
+                    .and_then(|sid| {
+                        crate::db::agent_sessions::find_session(conn, sid)
+                            .ok()
+                            .flatten()
+                    })
+                    .filter(|s| !s.cwd.trim().is_empty())
+                {
+                    Some(s) => s.cwd,
+                    None => {
+                        return failed(
+                            "the Bot's terminal is gone, so there is no directory to run in",
+                        );
+                    }
+                },
             };
             if kind == "study" {
                 let since = now - 86_400_000;
@@ -1393,6 +1410,46 @@ mod tests {
         let all = runs(&conn, &r.id);
         assert_eq!((all[0].status.as_str(), all[0].result.clone(), all[0].finished_at), ("running", None, None));
         assert_eq!(find_routine(&conn, "u1", &r.id).unwrap().unwrap().last_result.as_deref(), Some("running"));
+    }
+
+    #[test]
+    fn patrol_uses_structured_agent_session_cwd_when_terminal_row_destroyed() {
+        let conn = test_conn();
+        let bot = adopt(&conn, "t1", "StructProbe");
+        // Simulate a structured Bot whose legacy PTY terminal row was destroyed.
+        conn.execute(
+            "UPDATE terminal_sessions SET destroyed_at = 1, hibernated_at = NULL WHERE id = 't1'",
+            [],
+        )
+        .unwrap();
+        crate::db::agent_sessions::insert_session(
+            &conn,
+            "s-struct-patrol",
+            "u1",
+            "m1",
+            offdesk_protocol::AgentKind::Antigravity,
+            "/workspace/struct-bot",
+            "StructProbe",
+            offdesk_protocol::AgentSessionStatus::Idle,
+            true,
+            None,
+            None,
+        )
+        .unwrap();
+        crate::db::terminal_bots::update_bot_runtime_mode(
+            &conn,
+            &bot,
+            "structured",
+            Some("s-struct-patrol"),
+        )
+        .unwrap();
+
+        let _r = kind_routine(&conn, &bot, "patrol", "check structured bot");
+        let report = tick(&conn, ms(utc(2026, 12, 5, 9, 0))).unwrap();
+        assert_eq!((report.done, report.failed), (0, 0));
+        let job = only_job(&report);
+        assert_eq!(job.cwd, "/workspace/struct-bot");
+        assert_eq!(job.terminal_id, "t1");
         // The same slot never hands out a second job.
         assert!(tick(&conn, ms(utc(2026, 12, 5, 9, 0) + 30)).unwrap().jobs.is_empty());
         assert!(queued_lines(&conn).is_empty());

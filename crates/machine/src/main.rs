@@ -512,16 +512,20 @@ async fn run_start(hub_url: Option<String>, name: Option<String>, id: Option<Str
     // crate::attach::AttachManager + crate::session_watcher::SessionWatcher
     // inside HubConnection. There is no machine-wide reattach loop anymore.
 
-    // Agents' hooks and reports come in on the agent socket; each hub connection
-    // passes them on while it's up
-    let (agent_signals, _) = tokio::sync::broadcast::channel(256);
-    agent_socket::spawn(pty_manager.clone(), agent_signals.clone());
-
     let acp_manager = acp::AcpManager::new_persistent(
         loaded_config
             .as_ref()
             .map(|cfg| cfg.acp_agents.clone())
             .unwrap_or_default(),
+    );
+
+    // Agents' hooks and reports come in on the agent socket; each hub connection
+    // passes them on while it's up
+    let (agent_signals, _) = tokio::sync::broadcast::channel(256);
+    agent_socket::spawn(
+        pty_manager.clone(),
+        Some(acp_manager.clone()),
+        agent_signals.clone(),
     );
 
     let conn = hub_conn::HubConnection {

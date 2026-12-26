@@ -23,7 +23,9 @@
 //! agent's are added to the end of the agent's PATH, so its hooks find
 //! `offdesk`.
 
+use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
 use serde::{Deserialize, Serialize};
 
@@ -148,6 +150,139 @@ pub fn agent_command(binary: impl AsRef<std::ffi::OsStr>) -> tokio::process::Com
         return command;
     }
     tokio::process::Command::new(binary)
+}
+
+/// Merge process `PATH`, an optional login-shell `PATH` probe, and existing
+/// well-known per-user bin directories without duplicates, preserving order.
+pub(crate) fn merge_path_entries(
+    base: Option<&OsStr>,
+    login_shell_path: Option<&str>,
+    extra_dirs: &[PathBuf],
+) -> Option<OsString> {
+    let mut merged: Vec<PathBuf> = Vec::new();
+    let mut push_unique = |dir: PathBuf| {
+        if !dir.as_os_str().is_empty() && !merged.contains(&dir) {
+            merged.push(dir);
+        }
+    };
+    // Login-shell PATH comes first so per-user version managers (nvm/bun/cargo/npm-global)
+    // match what an interactive PTY shell sees, followed by the service's own PATH and
+    // well-known fallback dirs.
+    if let Some(raw) = login_shell_path {
+        for dir in std::env::split_paths(raw) {
+            if dir.is_absolute() {
+                push_unique(dir);
+            }
+        }
+    }
+    if let Some(raw) = base {
+        for dir in std::env::split_paths(raw) {
+            if dir.is_absolute() {
+                push_unique(dir);
+            }
+        }
+    }
+    for dir in extra_dirs {
+        if dir.is_absolute() && dir.is_dir() {
+            push_unique(dir.clone());
+        }
+    }
+    if merged.is_empty() {
+        return None;
+    }
+    std::env::join_paths(merged).ok()
+}
+
+#[cfg(unix)]
+fn probe_login_shell_path() -> Option<String> {
+    use std::process::{Command, Stdio};
+    use std::time::{Duration, Instant};
+
+    let shell = std::env::var("SHELL")
+        .ok()
+        .filter(|s| !s.trim().is_empty() && Path::new(s).is_file())
+        .unwrap_or_else(|| "/bin/sh".to_string());
+    let mut child = Command::new(&shell)
+        .args(["-lc", "printf '%s' \"$PATH\""])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    let deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                if !status.success() {
+                    return None;
+                }
+                let output = child.wait_with_output().ok()?;
+                let raw = String::from_utf8_lossy(&output.stdout).trim().to_string();
+                return (!raw.is_empty()).then_some(raw);
+            }
+            Ok(None) => {
+                if Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return None;
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            Err(_) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+        }
+    }
+}
+
+#[cfg(not(unix))]
+fn probe_login_shell_path() -> Option<String> {
+    None
+}
+
+fn well_known_user_bin_dirs() -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    if let Some(home) = std::env::var_os("HOME")
+        .filter(|h| !h.is_empty())
+        .map(PathBuf::from)
+        .or_else(dirs::home_dir)
+    {
+        for rel in [
+            ".local/bin",
+            ".bun/bin",
+            ".npm-global/bin",
+            ".cargo/bin",
+            "bin",
+            "go/bin",
+        ] {
+            dirs.push(home.join(rel));
+        }
+    }
+    #[cfg(unix)]
+    {
+        dirs.push(PathBuf::from("/opt/homebrew/bin"));
+        dirs.push(PathBuf::from("/usr/local/bin"));
+    }
+    dirs
+}
+
+/// Resolve an enriched `PATH` for structured agent child processes (`agy acp`,
+/// `claude`, `codex`) so they find the same per-user CLIs (`bun`, `npm-global`,
+/// `cargo`, `nvm`, etc.) that an interactive PTY login shell sees even when
+/// `offdesk-node` runs under systemd/launchd with a minimal service `PATH`.
+/// Cached once per node process.
+pub fn augmented_user_path() -> Option<&'static OsStr> {
+    static CACHED: OnceLock<Option<OsString>> = OnceLock::new();
+    CACHED
+        .get_or_init(|| {
+            let base = std::env::var_os("PATH");
+            let login = probe_login_shell_path();
+            let extra = well_known_user_bin_dirs();
+            merge_path_entries(base.as_deref(), login.as_deref(), &extra)
+        })
+        .as_deref()
 }
 
 /// The spec with its program found where the node finds it (`locate`).
@@ -467,5 +602,27 @@ mod tests {
             Some(dir.join("codex.cmd"))
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn merge_path_entries_deduplicates_and_prefers_login_shell_entries() {
+        let root = std::env::temp_dir().join(format!("offdesk-merge-path-{}", std::process::id()));
+        let usr_bin = root.join("usr-bin");
+        let sys_bin = root.join("bin");
+        let opt_user_bin = root.join("opt-user-bin");
+        let bun = root.join("bun-bin");
+        let missing = root.join("missing-bin");
+        std::fs::create_dir_all(&bun).unwrap();
+
+        let base = std::env::join_paths([&usr_bin, &sys_bin]).unwrap();
+        let login = std::env::join_paths([&opt_user_bin, &usr_bin])
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+        let merged = merge_path_entries(Some(&base), Some(&login), &[bun.clone(), missing])
+            .expect("merged PATH");
+        let parts: Vec<PathBuf> = std::env::split_paths(&merged).collect();
+        assert_eq!(parts, vec![opt_user_bin, usr_bin, sys_bin, bun]);
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
