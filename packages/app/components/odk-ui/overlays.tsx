@@ -634,3 +634,107 @@ export {
   TooltipProvider,
   TooltipTrigger,
 };
+
+const STACKED_SHEET_OFFSET_PX = 28;
+const STACKED_SHEET_INSET_Y_PX = 10;
+
+export interface StackedSheetHostProps {
+  open: boolean;
+  onBackdropClick: () => void;
+  children: React.ReactNode;
+  "data-testid"?: string;
+}
+
+/**
+ * Design-system host for multi-layer stacked peek sheets (`z-50`).
+ * Renders via portal with a dim backdrop; clicking outside pops the topmost sheet.
+ */
+export function StackedSheetHost({
+  open,
+  onBackdropClick,
+  children,
+  "data-testid": testId,
+}: StackedSheetHostProps) {
+  if (!open || typeof document === "undefined") return null;
+  return createPortal(
+    <div
+      data-testid={testId}
+      className="fixed inset-0 z-50 flex justify-end"
+      role="presentation"
+    >
+      <div
+        data-testid="stacked-chat-backdrop"
+        className="fixed inset-0 bg-black/25 backdrop-blur-[1px] transition-opacity dark:bg-black/45"
+        onClick={onBackdropClick}
+        aria-hidden="true"
+      />
+      {children}
+    </div>,
+    document.body,
+  );
+}
+
+export interface StackedSheetLayerProps {
+  index: number;
+  total: number;
+  label: string;
+  focusLabel: string;
+  onFocus?: () => void;
+  header: React.ReactNode;
+  children: React.ReactNode;
+}
+
+/** One sheet inside `StackedSheetHost`, offsetting buried layers cleanly on wider screens. */
+export function StackedSheetLayer({
+  index,
+  total,
+  label,
+  focusLabel,
+  onFocus,
+  header,
+  children,
+}: StackedSheetLayerProps) {
+  const depthFromTop = total - 1 - index;
+  const isTop = depthFromTop === 0;
+  const rightOffset = depthFromTop * STACKED_SHEET_OFFSET_PX;
+  const verticalInset = depthFromTop * STACKED_SHEET_INSET_Y_PX;
+
+  return (
+    <section
+      role="dialog"
+      aria-modal={isTop}
+      aria-label={label}
+      data-stacked-chat-layer="true"
+      data-stacked-chat-depth={index}
+      data-testid={isTop ? "stacked-chat-top-sheet" : `stacked-chat-sheet-${index}`}
+      style={{
+        zIndex: 51 + index,
+        right: isTop ? 0 : `${rightOffset}px`,
+        ...(depthFromTop > 0
+          ? {
+              top: `${verticalInset}px`,
+              bottom: `${verticalInset}px`,
+            }
+          : undefined),
+      }}
+      className={cn(
+        "fixed inset-y-0 right-0 flex w-full flex-col overflow-hidden bg-background-secondary text-foreground shadow-2xl transition-all duration-200 ease-out",
+        "sm:w-[min(780px,calc(100vw-56px))] sm:rounded-l-2xl sm:border-l sm:border-border",
+        !isTop && "hidden sm:flex sm:rounded-l-2xl sm:border sm:border-border/80",
+      )}
+    >
+      {header}
+      <div className="relative flex min-h-0 flex-1 flex-col">
+        {children}
+        {!isTop && onFocus ? (
+          <UnstyledAction
+            data-testid={`stacked-chat-focus-${index}`}
+            aria-label={focusLabel}
+            onClick={onFocus}
+            className="absolute inset-0 z-20 cursor-pointer bg-background/45 transition-colors hover:bg-background/25"
+          />
+        ) : null}
+      </div>
+    </section>
+  );
+}
