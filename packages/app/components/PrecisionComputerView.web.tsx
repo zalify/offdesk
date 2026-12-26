@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { Activity, CornerDownLeft, Folder, Globe, Plug, Plus, SquareTerminal } from "lucide-react";
+import { CornerDownLeft, Folder, Globe, Plug, Plus, SquareTerminal } from "lucide-react";
 import type { LocalAgentTaskRecord } from "@offdesk/shared";
 import {
   DetailBar,
@@ -11,6 +11,7 @@ import {
   ListEmpty,
   ListHeader,
   ListHeaderAction,
+  ListHost,
   ListLink,
   ListLinks,
   ListRow,
@@ -23,7 +24,7 @@ import {
 } from "@/components/odk-ui";
 import { createTerminal, getDeviceId, requestControl } from "@/lib/api";
 import {
-  computerHealth,
+  computerAgents,
   groupComputerTerminals,
   insertTerminalIntoHubSnapshotCache,
   machineBrowsers,
@@ -32,7 +33,6 @@ import {
   useComputerSections,
   useHubBotsCache,
   useHubSnapshotCache,
-  type ComputerHealth,
   type ComputerSection,
 } from "@/lib/computerView";
 import { browserNeedsPerson } from "@/lib/agentBrowserOverlay";
@@ -44,13 +44,16 @@ import {
   type FilesMachineOption,
   type PinnedFolderItem,
 } from "@/lib/precisionFilesHelpers";
+import type { ThreadLiveActivity } from "@/lib/threadLiveActivity";
 import { odkQueryKeys } from "@/lib/queryClient";
 import { markTerminalThread } from "@/lib/terminalThreads";
+import { AgentFigure } from "./AgentFigure.web";
 import {
   ComputerBrowsers,
   ComputerStatus,
   ComputerTerminals,
   connectionLabel,
+  resourceMeters,
   terminalMeta,
 } from "./PrecisionComputerParts.web";
 import { PrecisionMcpServersView } from "./PrecisionMcpServersView.web";
@@ -61,6 +64,7 @@ export interface PrecisionComputerViewProps {
   /** The folders conversations work in, on every computer. */
   folders?: readonly PinnedFolderItem[];
   threads: readonly LocalAgentTaskRecord[];
+  threadLiveActivityById?: ReadonlyMap<string, ThreadLiveActivity>;
   hubConnected: boolean;
   isZh: boolean;
   /** The files of one computer, as a detail with its own bar. */
@@ -74,26 +78,27 @@ export interface PrecisionComputerViewProps {
   onOpenThread: (threadId: string) => void;
 }
 
+type LinkedSection = Exclude<ComputerSection, "status">;
+
+/** How the computer is doing is on its card, over these. */
 const SECTIONS: readonly {
-  id: ComputerSection;
+  id: LinkedSection;
   zh: string;
   en: string;
   icon: ReactNode;
 }[] = [
   { id: "files", zh: "文件", en: "Files", icon: <Folder /> },
-  { id: "terminals", zh: "终端", en: "Terminals", icon: <SquareTerminal /> },
   { id: "browser", zh: "浏览器", en: "Browser", icon: <Globe /> },
   { id: "mcp", zh: "MCP 服务", en: "MCP servers", icon: <Plug /> },
-  { id: "status", zh: "状态和用量", en: "Status and usage", icon: <Activity /> },
+  { id: "terminals", zh: "终端", en: "Terminals", icon: <SquareTerminal /> },
 ];
 
-const HEALTH: Record<ComputerHealth, { zh: string; en: string } | null> = {
-  unknown: null,
-  ok: { zh: "正常", en: "Fine" },
-  offline: { zh: "离线", en: "Offline" },
-  memory: { zh: "内存快用完了", en: "Memory almost full" },
-  disk: { zh: "磁盘快满了", en: "Disk almost full" },
-};
+function agentsLabel(agents: readonly { working: boolean }[], isZh: boolean): string | null {
+  const working = agents.filter((agent) => agent.working).length;
+  if (working > 0) return isZh ? `${working} 个智能体在工作` : `${working} working`;
+  if (agents.length === 0) return null;
+  return isZh ? `${agents.length} 个智能体` : `${agents.length} agents`;
+}
 
 /**
  * 电脑 (Computer): the parts of one computer and the folders worked in, and what is picked:
@@ -104,6 +109,7 @@ export function PrecisionComputerView({
   initialMachineId,
   folders = [],
   threads,
+  threadLiveActivityById,
   hubConnected,
   isZh,
   renderFiles,
@@ -205,9 +211,17 @@ export function PrecisionComputerView({
     liveStats[machineId] ??
     snapshot?.machine_stats?.find((s) => s.machine_id === machineId)?.stats ??
     null;
-  const health = computerHealth(machine?.online ?? false, stats);
+  const agents = useMemo(
+    () =>
+      computerAgents({
+        machineId,
+        bots,
+        isWorking: (id) => threadLiveActivityById?.get(id)?.state === "working",
+      }),
+    [bots, machineId, threadLiveActivityById],
+  );
 
-  const values: Record<ComputerSection, { value?: string; danger?: boolean }> = {
+  const values: Record<LinkedSection, { value?: string; danger?: boolean }> = {
     files: {},
     terminals:
       groups.waiting > 0
@@ -224,10 +238,6 @@ export function PrecisionComputerView({
         ? { value: isZh ? `${browsers.length} 个网页` : `${browsers.length} open` }
         : {},
     mcp: mcpCount > 0 ? { value: isZh ? `${mcpCount} 个` : String(mcpCount) } : {},
-    status: {
-      value: HEALTH[health]?.[isZh ? "zh" : "en"],
-      danger: health === "memory" || health === "disk",
-    },
   };
 
   const machineFolders = folders.filter((folder) => folder.machineId === machineId);
@@ -268,10 +278,7 @@ export function PrecisionComputerView({
           <ListTitleMenu
             testId="computer-machine"
             label={isZh ? "切换电脑" : "Switch computer"}
-            title={machine?.label ?? (isZh ? "电脑" : "Computer")}
-            leading={
-              machine ? <StatusDot tone={machine.online ? "online" : "offline"} size="xs" /> : null
-            }
+            title={isZh ? "电脑" : "Computer"}
           >
             {machines.length > 1 ? (
               <MenuRadioGroup value={machineId} onValueChange={(id) => switchMachine(String(id))}>
@@ -359,7 +366,25 @@ export function PrecisionComputerView({
           </>
         ) : (
           <>
-            <ListLinks label={machine.label}>
+            <ListHost
+              testId="computer-section-status"
+              figures={agents.slice(0, 3).map(({ bot, working }) => (
+                <AgentFigure
+                  key={bot.id}
+                  agent={bot}
+                  pose={working && machine.online ? "working" : "idle"}
+                />
+              ))}
+              title={machine.label}
+              meta={[connectionLabel(machine, isZh), machine.online ? agentsLabel(agents, isZh) : null]
+                .filter(Boolean)
+                .join(" · ")}
+              tone={machine.online ? "default" : "off"}
+              meters={machine.online ? resourceMeters(stats, isZh) : undefined}
+              active={section === "status"}
+              onOpen={() => openSection("status")}
+            />
+            <ListLinks label={isZh ? "在这台电脑上" : "On this computer"}>
               {SECTIONS.map(({ id, zh, en, icon }) => (
                 <ListLink
                   key={id}

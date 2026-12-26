@@ -79,7 +79,8 @@ A page is built from the named parts in `odk-ui/layout.tsx` and `odk-ui/actions.
 | `ActionsItem`, `ActionsGroup`, `ActionsDivider` | An icon and a verb; more of them behind one line (移入分组); a line between kinds |
 | `NameDialog` | Asks for one name: a new group, a rename |
 | `ListRowMenu` | The state in front of a `ListRow` as a menu of its own, in its `control` |
-| `ListLinks`, `ListLink` | A short, fixed set of places to go (the parts of a computer, its folders), each with how it is doing |
+| `ListHost` | The one thing such a list is about, over its links: who is there (`figures`, not on the desktop), its name, its state and its `Meters`. Pressing it opens how it is doing |
+| `ListLinks`, `ListLink` | A short, fixed set of places to go in one card: the parts of a computer, its folders. Each has its icon, name and how it is doing |
 | `ListNotice` | A banner at the top of the rows: the computer is away |
 | `ListEmpty` | In place of the rows: loading, nothing there yet, or what went wrong, and what to do |
 | `DetailBar` | The row over what is open. Back, expand and close come by themselves; the page gives the name (`DetailTitle`) or segments, `actions` and `menu`. A `DetailBarAction` with `text` leads somewhere else: icon and word where there is room, the icon where not |
@@ -87,6 +88,7 @@ A page is built from the named parts in `odk-ui/layout.tsx` and `odk-ui/actions.
 | `DetailTitle`, `DetailTitleField`, `DetailSaveState` | The name (pressing it renames; with `picture` and `meta` it also says who made it and when), the name while writing, 保存中 / 已保存 |
 | `DetailBody`, `DetailMessage` | A column to read or write in; one line for loading, errors or nothing picked |
 | `DetailProperties`, `DetailProperty` | Under the name, what is known about it (状态, 交给, 截止, 列表) on one plate: four in a row, two where it is narrow. Pressing one changes it, so it goes in a `MenuTrigger`'s `render` |
+| `Meters` | How much of each is used, side by side: a percentage, a bar, and in red what is nearly full |
 | `DetailRows` | `ListRow`s as the content of a detail |
 | `DetailStep` | Around something opened within a detail (a terminal in the list of terminals): back leads to where it was opened |
 | `DetailPanel` | Around a detail shown in a chat's side panel |

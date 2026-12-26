@@ -20,6 +20,8 @@ import {
   ListSectionHeading,
   MachineModelUsagePanel,
   MenuItem,
+  Meters,
+  type Meter,
   NoticeBanner,
   PaneLoading,
   StatusDot,
@@ -416,29 +418,43 @@ export function ComputerBrowsers({
 
 // ── State and usage ─────────────────────────────────────────────────────────
 
-function Metric({
-  label,
-  value,
-  detail,
-  alert,
-}: {
-  label: string;
-  value: string;
-  detail?: string;
-  /** What is wrong, in place of the detail. */
-  alert?: string | null;
-}) {
-  return (
-    <div className="flex min-w-0 flex-col gap-0.5 rounded-2xl border border-border-outline bg-surface px-3.5 py-3">
-      <span className="text-xs text-muted-foreground">{label}</span>
-      <span className="truncate text-lg font-semibold tabular-nums">{value}</span>
-      {alert ? (
-        <span className="text-xs text-danger">{alert}</span>
-      ) : detail ? (
-        <span className="text-xs text-muted-foreground tabular-nums">{detail}</span>
-      ) : null}
-    </div>
-  );
+/** Processor, memory and disk; `full` also says how much that is. */
+export function resourceMeters(
+  stats: ResourceStats | null,
+  isZh: boolean,
+  full = false,
+): Meter[] | undefined {
+  if (!stats) return undefined;
+  const { cpuPercent, memoryPercent, memoryUsed, memoryTotal, diskPercent, diskUsed, diskTotal } =
+    summarizeResources(stats);
+  const meters: Meter[] = [
+    { label: isZh ? "处理器" : "CPU", percent: cpuPercent, detail: full ? "" : undefined },
+    {
+      label: isZh ? "内存" : "Memory",
+      percent: memoryPercent,
+      detail: full ? formatUsed(memoryUsed, memoryTotal) : undefined,
+      alert: memoryPercent >= 90 ? (isZh ? "内存快满了" : "Memory low") : null,
+    },
+  ];
+  if (diskPercent !== null && diskUsed !== null && diskTotal !== null) {
+    const left = formatBytes(diskTotal - diskUsed);
+    meters.push({
+      label: isZh ? "磁盘" : "Disk",
+      percent: diskPercent,
+      detail: full ? formatUsed(diskUsed, diskTotal) : undefined,
+      alert:
+        diskPercent < 90
+          ? null
+          : full
+            ? isZh
+              ? `只剩 ${left}`
+              : `${left} left`
+            : isZh
+              ? "磁盘快满了"
+              : "Disk low",
+    });
+  }
+  return meters;
 }
 
 export function ComputerStatus({
@@ -450,13 +466,13 @@ export function ComputerStatus({
   stats: ResourceStats | null;
   isZh: boolean;
 }) {
-  const resources = machine.online && stats ? summarizeResources(stats) : null;
+  const meters = machine.online ? resourceMeters(stats, isZh, true) : undefined;
   const usage = useMachineModelUsage(true);
   const usageSnapshot = usage.byMachineId[machine.id];
   return (
     <>
       <DetailBar>
-        <DetailTitle value={isZh ? "状态和用量" : "Status and usage"} />
+        <DetailTitle value={machine.label} />
       </DetailBar>
       <DetailBody className="gap-3">
         <div
@@ -466,32 +482,8 @@ export function ComputerStatus({
           <StatusDot tone={machine.online ? "online" : "offline"} size="xs" />
           <span className="font-medium">{connectionLabel(machine, isZh)}</span>
         </div>
-        {resources ? (
-          <div className="grid grid-cols-3 gap-2">
-            <Metric label="CPU" value={`${resources.cpuPercent}%`} />
-            <Metric
-              label={isZh ? "内存" : "Memory"}
-              value={`${resources.memoryPercent}%`}
-              detail={formatUsed(resources.memoryUsed, resources.memoryTotal)}
-              alert={resources.memoryPercent >= 90 ? (isZh ? "快用完了" : "Almost full") : null}
-            />
-            {resources.diskPercent !== null &&
-            resources.diskTotal !== null &&
-            resources.diskUsed !== null ? (
-              <Metric
-                label={isZh ? "磁盘" : "Disk"}
-                value={`${resources.diskPercent}%`}
-                detail={formatUsed(resources.diskUsed, resources.diskTotal)}
-                alert={
-                  resources.diskPercent >= 90
-                    ? isZh
-                      ? `只剩 ${formatBytes(resources.diskTotal - resources.diskUsed)}`
-                      : `${formatBytes(resources.diskTotal - resources.diskUsed)} left`
-                    : null
-                }
-              />
-            ) : null}
-          </div>
+        {meters ? (
+          <Meters items={meters} />
         ) : (
           <p data-testid="computer-no-stats" className="m-0 text-xs text-muted-foreground">
             {machine.online

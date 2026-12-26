@@ -58,6 +58,7 @@ import {
   TabsTab,
 } from "./overlays";
 import { NoticeBanner, UnstyledAction } from "./patterns";
+import { StatusDot } from "./surfaces";
 
 // ── What the shell says about its screen ────────────────────────────────────
 
@@ -1576,9 +1577,121 @@ export function ListRowMenu({
   );
 }
 
+export interface Meter {
+  label: string;
+  /** 0–100. */
+  percent: number;
+  /** Under the bar: 41 / 64 GB. */
+  detail?: string;
+  /** It is nearly used up: said in place of the detail, or of the label where there is none. */
+  alert?: string | null;
+}
+
+/** How much of each is used, side by side in one plate; without its own edge inside a card. */
+export function Meters({ items, bare = false }: { items: readonly Meter[]; bare?: boolean }) {
+  return (
+    <span
+      className={cn(
+        "grid min-w-0 shrink-0 auto-cols-fr grid-flow-col gap-px overflow-hidden bg-border",
+        bare ? "w-full border-t border-border" : "rounded-[14px] border border-border shadow-xs/5",
+      )}
+    >
+      {items.map(({ label, percent, detail, alert }) => (
+        <span
+          key={label}
+          className={cn("flex min-w-0 flex-col bg-card px-3 pt-2 pb-3", alert && "text-danger")}
+        >
+          <span className={cn("truncate text-xs leading-4", !alert && "text-muted-foreground")}>
+            {alert && detail === undefined ? alert : label}
+          </span>
+          <span className="text-[17px] leading-6 font-semibold tabular-nums">{percent}%</span>
+          <span aria-hidden="true" className="mt-1 block h-1 overflow-hidden rounded-full bg-muted">
+            <span
+              className="block h-full rounded-full bg-current"
+              style={{ width: `${Math.min(100, Math.max(2, percent))}%` }}
+            />
+          </span>
+          {detail !== undefined ? (
+            <span
+              className={cn(
+                "mt-1.5 truncate text-xs leading-4 tabular-nums",
+                !alert && "text-muted-foreground",
+              )}
+            >
+              {alert ?? (detail || "\u00a0")}
+            </span>
+          ) : null}
+        </span>
+      ))}
+    </span>
+  );
+}
+
+/** The one thing a list is about, over its `ListLinks`: who is there, its name, how it is doing. */
+export function ListHost({
+  testId,
+  figures,
+  title,
+  meta,
+  tone = "default",
+  meters,
+  active = false,
+  onOpen,
+}: {
+  testId?: string;
+  /** `AgentFigure`s, side by side; not shown on the desktop, where the sidebar has them. */
+  figures?: readonly React.ReactNode[];
+  title: string;
+  meta?: string;
+  /** `off`: it cannot be reached. */
+  tone?: "default" | "off";
+  meters?: readonly Meter[];
+  active?: boolean;
+  onOpen: () => void;
+}) {
+  const { density, split } = usePageFrame();
+  const touch = density === "touch";
+  const on = split && active;
+  return (
+    <UnstyledAction
+      data-testid={testId}
+      data-active={on ? "" : undefined}
+      aria-current={on ? "true" : undefined}
+      onClick={onOpen}
+      className={cn(
+        "flex shrink-0 flex-col overflow-hidden rounded-[14px] border bg-card text-left text-foreground shadow-xs/5 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+        touch ? "mx-3.5 mb-2.5" : "mx-3 mb-2",
+        on ? "border-foreground/60" : "border-border hover:border-foreground/30",
+      )}
+    >
+      {touch && figures?.length ? (
+        <span aria-hidden="true" className="flex h-[116px] w-full gap-1 px-1 pt-1">
+          {figures.map((figure, i) => (
+            <span key={i} className="flex min-w-0 flex-1">
+              {figure}
+            </span>
+          ))}
+        </span>
+      ) : null}
+      <span className={cn("flex w-full min-w-0 flex-col gap-0.5 px-3 pt-2.5 pb-3", touch && "px-3.5")}>
+        <span className={cn("truncate font-semibold", touch ? "text-[15px]" : "text-[13.5px]")}>
+          {title}
+        </span>
+        {meta ? (
+          <span className="flex min-w-0 items-center gap-1.5 text-[13px] leading-4 text-muted-foreground">
+            <StatusDot tone={tone === "off" ? "offline" : "online"} size="xs" />
+            <span className="min-w-0 truncate">{meta}</span>
+          </span>
+        ) : null}
+      </span>
+      {meters?.length ? <Meters bare items={meters} /> : null}
+    </UnstyledAction>
+  );
+}
+
 /**
- * A short, fixed set of places to go (the parts of a computer, its folders), where `ListRow` is
- * for things people make: a card of rows under the thumb, plain rows on the desktop.
+ * A short, fixed set of places to go (the parts of a computer, its folders) in one card, where
+ * `ListRow` is for things people make.
  */
 export function ListLinks({ label, children }: { label: string; children?: React.ReactNode }) {
   const touch = usePageFrame().density === "touch";
@@ -1587,10 +1700,8 @@ export function ListLinks({ label, children }: { label: string; children?: React
       role="group"
       aria-label={label}
       className={cn(
-        "flex shrink-0 flex-col",
-        touch
-          ? "mx-3.5 divide-y divide-border overflow-hidden rounded-2xl border border-border-outline bg-surface"
-          : "mx-1.5 gap-0.5",
+        "flex shrink-0 flex-col overflow-hidden rounded-[14px] border border-border bg-card shadow-xs/5",
+        touch ? "mx-3.5" : "mx-3",
       )}
     >
       {children}
@@ -1632,18 +1743,19 @@ export function ListLink({
       title={hint}
       onClick={onOpen}
       className={cn(
-        "flex w-full min-w-0 shrink-0 items-center text-left text-foreground transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+        "flex w-full min-w-0 shrink-0 items-center border-t border-border text-left text-foreground transition-colors first:border-t-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
         touch
           ? "min-h-[50px] gap-3 px-3.5 text-[15px] [&>svg]:size-[19px]"
-          : "min-h-9 gap-2.5 rounded-[10px] px-2.5 text-[13.5px] [&>svg]:size-4",
+          : "min-h-10 gap-2.5 px-3 text-[13.5px] [&>svg]:size-4",
         "[&>svg]:shrink-0 [&>svg]:stroke-[1.7]",
         on
-          ? "bg-brand/10 font-medium [&>svg]:text-brand"
-          : "hover:bg-accent active:bg-accent [&>svg]:text-muted-foreground",
+          ? "bg-muted"
+          : "hover:bg-accent active:bg-accent",
+        "[&>svg]:text-muted-foreground",
       )}
     >
       {icon}
-      <span className="min-w-0 flex-1 truncate">{title}</span>
+      <span className="min-w-0 flex-1 truncate font-medium">{title}</span>
       {value ? (
         <span
           className={cn(

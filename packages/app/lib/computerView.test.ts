@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { LocalAgentTaskRecord, TerminalInfo } from "@offdesk/shared";
 import {
-  computerHealth,
+  computerAgents,
   formatUsed,
   groupComputerTerminals,
   normalizeTerminalLaunchCwd,
@@ -72,19 +72,25 @@ describe("computerView", () => {
     ).toMatchObject({ cpuPercent: 23, memoryPercent: 50, diskPercent: 80, diskTotal: 500 * gb });
   });
 
-  it("says the one thing about a computer that needs a person", () => {
-    const stats = (memory: number, disk: number) =>
-      ({
-        cpu_percent: 1,
-        memory_total: 100,
-        memory_used: memory,
-        disks: [{ mount_point: "/", total_bytes: 100, used_bytes: disk }],
-      }) as Parameters<typeof computerHealth>[1];
-    expect(computerHealth(false, stats(95, 95))).toBe("offline");
-    expect(computerHealth(true, null)).toBe("unknown");
-    expect(computerHealth(true, stats(50, 80))).toBe("ok");
-    expect(computerHealth(true, stats(95, 50))).toBe("memory");
-    expect(computerHealth(true, stats(95, 95))).toBe("disk");
+  it("puts the agents at work first, then the ones who spoke last", () => {
+    const bot = (id: string, extra: Partial<TerminalBot> = {}) =>
+      ({ id, name: id, machine_id: "m1", terminal_id: `t-${id}`, ...extra }) as TerminalBot;
+    const agents = computerAgents({
+      machineId: "m1",
+      bots: [
+        bot("quiet", { last_at: 1 }),
+        bot("lately", { last_at: 9 }),
+        bot("busy", { sessions: [{ terminal_id: "side" }] as TerminalBot["sessions"] }),
+        bot("elsewhere", { machine_id: "m2" }),
+        bot("gone", { archived_at: 5 }),
+      ],
+      isWorking: (id) => id === "side",
+    });
+    expect(agents.map((a) => [a.bot.id, a.working])).toEqual([
+      ["busy", true],
+      ["lately", false],
+      ["quiet", false],
+    ]);
   });
 
   it("writes the unit once when both amounts have it", () => {
