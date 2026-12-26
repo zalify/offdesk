@@ -1169,6 +1169,19 @@ impl SessionActor {
             return;
         }
         if self.acp_session_id.is_some() {
+            if matches!(cmd, SessionCommand::Prompt { .. }) && self.has_pending_prompt() {
+                if self.queued_commands.len() >= MAX_QUEUED_COMMANDS {
+                    self.emit_event(AgentEvent::Error {
+                        message: format!(
+                            "agent session is busy and its command queue is full ({MAX_QUEUED_COMMANDS})"
+                        ),
+                    })
+                    .await;
+                } else {
+                    self.queued_commands.push_back(cmd);
+                }
+                return;
+            }
             self.execute_command(cmd).await;
         } else if self.failed {
             self.emit_event(AgentEvent::Error {
@@ -1201,6 +1214,10 @@ impl SessionActor {
             } => self.handle_answer(request_id, option_id, text).await,
             SessionCommand::SetModel { model_id } => self.handle_set_model(model_id).await,
             SessionCommand::Cancel => {
+                // Dropping queued prompts prevents a cancelled turn from immediately
+                // launching buffered prompts behind the user's back.
+                self.queued_commands
+                    .retain(|queued| !matches!(queued, SessionCommand::Prompt { .. }));
                 if let Some(acp_session_id) = self.acp_session_id.clone() {
                     self.send_notification("session/cancel", json!({"sessionId": acp_session_id}))
                         .await;
@@ -1210,11 +1227,20 @@ impl SessionActor {
         }
     }
 
-    /// Run the commands that arrived while the handshake was in flight, in
-    /// order. Called once the ACP session exists (session/new, session/load,
-    /// or session/resume completed).
+    fn has_pending_prompt(&self) -> bool {
+        self.pending
+            .values()
+            .any(|kind| matches!(kind, PendingRpc::Prompt))
+    }
+
+    /// Run queued commands in FIFO order, stopping once a `session/prompt` RPC
+    /// is in flight so ACP turns remain strictly single-flight.
     async fn flush_queued_commands(&mut self) {
         while let Some(cmd) = self.queued_commands.pop_front() {
+            if matches!(cmd, SessionCommand::Prompt { .. }) && self.has_pending_prompt() {
+                self.queued_commands.push_front(cmd);
+                break;
+            }
             self.execute_command(cmd).await;
         }
     }
@@ -1706,6 +1732,12 @@ impl SessionActor {
                     .unwrap_or("end_turn")
                     .to_string();
                 self.emit_event(AgentEvent::TurnEnded { stop_reason }).await;
+                if self.pending_question.is_none() && !self.queued_commands.is_empty() {
+                    self.flush_queued_commands().await;
+                    if self.has_pending_prompt() {
+                        return;
+                    }
+                }
                 let status = if self.pending_question.is_some() {
                     AgentSessionStatus::Asked
                 } else {
@@ -1777,6 +1809,12 @@ impl SessionActor {
             }
             PendingRpc::Prompt => {
                 self.emit_event(AgentEvent::Error { message: text }).await;
+                if self.pending_question.is_none() && !self.queued_commands.is_empty() {
+                    self.flush_queued_commands().await;
+                    if self.has_pending_prompt() {
+                        return;
+                    }
+                }
                 self.send_status(AgentSessionStatus::Idle).await;
                 self.maybe_arm_idle_timer();
             }
@@ -4071,6 +4109,75 @@ for raw in sys.stdin:
         );
 
         manager.kill("agy-cron").await;
+        collect_until(&mut rx, |m| matches!(m, MachineToHub::AgentSessionExited { .. })).await;
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn acp_serializes_overlapping_prompts_single_flight() {
+        let root = std::env::temp_dir().join(format!("offdesk-acp-queue-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let Some(script) = write_mock_agy_acp_script(&root) else {
+            let _ = std::fs::remove_dir_all(&root);
+            return;
+        };
+        let state_path = root.join("state.json");
+        let log_path = root.join("rpc.jsonl");
+        let brain_dir = root.join("brain");
+
+        let (tx, mut rx) = mpsc::channel(256);
+        let overrides = HashMap::from([(
+            "antigravity".to_string(),
+            vec!["python3".to_string(), script.to_string_lossy().into_owned()],
+        )]);
+        let manager = AcpManager::new(overrides, tx).with_antigravity_test_config(
+            Duration::from_secs(60),
+            crate::agy_acp_swarm::SwarmObserverConfig {
+                brain_dir: Some(brain_dir),
+                active_poll_interval: Duration::from_millis(50),
+                idle_poll_interval: Duration::from_millis(100),
+            },
+        );
+        let env_vars = HashMap::from([
+            ("MOCK_AGY_STATE".to_string(), state_path.to_string_lossy().into_owned()),
+            ("MOCK_AGY_LOG".to_string(), log_path.to_string_lossy().into_owned()),
+        ]);
+
+        manager
+            .start_session(
+                "agy-queue".to_string(),
+                AgentKind::Antigravity,
+                root.to_string_lossy().into_owned(),
+                true,
+                None,
+                None,
+                0,
+                env_vars,
+                None,
+                None,
+            )
+            .await;
+        collect_until(&mut rx, session_ready).await;
+
+        // Fire two prompts back-to-back without awaiting the first turn.
+        manager.prompt("agy-queue", "first prompt".to_string(), None).await;
+        manager.prompt("agy-queue", "second prompt".to_string(), None).await;
+
+        let msgs1 = collect_until(&mut rx, is_turn_ended).await;
+        let msgs2 = collect_until(&mut rx, is_turn_ended).await;
+        let all_replies: Vec<String> = events_of(&msgs1)
+            .into_iter()
+            .chain(events_of(&msgs2))
+            .filter_map(|(_, ev)| match ev {
+                AgentEvent::AgentMessageChunk { text } => Some(text.clone()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(all_replies.len(), 2, "both queued prompts must complete: {all_replies:?}");
+        assert!(all_replies[0].contains("first prompt"));
+        assert!(all_replies[1].contains("second prompt"));
+
+        manager.kill("agy-queue").await;
         collect_until(&mut rx, |m| matches!(m, MachineToHub::AgentSessionExited { .. })).await;
         let _ = std::fs::remove_dir_all(&root);
     }

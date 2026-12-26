@@ -498,6 +498,7 @@ export function PrecisionBotSettingsDrawer({
     useState<RoutineScheduleKind>("daily");
   const [routineAt, setRoutineAt] = useState("09:00");
   const [routineEveryHours, setRoutineEveryHours] = useState("4");
+  const [routineEveryMinutes, setRoutineEveryMinutes] = useState("5");
   const [routinePrompt, setRoutinePrompt] = useState("");
   const [routineBusy, setRoutineBusy] = useState(false);
 
@@ -653,6 +654,7 @@ export function PrecisionBotSettingsDrawer({
     setRoutineScheduleKind("daily");
     setRoutineAt("09:00");
     setRoutineEveryHours("4");
+    setRoutineEveryMinutes("5");
     setRoutinePrompt("");
     setRoutineDialogOpen(true);
   }, []);
@@ -666,6 +668,7 @@ export function PrecisionBotSettingsDrawer({
     const mm = String(routine.at_minute % 60).padStart(2, "0");
     setRoutineAt(`${hh}:${mm}`);
     setRoutineEveryHours(String(routine.every_hours || 4));
+    setRoutineEveryMinutes(String(routine.every_minutes || 5));
     setRoutinePrompt(routine.prompt);
     setRoutineDialogOpen(true);
   }, []);
@@ -691,12 +694,19 @@ export function PrecisionBotSettingsDrawer({
         schedule_kind: routineScheduleKind,
         ...(routineScheduleKind === "daily"
           ? { at: routineAt.trim() || "09:00" }
-          : {
-              every_hours: Math.max(
-                1,
-                Math.min(24, Number.parseInt(routineEveryHours, 10) || 4),
-              ),
-            }),
+          : routineScheduleKind === "every_minutes"
+            ? {
+                every_minutes: Math.max(
+                  1,
+                  Math.min(1440, Number.parseInt(routineEveryMinutes, 10) || 5),
+                ),
+              }
+            : {
+                every_hours: Math.max(
+                  1,
+                  Math.min(24, Number.parseInt(routineEveryHours, 10) || 4),
+                ),
+              }),
         prompt: trimmedPrompt,
       };
       if (editingRoutine) {
@@ -726,6 +736,7 @@ export function PrecisionBotSettingsDrawer({
     routineAt,
     routineBusy,
     routineEveryHours,
+    routineEveryMinutes,
     routineKind,
     routineName,
     routinePrompt,
@@ -945,6 +956,7 @@ export function PrecisionBotSettingsDrawer({
   const scheduleKindOptions: Record<RoutineScheduleKind, string> = {
     daily: isZh ? "每天定时" : "Daily",
     every_hours: isZh ? "每隔 N 小时" : "Every N hours",
+    every_minutes: isZh ? "每隔 N 分钟" : "Every N minutes",
   };
 
   return (
@@ -1598,7 +1610,7 @@ export function PrecisionBotSettingsDrawer({
               <Select
                 value={routineScheduleKind}
                 onValueChange={(val) => {
-                  if (val === "daily" || val === "every_hours") {
+                  if (val === "daily" || val === "every_hours" || val === "every_minutes") {
                     setRoutineScheduleKind(val);
                   }
                 }}
@@ -1609,7 +1621,7 @@ export function PrecisionBotSettingsDrawer({
                   </SelectValue>
                 </SelectTrigger>
                 <SelectPopup>
-                  {(["daily", "every_hours"] as const).map((k) => (
+                  {(["daily", "every_hours", "every_minutes"] as const).map((k) => (
                     <SelectItem key={k} value={k}>
                       {scheduleKindOptions[k]}
                     </SelectItem>
@@ -1629,6 +1641,18 @@ export function PrecisionBotSettingsDrawer({
                 value={routineAt}
                 onChange={(e) => setRoutineAt(e.target.value)}
                 placeholder="09:00"
+              />
+            </div>
+          ) : routineScheduleKind === "every_minutes" ? (
+            <div className="flex flex-col gap-1.5">
+              <label className="text-xs font-medium text-foreground">
+                {isZh ? "间隔分钟数 (1-1440)" : "Every N minutes (1-1440)"}
+              </label>
+              <Input
+                size="sm"
+                value={routineEveryMinutes}
+                onChange={(e) => setRoutineEveryMinutes(e.target.value)}
+                placeholder="5"
               />
             </div>
           ) : (
