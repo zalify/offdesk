@@ -3442,71 +3442,78 @@ export function usePrecisionTranscripts({
       const machineId = thread.machineId || liveTerm?.machine_id || "";
 
       if (machineId) {
-        // 1. If this thread is an agent_session, call its cancel API as well.
+        // 1. If this thread is a structured agent_session, acquire the control lease
+        //    and cancel directly via the structured cancel API — do NOT spend 4s opening
+        //    a PTY WebSocket that does not exist for structured sessions.
         const isAgentSession = (hubSnapshot?.agent_sessions ?? []).some(
           (s) => s.id === thread.id,
         );
         if (isAgentSession) {
-          void cancelBotSession(machineId, thread.id, deviceId).catch(() => {});
-        }
-
-        // 2. Send Escape (\x1b) over a one-shot terminal WS to cleanly cancel CLI agents (agy/claude/codex).
-        // Send promptly after attach opens (and repeat once 150ms later so tmux escape-time never eats it).
-        try {
-          await requestControl(machineId, deviceId).catch(() => {});
-          await new Promise<void>((resolve) => {
-            const ws = openSocket(terminalWsUrl(machineId, thread.id, deviceId));
-            ws.binaryType = "arraybuffer";
-            let sent = false;
-            let done = false;
-            let openDelay: ReturnType<typeof setTimeout> | undefined;
-            let secondEsc: ReturnType<typeof setTimeout> | undefined;
-            let closeDelay: ReturnType<typeof setTimeout> | undefined;
-            const finish = () => {
-              if (done) return;
-              done = true;
-              clearTimeout(hardTimer);
-              if (openDelay) clearTimeout(openDelay);
-              if (secondEsc) clearTimeout(secondEsc);
-              if (closeDelay) clearTimeout(closeDelay);
-              ws.onopen = ws.onmessage = ws.onerror = ws.onclose = null;
-              try {
-                ws.close();
-              } catch {
-                // Ignore close errors.
-              }
-              resolve();
-            };
-            const sendEsc = () => {
-              if (sent || done) return;
-              sent = true;
-              try {
-                ws.send(JSON.stringify({ type: "input", data: "\x1b" }));
-              } catch {
-                finish();
-                return;
-              }
-              secondEsc = setTimeout(() => {
+          try {
+            await requestControl(machineId, deviceId).catch(() => {});
+            await cancelBotSession(machineId, thread.id, deviceId);
+          } catch {
+            // Best-effort structured cancel.
+          }
+        } else {
+          // 2. Send Escape (\x1b) over a one-shot terminal WS to cleanly cancel PTY CLI agents (agy/claude/codex).
+          // Send promptly after attach opens (and repeat once 150ms later so tmux escape-time never eats it).
+          try {
+            await requestControl(machineId, deviceId).catch(() => {});
+            await new Promise<void>((resolve) => {
+              const ws = openSocket(terminalWsUrl(machineId, thread.id, deviceId));
+              ws.binaryType = "arraybuffer";
+              let sent = false;
+              let done = false;
+              let openDelay: ReturnType<typeof setTimeout> | undefined;
+              let secondEsc: ReturnType<typeof setTimeout> | undefined;
+              let closeDelay: ReturnType<typeof setTimeout> | undefined;
+              const finish = () => {
                 if (done) return;
+                done = true;
+                clearTimeout(hardTimer);
+                if (openDelay) clearTimeout(openDelay);
+                if (secondEsc) clearTimeout(secondEsc);
+                if (closeDelay) clearTimeout(closeDelay);
+                ws.onopen = ws.onmessage = ws.onerror = ws.onclose = null;
+                try {
+                  ws.close();
+                } catch {
+                  // Ignore close errors.
+                }
+                resolve();
+              };
+              const sendEsc = () => {
+                if (sent || done) return;
+                sent = true;
                 try {
                   ws.send(JSON.stringify({ type: "input", data: "\x1b" }));
                 } catch {
-                  // Ignore if already closed
+                  finish();
+                  return;
                 }
-                closeDelay = setTimeout(finish, 260);
-              }, 160);
-            };
-            const hardTimer = setTimeout(finish, 4000);
-            ws.onerror = ws.onclose = finish;
-            ws.onopen = () => {
-              openDelay = setTimeout(sendEsc, 150);
-            };
-            ws.onmessage = () => {
-              sendEsc();
-            };
-          });
-        } catch {
-          // Best-effort interrupt.
+                secondEsc = setTimeout(() => {
+                  if (done) return;
+                  try {
+                    ws.send(JSON.stringify({ type: "input", data: "\x1b" }));
+                  } catch {
+                    // Ignore if already closed
+                  }
+                  closeDelay = setTimeout(finish, 260);
+                }, 160);
+              };
+              const hardTimer = setTimeout(finish, 4000);
+              ws.onerror = ws.onclose = finish;
+              ws.onopen = () => {
+                openDelay = setTimeout(sendEsc, 150);
+              };
+              ws.onmessage = () => {
+                sendEsc();
+              };
+            });
+          } catch {
+            // Best-effort interrupt.
+          }
         }
       }
 

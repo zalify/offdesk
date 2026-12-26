@@ -4469,12 +4469,25 @@ export function PrecisionLiveBridge({
                         currentEffort && !modelId.includes("::")
                           ? `${modelId}::${currentEffort}`
                           : modelId;
-                      return setAgentSessionModel(
-                        activeStructuredSessionId,
-                        modelId,
-                        currentEffort,
-                        getDeviceId(),
-                      )
+                      const deviceId = getDeviceId();
+                      const targetMachineId =
+                        activeAgentSession?.machine_id ||
+                        activeThread?.machineId ||
+                        "";
+                      const ensureLease = targetMachineId
+                        ? requestControl(targetMachineId, deviceId).catch(
+                            () => {},
+                          )
+                        : Promise.resolve();
+                      return ensureLease
+                        .then(() =>
+                          setAgentSessionModel(
+                            activeStructuredSessionId,
+                            modelId,
+                            currentEffort,
+                            deviceId,
+                          ),
+                        )
                         .then(() => {
                           setHubSnapshot((prev) =>
                             prev
@@ -4558,12 +4571,25 @@ export function PrecisionLiveBridge({
                         "";
                       if (!baseModel) return false;
                       const persisted = `${baseModel}::${effortId}`;
-                      return setAgentSessionModel(
-                        activeStructuredSessionId,
-                        baseModel,
-                        effortId,
-                        getDeviceId(),
-                      )
+                      const deviceId = getDeviceId();
+                      const targetMachineId =
+                        activeAgentSession?.machine_id ||
+                        activeThread?.machineId ||
+                        "";
+                      const ensureLease = targetMachineId
+                        ? requestControl(targetMachineId, deviceId).catch(
+                            () => {},
+                          )
+                        : Promise.resolve();
+                      return ensureLease
+                        .then(() =>
+                          setAgentSessionModel(
+                            activeStructuredSessionId,
+                            baseModel,
+                            effortId,
+                            deviceId,
+                          ),
+                        )
                         .then(() => {
                           setHubSnapshot((prev) =>
                             prev
