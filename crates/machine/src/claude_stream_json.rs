@@ -1089,7 +1089,16 @@ impl ClaudeStreamJsonActor {
             .stderr(Stdio::piped())
             .kill_on_drop(true);
 
+        let is_read_only =
+            crate::bwrap_sandbox::is_read_only_capability_profile(&self.env_vars);
+        if is_read_only {
+            cmd.env_remove("OFFDESK_SANDBOX_CUSTOMER_ID")
+                .env_remove("OFFDESK_CUSTOMER_ACCESS_TOKEN");
+        }
         for (k, v) in &self.env_vars {
+            if is_read_only && crate::bwrap_sandbox::is_stripped_in_read_only_profile(k) {
+                continue;
+            }
             cmd.env(k, v);
         }
 
@@ -1147,16 +1156,7 @@ impl ClaudeStreamJsonActor {
 
     fn redact(&self, mut text: String) -> String {
         for (name, secret) in &self.env_vars {
-            if matches!(
-                name.as_str(),
-                "OFFDESK_TERMINAL_ID"
-                    | "OFFDESK_SANDBOX_API_URL"
-                    | "OFFDESK_SANDBOX_CUSTOMER_ID"
-                    | "JIASHUN_OUTPUTS_DIR"
-                    | "JIASHUN_GAPS_DIR"
-                    | "JIASHUN_SHARED_DIR"
-                    | "KITIK_CONFIG_DIR"
-            ) {
+            if crate::bwrap_sandbox::is_non_secret_sandbox_env(name.as_str()) {
                 continue;
             }
             if secret.len() >= 8 && text.contains(secret.as_str()) {
@@ -1271,7 +1271,7 @@ fn compose_system_prompt(
     let mut secret_keys: Vec<&str> = env_vars
         .keys()
         .map(String::as_str)
-        .filter(|k| *k != "OFFDESK_TERMINAL_ID")
+        .filter(|k| !crate::bwrap_sandbox::is_non_secret_sandbox_env(k))
         .collect();
     if !secret_keys.is_empty() {
         secret_keys.sort_unstable();
@@ -2736,6 +2736,26 @@ log({"event": "eof_exit"})
             "OFFDESK_TERMINAL_ID".to_string(),
             "term-bot-uuid-12345".to_string(),
         );
+        env_vars.insert(
+            "OFFDESK_SANDBOX_CAPABILITY_PROFILE".to_string(),
+            "read_only".to_string(),
+        );
+        env_vars.insert(
+            "OFFDESK_SANDBOX_SCOPE_TYPE".to_string(),
+            "workspace".to_string(),
+        );
+        env_vars.insert(
+            "OFFDESK_SANDBOX_PARTITION_KEY".to_string(),
+            "partition-key-001".to_string(),
+        );
+        env_vars.insert(
+            "OFFDESK_KITIK_AUTH_LOCK_FILE".to_string(),
+            "/tmp/member/.kitik/.kitik-auth.lock".to_string(),
+        );
+        env_vars.insert(
+            "OFFDESK_CUSTOMER_ACCESS_TOKEN".to_string(),
+            "catok-secret-value-123".to_string(),
+        );
         env_vars.insert("MY_API_SECRET".to_string(), "super-secret-value".to_string());
         let actor = ClaudeStreamJsonActor {
             session_id: "s-env".to_string(),
@@ -2764,12 +2784,27 @@ log({"event": "eof_exit"})
             idle_deadline: None,
         };
 
-        let out = actor.redact("tid=term-bot-uuid-12345 secret=super-secret-value".to_string());
+        let out = actor.redact(
+            "tid=term-bot-uuid-12345 prof=read_only scope=workspace part=partition-key-001 lock=/tmp/member/.kitik/.kitik-auth.lock catok=catok-secret-value-123 secret=super-secret-value"
+                .to_string(),
+        );
         assert!(out.contains("term-bot-uuid-12345"), "OFFDESK_TERMINAL_ID must not be redacted");
+        assert!(out.contains("read_only"), "OFFDESK_SANDBOX_CAPABILITY_PROFILE must not be redacted");
+        assert!(out.contains("workspace"), "OFFDESK_SANDBOX_SCOPE_TYPE must not be redacted");
+        assert!(out.contains("partition-key-001"), "OFFDESK_SANDBOX_PARTITION_KEY must not be redacted");
+        assert!(
+            out.contains("/tmp/member/.kitik/.kitik-auth.lock"),
+            "OFFDESK_KITIK_AUTH_LOCK_FILE must not be redacted"
+        );
+        assert!(out.contains("[REDACTED:OFFDESK_CUSTOMER_ACCESS_TOKEN]"));
         assert!(out.contains("[REDACTED:MY_API_SECRET]"));
 
         let sys = compose_system_prompt(&env_vars, None, false).unwrap();
         assert!(sys.contains("MY_API_SECRET"));
         assert!(!sys.contains("OFFDESK_TERMINAL_ID"));
+        assert!(!sys.contains("OFFDESK_SANDBOX_CAPABILITY_PROFILE"));
+        assert!(!sys.contains("OFFDESK_SANDBOX_SCOPE_TYPE"));
+        assert!(!sys.contains("OFFDESK_SANDBOX_PARTITION_KEY"));
+        assert!(!sys.contains("OFFDESK_KITIK_AUTH_LOCK_FILE"));
     }
 }

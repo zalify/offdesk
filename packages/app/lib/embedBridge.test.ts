@@ -7,13 +7,18 @@ import {
   isReactNativeWebViewHost,
   normalizeEmbedOrigin,
   parseEmbedUrlParams,
+  parseHostEntityUpdatedMessage,
+  parseHostInboundMessage,
+  parseHostStatusResultMessage,
   parseKitikContextMessage,
   parseKitikUri,
+  parseNativeHostMessage,
   parseNativeKitikContextMessage,
   resolveInitialParentOrigin,
   sendEmbedAuthExpired,
   sendEmbedCustomerAccessExpired,
   sendEmbedNavigate,
+  sendEmbedQueryStatus,
   sendEmbedReady,
   stripEmbedCodeFromUrl,
 } from "./embedBridge";
@@ -197,6 +202,11 @@ describe("embedBridge URL parameter helpers", () => {
       thread: "t1",
       channel: "wa",
       theme: "light",
+      scopeType: null,
+      entityType: null,
+      entityId: null,
+      partitionKey: null,
+      businessTimezone: null,
     });
     expect(isEmbedChatMode("?embed=chat&code=xyz")).toBe(true);
     expect(isEmbedChatMode("?embed=other")).toBe(false);
@@ -271,9 +281,9 @@ describe("embedBridge Kitik message jump protocol (ODK-467)", () => {
     expect(parseKitikUri("kitik://message/01J9Z%20123456")).toBeNull();
     expect(parseKitikUri("kitik://message/01J9Z<script>")).toBeNull();
 
-    // Unsupported target in v1
-    expect(parseKitikUri("kitik://customer/01J9Z123456789")).toBeNull();
+    // Unsupported target
     expect(parseKitikUri("kitik://thread/01J9Z123456789")).toBeNull();
+    expect(parseKitikUri("kitik://customer/__all__")).toBeNull();
 
     // XSS / javascript / non-kitik protocols
     expect(parseKitikUri("javascript:alert(1)")).toBeNull();
@@ -523,5 +533,350 @@ describe("embedBridge ReactNativeWebView native bridge (ODK-564)", () => {
     expect(parseNativeKitikContextMessage("{invalid json")).toBeNull();
     expect(parseNativeKitikContextMessage("")).toBeNull();
     expect(parseNativeKitikContextMessage(JSON.stringify({ type: "other" }))).toBeNull();
+  });
+});
+
+describe("embedBridge ODK-621 generic host bridge protocol", () => {
+  it("accepts host:context, workspace scope without customerId, entityId fallback, and strictly rejects __all__", () => {
+    expect(
+      parseKitikContextMessage({
+        type: "host:context",
+        scopeType: "workspace",
+        entityType: "workspace",
+        partitionKey: "2026-12-26",
+        businessTimezone: "Asia/Shanghai",
+        theme: "light",
+      }),
+    ).toEqual({
+      type: "host:context",
+      customerId: "",
+      scopeType: "workspace",
+      entityType: "workspace",
+      partitionKey: "2026-12-26",
+      businessTimezone: "Asia/Shanghai",
+      theme: "light",
+    });
+
+    // Entity scope populates customerId from entityId if customerId omitted
+    expect(
+      parseKitikContextMessage({
+        type: "host:context",
+        scopeType: "entity",
+        entityType: "customer",
+        entityId: "ent_12345678",
+      }),
+    ).toEqual({
+      type: "host:context",
+      customerId: "ent_12345678",
+      scopeType: "entity",
+      entityType: "customer",
+      entityId: "ent_12345678",
+    });
+
+    // Hard-reject magic __all__ in both entity and workspace scopes
+    expect(
+      parseKitikContextMessage({
+        type: "host:context",
+        customerId: "__all__",
+      }),
+    ).toBeNull();
+    expect(
+      parseKitikContextMessage({
+        type: "host:context",
+        scopeType: "entity",
+        entityId: "__all__",
+      }),
+    ).toBeNull();
+    expect(
+      parseKitikContextMessage({
+        type: "host:context",
+        scopeType: "workspace",
+        customerId: "__all__",
+      }),
+    ).toBeNull();
+    // Reject unknown scopeType
+    expect(
+      parseKitikContextMessage({
+        type: "host:context",
+        scopeType: "global",
+        customerId: "cust_1",
+      }),
+    ).toBeNull();
+  });
+
+  it("parses host:entity_updated and host:status_result from objects and JSON strings", () => {
+    const updated = parseHostEntityUpdatedMessage({
+      type: "host:entity_updated",
+      entityType: "customer",
+      entityId: "cust_12345678",
+      event: "replied",
+      updatedAt: "2026-12-26T09:15:00Z",
+    });
+    expect(updated).toEqual({
+      type: "host:entity_updated",
+      entityType: "customer",
+      entityId: "cust_12345678",
+      event: "replied",
+      updatedAt: "2026-12-26T09:15:00Z",
+    });
+
+    expect(
+      parseHostEntityUpdatedMessage(
+        JSON.stringify({
+          type: "host:entity_updated",
+          entityType: "customer",
+          entityId: "cust_json1234",
+          updatedAt: "2026-12-26T10:00:00Z",
+        }),
+      ),
+    ).toEqual({
+      type: "host:entity_updated",
+      entityType: "customer",
+      entityId: "cust_json1234",
+      updatedAt: "2026-12-26T10:00:00Z",
+    });
+
+    expect(
+      parseHostEntityUpdatedMessage({
+        type: "host:entity_updated",
+        entityType: "customer",
+        entityId: "__all__",
+        updatedAt: "2026-12-26T10:00:00Z",
+      }),
+    ).toBeNull();
+
+    const statusResult = parseHostStatusResultMessage(
+      JSON.stringify({
+        type: "host:status_result",
+        requestId: "qs_1",
+        statuses: {
+          cust_12345678: {
+            state: "done",
+            label: "已回复",
+            updatedAt: "2026-12-26T09:20:00Z",
+          },
+          "customer:cust_87654321": {
+            state: "unavailable",
+          },
+          bad_state: { state: "hacked" },
+        },
+      }),
+    );
+    expect(statusResult).toEqual({
+      type: "host:status_result",
+      requestId: "qs_1",
+      statuses: {
+        cust_12345678: {
+          state: "done",
+          label: "已回复",
+          updatedAt: "2026-12-26T09:20:00Z",
+        },
+        "customer:cust_87654321": {
+          state: "unavailable",
+        },
+      },
+    });
+
+    // Unified discriminated union parsers
+    expect(parseHostInboundMessage(updated)).toEqual(updated);
+    expect(parseNativeHostMessage(JSON.stringify(statusResult))).toEqual(
+      statusResult,
+    );
+    expect(
+      parseNativeHostMessage(
+        JSON.stringify({ type: "host:context", scopeType: "workspace" }),
+      ),
+    ).toEqual({
+      type: "host:context",
+      scopeType: "workspace",
+      customerId: "",
+    });
+  });
+
+  it("parses kitik://customer/<id> URIs with optional channel and thread params", () => {
+    expect(parseKitikUri("kitik://customer/01J9Z123456789")).toEqual({
+      target: "customer",
+      customerId: "01J9Z123456789",
+    });
+    expect(
+      parseKitikUri(
+        "kitik://customer/cust_12345678?channel=whatsapp&thread=thr_01",
+      ),
+    ).toEqual({
+      target: "customer",
+      customerId: "cust_12345678",
+      channel: "whatsapp",
+      threadId: "thr_01",
+    });
+    expect(parseKitikUri("kitik://customer/short")).toBeNull();
+  });
+
+  it("supports target: 'customer' (with targetType/targetId) and target: 'entity' in sendEmbedNavigate", () => {
+    const postMessage = vi.fn();
+    const target = { postMessage };
+    const allowed = buildAllowedEmbedOrigins([], "http://localhost:5173");
+
+    expect(
+      sendEmbedNavigate(
+        {
+          target: "customer",
+          customerId: " cust_42 ",
+          channel: "whatsapp",
+          threadId: "thr_1",
+        },
+        "https://kitik.yunzhua.cc",
+        allowed,
+        target,
+      ),
+    ).toBe(true);
+    expect(postMessage).toHaveBeenLastCalledWith(
+      {
+        type: "offdesk:navigate",
+        target: "customer",
+        customerId: "cust_42",
+        targetType: "customer",
+        targetId: "cust_42",
+        channel: "whatsapp",
+        threadId: "thr_1",
+      },
+      "https://kitik.yunzhua.cc",
+    );
+
+    expect(
+      sendEmbedNavigate(
+        {
+          target: "entity",
+          targetType: "deal",
+          targetId: "deal_99",
+          customerId: "cust_42",
+        },
+        "https://console.kitik.ai",
+        allowed,
+        target,
+      ),
+    ).toBe(true);
+    expect(postMessage).toHaveBeenLastCalledWith(
+      {
+        type: "offdesk:navigate",
+        target: "entity",
+        targetType: "deal",
+        targetId: "deal_99",
+        customerId: "cust_42",
+      },
+      "https://console.kitik.ai",
+    );
+
+    // Reject __all__
+    expect(
+      sendEmbedNavigate(
+        { target: "customer", customerId: "__all__" },
+        "https://kitik.yunzhua.cc",
+        allowed,
+        target,
+      ),
+    ).toBe(false);
+  });
+
+  it("posts offdesk:query_status via Web origin check and Native ReactNativeWebView, deduplicating and capping at 50", () => {
+    const postMessage = vi.fn();
+    const target = { postMessage };
+    const allowed = buildAllowedEmbedOrigins([], "http://localhost:5173");
+
+    // Rejects untrusted origin
+    expect(
+      sendEmbedQueryStatus(
+        {
+          requestId: "qs_1",
+          entities: [{ entityType: "customer", entityId: "cust_1" }],
+        },
+        "https://evil.example.com",
+        allowed,
+        target,
+      ),
+    ).toBe(false);
+
+    // Sends validated payload deduplicated
+    expect(
+      sendEmbedQueryStatus(
+        {
+          requestId: " qs_2 ",
+          entities: [
+            { entityType: "customer", entityId: "cust_1", since: "2026-12-26T00:00:00Z" },
+            { entityType: "customer", entityId: "cust_1" },
+            { entityType: "customer", entityId: "__all__" },
+            { entityType: "deal", entityId: "deal_2", issueVersion: "v3" },
+          ],
+        },
+        "https://kitik.yunzhua.cc",
+        allowed,
+        target,
+      ),
+    ).toBe(true);
+    expect(postMessage).toHaveBeenLastCalledWith(
+      {
+        type: "offdesk:query_status",
+        requestId: "qs_2",
+        entities: [
+          {
+            entityType: "customer",
+            entityId: "cust_1",
+            since: "2026-12-26T00:00:00Z",
+          },
+          { entityType: "deal", entityId: "deal_2", issueVersion: "v3" },
+        ],
+      },
+      "https://kitik.yunzhua.cc",
+    );
+
+    // Works in Native top-level ReactNativeWebView
+    const rnPost = vi.fn();
+    const nativeWin: {
+      parent?: unknown;
+      ReactNativeWebView?: { postMessage: typeof rnPost };
+    } = { ReactNativeWebView: { postMessage: rnPost } };
+    nativeWin.parent = nativeWin;
+
+    expect(
+      sendEmbedQueryStatus(
+        {
+          requestId: "qs_native",
+          entities: [{ entityType: "customer", entityId: "cust_native" }],
+        },
+        null,
+        allowed,
+        undefined,
+        nativeWin,
+      ),
+    ).toBe(true);
+    expect(rnPost).toHaveBeenLastCalledWith(
+      JSON.stringify({
+        type: "offdesk:query_status",
+        requestId: "qs_native",
+        entities: [{ entityType: "customer", entityId: "cust_native" }],
+      }),
+    );
+  });
+
+  it("parses workspace URL query parameters", () => {
+    expect(
+      parseEmbedUrlParams(
+        "?embed=chat&scopeType=workspace&entityType=workspace&entityId=ws_1&partitionKey=2026-12-26&businessTimezone=Asia/Shanghai&theme=dark",
+      ),
+    ).toEqual({
+      embed: "chat",
+      isEmbedChat: true,
+      code: null,
+      bot: null,
+      customer: null,
+      customerName: null,
+      thread: null,
+      channel: null,
+      theme: "dark",
+      scopeType: "workspace",
+      entityType: "workspace",
+      entityId: "ws_1",
+      partitionKey: "2026-12-26",
+      businessTimezone: "Asia/Shanghai",
+    });
   });
 });

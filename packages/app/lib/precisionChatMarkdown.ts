@@ -1235,6 +1235,24 @@ export function transformKitikLinksInHtml(html: string): string {
         return inner;
       }
 
+      if (parsed.target === "customer") {
+        const attrs = [
+          'type="button"',
+          'data-testid="embed-kitik-customer-link"',
+          'data-target="customer"',
+          `data-customer-id="${escapeHtml(parsed.customerId)}"`,
+          ...(parsed.channel
+            ? [`data-channel="${escapeHtml(parsed.channel)}"`]
+            : []),
+          ...(parsed.threadId
+            ? [`data-thread-id="${escapeHtml(parsed.threadId)}"`]
+            : []),
+          `class="${KITIK_JUMP_PILL_CLASS}"`,
+          'title="打开客户对话"',
+        ].join(" ");
+        return `<button ${attrs}><span class="truncate">${inner}</span>${KITIK_JUMP_ARROW_SVG}</button>`;
+      }
+
       const attrs = [
         'type="button"',
         'data-testid="embed-kitik-jump-link"',

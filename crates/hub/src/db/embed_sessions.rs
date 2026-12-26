@@ -55,6 +55,57 @@ pub struct EmbedSessionRow {
     pub last_turn_at: Option<i64>,
     pub is_debug: bool,
     pub debug_context: Option<String>,
+    pub scope_type: String,
+    pub entity_type: String,
+    pub partition_key: String,
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EmbedWorkspaceRunRow {
+    pub id: String,
+    pub owner_user_id: String,
+    pub tenant_id: String,
+    pub external_user_id: String,
+    pub bot_id: String,
+    pub session_id: String,
+    pub kind: String,
+    pub business_date: String,
+    pub status: String,
+    pub summary_text: String,
+    pub watermark_at: Option<String>,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
+#[derive(Debug, Clone)]
+pub struct NewWorkspaceRun<'a> {
+    pub id: &'a str,
+    pub owner_user_id: &'a str,
+    pub tenant_id: &'a str,
+    pub external_user_id: &'a str,
+    pub bot_id: &'a str,
+    pub session_id: &'a str,
+    pub kind: &'a str,
+    pub business_date: &'a str,
+    pub status: &'a str,
+    pub summary_text: &'a str,
+    pub watermark_at: Option<&'a str>,
+}
+
+#[derive(Debug, Clone)]
+pub struct EmbedWorkspaceHistoryRow {
+    pub session_id: String,
+    pub partition_key: String,
+    pub title: String,
+    pub has_morning_briefing: bool,
+    pub has_evening_summary: bool,
+    pub morning_status: Option<String>,
+    pub evening_status: Option<String>,
+    pub watermark_at: Option<String>,
+    pub turn_count: i64,
+    pub created_at: i64,
+    pub updated_at: i64,
 }
 
 #[derive(Debug, Clone)]
@@ -189,12 +240,34 @@ pub fn init_schema(conn: &Connection) -> rusqlite::Result<()> {
             archived INTEGER NOT NULL DEFAULT 0,
             is_debug INTEGER NOT NULL DEFAULT 0,
             debug_context TEXT,
+            scope_type TEXT NOT NULL DEFAULT 'entity',
+            entity_type TEXT NOT NULL DEFAULT 'customer',
+            partition_key TEXT NOT NULL DEFAULT '',
             created_at INTEGER NOT NULL,
             updated_at INTEGER NOT NULL
         );
 
         CREATE INDEX IF NOT EXISTS idx_embed_sessions_lookup
             ON embed_sessions(tenant_id, external_user_id, bot_id, customer_id, archived);
+
+        CREATE TABLE IF NOT EXISTS embed_workspace_runs (
+            id TEXT PRIMARY KEY,
+            owner_user_id TEXT NOT NULL,
+            tenant_id TEXT NOT NULL,
+            external_user_id TEXT NOT NULL,
+            bot_id TEXT NOT NULL,
+            session_id TEXT NOT NULL,
+            kind TEXT NOT NULL,
+            business_date TEXT NOT NULL,
+            status TEXT NOT NULL DEFAULT 'running',
+            summary_text TEXT NOT NULL DEFAULT '',
+            watermark_at TEXT,
+            created_at INTEGER NOT NULL,
+            updated_at INTEGER NOT NULL,
+            UNIQUE(tenant_id, external_user_id, bot_id, kind, business_date)
+        );
+        CREATE INDEX IF NOT EXISTS idx_embed_workspace_runs_lookup
+            ON embed_workspace_runs(tenant_id, external_user_id, bot_id, business_date DESC, created_at DESC);
 
         CREATE TABLE IF NOT EXISTS embed_consult_whitelist (
             owner_user_id TEXT NOT NULL,
@@ -310,10 +383,33 @@ pub fn init_schema(conn: &Connection) -> rusqlite::Result<()> {
             [],
         )?;
     }
+    if !super::column_exists(conn, "embed_sessions", "scope_type")? {
+        conn.execute(
+            "ALTER TABLE embed_sessions ADD COLUMN scope_type TEXT NOT NULL DEFAULT 'entity'",
+            [],
+        )?;
+    }
+    if !super::column_exists(conn, "embed_sessions", "entity_type")? {
+        conn.execute(
+            "ALTER TABLE embed_sessions ADD COLUMN entity_type TEXT NOT NULL DEFAULT 'customer'",
+            [],
+        )?;
+    }
+    if !super::column_exists(conn, "embed_sessions", "partition_key")? {
+        conn.execute(
+            "ALTER TABLE embed_sessions ADD COLUMN partition_key TEXT NOT NULL DEFAULT ''",
+            [],
+        )?;
+    }
 
     conn.execute(
         "CREATE INDEX IF NOT EXISTS idx_embed_sessions_customer_peers
             ON embed_sessions(tenant_id, bot_id, customer_id, last_turn_at DESC)",
+        [],
+    )?;
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_embed_sessions_scope_lookup
+            ON embed_sessions(tenant_id, external_user_id, bot_id, scope_type, entity_type, customer_id, partition_key, archived)",
         [],
     )?;
 
@@ -386,7 +482,7 @@ pub fn consume_sso_code(conn: &Connection, id: &str) -> rusqlite::Result<bool> {
 const SESSION_COLUMNS: &str = "id, owner_user_id, embed_user_id, tenant_id, external_user_id, \
      customer_id, customer_name, thread_id, channel, bot_id, machine_id, member_root, \
      last_dossier_version, last_context_hash, archived, created_at, updated_at, turn_count, last_turn_at, \
-     is_debug, debug_context";
+     is_debug, debug_context, scope_type, entity_type, partition_key";
 
 fn map_session_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<EmbedSessionRow> {
     Ok(EmbedSessionRow {
@@ -411,6 +507,9 @@ fn map_session_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<EmbedSessionRow>
         last_turn_at: row.get(18)?,
         is_debug: row.get::<_, i64>(19)? != 0,
         debug_context: row.get(20)?,
+        scope_type: row.get(21)?,
+        entity_type: row.get(22)?,
+        partition_key: row.get(23)?,
     })
 }
 
@@ -453,10 +552,43 @@ pub fn find_active_session(
         &format!(
             "SELECT {SESSION_COLUMNS} FROM embed_sessions
              WHERE tenant_id = ?1 AND external_user_id = ?2 AND bot_id = ?3
-               AND customer_id = ?4 AND archived = 0 AND is_debug = 0
+               AND scope_type = 'entity' AND customer_id = ?4 AND archived = 0 AND is_debug = 0
              ORDER BY updated_at DESC, rowid DESC LIMIT 1"
         ),
         params![tenant_id, external_user_id, bot_id, customer_id],
+        map_session_row,
+    )
+    .optional()
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn find_active_session_by_scope(
+    conn: &Connection,
+    tenant_id: &str,
+    external_user_id: &str,
+    bot_id: &str,
+    scope_type: &str,
+    entity_type: &str,
+    customer_id: &str,
+    partition_key: &str,
+) -> rusqlite::Result<Option<EmbedSessionRow>> {
+    conn.query_row(
+        &format!(
+            "SELECT {SESSION_COLUMNS} FROM embed_sessions
+             WHERE tenant_id = ?1 AND external_user_id = ?2 AND bot_id = ?3
+               AND scope_type = ?4 AND entity_type = ?5 AND customer_id = ?6
+               AND partition_key = ?7 AND archived = 0 AND is_debug = 0
+             ORDER BY updated_at DESC, rowid DESC LIMIT 1"
+        ),
+        params![
+            tenant_id,
+            external_user_id,
+            bot_id,
+            scope_type,
+            entity_type,
+            customer_id,
+            partition_key
+        ],
         map_session_row,
     )
     .optional()
@@ -490,16 +622,50 @@ pub fn archive_active_sessions(
     conn.execute(
         "UPDATE embed_sessions SET archived = 1, updated_at = ?1
          WHERE tenant_id = ?2 AND external_user_id = ?3 AND bot_id = ?4
-           AND customer_id = ?5 AND archived = 0 AND is_debug = 0",
+           AND scope_type = 'entity' AND customer_id = ?5 AND archived = 0 AND is_debug = 0",
         params![now, tenant_id, external_user_id, bot_id, customer_id],
     )
 }
 
+#[allow(clippy::too_many_arguments)]
+pub fn archive_active_sessions_by_scope(
+    conn: &Connection,
+    tenant_id: &str,
+    external_user_id: &str,
+    bot_id: &str,
+    scope_type: &str,
+    entity_type: &str,
+    customer_id: &str,
+    partition_key: &str,
+) -> rusqlite::Result<usize> {
+    let now = now_ms();
+    conn.execute(
+        "UPDATE embed_sessions SET archived = 1, updated_at = ?1
+         WHERE tenant_id = ?2 AND external_user_id = ?3 AND bot_id = ?4
+           AND scope_type = ?5 AND entity_type = ?6 AND customer_id = ?7
+           AND partition_key = ?8 AND archived = 0 AND is_debug = 0",
+        params![
+            now,
+            tenant_id,
+            external_user_id,
+            bot_id,
+            scope_type,
+            entity_type,
+            customer_id,
+            partition_key
+        ],
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
 fn insert_embed_session_inner(
     conn: &Connection,
     session: &NewEmbedSession<'_>,
     is_debug: bool,
     debug_context: Option<&str>,
+    scope_type: &str,
+    entity_type: &str,
+    partition_key: &str,
 ) -> rusqlite::Result<EmbedSessionRow> {
     let now = now_ms();
     conn.execute(
@@ -507,8 +673,9 @@ fn insert_embed_session_inner(
             (id, owner_user_id, embed_user_id, tenant_id, external_user_id,
              customer_id, customer_name, thread_id, channel, bot_id, machine_id,
              member_root, last_dossier_version, last_context_hash, archived,
-             is_debug, debug_context, created_at, updated_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, -1, '', 0, ?13, ?14, ?15, ?15)",
+             is_debug, debug_context, scope_type, entity_type, partition_key,
+             created_at, updated_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, -1, '', 0, ?13, ?14, ?15, ?16, ?17, ?18, ?18)",
         params![
             session.id,
             session.owner_user_id,
@@ -524,6 +691,9 @@ fn insert_embed_session_inner(
             session.member_root,
             is_debug as i64,
             debug_context,
+            scope_type,
+            entity_type,
+            partition_key,
             now
         ],
     )?;
@@ -549,6 +719,9 @@ fn insert_embed_session_inner(
         last_turn_at: None,
         is_debug,
         debug_context: debug_context.map(str::to_string),
+        scope_type: scope_type.to_string(),
+        entity_type: entity_type.to_string(),
+        partition_key: partition_key.to_string(),
     })
 }
 
@@ -556,7 +729,25 @@ pub fn insert_embed_session(
     conn: &Connection,
     session: &NewEmbedSession<'_>,
 ) -> rusqlite::Result<EmbedSessionRow> {
-    insert_embed_session_inner(conn, session, false, None)
+    insert_embed_session_inner(conn, session, false, None, "entity", "customer", "")
+}
+
+pub fn insert_scoped_embed_session(
+    conn: &Connection,
+    session: &NewEmbedSession<'_>,
+    scope_type: &str,
+    entity_type: &str,
+    partition_key: &str,
+) -> rusqlite::Result<EmbedSessionRow> {
+    insert_embed_session_inner(
+        conn,
+        session,
+        false,
+        None,
+        scope_type,
+        entity_type,
+        partition_key,
+    )
 }
 
 pub fn insert_debug_embed_session(
@@ -564,7 +755,7 @@ pub fn insert_debug_embed_session(
     session: &NewEmbedSession<'_>,
     debug_context: Option<&str>,
 ) -> rusqlite::Result<EmbedSessionRow> {
-    insert_embed_session_inner(conn, session, true, debug_context)
+    insert_embed_session_inner(conn, session, true, debug_context, "entity", "customer", "")
 }
 
 pub fn update_session_context(
@@ -699,6 +890,7 @@ pub fn list_peer_sessions(
          LEFT JOIN agent_sessions a ON a.id = e.id
          WHERE e.tenant_id = ?1
            AND e.bot_id = ?2
+           AND e.scope_type = 'entity'
            AND e.customer_id = ?3
            AND e.external_user_id != ?4
            AND e.turn_count > 0
@@ -781,6 +973,9 @@ pub fn verify_active_customer_binding(
     if session.is_debug {
         return Ok(true);
     }
+    if session.scope_type == "workspace" {
+        return Ok(customer_id.is_empty());
+    }
     let active: Option<(String, String)> = conn
         .query_row(
             "SELECT active_session_id, active_customer_id
@@ -837,7 +1032,8 @@ pub fn revoke_customer_access(
     let tx = conn.unchecked_transaction()?;
     let archived = tx.execute(
         "UPDATE embed_sessions SET archived = 1, updated_at = ?1
-         WHERE tenant_id = ?2 AND external_user_id = ?3 AND customer_id = ?4 AND archived = 0 AND is_debug = 0",
+         WHERE tenant_id = ?2 AND external_user_id = ?3 AND customer_id = ?4
+           AND scope_type = 'entity' AND archived = 0 AND is_debug = 0",
         params![now, tenant_id, external_user_id, customer_id],
     )?;
     let provider_id = format!("{tenant_id}:{external_user_id}");
@@ -1202,9 +1398,287 @@ pub fn list_auto_reply_events(
     }
 }
 
+// --- Workspace history & daily runs --------------------------------------------------------
+
+const WORKSPACE_RUN_COLUMNS: &str = "id, owner_user_id, tenant_id, external_user_id, bot_id, \
+     session_id, kind, business_date, status, summary_text, watermark_at, created_at, updated_at";
+
+fn map_workspace_run_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<EmbedWorkspaceRunRow> {
+    Ok(EmbedWorkspaceRunRow {
+        id: r.get(0)?,
+        owner_user_id: r.get(1)?,
+        tenant_id: r.get(2)?,
+        external_user_id: r.get(3)?,
+        bot_id: r.get(4)?,
+        session_id: r.get(5)?,
+        kind: r.get(6)?,
+        business_date: r.get(7)?,
+        status: r.get(8)?,
+        summary_text: r.get(9)?,
+        watermark_at: r.get(10)?,
+        created_at: r.get(11)?,
+        updated_at: r.get(12)?,
+    })
+}
+
+pub fn list_workspace_history(
+    conn: &Connection,
+    tenant_id: &str,
+    external_user_id: &str,
+    bot_id: &str,
+    limit: usize,
+) -> rusqlite::Result<Vec<EmbedWorkspaceHistoryRow>> {
+    let mut stmt = conn.prepare(
+        "SELECT
+            e.id,
+            e.partition_key,
+            COALESCE(NULLIF(TRIM(a.title), ''), e.partition_key) AS title,
+            mr.status AS morning_status,
+            er.status AS evening_status,
+            COALESCE(er.watermark_at, mr.watermark_at) AS watermark_at,
+            e.turn_count,
+            e.created_at,
+            e.updated_at
+         FROM embed_sessions e
+         LEFT JOIN agent_sessions a ON a.id = e.id
+         LEFT JOIN embed_workspace_runs mr
+             ON mr.tenant_id = e.tenant_id
+            AND mr.external_user_id = e.external_user_id
+            AND mr.bot_id = e.bot_id
+            AND mr.business_date = e.partition_key
+            AND mr.kind = 'morning_briefing'
+         LEFT JOIN embed_workspace_runs er
+             ON er.tenant_id = e.tenant_id
+            AND er.external_user_id = e.external_user_id
+            AND er.bot_id = e.bot_id
+            AND er.business_date = e.partition_key
+            AND er.kind = 'evening_summary'
+         WHERE e.tenant_id = ?1
+           AND e.external_user_id = ?2
+           AND e.bot_id = ?3
+           AND e.scope_type = 'workspace'
+           AND e.archived = 0
+           AND e.is_debug = 0
+         ORDER BY e.partition_key DESC, e.updated_at DESC, e.rowid DESC
+         LIMIT ?4",
+    )?;
+    let rows = stmt.query_map(
+        params![tenant_id, external_user_id, bot_id, limit as i64],
+        |r| {
+            let morning_status: Option<String> = r.get(3)?;
+            let evening_status: Option<String> = r.get(4)?;
+            let has_morning_briefing = morning_status
+                .as_deref()
+                .is_some_and(|s| s != "failed" && s != "fallback");
+            let has_evening_summary = evening_status
+                .as_deref()
+                .is_some_and(|s| s != "failed" && s != "fallback");
+            Ok(EmbedWorkspaceHistoryRow {
+                session_id: r.get(0)?,
+                partition_key: r.get(1)?,
+                title: r.get(2)?,
+                has_morning_briefing,
+                has_evening_summary,
+                morning_status,
+                evening_status,
+                watermark_at: r.get(5)?,
+                turn_count: r.get(6)?,
+                created_at: r.get(7)?,
+                updated_at: r.get(8)?,
+            })
+        },
+    )?;
+    rows.collect()
+}
+
+pub fn claim_workspace_run(
+    conn: &Connection,
+    run: &NewWorkspaceRun<'_>,
+    allow_retry_failed: bool,
+) -> rusqlite::Result<(EmbedWorkspaceRunRow, bool)> {
+    let now = now_ms();
+    let tx = conn.unchecked_transaction()?;
+    let inserted = tx.execute(
+        "INSERT OR IGNORE INTO embed_workspace_runs
+            (id, owner_user_id, tenant_id, external_user_id, bot_id, session_id,
+             kind, business_date, status, summary_text, watermark_at, created_at, updated_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?12)",
+        params![
+            run.id,
+            run.owner_user_id,
+            run.tenant_id,
+            run.external_user_id,
+            run.bot_id,
+            run.session_id,
+            run.kind,
+            run.business_date,
+            run.status,
+            run.summary_text,
+            run.watermark_at,
+            now
+        ],
+    )?;
+
+    if inserted == 1 {
+        tx.commit()?;
+        return Ok((
+            EmbedWorkspaceRunRow {
+                id: run.id.to_string(),
+                owner_user_id: run.owner_user_id.to_string(),
+                tenant_id: run.tenant_id.to_string(),
+                external_user_id: run.external_user_id.to_string(),
+                bot_id: run.bot_id.to_string(),
+                session_id: run.session_id.to_string(),
+                kind: run.kind.to_string(),
+                business_date: run.business_date.to_string(),
+                status: run.status.to_string(),
+                summary_text: run.summary_text.to_string(),
+                watermark_at: run.watermark_at.map(str::to_string),
+                created_at: now,
+                updated_at: now,
+            },
+            true,
+        ));
+    }
+
+    let mut existing = tx.query_row(
+        &format!(
+            "SELECT {WORKSPACE_RUN_COLUMNS} FROM embed_workspace_runs
+             WHERE tenant_id = ?1 AND external_user_id = ?2 AND bot_id = ?3
+               AND kind = ?4 AND business_date = ?5"
+        ),
+        params![
+            run.tenant_id,
+            run.external_user_id,
+            run.bot_id,
+            run.kind,
+            run.business_date
+        ],
+        map_workspace_run_row,
+    )?;
+
+    if allow_retry_failed && (existing.status == "failed" || existing.status == "fallback") {
+        let updated = tx.execute(
+            "UPDATE embed_workspace_runs
+             SET session_id = ?1, status = ?2, summary_text = ?3,
+                 watermark_at = COALESCE(?4, watermark_at), updated_at = ?5
+             WHERE id = ?6 AND status IN ('failed', 'fallback')",
+            params![
+                run.session_id,
+                run.status,
+                run.summary_text,
+                run.watermark_at,
+                now,
+                existing.id
+            ],
+        )?;
+        if updated == 1 {
+            existing.session_id = run.session_id.to_string();
+            existing.status = run.status.to_string();
+            existing.summary_text = run.summary_text.to_string();
+            if let Some(wm) = run.watermark_at {
+                existing.watermark_at = Some(wm.to_string());
+            }
+            existing.updated_at = now;
+            tx.commit()?;
+            return Ok((existing, true));
+        }
+    }
+
+    tx.commit()?;
+    Ok((existing, false))
+}
+
+pub fn update_workspace_run_status(
+    conn: &Connection,
+    run_id: &str,
+    status: &str,
+    summary_text: Option<&str>,
+    watermark_at: Option<&str>,
+) -> rusqlite::Result<Option<EmbedWorkspaceRunRow>> {
+    let now = now_ms();
+    let changed = conn.execute(
+        "UPDATE embed_workspace_runs
+         SET status = ?1,
+             summary_text = COALESCE(?2, summary_text),
+             watermark_at = COALESCE(?3, watermark_at),
+             updated_at = ?4
+         WHERE id = ?5",
+        params![status, summary_text, watermark_at, now, run_id],
+    )?;
+    if changed == 0 {
+        return Ok(None);
+    }
+    conn.query_row(
+        &format!("SELECT {WORKSPACE_RUN_COLUMNS} FROM embed_workspace_runs WHERE id = ?1"),
+        params![run_id],
+        map_workspace_run_row,
+    )
+    .optional()
+}
+
+pub fn list_workspace_runs_for_date(
+    conn: &Connection,
+    tenant_id: &str,
+    external_user_id: &str,
+    bot_id: &str,
+    business_date: &str,
+) -> rusqlite::Result<Vec<EmbedWorkspaceRunRow>> {
+    let mut stmt = conn.prepare(&format!(
+        "SELECT {WORKSPACE_RUN_COLUMNS} FROM embed_workspace_runs
+         WHERE tenant_id = ?1 AND external_user_id = ?2 AND bot_id = ?3
+           AND business_date = ?4
+         ORDER BY created_at ASC, rowid ASC"
+    ))?;
+    let rows = stmt.query_map(
+        params![tenant_id, external_user_id, bot_id, business_date],
+        map_workspace_run_row,
+    )?;
+    rows.collect()
+}
+
+pub fn find_latest_prior_workspace_run(
+    conn: &Connection,
+    tenant_id: &str,
+    external_user_id: &str,
+    bot_id: &str,
+    before_business_date: &str,
+) -> rusqlite::Result<Option<EmbedWorkspaceRunRow>> {
+    conn.query_row(
+        &format!(
+            "SELECT {WORKSPACE_RUN_COLUMNS} FROM embed_workspace_runs
+             WHERE tenant_id = ?1 AND external_user_id = ?2 AND bot_id = ?3
+               AND business_date < ?4
+               AND status NOT IN ('failed', 'fallback')
+               AND (watermark_at IS NOT NULL OR TRIM(summary_text) != '')
+             ORDER BY business_date DESC,
+                      CASE WHEN watermark_at IS NOT NULL THEN 0 ELSE 1 END ASC,
+                      CASE WHEN kind = 'evening_summary' THEN 0 ELSE 1 END ASC,
+                      updated_at DESC, rowid DESC
+             LIMIT 1"
+        ),
+        params![tenant_id, external_user_id, bot_id, before_business_date],
+        map_workspace_run_row,
+    )
+    .optional()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn setup_minimal_schema() -> Connection {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE users (id TEXT PRIMARY KEY, display_name TEXT NOT NULL DEFAULT '');
+             CREATE TABLE agent_sessions (id TEXT PRIMARY KEY, title TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT 'disconnected');
+             CREATE TABLE terminal_bots (id TEXT PRIMARY KEY);
+             INSERT INTO users (id, display_name) VALUES ('owner-1', 'Owner'), ('member-u1', 'Member One');",
+        )
+        .unwrap();
+        init_schema(&conn).unwrap();
+        conn
+    }
 
     #[test]
     fn init_schema_idempotently_migrates_legacy_embed_sessions_with_is_debug() {
@@ -1239,12 +1713,319 @@ mod tests {
         )
         .unwrap();
 
-        // Calling init_schema twice must succeed idempotently and default legacy rows to is_debug = false.
+        // Calling init_schema twice must succeed idempotently and default legacy rows to entity/customer/empty partition.
         init_schema(&conn).unwrap();
         init_schema(&conn).unwrap();
 
         let row = find_session_by_id(&conn, "legacy-1").unwrap().unwrap();
         assert!(!row.is_debug);
         assert!(row.debug_context.is_none());
+        assert_eq!(row.scope_type, "entity");
+        assert_eq!(row.entity_type, "customer");
+        assert_eq!(row.partition_key, "");
+    }
+
+    #[test]
+    fn scope_lookup_isolation_and_workspace_coexistence_with_entity_sessions() {
+        let conn = setup_minimal_schema();
+        conn.execute_batch(
+            "INSERT INTO agent_sessions (id, title) VALUES ('sess-ent', 'Entity Cust A'), ('sess-ws-1', 'Workspace 2026-12-25'), ('sess-ws-2', 'Workspace 2026-12-26');",
+        )
+        .unwrap();
+
+        let ent = insert_scoped_embed_session(
+            &conn,
+            &NewEmbedSession {
+                id: "sess-ent",
+                owner_user_id: "owner-1",
+                embed_user_id: "member-u1",
+                tenant_id: "t1",
+                external_user_id: "ext-1",
+                customer_id: "cust-a",
+                customer_name: "Acme",
+                thread_id: None,
+                channel: None,
+                bot_id: "bot-1",
+                machine_id: "m1",
+                member_root: "/root/t1/ext-1",
+            },
+            "entity",
+            "customer",
+            "",
+        )
+        .unwrap();
+        set_active_context(&conn, "member-u1", "t1", "bot-1", &ent.id, "cust-a").unwrap();
+
+        let ws1 = insert_scoped_embed_session(
+            &conn,
+            &NewEmbedSession {
+                id: "sess-ws-1",
+                owner_user_id: "owner-1",
+                embed_user_id: "member-u1",
+                tenant_id: "t1",
+                external_user_id: "ext-1",
+                customer_id: "",
+                customer_name: "",
+                thread_id: None,
+                channel: None,
+                bot_id: "bot-1",
+                machine_id: "m1",
+                member_root: "/root/t1/ext-1",
+            },
+            "workspace",
+            "workspace",
+            "2026-12-25",
+        )
+        .unwrap();
+
+        let ws2 = insert_scoped_embed_session(
+            &conn,
+            &NewEmbedSession {
+                id: "sess-ws-2",
+                owner_user_id: "owner-1",
+                embed_user_id: "member-u1",
+                tenant_id: "t1",
+                external_user_id: "ext-1",
+                customer_id: "",
+                customer_name: "",
+                thread_id: None,
+                channel: None,
+                bot_id: "bot-1",
+                machine_id: "m1",
+                member_root: "/root/t1/ext-1",
+            },
+            "workspace",
+            "workspace",
+            "2026-12-26",
+        )
+        .unwrap();
+
+        assert_eq!(
+            find_active_session_by_scope(&conn, "t1", "ext-1", "bot-1", "entity", "customer", "cust-a", "")
+                .unwrap()
+                .unwrap()
+                .id,
+            ent.id
+        );
+        assert_eq!(
+            find_active_session_by_scope(&conn, "t1", "ext-1", "bot-1", "workspace", "workspace", "", "2026-12-25")
+                .unwrap()
+                .unwrap()
+                .id,
+            ws1.id
+        );
+        assert_eq!(
+            find_active_session_by_scope(&conn, "t1", "ext-1", "bot-1", "workspace", "workspace", "", "2026-12-26")
+                .unwrap()
+                .unwrap()
+                .id,
+            ws2.id
+        );
+        // Workspace lookup never returns entity session and vice versa.
+        assert!(find_active_session_by_scope(&conn, "t1", "ext-1", "bot-1", "entity", "customer", "", "")
+            .unwrap()
+            .is_none());
+
+        // Both entity and workspace active bindings validate simultaneously without clobbering.
+        assert!(verify_active_customer_binding(&conn, "member-u1", "t1", "bot-1", &ent.id, "cust-a").unwrap());
+        assert!(verify_active_customer_binding(&conn, "member-u1", "t1", "bot-1", &ws2.id, "").unwrap());
+        assert!(!verify_active_customer_binding(&conn, "member-u1", "t1", "bot-1", &ws2.id, "cust-a").unwrap());
+
+        // Archiving one workspace partition leaves other partitions and entity sessions untouched.
+        let archived = archive_active_sessions_by_scope(
+            &conn,
+            "t1",
+            "ext-1",
+            "bot-1",
+            "workspace",
+            "workspace",
+            "",
+            "2026-12-25",
+        )
+        .unwrap();
+        assert_eq!(archived, 1);
+        assert!(find_active_session_by_scope(&conn, "t1", "ext-1", "bot-1", "workspace", "workspace", "", "2026-12-25")
+            .unwrap()
+            .is_none());
+        assert!(find_active_session_by_scope(&conn, "t1", "ext-1", "bot-1", "workspace", "workspace", "", "2026-12-26")
+            .unwrap()
+            .is_some());
+        assert!(find_active_session_by_scope(&conn, "t1", "ext-1", "bot-1", "entity", "customer", "cust-a", "")
+            .unwrap()
+            .is_some());
+    }
+
+    #[test]
+    fn workspace_runs_claim_idempotency_retry_history_and_prior_watermark() {
+        let conn = setup_minimal_schema();
+        conn.execute_batch(
+            "INSERT INTO agent_sessions (id, title) VALUES ('ws-d1', 'Day 1'), ('ws-d2', 'Day 2');",
+        )
+        .unwrap();
+
+        for (sid, date) in [("ws-d1", "2026-12-25"), ("ws-d2", "2026-12-26")] {
+            insert_scoped_embed_session(
+                &conn,
+                &NewEmbedSession {
+                    id: sid,
+                    owner_user_id: "owner-1",
+                    embed_user_id: "member-u1",
+                    tenant_id: "t1",
+                    external_user_id: "ext-1",
+                    customer_id: "",
+                    customer_name: "",
+                    thread_id: None,
+                    channel: None,
+                    bot_id: "bot-1",
+                    machine_id: "m1",
+                    member_root: "/root/t1/ext-1",
+                },
+                "workspace",
+                "workspace",
+                date,
+            )
+            .unwrap();
+        }
+
+        // 1. First claim succeeds; duplicate claim returns claimed=false with same run id.
+        let (run1, claimed1) = claim_workspace_run(
+            &conn,
+            &NewWorkspaceRun {
+                id: "run-d1-morning",
+                owner_user_id: "owner-1",
+                tenant_id: "t1",
+                external_user_id: "ext-1",
+                bot_id: "bot-1",
+                session_id: "ws-d1",
+                kind: "morning_briefing",
+                business_date: "2026-12-25",
+                status: "running",
+                summary_text: "",
+                watermark_at: Some("2026-12-25T09:00:00+08:00"),
+            },
+            false,
+        )
+        .unwrap();
+        assert!(claimed1);
+        assert_eq!(run1.id, "run-d1-morning");
+
+        let (dup, claimed_dup) = claim_workspace_run(
+            &conn,
+            &NewWorkspaceRun {
+                id: "run-d1-morning-dup",
+                owner_user_id: "owner-1",
+                tenant_id: "t1",
+                external_user_id: "ext-1",
+                bot_id: "bot-1",
+                session_id: "ws-d1",
+                kind: "morning_briefing",
+                business_date: "2026-12-25",
+                status: "running",
+                summary_text: "",
+                watermark_at: None,
+            },
+            true,
+        )
+        .unwrap();
+        assert!(!claimed_dup);
+        assert_eq!(dup.id, "run-d1-morning");
+
+        // 2. Failed run is NOT retried when allow_retry_failed=false, IS retried when true.
+        let (ev_run, ev_claimed) = claim_workspace_run(
+            &conn,
+            &NewWorkspaceRun {
+                id: "run-d1-evening",
+                owner_user_id: "owner-1",
+                tenant_id: "t1",
+                external_user_id: "ext-1",
+                bot_id: "bot-1",
+                session_id: "ws-d1",
+                kind: "evening_summary",
+                business_date: "2026-12-25",
+                status: "running",
+                summary_text: "",
+                watermark_at: None,
+            },
+            false,
+        )
+        .unwrap();
+        assert!(ev_claimed);
+        update_workspace_run_status(&conn, &ev_run.id, "failed", Some("timeout"), None).unwrap();
+
+        let (no_retry, claimed_no_retry) = claim_workspace_run(
+            &conn,
+            &NewWorkspaceRun {
+                id: "run-d1-evening-2",
+                owner_user_id: "owner-1",
+                tenant_id: "t1",
+                external_user_id: "ext-1",
+                bot_id: "bot-1",
+                session_id: "ws-d1",
+                kind: "evening_summary",
+                business_date: "2026-12-25",
+                status: "running",
+                summary_text: "",
+                watermark_at: None,
+            },
+            false,
+        )
+        .unwrap();
+        assert!(!claimed_no_retry);
+        assert_eq!(no_retry.status, "failed");
+
+        let (retried, claimed_retry) = claim_workspace_run(
+            &conn,
+            &NewWorkspaceRun {
+                id: "run-d1-evening-3",
+                owner_user_id: "owner-1",
+                tenant_id: "t1",
+                external_user_id: "ext-1",
+                bot_id: "bot-1",
+                session_id: "ws-d1",
+                kind: "evening_summary",
+                business_date: "2026-12-25",
+                status: "running",
+                summary_text: "",
+                watermark_at: None,
+            },
+            true,
+        )
+        .unwrap();
+        assert!(claimed_retry);
+        assert_eq!(retried.id, "run-d1-evening");
+        assert_eq!(retried.status, "running");
+
+        update_workspace_run_status(
+            &conn,
+            &retried.id,
+            "completed",
+            Some("Closed 4 items; 2 follow-ups pending."),
+            Some("2026-12-25T18:30:00+08:00"),
+        )
+        .unwrap();
+
+        // 3. Prior-day watermark lookup prefers evening_summary watermark over morning_briefing.
+        let prior = find_latest_prior_workspace_run(&conn, "t1", "ext-1", "bot-1", "2026-12-26")
+            .unwrap()
+            .unwrap();
+        assert_eq!(prior.id, "run-d1-evening");
+        assert_eq!(prior.watermark_at.as_deref(), Some("2026-12-25T18:30:00+08:00"));
+        assert_eq!(prior.summary_text, "Closed 4 items; 2 follow-ups pending.");
+
+        // 4. List runs for date and workspace history ordering (partition_key DESC).
+        let d1_runs = list_workspace_runs_for_date(&conn, "t1", "ext-1", "bot-1", "2026-12-25").unwrap();
+        assert_eq!(d1_runs.len(), 2);
+
+        let history = list_workspace_history(&conn, "t1", "ext-1", "bot-1", 14).unwrap();
+        assert_eq!(history.len(), 2);
+        assert_eq!(history[0].partition_key, "2026-12-26");
+        assert!(!history[0].has_morning_briefing);
+        assert!(!history[0].has_evening_summary);
+        assert_eq!(history[1].partition_key, "2026-12-25");
+        assert!(history[1].has_morning_briefing);
+        assert!(history[1].has_evening_summary);
+        assert_eq!(history[1].morning_status.as_deref(), Some("running"));
+        assert_eq!(history[1].evening_status.as_deref(), Some("completed"));
+        assert_eq!(history[1].watermark_at.as_deref(), Some("2026-12-25T18:30:00+08:00"));
     }
 }

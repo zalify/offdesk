@@ -194,10 +194,26 @@ describe("renderSafeMarkdownHtml({ enableKitikLinks }) (ODK-467)", () => {
     expect(html).not.toMatch(/<a\b[^>]*kitik:/i);
   });
 
+  it("renders valid kitik://customer/<id> links as inline customer chips without raw kitik:// anchors", () => {
+    const md =
+      "优先跟进 [Acme Apparel](kitik://customer/01J9Z123456789?channel=whatsapp&thread=thr_01)。";
+    const html = renderSafeMarkdownHtml(md, {
+      simplifyLinks: true,
+      enableKitikLinks: true,
+    });
+
+    expect(html).toContain('data-testid="embed-kitik-customer-link"');
+    expect(html).toContain('data-customer-id="01J9Z123456789"');
+    expect(html).toContain('data-channel="whatsapp"');
+    expect(html).toContain('data-thread-id="thr_01"');
+    expect(html).toContain("Acme Apparel");
+    expect(html).not.toContain('href="kitik://');
+  });
+
   it("degrades invalid kitik:// links and javascript: XSS links to plain text", () => {
     const md = [
       "[太短ID](kitik://message/abc123)",
-      "[不支持目标](kitik://customer/01J9Z123456789)",
+      "[不支持目标](kitik://thread/01J9Z123456789)",
       "[XSS](javascript:alert(1))",
       "[正常网页](https://example.com/docs)",
     ].join(" | ");
@@ -208,6 +224,7 @@ describe("renderSafeMarkdownHtml({ enableKitikLinks }) (ODK-467)", () => {
     });
 
     expect(html).not.toContain('data-testid="embed-kitik-jump-link"');
+    expect(html).not.toContain('data-testid="embed-kitik-customer-link"');
     expect(html).not.toContain('href="kitik://');
     expect(html).not.toContain('href="javascript:');
     expect(html).toContain("太短ID");

@@ -42,6 +42,7 @@ import {
   isPeerSessionNewer,
   isPeerSessionWorking,
   markEmbedUserSentMessage,
+  OffdeskCardsBlockView,
   PeerReadOnlyBanner,
   PeerReadOnlyFooter,
   PeerSessionSwitcherBar,
@@ -50,7 +51,9 @@ import {
   resolveEmbedCustomerLabel,
   resolveEmbedScrollTransition,
   resolveStatusIndicator,
+  shouldAutoTriggerMorningBriefing,
   updateEmbedScrollNearBottom,
+  WorkspaceHistoryPanel,
 } from "./EmbedChatShell.web";
 
 describe("EmbedChatShell resolveStatusIndicator", () => {
@@ -799,8 +802,9 @@ describe("EmbedChatShell ODK-467 Kitik message jump pills", () => {
       "根据客户历史消息 [2026-12-02 20:43 Mia 发送](kitik://message/01J9Z123456789?channel=whatsapp&thread=01M7HMW1SD7R) 确认：",
       "",
       "- 仅带 ID：[补充说明](kitik://message/msg_12345678)",
+      "- 客户链接：[打开 Acme](kitik://customer/01J9Z123456789?channel=whatsapp)",
       "- 无效短 ID：[忽略短链接](kitik://message/short)",
-      "- 未知目标：[忽略未知目标](kitik://customer/01J9Z123456789)",
+      "- 未知目标：[忽略未知目标](kitik://thread/01J9Z123456789)",
     ].join("\n");
 
     const html = renderToStaticMarkup(
@@ -818,6 +822,11 @@ describe("EmbedChatShell ODK-467 Kitik message jump pills", () => {
 
     expect(html).toContain('data-message-id="msg_12345678"');
     expect(html).toContain("补充说明");
+
+    // Valid kitik://customer/<id> renders as clickable customer chip
+    expect(html).toContain('data-testid="embed-kitik-customer-link"');
+    expect(html).toContain('data-customer-id="01J9Z123456789"');
+    expect(html).toContain("打开 Acme");
 
     // Invalid IDs / unknown targets stay plain text, never jump buttons or raw anchors
     expect(html).toContain("忽略短链接");
@@ -1437,5 +1446,291 @@ describe("EmbedChatShell ODK-538 instant bottom scroll & sticky-bottom auto-foll
     expect(src).toContain("delete window.__kitikReceiveNativeMessage;");
     expect(src).toContain("parseNativeKitikContextMessage(raw)");
     expect(src).toContain("env(safe-area-inset-bottom)");
+  });
+});
+
+describe("EmbedChatShell ODK-621 workspace mode & offdesk-cards UI", () => {
+  const sampleCardsMarkdown = [
+    "今日重点待处理：",
+    "",
+    "```offdesk-cards",
+    JSON.stringify({
+      version: 1,
+      kind: "morning_briefing",
+      snapshotAt: "2026-12-26T08:30:00+08:00",
+      summary: { totalAuthorized: 4, omittedByPriority: { P3: 1 } },
+      items: [
+        {
+          entityType: "customer",
+          entityId: "cust_p0_open",
+          priority: "P0",
+          title: "Alpha Brand",
+          subtitle: "WhatsApp",
+          reason: "客户催促大货交期",
+          nextStep: "核对产线后回复",
+          actionLabel: "去回复 →",
+        },
+        {
+          entityType: "customer",
+          entityId: "cust_p1_done",
+          priority: "P1",
+          title: "Beta Studio",
+          reason: "询问色卡",
+        },
+        {
+          entityType: "customer",
+          entityId: "cust_p2_reopened",
+          priority: "P2",
+          title: "Gamma Co",
+          reason: "样品反馈",
+        },
+        {
+          entityType: "customer",
+          entityId: "cust_p0_secret",
+          priority: "P0",
+          title: "Restricted VIP",
+          subtitle: "SENSITIVE_SUBTITLE_123",
+          reason: "SENSITIVE_REASON_456",
+          nextStep: "SENSITIVE_NEXTSTEP_789",
+        },
+      ],
+    }),
+    "```",
+  ].join("\n");
+
+  it("renders inline offdesk-cards with priority pills, live status overlays, and strict unavailable masking", () => {
+    const html = renderToStaticMarkup(
+      createElement(AssistantMarkdownContent, {
+        text: sampleCardsMarkdown,
+        hostStatusMap: {
+          cust_p1_done: { state: "done" },
+          "customer:cust_p2_reopened": { state: "reopened" },
+          cust_p0_secret: { state: "unavailable" },
+        },
+      }),
+    );
+
+    expect(html).toContain('data-testid="embed-cards-block"');
+    expect(html).toContain("今日晨报");
+    expect(html).toContain("Alpha Brand");
+    expect(html).toContain("去回复 →");
+    expect(html).toContain("Beta Studio");
+    expect(html).toContain('data-testid="embed-card-status-done"');
+    expect(html).toContain("✅ 已处理");
+    expect(html).toContain('data-testid="embed-card-status-reopened"');
+    expect(html).toContain("有新消息");
+
+    // Unavailable card MUST be masked: zero sensitive details, no navigate button
+    expect(html).toContain('data-testid="embed-card-item-cust_p0_secret"');
+    expect(html).toContain('data-card-masked="true"');
+    expect(html).toContain('data-testid="embed-card-status-unavailable"');
+    expect(html).toContain("无权查看或已变更");
+    expect(html).not.toContain("Restricted VIP");
+    expect(html).not.toContain("SENSITIVE_SUBTITLE_123");
+    expect(html).not.toContain("SENSITIVE_REASON_456");
+    expect(html).not.toContain("SENSITIVE_NEXTSTEP_789");
+  });
+
+  it("renders deterministic fallback briefing card when auto-briefing fails", () => {
+    const html = renderToStaticMarkup(
+      createElement(OffdeskCardsBlockView, {
+        block: {
+          version: 1,
+          kind: "morning_briefing",
+          items: [],
+          isFallback: true,
+          fallbackReason: "节点暂时离线，稍后可重试",
+        },
+        onRetry: () => {},
+      }),
+    );
+    expect(html).toContain('data-testid="embed-cards-fallback"');
+    expect(html).toContain("节点暂时离线，稍后可重试");
+    expect(html).toContain('data-testid="embed-cards-fallback-retry"');
+  });
+
+  it("extracts customer navigation payload from embed-kitik-customer-link pills", () => {
+    const attrs: Record<string, string> = {
+      "data-customer-id": "01J9Z123456789",
+      "data-channel": "whatsapp",
+      "data-thread-id": "thr_88",
+    };
+    const fakeButton = {
+      getAttribute: (name: string) => attrs[name] ?? null,
+    };
+    const fakeTarget = {
+      closest: (selector: string) =>
+        selector === '[data-testid="embed-kitik-customer-link"]'
+          ? fakeButton
+          : null,
+    } as unknown as EventTarget;
+
+    expect(extractKitikNavigateFromElement(fakeTarget)).toEqual({
+      target: "customer",
+      customerId: "01J9Z123456789",
+      channel: "whatsapp",
+      threadId: "thr_88",
+    });
+  });
+
+  it("renders workspace top bar with read-only badge, history toggle, evening summary button, and desktop/mobile history panels", () => {
+    const topBarHtml = renderToStaticMarkup(
+      createElement(EmbedTopBar, {
+        statusIndicator: { tone: "ok", label: "就绪" },
+        customerLabel: "",
+        showConsult: false,
+        showFiles: true,
+        filesCount: 0,
+        filesOpen: false,
+        newChatDisabled: false,
+        onOpenConsult: () => {},
+        onToggleFiles: () => {},
+        onNewChat: () => {},
+        isWorkspaceMode: true,
+        readOnlyBadge: true,
+        partitionKey: "2026-12-26",
+        historyOpen: true,
+        onToggleHistory: () => {},
+        onTriggerEveningSummary: () => {},
+      }),
+    );
+
+    expect(topBarHtml).toContain("工作区 · 2026-12-26");
+    expect(topBarHtml).toContain('data-testid="embed-workspace-readonly-badge"');
+    expect(topBarHtml).toContain('data-testid="embed-workspace-history-btn"');
+    expect(topBarHtml).toContain('data-testid="embed-workspace-evening-btn"');
+    expect(topBarHtml).toContain("日终总结");
+    expect(topBarHtml).not.toContain('data-testid="embed-consult-btn"');
+    expect(topBarHtml).not.toContain('data-testid="embed-new-chat-btn"');
+
+    const historyItems = [
+      {
+        sessionId: "ws_today",
+        partitionKey: "2026-12-26",
+        hasMorningBriefing: true,
+        hasEveningSummary: false,
+        turnCount: 3,
+        createdAt: 1000,
+        updatedAt: 2000,
+      },
+      {
+        sessionId: "ws_yesterday",
+        partitionKey: "2026-12-25",
+        hasMorningBriefing: true,
+        hasEveningSummary: true,
+        turnCount: 6,
+        createdAt: 500,
+        updatedAt: 900,
+      },
+    ];
+
+    const desktopHtml = renderToStaticMarkup(
+      createElement(WorkspaceHistoryPanel, {
+        items: historyItems,
+        activePartitionKey: "2026-12-26",
+        todayPartitionKey: "2026-12-26",
+        loading: false,
+        variant: "desktop",
+        onSelectPartition: () => {},
+        onRefresh: () => {},
+      }),
+    );
+    expect(desktopHtml).toContain('data-testid="embed-workspace-history-desktop"');
+    expect(desktopHtml).toContain("2026-12-26");
+    expect(desktopHtml).toContain("今日");
+    expect(desktopHtml).toContain("2026-12-25");
+    expect(desktopHtml).toContain("日终");
+
+    const mobileHtml = renderToStaticMarkup(
+      createElement(WorkspaceHistoryPanel, {
+        items: historyItems,
+        activePartitionKey: "2026-12-26",
+        todayPartitionKey: "2026-12-26",
+        loading: false,
+        variant: "mobile",
+        onSelectPartition: () => {},
+        onRefresh: () => {},
+      }),
+    );
+    expect(mobileHtml).toContain('data-testid="embed-workspace-history-mobile"');
+    expect(mobileHtml).toContain("md:hidden");
+  });
+
+  it("evaluates on_first_open morning briefing idempotency guard accurately", () => {
+    const attempted = new Set<string>();
+    expect(
+      shouldAutoTriggerMorningBriefing({
+        scopeType: "workspace",
+        sessionId: "ws_1",
+        partitionKey: "2026-12-26",
+        isViewingToday: true,
+        runs: [],
+        eventCount: 0,
+        attemptedKeys: attempted,
+      }),
+    ).toBe(true);
+
+    // Already attempted once for (sessionId, partitionKey)
+    attempted.add("ws_1:2026-12-26");
+    expect(
+      shouldAutoTriggerMorningBriefing({
+        scopeType: "workspace",
+        sessionId: "ws_1",
+        partitionKey: "2026-12-26",
+        isViewingToday: true,
+        runs: [],
+        eventCount: 0,
+        attemptedKeys: attempted,
+      }),
+    ).toBe(false);
+
+    // Already has morning_briefing run or messages or viewing historical date
+    expect(
+      shouldAutoTriggerMorningBriefing({
+        scopeType: "workspace",
+        sessionId: "ws_2",
+        partitionKey: "2026-12-26",
+        isViewingToday: true,
+        runs: [
+          {
+            id: "r1",
+            sessionId: "ws_2",
+            kind: "morning_briefing",
+            businessDate: "2026-12-26",
+            status: "completed",
+            createdAt: 1,
+            updatedAt: 1,
+          },
+        ],
+        eventCount: 0,
+        attemptedKeys: new Set(),
+      }),
+    ).toBe(false);
+
+    expect(
+      shouldAutoTriggerMorningBriefing({
+        scopeType: "workspace",
+        sessionId: "ws_3",
+        partitionKey: "2026-12-25",
+        isViewingToday: false,
+        runs: [],
+        eventCount: 0,
+        attemptedKeys: new Set(),
+      }),
+    ).toBe(false);
+  });
+
+  it("wires __offdeskReceiveNativeMessage, visibilitychange re-query, and hint-only host:entity_updated in EmbedChatShell.web.tsx", () => {
+    const shellPath = path.join(
+      path.dirname(fileURLToPath(import.meta.url)),
+      "EmbedChatShell.web.tsx",
+    );
+    const src = fs.readFileSync(shellPath, "utf8");
+    expect(src).toContain("window.__offdeskReceiveNativeMessage = receiveNative;");
+    expect(src).toContain("delete window.__offdeskReceiveNativeMessage;");
+    expect(src).toContain('parsed.type === "host:entity_updated"');
+    expect(src).toContain('parsed.type === "host:status_result"');
+    expect(src).toContain('document.addEventListener("visibilitychange"');
+    expect(src).toContain("sendEmbedQueryStatus");
   });
 });

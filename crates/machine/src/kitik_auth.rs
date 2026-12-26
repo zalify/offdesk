@@ -2,10 +2,11 @@
 //! embedded per-member sandboxes (zero LLM token cost).
 
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::fs::{File, OpenOptions};
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::Duration;
 
 use offdesk_protocol::MachineToHub;
@@ -15,6 +16,168 @@ use tokio::sync::{mpsc, oneshot};
 
 const DEVICE_CODE_CAPTURE_TIMEOUT: Duration = Duration::from_secs(15);
 const LOGIN_REAPER_TIMEOUT: Duration = Duration::from_secs(6 * 60);
+const KITIK_AUTH_LOCK_FILENAME: &str = ".kitik-auth.lock";
+
+struct PathLock {
+    locked: Mutex<bool>,
+    cvar: Condvar,
+}
+
+fn in_process_kitik_locks() -> &'static Mutex<HashMap<PathBuf, Arc<PathLock>>> {
+    static MAP: OnceLock<Mutex<HashMap<PathBuf, Arc<PathLock>>>> = OnceLock::new();
+    MAP.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+struct InProcessPathGuard {
+    lock: Arc<PathLock>,
+}
+
+impl InProcessPathGuard {
+    fn acquire(key: &Path) -> Self {
+        let lock = {
+            let mut map = in_process_kitik_locks()
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            map.entry(key.to_path_buf())
+                .or_insert_with(|| {
+                    Arc::new(PathLock {
+                        locked: Mutex::new(false),
+                        cvar: Condvar::new(),
+                    })
+                })
+                .clone()
+        };
+        let mut held = lock.locked.lock().unwrap_or_else(|e| e.into_inner());
+        while *held {
+            held = lock.cvar.wait(held).unwrap_or_else(|e| e.into_inner());
+        }
+        *held = true;
+        drop(held);
+        Self { lock }
+    }
+}
+
+impl Drop for InProcessPathGuard {
+    fn drop(&mut self) {
+        let mut held = self.lock.locked.lock().unwrap_or_else(|e| e.into_inner());
+        *held = false;
+        self.lock.cvar.notify_one();
+    }
+}
+
+/// Return the canonical per-member `kitik` auth serialization lock file path:
+/// `<kitik_config_dir>/.kitik-auth.lock`.
+pub fn kitik_auth_lock_path(kitik_config_dir: &Path) -> PathBuf {
+    kitik_config_dir.join(KITIK_AUTH_LOCK_FILENAME)
+}
+
+/// Exclusive in-process + cross-process (`flock`) guard serializing reads,
+/// writes, and rotating OAuth token refreshes against `<kitik_config_dir>`.
+///
+/// Field drop order matters: the OS file lock is unlocked and closed BEFORE
+/// releasing the in-process mutex guard.
+pub struct KitikAuthLockGuard {
+    file: Option<File>,
+    _in_process: InProcessPathGuard,
+}
+
+impl Drop for KitikAuthLockGuard {
+    fn drop(&mut self) {
+        if let Some(file) = self.file.take() {
+            release_file_lock(&file);
+            drop(file);
+        }
+    }
+}
+
+#[cfg(unix)]
+fn acquire_file_lock(file: &File) -> Result<(), String> {
+    use std::os::unix::io::AsRawFd;
+    let fd = file.as_raw_fd();
+    loop {
+        let rc = unsafe { libc::flock(fd, libc::LOCK_EX) };
+        if rc == 0 {
+            return Ok(());
+        }
+        let err = std::io::Error::last_os_error();
+        if err.kind() == std::io::ErrorKind::Interrupted {
+            continue;
+        }
+        return Err(format!("failed to acquire kitik auth flock: {err}"));
+    }
+}
+
+#[cfg(unix)]
+fn release_file_lock(file: &File) {
+    use std::os::unix::io::AsRawFd;
+    let fd = file.as_raw_fd();
+    loop {
+        let rc = unsafe { libc::flock(fd, libc::LOCK_UN) };
+        if rc == 0 {
+            return;
+        }
+        let err = std::io::Error::last_os_error();
+        if err.kind() != std::io::ErrorKind::Interrupted {
+            return;
+        }
+    }
+}
+
+#[cfg(not(unix))]
+fn acquire_file_lock(file: &File) -> Result<(), String> {
+    file.lock()
+        .map_err(|e| format!("failed to acquire kitik auth file lock: {e}"))
+}
+
+#[cfg(not(unix))]
+fn release_file_lock(file: &File) {
+    let _ = file.unlock();
+}
+
+/// Acquire an exclusive in-process + cross-process lock on
+/// `<kitik_config_dir>/.kitik-auth.lock`.
+///
+/// Ensures `<kitik_config_dir>` exists with mode `0700` (on Unix) and opens/creates
+/// `.kitik-auth.lock` with mode `0600` (on Unix).
+pub fn lock_member_kitik_auth(kitik_config_dir: &Path) -> Result<KitikAuthLockGuard, String> {
+    ensure_dir_0700(kitik_config_dir)?;
+    let canonical_dir = std::fs::canonicalize(kitik_config_dir)
+        .unwrap_or_else(|_| kitik_config_dir.to_path_buf());
+    let lock_path = kitik_auth_lock_path(&canonical_dir);
+    let in_process = InProcessPathGuard::acquire(&lock_path);
+
+    let mut opts = OpenOptions::new();
+    opts.read(true).write(true).create(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let file = opts
+        .open(&lock_path)
+        .map_err(|e| format!("failed to open kitik auth lock {}: {e}", lock_path.display()))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&lock_path, std::fs::Permissions::from_mode(0o600));
+    }
+
+    acquire_file_lock(&file)?;
+
+    Ok(KitikAuthLockGuard {
+        file: Some(file),
+        _in_process: in_process,
+    })
+}
+
+/// Execute `f` while holding the exclusive per-member `kitik` auth lock.
+pub fn with_member_kitik_auth_lock<T, F>(kitik_config_dir: &Path, f: F) -> Result<T, String>
+where
+    F: FnOnce() -> T,
+{
+    let _guard = lock_member_kitik_auth(kitik_config_dir)?;
+    Ok(f())
+}
 
 struct ActiveKitikLogin {
     id: u64,
@@ -38,11 +201,16 @@ pub fn check_kitik_auth_status(request_id: String, kitik_config_dir: &str) -> Ma
     let dir = PathBuf::from(crate::hub_conn::expand_tilde(kitik_config_dir.trim()));
     let creds_path = dir.join("credentials.json");
 
-    let authenticated = match std::fs::read_to_string(&creds_path) {
-        Ok(raw) if !raw.trim().is_empty() => serde_json::from_str::<Value>(&raw)
-            .ok()
-            .is_some_and(|v| has_valid_credentials(&v)),
-        _ => false,
+    let authenticated = if dir.as_os_str().is_empty() || !dir.exists() {
+        false
+    } else {
+        with_member_kitik_auth_lock(&dir, || match std::fs::read_to_string(&creds_path) {
+            Ok(raw) if !raw.trim().is_empty() => serde_json::from_str::<Value>(&raw)
+                .ok()
+                .is_some_and(|v| has_valid_credentials(&v)),
+            _ => false,
+        })
+        .unwrap_or(false)
     };
 
     MachineToHub::EmbedKitikAuthResult {
@@ -94,9 +262,10 @@ pub fn provision_kitik_credentials(
         .unwrap_or("default");
 
     let dir_path = PathBuf::from(&expanded_dir);
-    if let Err(e) = ensure_dir_0700(&dir_path) {
-        return error_result(request_id, e);
-    }
+    let _lock_guard = match lock_member_kitik_auth(&dir_path) {
+        Ok(guard) => guard,
+        Err(e) => return error_result(request_id, e),
+    };
 
     let creds_path = dir_path.join("credentials.json");
     let config_path = dir_path.join("config.json");
@@ -390,7 +559,7 @@ async fn kill_previous_login(dir_key: &str) {
     }
 }
 
-fn ensure_dir_0700(dir: &PathBuf) -> Result<(), String> {
+fn ensure_dir_0700(dir: &Path) -> Result<(), String> {
     std::fs::create_dir_all(dir)
         .map_err(|e| format!("failed to create kitik config dir {}: {e}", dir.display()))?;
     #[cfg(unix)]
@@ -699,6 +868,216 @@ mod tests {
             assert!(stdout.contains("default"), "stdout: {stdout}");
             assert!(stdout.contains("https://kitik.yunzhua.cc"), "stdout: {stdout}");
         }
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn kitik_auth_lock_serializes_concurrent_threads_and_provisions_cleanly() {
+        use std::sync::atomic::AtomicUsize;
+
+        let dir = std::env::temp_dir().join(format!(
+            "offdesk-kitik-lock-serial-{}",
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+
+        assert_eq!(
+            kitik_auth_lock_path(&dir),
+            dir.join(".kitik-auth.lock")
+        );
+
+        // 1. Prove strict mutual exclusion (zero overlap) across concurrent threads.
+        let active = Arc::new(AtomicUsize::new(0));
+        let overlap_count = Arc::new(AtomicUsize::new(0));
+        let completed = Arc::new(AtomicUsize::new(0));
+        let barrier = Arc::new(std::sync::Barrier::new(8));
+
+        let mut handles = Vec::new();
+        for _ in 0..8 {
+            let dir_c = dir.clone();
+            let active_c = active.clone();
+            let overlap_c = overlap_count.clone();
+            let completed_c = completed.clone();
+            let barrier_c = barrier.clone();
+            handles.push(std::thread::spawn(move || {
+                barrier_c.wait();
+                for _ in 0..3 {
+                    with_member_kitik_auth_lock(&dir_c, || {
+                        let prev = active_c.fetch_add(1, Ordering::SeqCst);
+                        if prev > 0 {
+                            overlap_c.fetch_add(1, Ordering::SeqCst);
+                        }
+                        std::thread::sleep(Duration::from_millis(5));
+                        active_c.fetch_sub(1, Ordering::SeqCst);
+                        completed_c.fetch_add(1, Ordering::SeqCst);
+                    })
+                    .unwrap();
+                }
+            }));
+        }
+        for h in handles {
+            h.join().unwrap();
+        }
+        assert_eq!(completed.load(Ordering::SeqCst), 24);
+        assert_eq!(
+            overlap_count.load(Ordering::SeqCst),
+            0,
+            "concurrent lock holders overlapped on same member_root"
+        );
+
+        // Verify lock file mode 0600 on Unix.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let lock_mode = std::fs::metadata(kitik_auth_lock_path(&dir))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(lock_mode, 0o600);
+        }
+
+        // 2. Concurrent `provision_kitik_credentials` calls merge cleanly with zero lost updates
+        //    and zero JSON corruption.
+        let dir_str = dir.to_string_lossy().to_string();
+        let prov_barrier = Arc::new(std::sync::Barrier::new(8));
+        let mut prov_handles = Vec::new();
+        for idx in 0..8 {
+            let d = dir_str.clone();
+            let b = prov_barrier.clone();
+            prov_handles.push(std::thread::spawn(move || {
+                b.wait();
+                let ctx = format!("ctx-{idx}");
+                let res = provision_kitik_credentials(
+                    format!("req-{idx}"),
+                    &d,
+                    "https://kitik.example.com",
+                    "tenant-1",
+                    &format!("access-{idx}"),
+                    &format!("refresh-{idx}"),
+                    "2026-12-31T00:00:00.000Z",
+                    &["messages.read".to_string()],
+                    Some(&ctx),
+                );
+                assert!(matches!(
+                    res,
+                    MachineToHub::EmbedKitikAuthResult {
+                        ok: true,
+                        authenticated: true,
+                        ..
+                    }
+                ));
+                let status = check_kitik_auth_status(format!("chk-{idx}"), &d);
+                assert!(matches!(
+                    status,
+                    MachineToHub::EmbedKitikAuthResult {
+                        ok: true,
+                        authenticated: true,
+                        ..
+                    }
+                ));
+            }));
+        }
+        for h in prov_handles {
+            h.join().unwrap();
+        }
+
+        let creds: serde_json::Map<String, Value> = serde_json::from_str(
+            &std::fs::read_to_string(dir.join("credentials.json")).unwrap(),
+        )
+        .expect("credentials.json must remain valid JSON");
+        assert_eq!(creds.len(), 8, "all 8 concurrent contexts must be preserved");
+        for idx in 0..8 {
+            let key = format!("ctx-{idx}");
+            assert_eq!(
+                creds[&key]["refreshToken"].as_str(),
+                Some(format!("refresh-{idx}").as_str())
+            );
+        }
+
+        let cfg_val: Value =
+            serde_json::from_str(&std::fs::read_to_string(dir.join("config.json")).unwrap())
+                .expect("config.json must remain valid JSON");
+        assert_eq!(cfg_val["contexts"].as_object().unwrap().len(), 8);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn kitik_auth_lock_different_member_roots_do_not_block_each_other() {
+        let root = std::env::temp_dir().join(format!(
+            "offdesk-kitik-lock-indep-{}",
+            uuid::Uuid::new_v4()
+        ));
+        let dir_a = root.join("member-a/.kitik");
+        let dir_b = root.join("member-b/.kitik");
+        std::fs::create_dir_all(&dir_a).unwrap();
+        std::fs::create_dir_all(&dir_b).unwrap();
+
+        let _guard_a = lock_member_kitik_auth(&dir_a).unwrap();
+        assert!(kitik_auth_lock_path(&dir_a).is_file());
+
+        let (tx, rx) = std::sync::mpsc::channel();
+        let dir_b_c = dir_b.clone();
+        let handle = std::thread::spawn(move || {
+            let _guard_b = lock_member_kitik_auth(&dir_b_c).unwrap();
+            tx.send(()).unwrap();
+        });
+
+        rx.recv_timeout(Duration::from_secs(2))
+            .expect("locking member-b must NOT block while member-a lock is held");
+        handle.join().unwrap();
+
+        drop(_guard_a);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn kitik_auth_lock_interoperates_with_python_fcntl_flock() {
+        let Some(python_bin) = crate::headless_agent::find_binary("python3") else {
+            return;
+        };
+        let dir = std::env::temp_dir().join(format!(
+            "offdesk-kitik-lock-py-{}",
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let lock_file = kitik_auth_lock_path(&dir);
+
+        let guard = lock_member_kitik_auth(&dir).unwrap();
+        let probe = r#"
+import fcntl, os, sys
+fd = os.open(sys.argv[1], os.O_CREAT | os.O_RDWR, 0o600)
+try:
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        print("LOCKED")
+        sys.exit(0)
+    fcntl.flock(fd, fcntl.LOCK_UN)
+    print("ACQUIRED")
+finally:
+    os.close(fd)
+"#;
+
+        // While Rust holds the guard, Python non-blocking flock must see LOCKED.
+        let out_locked = std::process::Command::new(&python_bin)
+            .args(["-c", probe, &lock_file.to_string_lossy()])
+            .output()
+            .unwrap();
+        assert!(out_locked.status.success());
+        assert_eq!(String::from_utf8_lossy(&out_locked.stdout).trim(), "LOCKED");
+
+        // After Rust drops the guard, Python must immediately acquire it.
+        drop(guard);
+        let out_free = std::process::Command::new(&python_bin)
+            .args(["-c", probe, &lock_file.to_string_lossy()])
+            .output()
+            .unwrap();
+        assert!(out_free.status.success());
+        assert_eq!(String::from_utf8_lossy(&out_free.stdout).trim(), "ACQUIRED");
 
         let _ = std::fs::remove_dir_all(&dir);
     }

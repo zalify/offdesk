@@ -53,6 +53,40 @@ fn is_blocked_sandbox_env(key: &str) -> bool {
         .any(|blocked| blocked.eq_ignore_ascii_case(key))
 }
 
+/// Returns true when the sandbox capability profile is explicitly `read_only`
+/// (case-insensitive).
+pub fn is_read_only_capability_profile(extra_env: &HashMap<String, String>) -> bool {
+    extra_env
+        .get("OFFDESK_SANDBOX_CAPABILITY_PROFILE")
+        .is_some_and(|v| v.trim().eq_ignore_ascii_case("read_only"))
+}
+
+/// Returns true for customer-scoped credentials/identifiers that MUST NEVER
+/// enter a `read_only` capability profile sandbox.
+pub fn is_stripped_in_read_only_profile(key: &str) -> bool {
+    key.eq_ignore_ascii_case("OFFDESK_SANDBOX_CUSTOMER_ID")
+        || key.eq_ignore_ascii_case("OFFDESK_CUSTOMER_ACCESS_TOKEN")
+}
+
+/// Non-secret sandbox metadata and path environment variables that are exempt
+/// from secret redaction and Vault secret prompt listing across agent runners.
+pub fn is_non_secret_sandbox_env(key: &str) -> bool {
+    matches!(
+        key,
+        "OFFDESK_TERMINAL_ID"
+            | "OFFDESK_SANDBOX_API_URL"
+            | "OFFDESK_SANDBOX_CUSTOMER_ID"
+            | "OFFDESK_SANDBOX_CAPABILITY_PROFILE"
+            | "OFFDESK_SANDBOX_SCOPE_TYPE"
+            | "OFFDESK_SANDBOX_PARTITION_KEY"
+            | "OFFDESK_KITIK_AUTH_LOCK_FILE"
+            | "JIASHUN_OUTPUTS_DIR"
+            | "JIASHUN_GAPS_DIR"
+            | "JIASHUN_SHARED_DIR"
+            | "KITIK_CONFIG_DIR"
+    )
+}
+
 /// Safe runtime tool directories under `<host_home>` that may be mounted
 /// read-only inside the sandbox when present on the host.
 /// NEVER includes `.config`, `.ssh`, `.aws`, `.claude`, `.gemini`,
@@ -294,9 +328,14 @@ pub fn build_bwrap_command(
     extra_env: &HashMap<String, String>,
 ) -> Result<tokio::process::Command, String> {
     let bwrap = find_bwrap_binary()?;
+    let is_read_only = is_read_only_capability_profile(extra_env);
     let mut cmd = tokio::process::Command::new(bwrap);
     for var in BLOCKED_SANDBOX_ENV_VARS {
         cmd.env_remove(var);
+    }
+    if is_read_only {
+        cmd.env_remove("OFFDESK_SANDBOX_CUSTOMER_ID");
+        cmd.env_remove("OFFDESK_CUSTOMER_ACCESS_TOKEN");
     }
     cmd.stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -325,27 +364,55 @@ pub fn build_bwrap_command(
         .arg(&prepared.member_root)
         .arg(&prepared.member_root);
 
-    // Physical per-customer outputs isolation: when `OFFDESK_SANDBOX_CUSTOMER_ID` is set,
-    // bind-mount `<member_root>/outputs/<safe_customer_id>` directly onto `<member_root>/outputs`
-    // inside the sandbox. Existing skills writing `./outputs/...` or `$JIASHUN_OUTPUTS_DIR/...`
-    // automatically land in the active customer's host subdir, while other customers' outputs
-    // are physically unreachable (`ENOENT`) inside this sandbox.
+    // Physical per-customer or workspace outputs isolation:
+    // - In non-`read_only` mode with `OFFDESK_SANDBOX_CUSTOMER_ID`, bind-mount
+    //   `<member_root>/outputs/<safe_customer_id>` onto `<member_root>/outputs`.
+    // - In `read_only` profile or `workspace` scope (where customer ID is absent or stripped),
+    //   bind-mount `<member_root>/outputs/workspace` onto `<member_root>/outputs` so customer
+    //   output subdirectories are physically unreachable (`ENOENT`) inside the sandbox.
     let sandbox_outputs_dir = prepared.member_root.join("outputs");
-    if let Some(raw_cid) = extra_env
-        .get("OFFDESK_SANDBOX_CUSTOMER_ID")
-        .map(String::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        let host_customer_outputs = sandbox_outputs_dir.join(sanitize_customer_dir(raw_cid));
-        std::fs::create_dir_all(&host_customer_outputs).map_err(|e| {
+    let is_workspace_scope = extra_env
+        .get("OFFDESK_SANDBOX_SCOPE_TYPE")
+        .is_some_and(|v| v.trim().eq_ignore_ascii_case("workspace"));
+    if !is_read_only {
+        if let Some(raw_cid) = extra_env
+            .get("OFFDESK_SANDBOX_CUSTOMER_ID")
+            .map(String::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            let host_customer_outputs = sandbox_outputs_dir.join(sanitize_customer_dir(raw_cid));
+            std::fs::create_dir_all(&host_customer_outputs).map_err(|e| {
+                format!(
+                    "failed to create customer outputs dir {}: {e}",
+                    host_customer_outputs.display()
+                )
+            })?;
+            cmd.arg("--bind")
+                .arg(&host_customer_outputs)
+                .arg(&sandbox_outputs_dir);
+        } else if is_workspace_scope {
+            let host_workspace_outputs = sandbox_outputs_dir.join("workspace");
+            std::fs::create_dir_all(&host_workspace_outputs).map_err(|e| {
+                format!(
+                    "failed to create workspace outputs dir {}: {e}",
+                    host_workspace_outputs.display()
+                )
+            })?;
+            cmd.arg("--bind")
+                .arg(&host_workspace_outputs)
+                .arg(&sandbox_outputs_dir);
+        }
+    } else {
+        let host_workspace_outputs = sandbox_outputs_dir.join("workspace");
+        std::fs::create_dir_all(&host_workspace_outputs).map_err(|e| {
             format!(
-                "failed to create customer outputs dir {}: {e}",
-                host_customer_outputs.display()
+                "failed to create workspace outputs dir {}: {e}",
+                host_workspace_outputs.display()
             )
         })?;
         cmd.arg("--bind")
-            .arg(&host_customer_outputs)
+            .arg(&host_workspace_outputs)
             .arg(&sandbox_outputs_dir);
     }
 
@@ -452,8 +519,13 @@ pub fn build_bwrap_command(
         "OFFDESK_SANDBOX_API_URL",
         "OFFDESK_SANDBOX_TOKEN",
         "OFFDESK_SANDBOX_CUSTOMER_ID",
+        "OFFDESK_CUSTOMER_ACCESS_TOKEN",
+        "OFFDESK_SANDBOX_CAPABILITY_PROFILE",
+        "OFFDESK_SANDBOX_SCOPE_TYPE",
+        "OFFDESK_SANDBOX_PARTITION_KEY",
     ] {
-        if !extra_env.contains_key(var) {
+        let stripped = is_read_only && is_stripped_in_read_only_profile(var);
+        if stripped || !extra_env.contains_key(var) {
             cmd.args(["--unsetenv", var]);
         }
     }
@@ -475,6 +547,17 @@ pub fn build_bwrap_command(
         .arg("--setenv")
         .arg("JIASHUN_OUTPUTS_DIR")
         .arg(&sandbox_outputs_dir);
+
+    let has_custom_kitik_lock = extra_env
+        .get("OFFDESK_KITIK_AUTH_LOCK_FILE")
+        .is_some_and(|v| !v.trim().is_empty());
+    if !has_custom_kitik_lock {
+        let default_lock_file =
+            crate::kitik_auth::kitik_auth_lock_path(&prepared.kitik_config_dir);
+        cmd.arg("--setenv")
+            .arg("OFFDESK_KITIK_AUTH_LOCK_FILE")
+            .arg(&default_lock_file);
+    }
 
     if let Some(shared_dir) = detected_jiashun_shared_dir {
         if !extra_env.contains_key("JIASHUN_SHARED_DIR") {
@@ -511,7 +594,10 @@ pub fn build_bwrap_command(
 
     // Deterministic ordering of extra_env, skipping blocked or sandbox-managed keys.
     // Explicitly forwards Hub-minted `OFFDESK_SANDBOX_API_URL`, `OFFDESK_SANDBOX_TOKEN`,
-    // `OFFDESK_SANDBOX_CUSTOMER_ID`, etc. while NEVER allowing any blocked host token var.
+    // `OFFDESK_SANDBOX_CUSTOMER_ID`, `OFFDESK_SANDBOX_CAPABILITY_PROFILE`,
+    // `OFFDESK_SANDBOX_SCOPE_TYPE`, `OFFDESK_SANDBOX_PARTITION_KEY`,
+    // `OFFDESK_KITIK_AUTH_LOCK_FILE`, etc. while NEVER allowing blocked host token vars
+    // or customer-scoped vars inside a `read_only` capability profile.
     let mut extra_keys: Vec<&String> = extra_env.keys().collect();
     extra_keys.sort();
     for key in extra_keys {
@@ -521,6 +607,12 @@ pub fn build_bwrap_command(
                 "HOME" | "PATH" | "KITIK_CONFIG_DIR" | "JIASHUN_GAPS_DIR" | "JIASHUN_OUTPUTS_DIR"
             )
         {
+            continue;
+        }
+        if is_read_only && is_stripped_in_read_only_profile(key) {
+            continue;
+        }
+        if key == "OFFDESK_KITIK_AUTH_LOCK_FILE" && !has_custom_kitik_lock {
             continue;
         }
         if let Some(val) = extra_env.get(key) {
@@ -2147,6 +2239,423 @@ echo "PLAYWRIGHT_SANDBOX_RUNTIME_OK"
         );
         assert!(!pw_dir.join("pwned").exists());
         assert!(!pup_dir.join("pwned").exists());
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn build_bwrap_command_read_only_profile_strips_customer_vars_and_sets_kitik_lock() {
+        if find_bwrap_binary().is_err() {
+            eprintln!("skipping: bwrap not installed");
+            return;
+        }
+        let root = unique_temp_dir("offdesk-bwrap-readonly-unit");
+        let fake_home = root.join("home");
+        std::fs::create_dir_all(&fake_home).unwrap();
+
+        let cfg = HeadlessSandboxConfig {
+            member_root: "~/Offdesk/shared/member-ro".to_string(),
+            readonly_dirs: vec![],
+            kitik_config_dir: None,
+            jiashun_gaps_dir: None,
+            use_bwrap: true,
+        };
+        let prepared = prepare_member_sandbox(&cfg, &fake_home).unwrap();
+
+        let mut extra_env = HashMap::new();
+        extra_env.insert(
+            "OFFDESK_SANDBOX_CAPABILITY_PROFILE".to_string(),
+            "READ_ONLY".to_string(),
+        );
+        extra_env.insert(
+            "OFFDESK_SANDBOX_SCOPE_TYPE".to_string(),
+            "workspace".to_string(),
+        );
+        extra_env.insert(
+            "OFFDESK_SANDBOX_PARTITION_KEY".to_string(),
+            "ws:default".to_string(),
+        );
+        // Accidentally pass customer-scoped vars — MUST be stripped!
+        extra_env.insert(
+            "OFFDESK_SANDBOX_CUSTOMER_ID".to_string(),
+            "cust-should-not-leak".to_string(),
+        );
+        extra_env.insert(
+            "OFFDESK_CUSTOMER_ACCESS_TOKEN".to_string(),
+            "catok_should_not_leak".to_string(),
+        );
+
+        let cmd = build_bwrap_command(&prepared, "/bin/sh", &[], &extra_env).unwrap();
+        let args: Vec<String> = cmd
+            .as_std()
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+
+        let mut unset_vars: HashSet<String> = HashSet::new();
+        let mut set_vars: HashMap<String, String> = HashMap::new();
+        let mut rw_binds: Vec<(String, String)> = Vec::new();
+        let mut i = 0;
+        while i < args.len() {
+            match args[i].as_str() {
+                "--unsetenv" if i + 1 < args.len() => {
+                    unset_vars.insert(args[i + 1].clone());
+                    i += 2;
+                }
+                "--setenv" if i + 2 < args.len() => {
+                    set_vars.insert(args[i + 1].clone(), args[i + 2].clone());
+                    i += 3;
+                }
+                "--bind" if i + 2 < args.len() => {
+                    rw_binds.push((args[i + 1].clone(), args[i + 2].clone()));
+                    i += 3;
+                }
+                _ => i += 1,
+            }
+        }
+
+        // Forwarded metadata + automatic kitik auth lock file
+        assert_eq!(
+            set_vars
+                .get("OFFDESK_SANDBOX_CAPABILITY_PROFILE")
+                .map(String::as_str),
+            Some("READ_ONLY")
+        );
+        assert_eq!(
+            set_vars
+                .get("OFFDESK_SANDBOX_SCOPE_TYPE")
+                .map(String::as_str),
+            Some("workspace")
+        );
+        assert_eq!(
+            set_vars
+                .get("OFFDESK_SANDBOX_PARTITION_KEY")
+                .map(String::as_str),
+            Some("ws:default")
+        );
+        let expected_lock = crate::kitik_auth::kitik_auth_lock_path(&prepared.kitik_config_dir)
+            .to_string_lossy()
+            .into_owned();
+        assert_eq!(
+            set_vars
+                .get("OFFDESK_KITIK_AUTH_LOCK_FILE")
+                .map(String::as_str),
+            Some(expected_lock.as_str())
+        );
+
+        // Customer vars MUST be explicitly --unsetenv and NEVER --setenv
+        assert!(unset_vars.contains("OFFDESK_SANDBOX_CUSTOMER_ID"));
+        assert!(unset_vars.contains("OFFDESK_CUSTOMER_ACCESS_TOKEN"));
+        assert!(!set_vars.contains_key("OFFDESK_SANDBOX_CUSTOMER_ID"));
+        assert!(!set_vars.contains_key("OFFDESK_CUSTOMER_ACCESS_TOKEN"));
+
+        // Outputs must bind `<member_root>/outputs/workspace`, NOT customer dir
+        let expected_ws_out = prepared
+            .member_root
+            .join("outputs/workspace")
+            .to_string_lossy()
+            .into_owned();
+        let expected_sb_out = prepared
+            .member_root
+            .join("outputs")
+            .to_string_lossy()
+            .into_owned();
+        assert!(
+            rw_binds
+                .iter()
+                .any(|(s, d)| s == &expected_ws_out && d == &expected_sb_out),
+            "expected workspace outputs bind mount, got {rw_binds:?}"
+        );
+        assert!(
+            !prepared
+                .member_root
+                .join("outputs/cust-should-not-leak")
+                .exists(),
+            "read_only profile must never create customer output directory"
+        );
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn bwrap_read_only_profile_executes_cleanly_with_workspace_outputs_isolation() {
+        if find_bwrap_binary().is_err() {
+            eprintln!("skipping: bwrap not installed");
+            return;
+        }
+        let root = unique_temp_dir("offdesk-bwrap-readonly-run");
+        let fake_home = root.join("home");
+        std::fs::create_dir_all(&fake_home).unwrap();
+
+        let cfg = HeadlessSandboxConfig {
+            member_root: "~/Offdesk/shared/member-ws".to_string(),
+            readonly_dirs: vec![],
+            kitik_config_dir: None,
+            jiashun_gaps_dir: None,
+            use_bwrap: true,
+        };
+        let prepared = prepare_member_sandbox(&cfg, &fake_home).unwrap();
+
+        // Pre-populate a customer output that MUST be unreachable in read_only workspace mode.
+        let cust_dir = prepared.member_root.join("outputs/cust-secret");
+        std::fs::create_dir_all(&cust_dir).unwrap();
+        std::fs::write(cust_dir.join("private.txt"), "CUST_ONLY").unwrap();
+
+        let mut extra_env = HashMap::new();
+        extra_env.insert(
+            "OFFDESK_SANDBOX_CAPABILITY_PROFILE".to_string(),
+            "read_only".to_string(),
+        );
+        extra_env.insert(
+            "OFFDESK_SANDBOX_SCOPE_TYPE".to_string(),
+            "workspace".to_string(),
+        );
+        extra_env.insert(
+            "OFFDESK_SANDBOX_CUSTOMER_ID".to_string(),
+            "cust-secret".to_string(),
+        );
+        extra_env.insert(
+            "OFFDESK_CUSTOMER_ACCESS_TOKEN".to_string(),
+            "secret-customer-token".to_string(),
+        );
+
+        let expected_lock = crate::kitik_auth::kitik_auth_lock_path(&prepared.kitik_config_dir);
+        let script = format!(
+            r#"
+set -e
+test "$OFFDESK_SANDBOX_CAPABILITY_PROFILE" = "read_only"
+test "$OFFDESK_SANDBOX_SCOPE_TYPE" = "workspace"
+test "$OFFDESK_KITIK_AUTH_LOCK_FILE" = "{lock}"
+if [ -n "${{OFFDESK_SANDBOX_CUSTOMER_ID:-}}" ]; then echo "LEAKED_CID"; exit 1; fi
+if [ -n "${{OFFDESK_CUSTOMER_ACCESS_TOKEN:-}}" ]; then echo "LEAKED_CATOK"; exit 1; fi
+if [ -e "./outputs/cust-secret/private.txt" ]; then echo "LEAKED_CUST_OUTPUT"; exit 1; fi
+printf 'WS_NOTE' > ./outputs/ws.txt
+echo "READ_ONLY_BWRAP_OK"
+"#,
+            lock = expected_lock.display()
+        );
+        let args = vec!["-c".to_string(), script];
+        let mut cmd = build_bwrap_command(&prepared, "/bin/sh", &args, &extra_env).unwrap();
+        cmd.env("OFFDESK_SANDBOX_CUSTOMER_ID", "host-leaked-cid")
+            .env("OFFDESK_CUSTOMER_ACCESS_TOKEN", "host-leaked-catok");
+
+        let output = cmd.output().await.unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            output.status.success(),
+            "read_only bwrap failed: stdout={stdout} stderr={stderr}"
+        );
+        assert!(stdout.contains("READ_ONLY_BWRAP_OK"), "stdout={stdout}");
+        assert_eq!(
+            std::fs::read_to_string(prepared.member_root.join("outputs/workspace/ws.txt")).unwrap(),
+            "WS_NOTE"
+        );
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn embed_tool_read_only_profile_blocks_writes_and_allows_reads() {
+        let Some(python_bin) = crate::headless_agent::find_binary("python3") else {
+            eprintln!("skipping: python3 unavailable");
+            return;
+        };
+
+        let (base_url, recorded, server_handle) = spawn_mock_sandbox_hub().await;
+        let script_path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("src")
+            .join("offdesk_embed_tool.py");
+        assert!(script_path.is_file(), "missing {}", script_path.display());
+
+        // 1. `memory add` in read_only profile -> exits non-zero with `read_only_capability_profile`
+        //    and ZERO HTTP requests sent!
+        let add_out = tokio::process::Command::new(&python_bin)
+            .arg(&script_path)
+            .args(["memory", "add", "--topic", "pricing", "should-not-write"])
+            .env("OFFDESK_SANDBOX_CAPABILITY_PROFILE", "read_only")
+            .env("OFFDESK_SANDBOX_API_URL", &base_url)
+            .env("OFFDESK_SANDBOX_TOKEN", "sandbox-jwt-ro")
+            .env_remove("OFFDESK_SANDBOX_CUSTOMER_ID")
+            .output()
+            .await
+            .unwrap();
+        assert!(!add_out.status.success(), "memory add must fail in read_only");
+        let add_err: serde_json::Value =
+            serde_json::from_str(String::from_utf8_lossy(&add_out.stderr).trim()).unwrap();
+        assert_eq!(add_err["code"], "read_only_capability_profile");
+        assert_eq!(
+            add_err["error"],
+            "write operation blocked in read_only capability profile"
+        );
+        assert_eq!(
+            recorded.lock().unwrap().len(),
+            0,
+            "memory add in read_only must make ZERO HTTP requests"
+        );
+
+        // 2. `memory forget` in read_only profile (mixed case) -> exits non-zero with
+        //    `read_only_capability_profile` and ZERO HTTP requests sent!
+        let forget_out = tokio::process::Command::new(&python_bin)
+            .arg(&script_path)
+            .args(["memory", "forget", "mem-99"])
+            .env("OFFDESK_SANDBOX_CAPABILITY_PROFILE", " READ_ONLY ")
+            .env("OFFDESK_SANDBOX_API_URL", &base_url)
+            .env("OFFDESK_SANDBOX_TOKEN", "sandbox-jwt-ro")
+            .env_remove("OFFDESK_SANDBOX_CUSTOMER_ID")
+            .output()
+            .await
+            .unwrap();
+        assert!(
+            !forget_out.status.success(),
+            "memory forget must fail in read_only"
+        );
+        let forget_err: serde_json::Value =
+            serde_json::from_str(String::from_utf8_lossy(&forget_out.stderr).trim()).unwrap();
+        assert_eq!(forget_err["code"], "read_only_capability_profile");
+        assert_eq!(
+            forget_err["error"],
+            "write operation blocked in read_only capability profile"
+        );
+        assert_eq!(
+            recorded.lock().unwrap().len(),
+            0,
+            "memory forget in read_only must make ZERO HTTP requests"
+        );
+
+        // 3. `memory list` and `consult-targets` remain allowed in read_only profile
+        //    (even when OFFDESK_SANDBOX_CUSTOMER_ID is absent in workspace mode).
+        let list_out = tokio::process::Command::new(&python_bin)
+            .arg(&script_path)
+            .args(["memory", "list"])
+            .env("OFFDESK_SANDBOX_CAPABILITY_PROFILE", "read_only")
+            .env("OFFDESK_SANDBOX_API_URL", &base_url)
+            .env("OFFDESK_SANDBOX_TOKEN", "sandbox-jwt-ro")
+            .env_remove("OFFDESK_SANDBOX_CUSTOMER_ID")
+            .output()
+            .await
+            .unwrap();
+        assert!(
+            list_out.status.success(),
+            "memory list must succeed in read_only: stderr={}",
+            String::from_utf8_lossy(&list_out.stderr)
+        );
+
+        let targets_out = tokio::process::Command::new(&python_bin)
+            .arg(&script_path)
+            .args(["consult-targets"])
+            .env("OFFDESK_SANDBOX_CAPABILITY_PROFILE", "read_only")
+            .env("OFFDESK_SANDBOX_API_URL", &base_url)
+            .env("OFFDESK_SANDBOX_TOKEN", "sandbox-jwt-ro")
+            .env_remove("OFFDESK_SANDBOX_CUSTOMER_ID")
+            .output()
+            .await
+            .unwrap();
+        assert!(
+            targets_out.status.success(),
+            "consult-targets must succeed in read_only: stderr={}",
+            String::from_utf8_lossy(&targets_out.stderr)
+        );
+
+        server_handle.abort();
+
+        let reqs = recorded.lock().unwrap().clone();
+        assert_eq!(reqs.len(), 2, "expected only 2 read requests, got {reqs:#?}");
+        assert_eq!(reqs[0].method, "GET");
+        assert_eq!(reqs[0].target, "/api/embed/sandbox/memory");
+        assert_eq!(reqs[1].method, "GET");
+        assert_eq!(reqs[1].target, "/api/embed/sandbox/consult/targets");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn embed_tool_verify_kitik_holds_flock_around_kitik_cli() {
+        let Some(python_bin) = crate::headless_agent::find_binary("python3") else {
+            eprintln!("skipping: python3 unavailable");
+            return;
+        };
+
+        let (base_url, recorded, server_handle) = spawn_mock_sandbox_hub().await;
+        let root = unique_temp_dir("offdesk-embed-kitik-flock");
+        let bin_dir = root.join("bin");
+        let kitik_dir = root.join("kitik");
+        std::fs::create_dir_all(&bin_dir).unwrap();
+        std::fs::create_dir_all(&kitik_dir).unwrap();
+        std::fs::write(
+            kitik_dir.join("credentials.json"),
+            r#"{"default":{"accessToken":"tok","refreshToken":"rt"}}"#,
+        )
+        .unwrap();
+
+        let lock_file = crate::kitik_auth::kitik_auth_lock_path(&kitik_dir);
+        let probe_result_file = kitik_dir.join("flock-probe.txt");
+
+        // Mock `kitik` CLI that verifies the lock file IS exclusively held by parent
+        // `offdesk_embed_tool.py` (using a non-blocking flock probe on a fresh open FD).
+        let mock_kitik = bin_dir.join("kitik");
+        let mock_kitik_script = format!(
+            r#"#!/usr/bin/env python3
+import fcntl, json, os, sys
+lock_path = {lock_path:?}
+result_path = {result_path:?}
+fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600)
+try:
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        status = "NOT_LOCKED"
+        fcntl.flock(fd, fcntl.LOCK_UN)
+    except BlockingIOError:
+        status = "LOCKED_BY_PARENT"
+finally:
+    os.close(fd)
+with open(result_path, "w", encoding="utf-8") as fh:
+    fh.write(status)
+print(json.dumps({{"items": [{{"id": "cust-flock-1"}}]}}))
+"#,
+            lock_path = lock_file.to_string_lossy(),
+            result_path = probe_result_file.to_string_lossy(),
+        );
+        atomic_write_file(&mock_kitik, mock_kitik_script.as_bytes(), Some(0o755)).unwrap();
+
+        let script_path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("src")
+            .join("offdesk_embed_tool.py");
+        let orig_path = std::env::var("PATH").unwrap_or_default();
+        let test_path = format!("{}:{orig_path}", bin_dir.display());
+
+        let out = tokio::process::Command::new(&python_bin)
+            .arg(&script_path)
+            .args(["memory", "list"])
+            .env("PATH", &test_path)
+            .env("KITIK_CONFIG_DIR", &kitik_dir)
+            .env("OFFDESK_KITIK_AUTH_LOCK_FILE", &lock_file)
+            .env("OFFDESK_SANDBOX_API_URL", &base_url)
+            .env("OFFDESK_SANDBOX_TOKEN", "sandbox-jwt-flock")
+            .env("OFFDESK_SANDBOX_CUSTOMER_ID", "cust-flock-1")
+            .output()
+            .await
+            .unwrap();
+        server_handle.abort();
+
+        assert!(
+            out.status.success(),
+            "memory list failed: stdout={} stderr={}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert_eq!(
+            std::fs::read_to_string(&probe_result_file).unwrap(),
+            "LOCKED_BY_PARENT",
+            "verify_kitik_customer_access must hold LOCK_EX while invoking kitik CLI"
+        );
+        assert_eq!(recorded.lock().unwrap().len(), 1);
+
+        // Lock must be released after `offdesk_embed_tool.py` exits.
+        let _guard = crate::kitik_auth::lock_member_kitik_auth(&kitik_dir)
+            .expect("lock must be released cleanly after subprocess exit");
+        drop(_guard);
 
         let _ = std::fs::remove_dir_all(&root);
     }

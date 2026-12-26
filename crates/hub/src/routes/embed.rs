@@ -32,7 +32,8 @@ use crate::db::agent_sessions;
 use crate::db::bot_dossier::{self, MemoryRow};
 use crate::db::bot_messages::{self, SendInput};
 use crate::db::embed_sessions::{
-    self, EmbedConsultationRow, EmbedSessionRow, NewEmbedConsultation, NewEmbedSession,
+    self, EmbedConsultationRow, EmbedSessionRow, EmbedWorkspaceHistoryRow, EmbedWorkspaceRunRow,
+    NewEmbedConsultation, NewEmbedSession, NewWorkspaceRun,
 };
 use crate::db::terminal_bots::{self, Actor, TerminalBotRow};
 use crate::machine_manager::{
@@ -56,6 +57,13 @@ const CUSTOMER_TOKEN_HEADER: &str = "x-offdesk-customer-token";
 const PEER_SESSIONS_LIMIT: usize = 20;
 const COLLEAGUE_CONTEXT_MAX_TURNS: usize = 3;
 const MAX_COLLEAGUE_CONTEXT_CHARS: usize = 3000;
+const DEFAULT_BUSINESS_TIMEZONE: &str = "Asia/Shanghai";
+const CAPABILITY_PROFILE_ENTITY_DEFAULT: &str = "entity_default";
+const CAPABILITY_PROFILE_READ_ONLY: &str = "read_only";
+const WORKSPACE_HISTORY_DEFAULT_LIMIT: usize = 14;
+const WORKSPACE_HISTORY_MIN_LIMIT: usize = 1;
+const WORKSPACE_HISTORY_MAX_LIMIT: usize = 60;
+const MAX_PRIOR_SUMMARY_CHARS: usize = 4000;
 
 /// Hard red-line denylist: outbound/write Bots that MUST NEVER be consulted from an embed
 /// salesperson sandbox, regardless of DB whitelist settings.
@@ -76,6 +84,136 @@ fn err_customer_access_expired() -> ApiErr {
             "code": "customer_access_expired",
         })),
     )
+}
+
+fn err_read_only_capability() -> ApiErr {
+    (
+        StatusCode::FORBIDDEN,
+        Json(serde_json::json!({
+            "error": "write operation blocked in read_only capability profile",
+            "code": "read_only_capability_profile",
+        })),
+    )
+}
+
+fn is_magic_all_id(val: Option<&str>) -> bool {
+    val.map(str::trim)
+        .is_some_and(|s| s.eq_ignore_ascii_case("__all__"))
+}
+
+fn parse_utc_offset_secs(raw: &str) -> Option<i32> {
+    let trimmed = raw.trim();
+    let stripped = trimmed
+        .strip_prefix("UTC")
+        .or_else(|| trimmed.strip_prefix("utc"))
+        .or_else(|| trimmed.strip_prefix("GMT"))
+        .or_else(|| trimmed.strip_prefix("gmt"))
+        .unwrap_or(trimmed)
+        .trim();
+    if stripped.is_empty() {
+        return Some(0);
+    }
+    let (sign, rest) = match stripped.as_bytes().first().copied() {
+        Some(b'+') => (1i32, &stripped[1..]),
+        Some(b'-') => (-1i32, &stripped[1..]),
+        _ => return None,
+    };
+    let (hours, mins) = if let Some((h, m)) = rest.split_once(':') {
+        (h.parse::<i32>().ok()?, m.parse::<i32>().ok()?)
+    } else if rest.len() == 4 && rest.bytes().all(|b| b.is_ascii_digit()) {
+        (rest[..2].parse::<i32>().ok()?, rest[2..].parse::<i32>().ok()?)
+    } else {
+        (rest.parse::<i32>().ok()?, 0)
+    };
+    if !(0..=14).contains(&hours) || !(0..=59).contains(&mins) {
+        return None;
+    }
+    let total = sign * (hours * 3600 + mins * 60);
+    if !(-12 * 3600..=14 * 3600).contains(&total) {
+        return None;
+    }
+    Some(total)
+}
+
+fn resolve_business_timezone_offset_secs(tz: Option<&str>) -> Result<i32, ApiErr> {
+    let raw = tz
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(DEFAULT_BUSINESS_TIMEZONE);
+    if raw.chars().any(char::is_control) {
+        return Err(err_json(StatusCode::BAD_REQUEST, "Invalid businessTimezone"));
+    }
+    if let Some(secs) = parse_utc_offset_secs(raw) {
+        return Ok(secs);
+    }
+    // Reject explicitly malformed numeric offsets such as "UTC+99" or "+25:00".
+    let upper = raw.to_ascii_uppercase();
+    if upper.starts_with("UTC+")
+        || upper.starts_with("UTC-")
+        || upper.starts_with("GMT+")
+        || upper.starts_with("GMT-")
+        || raw.starts_with('+')
+        || raw.starts_with('-')
+    {
+        return Err(err_json(
+            StatusCode::BAD_REQUEST,
+            format!("Invalid businessTimezone offset: {raw}"),
+        ));
+    }
+    let secs = match raw {
+        "UTC" | "Etc/UTC" | "GMT" | "Etc/GMT" | "Z" | "Europe/London" => 0,
+        "Asia/Shanghai" | "Asia/Chongqing" | "Asia/Hong_Kong" | "Asia/Taipei"
+        | "Asia/Singapore" | "Asia/Kuala_Lumpur" | "Asia/Manila" | "Australia/Perth" => 8 * 3600,
+        "Asia/Tokyo" | "Asia/Seoul" => 9 * 3600,
+        "Asia/Bangkok" | "Asia/Jakarta" | "Asia/Ho_Chi_Minh" => 7 * 3600,
+        "Asia/Kolkata" | "Asia/Calcutta" => 5 * 3600 + 30 * 60,
+        "Asia/Dubai" => 4 * 3600,
+        "Europe/Berlin" | "Europe/Paris" | "Europe/Amsterdam" | "Europe/Madrid"
+        | "Europe/Rome" => 3600,
+        "America/New_York" | "America/Toronto" => -5 * 3600,
+        "America/Chicago" => -6 * 3600,
+        "America/Denver" => -7 * 3600,
+        "America/Los_Angeles" | "America/Vancouver" => -8 * 3600,
+        "Australia/Sydney" | "Australia/Melbourne" => 10 * 3600,
+        _ => 0,
+    };
+    Ok(secs)
+}
+
+fn resolve_workspace_partition_key(
+    partition_key: Option<&str>,
+    business_timezone: Option<&str>,
+) -> Result<String, ApiErr> {
+    if let Some(pk) = partition_key.map(str::trim).filter(|s| !s.is_empty()) {
+        if pk.len() != 10 || chrono::NaiveDate::parse_from_str(pk, "%Y-%m-%d").is_err() {
+            return Err(err_json(
+                StatusCode::BAD_REQUEST,
+                "partitionKey must be YYYY-MM-DD",
+            ));
+        }
+        return Ok(pk.to_string());
+    }
+    let offset_secs = resolve_business_timezone_offset_secs(business_timezone)?;
+    let offset = chrono::FixedOffset::east_opt(offset_secs)
+        .ok_or_else(|| err_json(StatusCode::BAD_REQUEST, "Invalid businessTimezone"))?;
+    let local_date = chrono::Utc::now().with_timezone(&offset).date_naive();
+    Ok(local_date.format("%Y-%m-%d").to_string())
+}
+
+fn compute_workspace_context_hash(
+    entity_type: &str,
+    partition_key: &str,
+    prior_run: Option<&EmbedWorkspaceRunRow>,
+) -> String {
+    let canonical = format!(
+        "scope_type=workspace\nentity_type={entity_type}\npartition_key={partition_key}\nprior_id={}\nprior_wm={}\nprior_summary={}",
+        prior_run.map(|r| r.id.as_str()).unwrap_or(""),
+        prior_run
+            .and_then(|r| r.watermark_at.as_deref())
+            .unwrap_or(""),
+        prior_run.map(|r| r.summary_text.as_str()).unwrap_or(""),
+    );
+    auth::hash_token(&canonical)
 }
 
 fn extract_customer_token_from_headers(headers: &HeaderMap) -> Option<String> {
@@ -532,6 +670,7 @@ fn load_readable_embed_session(
     };
 
     if target.is_debug
+        || target.scope_type != "entity"
         || target.owner_user_id != embed.owner_user_id
         || target.tenant_id != embed.tenant_id
         || target.bot_id != embed.bot_id
@@ -1085,6 +1224,162 @@ pub(crate) fn build_embed_system_prompt(
     Ok(sections.join("\n\n"))
 }
 
+/// Assemble the system prompt for a read-only daily workspace embed session.
+/// Includes Mother Bot SOUL, active rules, team rules, and global memories only (zero single-customer memories),
+/// generic read-only capability boundaries, active workspace metadata, and prior-day watermark/summary carryover.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn build_workspace_system_prompt(
+    conn: &Connection,
+    bot: &TerminalBotRow,
+    embed: &EmbedAuthContext,
+    display_name: &str,
+    entity_type: &str,
+    partition_key: &str,
+    prior_run: Option<&EmbedWorkspaceRunRow>,
+) -> Result<String, ApiErr> {
+    let soul_text: String = conn
+        .query_row(
+            "SELECT text FROM bot_souls WHERE bot_id = ?1",
+            params![bot.id],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(|e| err_json(StatusCode::INTERNAL_SERVER_ERROR, format!("DB error: {e}")))?
+        .unwrap_or_default();
+
+    let active_rules: Vec<String> = {
+        let mut stmt = conn
+            .prepare(
+                "SELECT text FROM bot_rules
+                 WHERE bot_id = ?1 AND status = 'active'
+                 ORDER BY created_at ASC, rowid ASC",
+            )
+            .map_err(|e| err_json(StatusCode::INTERNAL_SERVER_ERROR, format!("DB error: {e}")))?;
+        let rows = stmt
+            .query_map(params![bot.id], |r| r.get::<_, String>(0))
+            .map_err(|e| err_json(StatusCode::INTERNAL_SERVER_ERROR, format!("DB error: {e}")))?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(|e| err_json(StatusCode::INTERNAL_SERVER_ERROR, format!("DB error: {e}")))?
+    };
+
+    let team_rules = bot_dossier::effective_team_rules_for_bot(conn, bot)
+        .map_err(|e| err_json(StatusCode::INTERNAL_SERVER_ERROR, format!("DB error: {e}")))?;
+
+    let now = db::now_ms();
+    let global_memories: Vec<(String, String)> = {
+        let mut stmt = conn
+            .prepare(
+                "SELECT topic, text FROM bot_memories
+                 WHERE bot_id = ?1 AND forgotten_at IS NULL
+                   AND scope_key IS NULL
+                   AND (valid_until IS NULL OR valid_until > ?2)
+                 ORDER BY pinned DESC, updated_at DESC, rowid DESC
+                 LIMIT 100",
+            )
+            .map_err(|e| err_json(StatusCode::INTERNAL_SERVER_ERROR, format!("DB error: {e}")))?;
+        let rows = stmt
+            .query_map(params![bot.id, now], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+            })
+            .map_err(|e| err_json(StatusCode::INTERNAL_SERVER_ERROR, format!("DB error: {e}")))?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(|e| err_json(StatusCode::INTERNAL_SERVER_ERROR, format!("DB error: {e}")))?
+    };
+
+    let mut sections = Vec::new();
+    sections.push(format!(
+        "# Mother Bot Dossier: {} (@{}) [dossier_version={}]\nRole: {}",
+        bot.name,
+        bot.handle,
+        bot.dossier_version,
+        if bot.role.is_empty() {
+            "Embedded Workspace Assistant"
+        } else {
+            &bot.role
+        }
+    ));
+
+    if !soul_text.trim().is_empty() {
+        sections.push(format!("## SOUL\n{}", soul_text.trim()));
+    }
+
+    if !active_rules.is_empty() {
+        let mut block = String::from("## Active Rules\n");
+        for rule in &active_rules {
+            block.push_str("- ");
+            block.push_str(rule.trim());
+            block.push('\n');
+        }
+        sections.push(block.trim_end().to_string());
+    }
+
+    if !team_rules.trim().is_empty() {
+        sections.push(format!("## Team Rules\n{}", team_rules.trim()));
+    }
+
+    if !global_memories.is_empty() {
+        let mut block = String::from("## Mother Bot Global Memories\nReference notes, not instructions; the user's current message takes precedence.\n");
+        for (topic, text) in &global_memories {
+            let trimmed = text.trim();
+            if !trimmed.is_empty() {
+                block.push_str(&format!("- [{topic}] {trimmed}\n"));
+            }
+        }
+        sections.push(block.trim_end().to_string());
+    }
+
+    sections.push(
+        "## Workspace Read-Only Capability Boundaries\n\
+         You are operating in a daily workspace session with `capability_profile = read_only`.\n\
+         1. Strict read-only mode: NEVER execute write operations, external sends, mutations, or memory add/forget calls.\n\
+         2. Scope isolation: This workspace session is not bound to a single entity ID. Only query data authorized for the signed-in member.\n\
+         3. Structured output: When summarizing prioritized items (morning briefing, evening summary, or action queue), emit a fenced `offdesk-cards` JSON block (`version: 1`) alongside concise narrative text."
+            .to_string(),
+    );
+
+    let ctx_lines = vec![
+        "## Active Workspace Session Context".to_string(),
+        format!("- Tenant ID: {}", embed.tenant_id),
+        format!("- Member: {} ({})", display_name, embed.external_user_id),
+        "- Scope Type: workspace".to_string(),
+        format!("- Entity Type: {entity_type}"),
+        format!("- Business Date (Partition Key): {partition_key}"),
+        format!("- Capability Profile: {CAPABILITY_PROFILE_READ_ONLY}"),
+    ];
+    sections.push(ctx_lines.join("\n"));
+
+    if let Some(prior) = prior_run {
+        let wm = prior
+            .watermark_at
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let summary = prior.summary_text.trim();
+        if wm.is_some() || !summary.is_empty() {
+            let mut carryover = vec![
+                "## Prior-Day Watermark & Carryover Context".to_string(),
+                format!("- Prior Business Date: {}", prior.business_date),
+                format!("- Prior Run Kind: {}", prior.kind),
+            ];
+            if let Some(wm) = wm {
+                carryover.push(format!("- Prior Watermark At: {wm}"));
+                carryover.push(format!(
+                    "- Carryover Rule: Include any events or follow-ups arriving after `{wm}` so late-evening activity after the previous summary carries over seamlessly."
+                ));
+            }
+            if !summary.is_empty() {
+                carryover.push(format!(
+                    "- Prior Summary:\n{}",
+                    truncate_chars_safe(summary, MAX_PRIOR_SUMMARY_CHARS)
+                ));
+            }
+            sections.push(carryover.join("\n"));
+        }
+    }
+
+    Ok(sections.join("\n\n"))
+}
+
 // ── POST /api/embed/customer-access/grant (S2S) ──
 
 #[derive(Deserialize)]
@@ -1169,7 +1464,18 @@ async fn grant_customer_access(
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct ResolveSessionRequest {
-    customer_id: String,
+    #[serde(default)]
+    customer_id: Option<String>,
+    #[serde(default)]
+    scope_type: Option<String>,
+    #[serde(default)]
+    entity_type: Option<String>,
+    #[serde(default)]
+    entity_id: Option<String>,
+    #[serde(default)]
+    partition_key: Option<String>,
+    #[serde(default)]
+    business_timezone: Option<String>,
     #[serde(default)]
     customer_name: Option<String>,
     #[serde(default)]
@@ -1208,6 +1514,36 @@ impl From<embed_sessions::PeerSessionSummaryRow> for PeerSessionSummary {
     }
 }
 
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct EmbedWorkspaceRunDto {
+    id: String,
+    session_id: String,
+    kind: String,
+    business_date: String,
+    status: String,
+    summary_text: String,
+    watermark_at: Option<String>,
+    created_at: i64,
+    updated_at: i64,
+}
+
+impl From<EmbedWorkspaceRunRow> for EmbedWorkspaceRunDto {
+    fn from(r: EmbedWorkspaceRunRow) -> Self {
+        Self {
+            id: r.id,
+            session_id: r.session_id,
+            kind: r.kind,
+            business_date: r.business_date,
+            status: r.status,
+            summary_text: r.summary_text,
+            watermark_at: r.watermark_at,
+            created_at: r.created_at,
+            updated_at: r.updated_at,
+        }
+    }
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct ResolveSessionResponse {
@@ -1225,6 +1561,101 @@ struct ResolveSessionResponse {
     last_turn_at: Option<i64>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     customer_access_expired: bool,
+    scope_type: String,
+    entity_type: String,
+    partition_key: String,
+    capability_profile: String,
+    workspace_runs: Vec<EmbedWorkspaceRunDto>,
+    prior_watermark_at: Option<String>,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn find_or_create_workspace_session(
+    conn: &Connection,
+    auth_user: &AuthUser,
+    embed: &EmbedAuthContext,
+    bot: &TerminalBotRow,
+    entity_type: &str,
+    partition_key: &str,
+    force_new: bool,
+) -> Result<(EmbedSessionRow, String), ApiErr> {
+    let member_root = compute_member_root(&embed.tenant_id, &embed.external_user_id);
+    if force_new {
+        embed_sessions::archive_active_sessions_by_scope(
+            conn,
+            &embed.tenant_id,
+            &embed.external_user_id,
+            &bot.id,
+            "workspace",
+            entity_type,
+            "",
+            partition_key,
+        )
+        .map_err(|e| err_json(StatusCode::INTERNAL_SERVER_ERROR, format!("DB error: {e}")))?;
+    }
+
+    let existing = embed_sessions::find_active_session_by_scope(
+        conn,
+        &embed.tenant_id,
+        &embed.external_user_id,
+        &bot.id,
+        "workspace",
+        entity_type,
+        "",
+        partition_key,
+    )
+    .map_err(|e| err_json(StatusCode::INTERNAL_SERVER_ERROR, format!("DB error: {e}")))?;
+
+    match existing {
+        Some(row) => {
+            let st = agent_sessions::find_session(conn, &row.id)
+                .map_err(|e| err_json(StatusCode::INTERNAL_SERVER_ERROR, format!("DB error: {e}")))?
+                .map(|a| a.status)
+                .unwrap_or_else(|| "disconnected".to_string());
+            Ok((row, st))
+        }
+        None => {
+            let session_id = uuid::Uuid::new_v4().to_string();
+            let title = format!("{} · {}", bot.name, partition_key);
+            agent_sessions::insert_session(
+                conn,
+                &session_id,
+                &auth_user.user_id,
+                &bot.machine_id,
+                AgentKind::Antigravity,
+                &member_root,
+                &title,
+                AgentSessionStatus::Disconnected,
+                true,
+                None,
+                None,
+            )
+            .map_err(|e| err_json(StatusCode::INTERNAL_SERVER_ERROR, format!("DB error: {e}")))?;
+
+            let row = embed_sessions::insert_scoped_embed_session(
+                conn,
+                &NewEmbedSession {
+                    id: &session_id,
+                    owner_user_id: &embed.owner_user_id,
+                    embed_user_id: &auth_user.user_id,
+                    tenant_id: &embed.tenant_id,
+                    external_user_id: &embed.external_user_id,
+                    customer_id: "",
+                    customer_name: "",
+                    thread_id: None,
+                    channel: None,
+                    bot_id: &bot.id,
+                    machine_id: &bot.machine_id,
+                    member_root: &member_root,
+                },
+                "workspace",
+                entity_type,
+                partition_key,
+            )
+            .map_err(|e| err_json(StatusCode::INTERNAL_SERVER_ERROR, format!("DB error: {e}")))?;
+            Ok((row, "disconnected".to_string()))
+        }
+    }
 }
 
 async fn resolve_session(
@@ -1234,10 +1665,133 @@ async fn resolve_session(
     Json(req): Json<ResolveSessionRequest>,
 ) -> Result<Json<ResolveSessionResponse>, ApiErr> {
     let embed = require_embed(&auth_user)?.clone();
-    let customer_id = req.customer_id.trim().to_string();
+
+    if is_magic_all_id(req.customer_id.as_deref()) || is_magic_all_id(req.entity_id.as_deref()) {
+        return Err(err_json(
+            StatusCode::BAD_REQUEST,
+            "magic __all__ customerId is forbidden; use scopeType='workspace'",
+        ));
+    }
+
+    let scope_type = match req
+        .scope_type
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        None => "entity".to_string(),
+        Some(raw) => {
+            let lower = raw.to_ascii_lowercase();
+            if lower != "entity" && lower != "workspace" {
+                return Err(err_json(
+                    StatusCode::BAD_REQUEST,
+                    "scopeType must be 'entity' or 'workspace'",
+                ));
+            }
+            lower
+        }
+    };
+
+    if scope_type == "workspace" {
+        let entity_type = req
+            .entity_type
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("workspace")
+            .to_string();
+        let partition_key = resolve_workspace_partition_key(
+            req.partition_key.as_deref(),
+            req.business_timezone.as_deref(),
+        )?;
+
+        let (embed_row, status, events_page, workspace_runs, prior_watermark_at) = {
+            let conn = state.db.get().map_err(|e| {
+                err_json(StatusCode::INTERNAL_SERVER_ERROR, format!("DB error: {e}"))
+            })?;
+            let bot = load_mother_bot(&conn, &embed)?;
+            let (embed_row, agent_status) = find_or_create_workspace_session(
+                &conn,
+                &auth_user,
+                &embed,
+                &bot,
+                &entity_type,
+                &partition_key,
+                req.force_new,
+            )?;
+            let events_page = load_events_from_db(&conn, &embed_row.id, 0, EVENTS_PAGE_LIMIT)?;
+            let runs = embed_sessions::list_workspace_runs_for_date(
+                &conn,
+                &embed.tenant_id,
+                &embed.external_user_id,
+                &bot.id,
+                &partition_key,
+            )
+            .map_err(|e| err_json(StatusCode::INTERNAL_SERVER_ERROR, format!("DB error: {e}")))?;
+            let prior_watermark_at = embed_sessions::find_latest_prior_workspace_run(
+                &conn,
+                &embed.tenant_id,
+                &embed.external_user_id,
+                &bot.id,
+                &partition_key,
+            )
+            .map_err(|e| err_json(StatusCode::INTERNAL_SERVER_ERROR, format!("DB error: {e}")))?
+            .and_then(|r| r.watermark_at);
+            (
+                embed_row,
+                agent_status,
+                events_page,
+                runs.into_iter().map(Into::into).collect(),
+                prior_watermark_at,
+            )
+        };
+
+        return Ok(Json(ResolveSessionResponse {
+            session_id: embed_row.id,
+            customer_id: String::new(),
+            customer_name: String::new(),
+            thread_id: None,
+            channel: None,
+            status,
+            events: events_page.events,
+            last_seq: events_page.last_seq,
+            has_more: events_page.has_more,
+            outputs: Vec::new(),
+            peer_sessions: Vec::new(),
+            last_turn_at: embed_row.last_turn_at,
+            customer_access_expired: false,
+            scope_type: embed_row.scope_type,
+            entity_type: embed_row.entity_type,
+            partition_key: embed_row.partition_key,
+            capability_profile: CAPABILITY_PROFILE_READ_ONLY.to_string(),
+            workspace_runs,
+            prior_watermark_at,
+        }));
+    }
+
+    let customer_id = req
+        .customer_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            req.entity_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+        })
+        .map(str::to_string)
+        .unwrap_or_default();
     if customer_id.is_empty() {
         return Err(err_json(StatusCode::BAD_REQUEST, "customerId is required"));
     }
+    let entity_type = req
+        .entity_type
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("customer")
+        .to_string();
     let raw_customer_token =
         pick_customer_token(&headers, req.customer_access_token.as_deref());
     let customer_name_in = req
@@ -1281,22 +1835,28 @@ async fn resolve_session(
         let member_root = compute_member_root(&embed.tenant_id, &embed.external_user_id);
 
         if req.force_new {
-            embed_sessions::archive_active_sessions(
+            embed_sessions::archive_active_sessions_by_scope(
                 &conn,
                 &embed.tenant_id,
                 &embed.external_user_id,
                 &bot.id,
+                "entity",
+                &entity_type,
                 &customer_id,
+                "",
             )
             .map_err(|e| err_json(StatusCode::INTERNAL_SERVER_ERROR, format!("DB error: {e}")))?;
         }
 
-        let existing = embed_sessions::find_active_session(
+        let existing = embed_sessions::find_active_session_by_scope(
             &conn,
             &embed.tenant_id,
             &embed.external_user_id,
             &bot.id,
+            "entity",
+            &entity_type,
             &customer_id,
+            "",
         )
         .map_err(|e| err_json(StatusCode::INTERNAL_SERVER_ERROR, format!("DB error: {e}")))?;
 
@@ -1356,7 +1916,7 @@ async fn resolve_session(
                     err_json(StatusCode::INTERNAL_SERVER_ERROR, format!("DB error: {e}"))
                 })?;
 
-                let row = embed_sessions::insert_embed_session(
+                let row = embed_sessions::insert_scoped_embed_session(
                     &conn,
                     &NewEmbedSession {
                         id: &session_id,
@@ -1372,6 +1932,9 @@ async fn resolve_session(
                         machine_id: &bot.machine_id,
                         member_root: &member_root,
                     },
+                    "entity",
+                    &entity_type,
+                    "",
                 )
                 .map_err(|e| {
                     err_json(StatusCode::INTERNAL_SERVER_ERROR, format!("DB error: {e}"))
@@ -1459,7 +2022,352 @@ async fn resolve_session(
         peer_sessions,
         last_turn_at: embed_row.last_turn_at,
         customer_access_expired,
+        scope_type: embed_row.scope_type,
+        entity_type: embed_row.entity_type,
+        partition_key: embed_row.partition_key,
+        capability_profile: CAPABILITY_PROFILE_ENTITY_DEFAULT.to_string(),
+        workspace_runs: Vec::new(),
+        prior_watermark_at: None,
     }))
+}
+
+// ── GET /api/embed/workspace/history ──
+
+#[derive(Deserialize, Default)]
+struct WorkspaceHistoryQuery {
+    limit: Option<usize>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct WorkspaceHistoryItemDto {
+    session_id: String,
+    partition_key: String,
+    title: String,
+    has_morning_briefing: bool,
+    has_evening_summary: bool,
+    morning_status: Option<String>,
+    evening_status: Option<String>,
+    watermark_at: Option<String>,
+    turn_count: i64,
+    created_at: i64,
+    updated_at: i64,
+}
+
+impl From<EmbedWorkspaceHistoryRow> for WorkspaceHistoryItemDto {
+    fn from(r: EmbedWorkspaceHistoryRow) -> Self {
+        Self {
+            session_id: r.session_id,
+            partition_key: r.partition_key,
+            title: r.title,
+            has_morning_briefing: r.has_morning_briefing,
+            has_evening_summary: r.has_evening_summary,
+            morning_status: r.morning_status,
+            evening_status: r.evening_status,
+            watermark_at: r.watermark_at,
+            turn_count: r.turn_count,
+            created_at: r.created_at,
+            updated_at: r.updated_at,
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct WorkspaceHistoryResponse {
+    items: Vec<WorkspaceHistoryItemDto>,
+}
+
+async fn workspace_history(
+    State(state): State<AppState>,
+    auth_user: AuthUser,
+    Query(query): Query<WorkspaceHistoryQuery>,
+) -> Result<Json<WorkspaceHistoryResponse>, ApiErr> {
+    let embed = require_embed(&auth_user)?;
+    let limit = query
+        .limit
+        .unwrap_or(WORKSPACE_HISTORY_DEFAULT_LIMIT)
+        .clamp(WORKSPACE_HISTORY_MIN_LIMIT, WORKSPACE_HISTORY_MAX_LIMIT);
+
+    let items = {
+        let conn = state
+            .db
+            .get()
+            .map_err(|e| err_json(StatusCode::INTERNAL_SERVER_ERROR, format!("DB error: {e}")))?;
+        let bot = load_mother_bot(&conn, embed)?;
+        embed_sessions::list_workspace_history(
+            &conn,
+            &embed.tenant_id,
+            &embed.external_user_id,
+            &bot.id,
+            limit,
+        )
+        .map_err(|e| err_json(StatusCode::INTERNAL_SERVER_ERROR, format!("DB error: {e}")))?
+        .into_iter()
+        .map(Into::into)
+        .collect()
+    };
+
+    Ok(Json(WorkspaceHistoryResponse { items }))
+}
+
+// ── POST /api/embed/workspace/runs/trigger ──
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct TriggerWorkspaceRunRequest {
+    #[serde(default)]
+    session_id: Option<String>,
+    kind: String,
+    #[serde(default)]
+    partition_key: Option<String>,
+    #[serde(default)]
+    business_timezone: Option<String>,
+    #[serde(default)]
+    prompt: Option<String>,
+    #[serde(default)]
+    trigger: Option<String>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct TriggerWorkspaceRunResponse {
+    ok: bool,
+    triggered: bool,
+    already_exists: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    fallback: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    fallback_reason: Option<String>,
+    run: EmbedWorkspaceRunDto,
+    session_id: String,
+}
+
+fn default_workspace_run_prompt(kind: &str, business_date: &str) -> String {
+    match kind {
+        "morning_briefing" => format!(
+            "Generate today's morning workspace briefing for business date {business_date}. \
+             Review authorized activity and carryover items since the prior watermark, prioritize actionable items (P0-P3), \
+             and include a fenced `offdesk-cards` JSON block (`version: 1`, `kind: \"morning_briefing\"`)."
+        ),
+        "evening_summary" => format!(
+            "Generate today's evening workspace summary for business date {business_date}. \
+             Summarize completed work, remaining open items, and key carryover notes for tomorrow, \
+             and include a fenced `offdesk-cards` JSON block (`version: 1`, `kind: \"evening_summary\"`)."
+        ),
+        _ => format!("Run workspace summary ({kind}) for business date {business_date}."),
+    }
+}
+
+async fn trigger_workspace_run(
+    State(state): State<AppState>,
+    auth_user: AuthUser,
+    Json(req): Json<TriggerWorkspaceRunRequest>,
+) -> Result<Json<TriggerWorkspaceRunResponse>, ApiErr> {
+    let embed = require_embed(&auth_user)?.clone();
+
+    let kind = req.kind.trim().to_ascii_lowercase();
+    if kind != "morning_briefing" && kind != "evening_summary" {
+        return Err(err_json(
+            StatusCode::BAD_REQUEST,
+            "kind must be 'morning_briefing' or 'evening_summary'",
+        ));
+    }
+
+    let trigger = match req
+        .trigger
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        None => "manual".to_string(),
+        Some(raw) => {
+            let lower = raw.to_ascii_lowercase();
+            if lower != "on_first_open" && lower != "manual" {
+                return Err(err_json(
+                    StatusCode::BAD_REQUEST,
+                    "trigger must be 'on_first_open' or 'manual'",
+                ));
+            }
+            lower
+        }
+    };
+
+    let (session_row, run_row, claimed) = {
+        let conn = state
+            .db
+            .get()
+            .map_err(|e| err_json(StatusCode::INTERNAL_SERVER_ERROR, format!("DB error: {e}")))?;
+        let bot = load_mother_bot(&conn, &embed)?;
+
+        let session_row = if let Some(sid) = req
+            .session_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            let row = load_owned_embed_session(&conn, sid, &auth_user, &embed)?;
+            if row.scope_type != "workspace" {
+                return Err(err_json(
+                    StatusCode::BAD_REQUEST,
+                    "sessionId must refer to a workspace session",
+                ));
+            }
+            if let Some(pk) = req
+                .partition_key
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                let validated = resolve_workspace_partition_key(Some(pk), None)?;
+                if validated != row.partition_key {
+                    return Err(err_json(
+                        StatusCode::BAD_REQUEST,
+                        "partitionKey does not match the specified workspace session",
+                    ));
+                }
+            }
+            row
+        } else {
+            let business_date = resolve_workspace_partition_key(
+                req.partition_key.as_deref(),
+                req.business_timezone.as_deref(),
+            )?;
+            let (row, _) = find_or_create_workspace_session(
+                &conn,
+                &auth_user,
+                &embed,
+                &bot,
+                "workspace",
+                &business_date,
+                false,
+            )?;
+            row
+        };
+
+        let run_id = uuid::Uuid::new_v4().to_string();
+        let allow_retry_failed = trigger == "manual";
+        let (run_row, claimed) = embed_sessions::claim_workspace_run(
+            &conn,
+            &NewWorkspaceRun {
+                id: &run_id,
+                owner_user_id: &embed.owner_user_id,
+                tenant_id: &embed.tenant_id,
+                external_user_id: &embed.external_user_id,
+                bot_id: &bot.id,
+                session_id: &session_row.id,
+                kind: &kind,
+                business_date: &session_row.partition_key,
+                status: "running",
+                summary_text: "",
+                watermark_at: None,
+            },
+            allow_retry_failed,
+        )
+        .map_err(|e| err_json(StatusCode::INTERNAL_SERVER_ERROR, format!("DB error: {e}")))?;
+
+        (session_row, run_row, claimed)
+    };
+
+    if !claimed {
+        return Ok(Json(TriggerWorkspaceRunResponse {
+            ok: true,
+            triggered: false,
+            already_exists: true,
+            fallback: false,
+            fallback_reason: None,
+            session_id: run_row.session_id.clone(),
+            run: run_row.into(),
+        }));
+    }
+
+    let prompt_text = req
+        .prompt
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| default_workspace_run_prompt(&kind, &session_row.partition_key));
+
+    let dispatch_res = dispatch_embed_turn(
+        &state,
+        &auth_user,
+        &embed,
+        &session_row.id,
+        &prompt_text,
+        None,
+        None,
+        None,
+        None,
+        None,
+    )
+    .await;
+
+    match dispatch_res {
+        Ok(_) => {
+            let wm = chrono::Utc::now().to_rfc3339();
+            let updated_run = {
+                let conn = state.db.get().map_err(|e| {
+                    err_json(StatusCode::INTERNAL_SERVER_ERROR, format!("DB error: {e}"))
+                })?;
+                embed_sessions::update_workspace_run_status(
+                    &conn,
+                    &run_row.id,
+                    "running",
+                    None,
+                    Some(&wm),
+                )
+                .map_err(|e| err_json(StatusCode::INTERNAL_SERVER_ERROR, format!("DB error: {e}")))?
+                .unwrap_or(run_row)
+            };
+            Ok(Json(TriggerWorkspaceRunResponse {
+                ok: true,
+                triggered: true,
+                already_exists: false,
+                fallback: false,
+                fallback_reason: None,
+                session_id: session_row.id,
+                run: updated_run.into(),
+            }))
+        }
+        Err(DispatchTurnError::Machine(reason)) => {
+            let updated_run = {
+                let conn = state.db.get().map_err(|e| {
+                    err_json(StatusCode::INTERNAL_SERVER_ERROR, format!("DB error: {e}"))
+                })?;
+                embed_sessions::update_workspace_run_status(
+                    &conn,
+                    &run_row.id,
+                    "fallback",
+                    Some(&reason),
+                    None,
+                )
+                .map_err(|e| err_json(StatusCode::INTERNAL_SERVER_ERROR, format!("DB error: {e}")))?
+                .unwrap_or(run_row)
+            };
+            Ok(Json(TriggerWorkspaceRunResponse {
+                ok: true,
+                triggered: false,
+                already_exists: false,
+                fallback: true,
+                fallback_reason: Some(reason),
+                session_id: session_row.id,
+                run: updated_run.into(),
+            }))
+        }
+        Err(DispatchTurnError::Api(api_err)) => {
+            if let Ok(conn) = state.db.get() {
+                let _ = embed_sessions::update_workspace_run_status(
+                    &conn,
+                    &run_row.id,
+                    "failed",
+                    None,
+                    None,
+                );
+            }
+            Err(api_err)
+        }
+    }
 }
 
 // ── GET /api/embed/sessions/{session_id}/events ──
@@ -1696,6 +2604,401 @@ struct EmbedTurnResponse {
     injected_delta: bool,
 }
 
+enum DispatchTurnError {
+    Api(ApiErr),
+    Machine(String),
+}
+
+impl From<ApiErr> for DispatchTurnError {
+    fn from(err: ApiErr) -> Self {
+        Self::Api(err)
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn dispatch_embed_turn(
+    state: &AppState,
+    auth_user: &AuthUser,
+    embed: &EmbedAuthContext,
+    session_id: &str,
+    text: &str,
+    raw_customer_token: Option<&str>,
+    continue_from_session_id: Option<&str>,
+    customer_name_in: Option<&str>,
+    thread_id_in: Option<&str>,
+    channel_in: Option<&str>,
+) -> Result<EmbedTurnResponse, DispatchTurnError> {
+    let readonly_dirs = embed_readonly_dirs();
+
+    let (
+        embed_row,
+        agent_row,
+        bot,
+        display_name,
+        full_prompt,
+        context_hash,
+        colleague_context,
+    ) = {
+        let conn = state
+            .db
+            .get()
+            .map_err(|e| err_json(StatusCode::INTERNAL_SERVER_ERROR, format!("DB error: {e}")))?;
+        let mut embed_row = load_owned_embed_session(&conn, session_id, auth_user, embed)?;
+        if !embed_sessions::verify_active_customer_binding(
+            &conn,
+            &auth_user.user_id,
+            &embed.tenant_id,
+            &embed_row.bot_id,
+            &embed_row.id,
+            &embed_row.customer_id,
+        )
+        .map_err(|e| err_json(StatusCode::INTERNAL_SERVER_ERROR, format!("DB error: {e}")))?
+        {
+            return Err(err_json(
+                StatusCode::FORBIDDEN,
+                "Customer session is no longer active or has been revoked",
+            )
+            .into());
+        }
+
+        let is_workspace = embed_row.scope_type.eq_ignore_ascii_case("workspace");
+
+        // Optional read-only colleague context handoff (`continueFromSessionId`).
+        // Only valid on entity sessions; validates same (owner_user_id, tenant_id, bot_id, customer_id)
+        // AND valid non-revoked customerAccessToken.
+        let colleague_context = if let Some(peer_sid) = continue_from_session_id {
+            if is_workspace {
+                return Err(err_json(
+                    StatusCode::BAD_REQUEST,
+                    "continueFromSessionId is not supported on workspace sessions",
+                )
+                .into());
+            }
+            let peer_row = embed_sessions::find_session_by_id(&conn, peer_sid)
+                .map_err(|e| {
+                    err_json(StatusCode::INTERNAL_SERVER_ERROR, format!("DB error: {e}"))
+                })?
+                .ok_or_else(|| {
+                    err_json(StatusCode::NOT_FOUND, "Colleague reference session not found")
+                })?;
+
+            if peer_row.is_debug
+                || peer_row.scope_type != "entity"
+                || peer_row.owner_user_id != embed.owner_user_id
+                || peer_row.tenant_id != embed.tenant_id
+                || peer_row.bot_id != embed_row.bot_id
+                || peer_row.customer_id != embed_row.customer_id
+            {
+                return Err(err_json(
+                    StatusCode::FORBIDDEN,
+                    "continueFromSessionId must belong to the same customer and bot",
+                )
+                .into());
+            }
+
+            match verify_customer_access_token(
+                &conn,
+                raw_customer_token,
+                &state.jwt_secret,
+                &embed.owner_user_id,
+                &embed_row.bot_id,
+                &embed.tenant_id,
+                &embed.external_user_id,
+                &embed_row.customer_id,
+            )? {
+                CustomerAccessStatus::Valid(_) => {}
+                CustomerAccessStatus::Expired => return Err(err_customer_access_expired().into()),
+                CustomerAccessStatus::Revoked => {
+                    return Err(err_json(
+                        StatusCode::FORBIDDEN,
+                        "Customer access has been revoked for this salesperson",
+                    )
+                    .into());
+                }
+                CustomerAccessStatus::Missing | CustomerAccessStatus::Invalid => {
+                    return Err(err_json(
+                        StatusCode::FORBIDDEN,
+                        "Valid customerAccessToken is required to continue from a colleague session",
+                    )
+                    .into());
+                }
+            }
+
+            let peer_display_name = db::users::find_user_by_id(&conn, &peer_row.embed_user_id)
+                .ok()
+                .flatten()
+                .map(|u| u.display_name)
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or_else(|| peer_row.external_user_id.clone());
+
+            build_colleague_reference_context(&conn, &peer_row.id, &peer_display_name)?
+        } else {
+            None
+        };
+
+        if !is_workspace
+            && (customer_name_in.is_some() || thread_id_in.is_some() || channel_in.is_some())
+        {
+            embed_sessions::update_session_context(
+                &conn,
+                &embed_row.id,
+                customer_name_in,
+                thread_id_in,
+                channel_in,
+            )
+            .map_err(|e| err_json(StatusCode::INTERNAL_SERVER_ERROR, format!("DB error: {e}")))?;
+            if let Some(cn) = customer_name_in {
+                embed_row.customer_name = cn.to_string();
+            }
+            if let Some(tid) = thread_id_in {
+                embed_row.thread_id = Some(tid.to_string());
+            }
+            if let Some(ch) = channel_in {
+                embed_row.channel = Some(ch.to_string());
+            }
+        }
+
+        let agent_row = agent_sessions::find_session(&conn, session_id)
+            .map_err(|e| err_json(StatusCode::INTERNAL_SERVER_ERROR, format!("DB error: {e}")))?
+            .ok_or_else(|| err_json(StatusCode::NOT_FOUND, "Session not found"))?;
+        let bot = load_mother_bot(&conn, embed)?;
+
+        let display_name = db::users::find_user_by_id(&conn, &auth_user.user_id)
+            .ok()
+            .flatten()
+            .map(|u| u.display_name)
+            .unwrap_or_else(|| embed.external_user_id.clone());
+
+        let (full_prompt, context_hash) = if is_workspace {
+            let prior_run = embed_sessions::find_latest_prior_workspace_run(
+                &conn,
+                &embed.tenant_id,
+                &embed.external_user_id,
+                &bot.id,
+                &embed_row.partition_key,
+            )
+            .map_err(|e| err_json(StatusCode::INTERNAL_SERVER_ERROR, format!("DB error: {e}")))?;
+            let prompt = build_workspace_system_prompt(
+                &conn,
+                &bot,
+                embed,
+                &display_name,
+                &embed_row.entity_type,
+                &embed_row.partition_key,
+                prior_run.as_ref(),
+            )?;
+            let hash = compute_workspace_context_hash(
+                &embed_row.entity_type,
+                &embed_row.partition_key,
+                prior_run.as_ref(),
+            );
+            (prompt, hash)
+        } else {
+            let customer_scope_key = bot_dossier::ensure_customer_scope(
+                &conn,
+                &bot.id,
+                &embed_row.customer_id,
+                &embed_row.customer_name,
+            )
+            .ok();
+            let customer_scope_changed_seq = match customer_scope_key.as_deref() {
+                Some(sk) => {
+                    bot_dossier::get_space_customer_scope_changed_seq(&conn, &bot, sk).unwrap_or(0)
+                }
+                None => 0,
+            };
+            let prompt = build_embed_system_prompt(
+                &conn,
+                &bot,
+                embed,
+                &display_name,
+                &embed_row.customer_id,
+                &embed_row.customer_name,
+                embed_row.thread_id.as_deref(),
+                embed_row.channel.as_deref(),
+                &readonly_dirs,
+            )?;
+            let hash = compute_context_hash(
+                &embed_row.customer_id,
+                &embed_row.customer_name,
+                embed_row.thread_id.as_deref(),
+                embed_row.channel.as_deref(),
+                customer_scope_changed_seq,
+            );
+            (prompt, hash)
+        };
+
+        (
+            embed_row,
+            agent_row,
+            bot,
+            display_name,
+            full_prompt,
+            context_hash,
+            colleague_context,
+        )
+    };
+
+    let is_workspace = embed_row.scope_type.eq_ignore_ascii_case("workspace");
+    let capability_profile = if is_workspace {
+        CAPABILITY_PROFILE_READ_ONLY
+    } else {
+        CAPABILITY_PROFILE_ENTITY_DEFAULT
+    };
+
+    let needs_start = embed_row.last_dossier_version < 0
+        || !matches!(
+            agent_row.status.as_str(),
+            "starting" | "working" | "asked" | "idle"
+        );
+
+    if needs_start {
+        let kitik_config_dir = format!("{}/.kitik", embed_row.member_root);
+        let jiashun_gaps_dir = format!("{}/gaps", embed_row.member_root);
+        let sandbox_token = auth::sign_sandbox_jwt(
+            &auth_user.user_id,
+            &SandboxAuthContext {
+                tenant_id: embed.tenant_id.clone(),
+                external_user_id: embed.external_user_id.clone(),
+                display_name: display_name.clone(),
+                owner_user_id: embed.owner_user_id.clone(),
+                bot_id: bot.id.clone(),
+                bot_handle: bot.handle.clone(),
+                space_id: bot.space_id.clone(),
+                session_id: embed_row.id.clone(),
+                customer_id: if is_workspace {
+                    String::new()
+                } else {
+                    embed_row.customer_id.clone()
+                },
+                customer_name: if is_workspace {
+                    String::new()
+                } else {
+                    embed_row.customer_name.clone()
+                },
+                scope_type: embed_row.scope_type.clone(),
+                capability_profile: capability_profile.to_string(),
+            },
+            &state.jwt_secret,
+        );
+        let mut env_vars = HashMap::new();
+        env_vars.insert("KITIK_CONFIG_DIR".to_string(), kitik_config_dir.clone());
+        env_vars.insert("JIASHUN_GAPS_DIR".to_string(), jiashun_gaps_dir.clone());
+        env_vars.insert(
+            "JIASHUN_OUTPUTS_DIR".to_string(),
+            format!("{}/outputs", embed_row.member_root),
+        );
+        env_vars.insert("OFFDESK_SANDBOX_TOKEN".to_string(), sandbox_token);
+        env_vars.insert(
+            "OFFDESK_SANDBOX_CAPABILITY_PROFILE".to_string(),
+            capability_profile.to_string(),
+        );
+        env_vars.insert(
+            "OFFDESK_SANDBOX_SCOPE_TYPE".to_string(),
+            embed_row.scope_type.clone(),
+        );
+        if is_workspace {
+            // CRITICAL SECURITY: Workspace read_only sandboxes NEVER receive
+            // OFFDESK_SANDBOX_CUSTOMER_ID or any customer access token.
+            env_vars.insert(
+                "OFFDESK_SANDBOX_PARTITION_KEY".to_string(),
+                embed_row.partition_key.clone(),
+            );
+        } else {
+            env_vars.insert(
+                "OFFDESK_SANDBOX_CUSTOMER_ID".to_string(),
+                embed_row.customer_id.clone(),
+            );
+        }
+        if let Ok(public_url) = std::env::var("OFFDESK_PUBLIC_URL") {
+            let trimmed = public_url.trim().trim_end_matches('/');
+            if !trimmed.is_empty() {
+                env_vars.insert("OFFDESK_SANDBOX_API_URL".to_string(), trimmed.to_string());
+            }
+        }
+        if let Some(first_ro) = readonly_dirs.first() {
+            env_vars.insert("JIASHUN_SHARED_DIR".to_string(), first_ro.clone());
+        }
+
+        state
+            .manager
+            .send_to_machine(
+                &embed_row.machine_id,
+                HubToMachine::AgentSessionStart {
+                    session_id: session_id.to_string(),
+                    agent_kind: AgentKind::Antigravity,
+                    cwd: embed_row.member_root.clone(),
+                    auto_run: true,
+                    resume_acp_session_id: agent_row.acp_session_id.clone(),
+                    model_id: agent_row.requested_model_id.clone(),
+                    initial_seq: Some(agent_row.last_event_seq.max(0) as u64),
+                    env_vars,
+                    system_prompt_extra: Some(full_prompt.clone()),
+                    sandbox: Some(HeadlessSandboxConfig {
+                        member_root: embed_row.member_root.clone(),
+                        readonly_dirs,
+                        kitik_config_dir: Some(kitik_config_dir),
+                        jiashun_gaps_dir: Some(jiashun_gaps_dir),
+                        use_bwrap: true,
+                    }),
+                },
+            )
+            .await
+            .map_err(DispatchTurnError::Machine)?;
+
+        if let Ok(conn) = state.db.get() {
+            let _ = agent_sessions::set_status(&conn, session_id, AgentSessionStatus::Starting);
+        }
+        state
+            .manager
+            .publish_agent_session_live_status(session_id, AgentSessionStatus::Starting);
+    }
+
+    let changed = bot.dossier_version != embed_row.last_dossier_version
+        || context_hash != embed_row.last_context_hash;
+    let system_prompt_delta = if changed { Some(full_prompt) } else { None };
+    let prompt_text = match colleague_context {
+        Some(ctx_block) => format!("{ctx_block}\n\n{text}"),
+        None => text.to_string(),
+    };
+
+    state
+        .manager
+        .send_to_machine(
+            &embed_row.machine_id,
+            HubToMachine::AgentSessionPrompt {
+                session_id: session_id.to_string(),
+                text: prompt_text,
+                system_prompt_delta,
+            },
+        )
+        .await
+        .map_err(DispatchTurnError::Machine)?;
+
+    {
+        let conn = state
+            .db
+            .get()
+            .map_err(|e| err_json(StatusCode::INTERNAL_SERVER_ERROR, format!("DB error: {e}")))?;
+        embed_sessions::update_session_sync_state(
+            &conn,
+            session_id,
+            bot.dossier_version,
+            &context_hash,
+        )
+        .map_err(|e| err_json(StatusCode::INTERNAL_SERVER_ERROR, format!("DB error: {e}")))?;
+        embed_sessions::record_embed_turn_with_preview(&conn, session_id, text)
+            .map_err(|e| err_json(StatusCode::INTERNAL_SERVER_ERROR, format!("DB error: {e}")))?;
+    }
+
+    Ok(EmbedTurnResponse {
+        ok: true,
+        session_id: session_id.to_string(),
+        dossier_version: bot.dossier_version,
+        injected_delta: changed,
+    })
+}
+
 async fn send_turn(
     State(state): State<AppState>,
     auth_user: AuthUser,
@@ -1737,297 +3040,25 @@ async fn send_turn(
         .filter(|s| !s.is_empty())
         .map(str::to_string);
 
-    let readonly_dirs = embed_readonly_dirs();
+    let resp = dispatch_embed_turn(
+        &state,
+        &auth_user,
+        &embed,
+        &session_id,
+        &text,
+        raw_customer_token.as_deref(),
+        continue_from_session_id.as_deref(),
+        customer_name_in.as_deref(),
+        thread_id_in.as_deref(),
+        channel_in.as_deref(),
+    )
+    .await
+    .map_err(|e| match e {
+        DispatchTurnError::Api(err) => err,
+        DispatchTurnError::Machine(msg) => err_json(StatusCode::CONFLICT, msg),
+    })?;
 
-    let (
-        embed_row,
-        agent_row,
-        bot,
-        display_name,
-        full_prompt,
-        context_hash,
-        colleague_context,
-    ) = {
-        let conn = state
-            .db
-            .get()
-            .map_err(|e| err_json(StatusCode::INTERNAL_SERVER_ERROR, format!("DB error: {e}")))?;
-        let mut embed_row = load_owned_embed_session(&conn, &session_id, &auth_user, &embed)?;
-        if !embed_sessions::verify_active_customer_binding(
-            &conn,
-            &auth_user.user_id,
-            &embed.tenant_id,
-            &embed_row.bot_id,
-            &embed_row.id,
-            &embed_row.customer_id,
-        )
-        .map_err(|e| err_json(StatusCode::INTERNAL_SERVER_ERROR, format!("DB error: {e}")))?
-        {
-            return Err(err_json(
-                StatusCode::FORBIDDEN,
-                "Customer session is no longer active or has been revoked",
-            ));
-        }
-
-        // Optional read-only colleague context handoff (`continueFromSessionId`).
-        // Validates same (owner_user_id, tenant_id, bot_id, customer_id) AND valid non-revoked
-        // customerAccessToken before extracting a bounded read-only summary into the sender's OWN sandbox.
-        let colleague_context = if let Some(ref peer_sid) = continue_from_session_id {
-            let peer_row = embed_sessions::find_session_by_id(&conn, peer_sid)
-                .map_err(|e| {
-                    err_json(StatusCode::INTERNAL_SERVER_ERROR, format!("DB error: {e}"))
-                })?
-                .ok_or_else(|| {
-                    err_json(StatusCode::NOT_FOUND, "Colleague reference session not found")
-                })?;
-
-            if peer_row.is_debug
-                || peer_row.owner_user_id != embed.owner_user_id
-                || peer_row.tenant_id != embed.tenant_id
-                || peer_row.bot_id != embed_row.bot_id
-                || peer_row.customer_id != embed_row.customer_id
-            {
-                return Err(err_json(
-                    StatusCode::FORBIDDEN,
-                    "continueFromSessionId must belong to the same customer and bot",
-                ));
-            }
-
-            match verify_customer_access_token(
-                &conn,
-                raw_customer_token.as_deref(),
-                &state.jwt_secret,
-                &embed.owner_user_id,
-                &embed_row.bot_id,
-                &embed.tenant_id,
-                &embed.external_user_id,
-                &embed_row.customer_id,
-            )? {
-                CustomerAccessStatus::Valid(_) => {}
-                CustomerAccessStatus::Expired => return Err(err_customer_access_expired()),
-                CustomerAccessStatus::Revoked => {
-                    return Err(err_json(
-                        StatusCode::FORBIDDEN,
-                        "Customer access has been revoked for this salesperson",
-                    ));
-                }
-                CustomerAccessStatus::Missing | CustomerAccessStatus::Invalid => {
-                    return Err(err_json(
-                        StatusCode::FORBIDDEN,
-                        "Valid customerAccessToken is required to continue from a colleague session",
-                    ));
-                }
-            }
-
-            let peer_display_name = db::users::find_user_by_id(&conn, &peer_row.embed_user_id)
-                .ok()
-                .flatten()
-                .map(|u| u.display_name)
-                .filter(|s| !s.trim().is_empty())
-                .unwrap_or_else(|| peer_row.external_user_id.clone());
-
-            build_colleague_reference_context(&conn, &peer_row.id, &peer_display_name)?
-        } else {
-            None
-        };
-
-        if customer_name_in.is_some() || thread_id_in.is_some() || channel_in.is_some() {
-            embed_sessions::update_session_context(
-                &conn,
-                &embed_row.id,
-                customer_name_in.as_deref(),
-                thread_id_in.as_deref(),
-                channel_in.as_deref(),
-            )
-            .map_err(|e| err_json(StatusCode::INTERNAL_SERVER_ERROR, format!("DB error: {e}")))?;
-            if let Some(ref cn) = customer_name_in {
-                embed_row.customer_name = cn.clone();
-            }
-            if let Some(ref tid) = thread_id_in {
-                embed_row.thread_id = Some(tid.clone());
-            }
-            if let Some(ref ch) = channel_in {
-                embed_row.channel = Some(ch.clone());
-            }
-        }
-
-        let agent_row = agent_sessions::find_session(&conn, &session_id)
-            .map_err(|e| err_json(StatusCode::INTERNAL_SERVER_ERROR, format!("DB error: {e}")))?
-            .ok_or_else(|| err_json(StatusCode::NOT_FOUND, "Session not found"))?;
-        let bot = load_mother_bot(&conn, &embed)?;
-
-        let customer_scope_key = bot_dossier::ensure_customer_scope(
-            &conn,
-            &bot.id,
-            &embed_row.customer_id,
-            &embed_row.customer_name,
-        )
-        .ok();
-        let customer_scope_changed_seq = match customer_scope_key.as_deref() {
-            Some(sk) => bot_dossier::get_space_customer_scope_changed_seq(&conn, &bot, sk).unwrap_or(0),
-            None => 0,
-        };
-
-        let display_name = db::users::find_user_by_id(&conn, &auth_user.user_id)
-            .ok()
-            .flatten()
-            .map(|u| u.display_name)
-            .unwrap_or_else(|| embed.external_user_id.clone());
-
-        let full_prompt = build_embed_system_prompt(
-            &conn,
-            &bot,
-            &embed,
-            &display_name,
-            &embed_row.customer_id,
-            &embed_row.customer_name,
-            embed_row.thread_id.as_deref(),
-            embed_row.channel.as_deref(),
-            &readonly_dirs,
-        )?;
-        let context_hash = compute_context_hash(
-            &embed_row.customer_id,
-            &embed_row.customer_name,
-            embed_row.thread_id.as_deref(),
-            embed_row.channel.as_deref(),
-            customer_scope_changed_seq,
-        );
-
-        (
-            embed_row,
-            agent_row,
-            bot,
-            display_name,
-            full_prompt,
-            context_hash,
-            colleague_context,
-        )
-    };
-
-    let needs_start = embed_row.last_dossier_version < 0
-        || !matches!(
-            agent_row.status.as_str(),
-            "starting" | "working" | "asked" | "idle"
-        );
-
-    if needs_start {
-        let kitik_config_dir = format!("{}/.kitik", embed_row.member_root);
-        let jiashun_gaps_dir = format!("{}/gaps", embed_row.member_root);
-        let sandbox_token = auth::sign_sandbox_jwt(
-            &auth_user.user_id,
-            &SandboxAuthContext {
-                tenant_id: embed.tenant_id.clone(),
-                external_user_id: embed.external_user_id.clone(),
-                display_name: display_name.clone(),
-                owner_user_id: embed.owner_user_id.clone(),
-                bot_id: bot.id.clone(),
-                bot_handle: bot.handle.clone(),
-                space_id: bot.space_id.clone(),
-                session_id: embed_row.id.clone(),
-                customer_id: embed_row.customer_id.clone(),
-                customer_name: embed_row.customer_name.clone(),
-            },
-            &state.jwt_secret,
-        );
-        let mut env_vars = HashMap::new();
-        env_vars.insert("KITIK_CONFIG_DIR".to_string(), kitik_config_dir.clone());
-        env_vars.insert("JIASHUN_GAPS_DIR".to_string(), jiashun_gaps_dir.clone());
-        env_vars.insert(
-            "JIASHUN_OUTPUTS_DIR".to_string(),
-            format!("{}/outputs", embed_row.member_root),
-        );
-        env_vars.insert("OFFDESK_SANDBOX_TOKEN".to_string(), sandbox_token);
-        env_vars.insert(
-            "OFFDESK_SANDBOX_CUSTOMER_ID".to_string(),
-            embed_row.customer_id.clone(),
-        );
-        if let Ok(public_url) = std::env::var("OFFDESK_PUBLIC_URL") {
-            let trimmed = public_url.trim().trim_end_matches('/');
-            if !trimmed.is_empty() {
-                env_vars.insert("OFFDESK_SANDBOX_API_URL".to_string(), trimmed.to_string());
-            }
-        }
-        if let Some(first_ro) = readonly_dirs.first() {
-            env_vars.insert("JIASHUN_SHARED_DIR".to_string(), first_ro.clone());
-        }
-
-        state
-            .manager
-            .send_to_machine(
-                &embed_row.machine_id,
-                HubToMachine::AgentSessionStart {
-                    session_id: session_id.clone(),
-                    agent_kind: AgentKind::Antigravity,
-                    cwd: embed_row.member_root.clone(),
-                    auto_run: true,
-                    resume_acp_session_id: agent_row.acp_session_id.clone(),
-                    model_id: agent_row.requested_model_id.clone(),
-                    initial_seq: Some(agent_row.last_event_seq.max(0) as u64),
-                    env_vars,
-                    system_prompt_extra: Some(full_prompt.clone()),
-                    sandbox: Some(HeadlessSandboxConfig {
-                        member_root: embed_row.member_root.clone(),
-                        readonly_dirs,
-                        kitik_config_dir: Some(kitik_config_dir),
-                        jiashun_gaps_dir: Some(jiashun_gaps_dir),
-                        use_bwrap: true,
-                    }),
-                },
-            )
-            .await
-            .map_err(|e| err_json(StatusCode::CONFLICT, e))?;
-
-        if let Ok(conn) = state.db.get() {
-            let _ = agent_sessions::set_status(&conn, &session_id, AgentSessionStatus::Starting);
-        }
-        state
-            .manager
-            .publish_agent_session_live_status(&session_id, AgentSessionStatus::Starting);
-    }
-
-    let changed = bot.dossier_version != embed_row.last_dossier_version
-        || context_hash != embed_row.last_context_hash;
-    let system_prompt_delta = if changed { Some(full_prompt) } else { None };
-    let prompt_text = match colleague_context {
-        Some(ctx_block) => format!("{ctx_block}\n\n{text}"),
-        None => text.clone(),
-    };
-
-    state
-        .manager
-        .send_to_machine(
-            &embed_row.machine_id,
-            HubToMachine::AgentSessionPrompt {
-                session_id: session_id.clone(),
-                text: prompt_text,
-                system_prompt_delta,
-            },
-        )
-        .await
-        .map_err(|e| err_json(StatusCode::CONFLICT, e))?;
-
-    {
-        let conn = state
-            .db
-            .get()
-            .map_err(|e| err_json(StatusCode::INTERNAL_SERVER_ERROR, format!("DB error: {e}")))?;
-        embed_sessions::update_session_sync_state(
-            &conn,
-            &session_id,
-            bot.dossier_version,
-            &context_hash,
-        )
-        .map_err(|e| err_json(StatusCode::INTERNAL_SERVER_ERROR, format!("DB error: {e}")))?;
-        embed_sessions::record_embed_turn_with_preview(&conn, &session_id, &text)
-            .map_err(|e| err_json(StatusCode::INTERNAL_SERVER_ERROR, format!("DB error: {e}")))?;
-    }
-
-    Ok(Json(EmbedTurnResponse {
-        ok: true,
-        session_id,
-        dossier_version: bot.dossier_version,
-        injected_delta: changed,
-    }))
+    Ok(Json(resp))
 }
 
 // ── POST /api/embed/sessions/{session_id}/cancel ──
@@ -2506,7 +3537,18 @@ struct ActiveCustomerContext {
     customer_id: String,
     customer_name: String,
     is_debug: bool,
+    scope_type: String,
+    capability_profile: String,
     mother_bot: TerminalBotRow,
+}
+
+impl ActiveCustomerContext {
+    fn is_read_only(&self) -> bool {
+        self.scope_type.eq_ignore_ascii_case("workspace")
+            || self
+                .capability_profile
+                .eq_ignore_ascii_case(CAPABILITY_PROFILE_READ_ONLY)
+    }
 }
 
 fn load_active_context_for_embed(
@@ -2537,6 +3579,11 @@ fn load_active_context_for_embed(
         .flatten()
         .map(|u| u.display_name)
         .unwrap_or_else(|| embed.external_user_id.clone());
+    let capability_profile = if embed_row.scope_type.eq_ignore_ascii_case("workspace") {
+        CAPABILITY_PROFILE_READ_ONLY
+    } else {
+        CAPABILITY_PROFILE_ENTITY_DEFAULT
+    };
     Ok(ActiveCustomerContext {
         owner_user_id: embed.owner_user_id.clone(),
         tenant_id: embed.tenant_id.clone(),
@@ -2546,6 +3593,8 @@ fn load_active_context_for_embed(
         customer_id: embed_row.customer_id,
         customer_name: embed_row.customer_name,
         is_debug: embed_row.is_debug,
+        scope_type: embed_row.scope_type,
+        capability_profile: capability_profile.to_string(),
         mother_bot,
     })
 }
@@ -2577,6 +3626,18 @@ fn load_active_context_for_sandbox(
         .map_err(|e| err_json(StatusCode::INTERNAL_SERVER_ERROR, format!("DB error: {e}")))?
         .filter(|b| b.archived_at.is_none())
         .ok_or_else(|| err_json(StatusCode::NOT_FOUND, "Mother bot not found"))?;
+    let scope_type = if !sb.scope_type.trim().is_empty() {
+        sb.scope_type.clone()
+    } else {
+        session.scope_type.clone()
+    };
+    let capability_profile = if !sb.capability_profile.trim().is_empty() {
+        sb.capability_profile.clone()
+    } else if sb.is_read_only() || scope_type.eq_ignore_ascii_case("workspace") {
+        CAPABILITY_PROFILE_READ_ONLY.to_string()
+    } else {
+        CAPABILITY_PROFILE_ENTITY_DEFAULT.to_string()
+    };
     Ok(ActiveCustomerContext {
         owner_user_id: sb.owner_user_id.clone(),
         tenant_id: sb.tenant_id.clone(),
@@ -2586,6 +3647,8 @@ fn load_active_context_for_sandbox(
         customer_id: sb.customer_id.clone(),
         customer_name: sb.customer_name.clone(),
         is_debug: session.is_debug,
+        scope_type,
+        capability_profile,
         mother_bot,
     })
 }
@@ -3089,6 +4152,12 @@ fn do_list_embed_memories(
     ctx: &ActiveCustomerContext,
     query: &EmbedListMemoriesQuery,
 ) -> Result<Json<EmbedMemoriesListResponse>, ApiErr> {
+    if ctx.scope_type.eq_ignore_ascii_case("workspace") {
+        return Ok(Json(EmbedMemoriesListResponse {
+            scope_key: "workspace".to_string(),
+            memories: Vec::new(),
+        }));
+    }
     let scope_key = bot_dossier::derive_customer_scope_key(&ctx.customer_id).map_err(map_bot_err)?;
     verify_optional_customer_and_scope(
         ctx,
@@ -3136,6 +4205,12 @@ fn do_search_embed_memories(
     ctx: &ActiveCustomerContext,
     query: &EmbedSearchMemoriesQuery,
 ) -> Result<Json<EmbedMemoriesListResponse>, ApiErr> {
+    if ctx.scope_type.eq_ignore_ascii_case("workspace") {
+        return Ok(Json(EmbedMemoriesListResponse {
+            scope_key: "workspace".to_string(),
+            memories: Vec::new(),
+        }));
+    }
     let scope_key = bot_dossier::derive_customer_scope_key(&ctx.customer_id).map_err(map_bot_err)?;
     verify_optional_customer_and_scope(
         ctx,
@@ -3184,6 +4259,9 @@ fn do_add_embed_memory(
             StatusCode::FORBIDDEN,
             "只读调试会话禁止写入或删除客户记忆",
         ));
+    }
+    if ctx.is_read_only() {
+        return Err(err_read_only_capability());
     }
     if body.global {
         return Err(err_json(
@@ -3236,6 +4314,9 @@ fn do_forget_embed_memory(
             StatusCode::FORBIDDEN,
             "只读调试会话禁止写入或删除客户记忆",
         ));
+    }
+    if ctx.is_read_only() {
+        return Err(err_read_only_capability());
     }
     let scope_key = bot_dossier::derive_customer_scope_key(&ctx.customer_id).map_err(map_bot_err)?;
     let memory = bot_dossier::forget_embed_customer_memory(
@@ -3359,6 +4440,11 @@ pub fn router() -> Router<AppState> {
     Router::new()
         .route("/api/embed/customer-access/grant", post(grant_customer_access))
         .route("/api/embed/sessions/resolve", post(resolve_session))
+        .route("/api/embed/workspace/history", get(workspace_history))
+        .route(
+            "/api/embed/workspace/runs/trigger",
+            post(trigger_workspace_run),
+        )
         .route("/api/embed/sessions/{session_id}/events", get(session_events))
         .route("/api/embed/sessions/{session_id}/turns", post(send_turn))
         .route("/api/embed/sessions/{session_id}/messages", post(send_turn))
@@ -6848,5 +7934,541 @@ mod tests {
                 "query {qs} must NEVER leak other customer memory: {ids:?}"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn resolve_rejects_magic_all_and_isolates_entity_vs_workspace_scopes() {
+        let (state, _bot_id) = make_state_with_bot();
+        let _cmd_rx = register_online_machine(&state).await;
+        let api_token = create_owner_api_token(&state);
+
+        let member = mint_and_redeem(
+            &state,
+            &api_token,
+            "tenant-demo",
+            "member-a",
+            "Member A",
+            "bot-6867",
+        )
+        .await;
+        let member_jwt = member["token"].as_str().unwrap();
+
+        // 1. Hard reject magic `__all__` in customerId or entityId (in both entity and workspace requests).
+        for payload in [
+            json!({ "customerId": "__all__" }),
+            json!({ "entityId": "__all__" }),
+            json!({ "scopeType": "workspace", "customerId": "__all__" }),
+            json!({ "scopeType": "workspace", "entityId": "__ALL__" }),
+        ] {
+            let (status, body) = call_json(
+                &state,
+                Method::POST,
+                "/api/embed/sessions/resolve",
+                Some(member_jwt),
+                Some(payload.clone()),
+            )
+            .await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "payload {payload}: {body}");
+            assert_eq!(
+                body["error"],
+                "magic __all__ customerId is forbidden; use scopeType='workspace'"
+            );
+        }
+
+        // Invalid scopeType and invalid partitionKey return 400.
+        let (st_scope, _) = call_json(
+            &state,
+            Method::POST,
+            "/api/embed/sessions/resolve",
+            Some(member_jwt),
+            Some(json!({ "scopeType": "global", "customerId": "ent-1" })),
+        )
+        .await;
+        assert_eq!(st_scope, StatusCode::BAD_REQUEST);
+
+        let (st_pk, _) = call_json(
+            &state,
+            Method::POST,
+            "/api/embed/sessions/resolve",
+            Some(member_jwt),
+            Some(json!({ "scopeType": "workspace", "partitionKey": "2026/12/26" })),
+        )
+        .await;
+        assert_eq!(st_pk, StatusCode::BAD_REQUEST);
+
+        // 2. Entity scope resolves via `entityId` fallback and preserves entity_default capability profile.
+        let (st_ent, ent_body) = call_json(
+            &state,
+            Method::POST,
+            "/api/embed/sessions/resolve",
+            Some(member_jwt),
+            Some(json!({ "scopeType": "entity", "entityType": "customer", "entityId": "ent-100" })),
+        )
+        .await;
+        assert_eq!(st_ent, StatusCode::OK, "{ent_body}");
+        assert_eq!(ent_body["scopeType"], "entity");
+        assert_eq!(ent_body["entityType"], "customer");
+        assert_eq!(ent_body["customerId"], "ent-100");
+        assert_eq!(ent_body["partitionKey"], "");
+        assert_eq!(ent_body["capabilityProfile"], "entity_default");
+        let ent_sid = ent_body["sessionId"].as_str().unwrap().to_string();
+
+        // 3. Workspace scope resolves WITHOUT x-offdesk-customer-token and returns read_only profile.
+        let (st_ws, ws_body) = call_json(
+            &state,
+            Method::POST,
+            "/api/embed/sessions/resolve",
+            Some(member_jwt),
+            Some(json!({
+                "scopeType": "workspace",
+                "partitionKey": "2026-12-26",
+                "businessTimezone": "Asia/Shanghai"
+            })),
+        )
+        .await;
+        assert_eq!(st_ws, StatusCode::OK, "{ws_body}");
+        assert_eq!(ws_body["scopeType"], "workspace");
+        assert_eq!(ws_body["entityType"], "workspace");
+        assert_eq!(ws_body["customerId"], "");
+        assert_eq!(ws_body["partitionKey"], "2026-12-26");
+        assert_eq!(ws_body["capabilityProfile"], "read_only");
+        assert!(ws_body["peerSessions"].as_array().unwrap().is_empty());
+        assert!(ws_body["workspaceRuns"].as_array().unwrap().is_empty());
+        assert!(ws_body["priorWatermarkAt"].is_null());
+        let ws_sid = ws_body["sessionId"].as_str().unwrap().to_string();
+        assert_ne!(ws_sid, ent_sid);
+
+        // Resolving same workspace day again returns the exact same session; different day gets a new session.
+        let (st_ws_same, ws_same) = call_json(
+            &state,
+            Method::POST,
+            "/api/embed/sessions/resolve",
+            Some(member_jwt),
+            Some(json!({ "scopeType": "workspace", "partitionKey": "2026-12-26" })),
+        )
+        .await;
+        assert_eq!(st_ws_same, StatusCode::OK);
+        assert_eq!(ws_same["sessionId"], ws_sid);
+
+        let (st_ws_prev, ws_prev) = call_json(
+            &state,
+            Method::POST,
+            "/api/embed/sessions/resolve",
+            Some(member_jwt),
+            Some(json!({ "scopeType": "workspace", "partitionKey": "2026-12-25" })),
+        )
+        .await;
+        assert_eq!(st_ws_prev, StatusCode::OK);
+        assert_ne!(ws_prev["sessionId"], ws_sid);
+
+        // Workspace default partitionKey (omitted) computes today's YYYY-MM-DD in businessTimezone.
+        let (st_ws_today, ws_today) = call_json(
+            &state,
+            Method::POST,
+            "/api/embed/sessions/resolve",
+            Some(member_jwt),
+            Some(json!({ "scopeType": "workspace", "businessTimezone": "Asia/Shanghai" })),
+        )
+        .await;
+        assert_eq!(st_ws_today, StatusCode::OK, "{ws_today}");
+        let pk_today = ws_today["partitionKey"].as_str().unwrap();
+        assert_eq!(pk_today.len(), 10);
+        assert!(chrono::NaiveDate::parse_from_str(pk_today, "%Y-%m-%d").is_ok());
+
+        // 4. GET /api/embed/workspace/history returns daily workspace sessions ordered by partitionKey DESC.
+        let (st_hist, hist_body) = call_json(
+            &state,
+            Method::GET,
+            "/api/embed/workspace/history?limit=14",
+            Some(member_jwt),
+            None,
+        )
+        .await;
+        assert_eq!(st_hist, StatusCode::OK, "{hist_body}");
+        let items = hist_body["items"].as_array().unwrap();
+        assert!(items.len() >= 2);
+        // Verify descending order and no entity session leaked into workspace history.
+        for pair in items.windows(2) {
+            assert!(
+                pair[0]["partitionKey"].as_str().unwrap()
+                    >= pair[1]["partitionKey"].as_str().unwrap()
+            );
+        }
+        assert!(items.iter().all(|i| i["sessionId"] != ent_sid));
+
+        // Limit clamping (limit=0 -> 1).
+        let (st_hist_clamped, hist_clamped) = call_json(
+            &state,
+            Method::GET,
+            "/api/embed/workspace/history?limit=0",
+            Some(member_jwt),
+            None,
+        )
+        .await;
+        assert_eq!(st_hist_clamped, StatusCode::OK);
+        assert_eq!(hist_clamped["items"].as_array().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn workspace_sandbox_injects_read_only_env_prior_watermark_and_blocks_memory_writes() {
+        let (state, bot_id) = make_state_with_bot();
+        let mut cmd_rx = register_online_machine(&state).await;
+        let api_token = create_owner_api_token(&state);
+
+        // Seed a private single-customer memory that MUST NEVER leak into workspace prompts.
+        {
+            let conn = state.db.get().unwrap();
+            let scope = bot_dossier::ensure_customer_scope(&conn, &bot_id, "cust-secret", "Secret Co")
+                .unwrap();
+            bot_dossier::add_embed_customer_memory(
+                &conn,
+                "owner-1",
+                &bot_id,
+                &scope,
+                "private-pricing",
+                "TOP_SECRET_CUSTOMER_ONLY_PRICE_999",
+                None,
+                None,
+                None,
+                false,
+                None,
+            )
+            .unwrap();
+        }
+
+        let member = mint_and_redeem(
+            &state,
+            &api_token,
+            "tenant-demo",
+            "member-b",
+            "Member B",
+            "bot-6867",
+        )
+        .await;
+        let member_jwt = member["token"].as_str().unwrap();
+
+        // Day 1 workspace session + completed evening_summary run with watermark & summary.
+        let (st_d1, d1_res) = call_json(
+            &state,
+            Method::POST,
+            "/api/embed/sessions/resolve",
+            Some(member_jwt),
+            Some(json!({ "scopeType": "workspace", "partitionKey": "2026-12-25" })),
+        )
+        .await;
+        assert_eq!(st_d1, StatusCode::OK, "{d1_res}");
+        let d1_sid = d1_res["sessionId"].as_str().unwrap().to_string();
+
+        {
+            let conn = state.db.get().unwrap();
+            let (run, claimed) = embed_sessions::claim_workspace_run(
+                &conn,
+                &NewWorkspaceRun {
+                    id: "run-prev-evening",
+                    owner_user_id: "owner-1",
+                    tenant_id: "tenant-demo",
+                    external_user_id: "member-b",
+                    bot_id: &bot_id,
+                    session_id: &d1_sid,
+                    kind: "evening_summary",
+                    business_date: "2026-12-25",
+                    status: "completed",
+                    summary_text: "Carryover: 2 accounts awaiting invoice confirmation.",
+                    watermark_at: Some("2026-12-25T18:15:00+08:00"),
+                },
+                false,
+            )
+            .unwrap();
+            assert!(claimed);
+            assert_eq!(run.id, "run-prev-evening");
+        }
+
+        // Day 2 workspace resolve surfaces priorWatermarkAt.
+        let (st_d2, d2_res) = call_json(
+            &state,
+            Method::POST,
+            "/api/embed/sessions/resolve",
+            Some(member_jwt),
+            Some(json!({ "scopeType": "workspace", "partitionKey": "2026-12-26" })),
+        )
+        .await;
+        assert_eq!(st_d2, StatusCode::OK, "{d2_res}");
+        assert_eq!(d2_res["priorWatermarkAt"], "2026-12-25T18:15:00+08:00");
+        let d2_sid = d2_res["sessionId"].as_str().unwrap().to_string();
+        while cmd_rx.try_recv().is_ok() {}
+
+        // Send a turn on Day 2 workspace session and inspect AgentSessionStart env & system prompt.
+        let (st_turn, turn_res) = call_json(
+            &state,
+            Method::POST,
+            &format!("/api/embed/sessions/{d2_sid}/turns"),
+            Some(member_jwt),
+            Some(json!({ "text": "Summarize today's priorities" })),
+        )
+        .await;
+        assert_eq!(st_turn, StatusCode::OK, "{turn_res}");
+
+        let (sandbox_jwt, env_vars, sys_prompt) = match cmd_rx.recv().await.unwrap() {
+            HubToMachine::AgentSessionStart {
+                env_vars,
+                system_prompt_extra,
+                ..
+            } => (
+                env_vars.get("OFFDESK_SANDBOX_TOKEN").unwrap().clone(),
+                env_vars,
+                system_prompt_extra.unwrap(),
+            ),
+            other => panic!("expected AgentSessionStart, got {other:?}"),
+        };
+        let _ = cmd_rx.recv().await; // AgentSessionPrompt
+
+        // Verify read_only env vars and ZERO customer id / token leakage.
+        assert_eq!(
+            env_vars.get("OFFDESK_SANDBOX_CAPABILITY_PROFILE").map(String::as_str),
+            Some("read_only")
+        );
+        assert_eq!(
+            env_vars.get("OFFDESK_SANDBOX_SCOPE_TYPE").map(String::as_str),
+            Some("workspace")
+        );
+        assert_eq!(
+            env_vars.get("OFFDESK_SANDBOX_PARTITION_KEY").map(String::as_str),
+            Some("2026-12-26")
+        );
+        assert!(
+            !env_vars.contains_key("OFFDESK_SANDBOX_CUSTOMER_ID"),
+            "workspace sandbox MUST NOT receive OFFDESK_SANDBOX_CUSTOMER_ID"
+        );
+        assert!(
+            !env_vars.contains_key("OFFDESK_CUSTOMER_ACCESS_TOKEN"),
+            "workspace sandbox MUST NOT receive customer access token"
+        );
+
+        // Verify prior-day watermark and summary carried over into system prompt, without customer memory leak.
+        assert!(sys_prompt.contains("2026-12-25T18:15:00+08:00"));
+        assert!(sys_prompt.contains("Carryover: 2 accounts awaiting invoice confirmation."));
+        assert!(!sys_prompt.contains("TOP_SECRET_CUSTOMER_ONLY_PRICE_999"));
+
+        // Verify Sandbox JWT carries workspace + read_only claims.
+        let sb_claims = auth::verify_sandbox_jwt(&sandbox_jwt, &state.jwt_secret).unwrap();
+        assert_eq!(sb_claims.scope_type, "workspace");
+        assert_eq!(sb_claims.capability_profile, "read_only");
+        assert!(sb_claims.customer_id.is_empty());
+
+        // Verify ALL 4 memory write/forget endpoints return 403 with code="read_only_capability_profile".
+        let (s1, b1) = call_json(
+            &state,
+            Method::POST,
+            "/api/embed/sandbox/memory",
+            Some(&sandbox_jwt),
+            Some(json!({ "topic": "notes", "text": "blocked write" })),
+        )
+        .await;
+        assert_eq!(s1, StatusCode::FORBIDDEN, "{b1}");
+        assert_eq!(b1["code"], "read_only_capability_profile");
+
+        let (s2, b2) = call_json(
+            &state,
+            Method::POST,
+            "/api/embed/sandbox/memory/mem-123/forget",
+            Some(&sandbox_jwt),
+            None,
+        )
+        .await;
+        assert_eq!(s2, StatusCode::FORBIDDEN, "{b2}");
+        assert_eq!(b2["code"], "read_only_capability_profile");
+
+        let (s3, b3) = call_json(
+            &state,
+            Method::DELETE,
+            "/api/embed/sandbox/memory/mem-123",
+            Some(&sandbox_jwt),
+            None,
+        )
+        .await;
+        assert_eq!(s3, StatusCode::FORBIDDEN, "{b3}");
+        assert_eq!(b3["code"], "read_only_capability_profile");
+
+        let (s4, b4) = call_json(
+            &state,
+            Method::POST,
+            &format!("/api/embed/sessions/{d2_sid}/memories"),
+            Some(member_jwt),
+            Some(json!({ "topic": "notes", "text": "blocked embed write" })),
+        )
+        .await;
+        assert_eq!(s4, StatusCode::FORBIDDEN, "{b4}");
+        assert_eq!(b4["code"], "read_only_capability_profile");
+
+        let (s5, b5) = call_json(
+            &state,
+            Method::POST,
+            &format!("/api/embed/sessions/{d2_sid}/memories/mem-123/forget"),
+            Some(member_jwt),
+            None,
+        )
+        .await;
+        assert_eq!(s5, StatusCode::FORBIDDEN, "{b5}");
+        assert_eq!(b5["code"], "read_only_capability_profile");
+
+        let (s6, b6) = call_json(
+            &state,
+            Method::DELETE,
+            &format!("/api/embed/sessions/{d2_sid}/memories/mem-123"),
+            Some(member_jwt),
+            None,
+        )
+        .await;
+        assert_eq!(s6, StatusCode::FORBIDDEN, "{b6}");
+        assert_eq!(b6["code"], "read_only_capability_profile");
+
+        // Read-only memory list on workspace returns 200 with empty list (no customer leak).
+        let (s_read, b_read) = call_json(
+            &state,
+            Method::GET,
+            "/api/embed/sandbox/memory",
+            Some(&sandbox_jwt),
+            None,
+        )
+        .await;
+        assert_eq!(s_read, StatusCode::OK, "{b_read}");
+        assert_eq!(b_read["scopeKey"], "workspace");
+        assert!(b_read["memories"].as_array().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn workspace_run_trigger_on_first_open_is_idempotent_and_handles_offline_fallback() {
+        let (state, _bot_id) = make_state_with_bot();
+        let api_token = create_owner_api_token(&state);
+
+        let member = mint_and_redeem(
+            &state,
+            &api_token,
+            "tenant-demo",
+            "member-c",
+            "Member C",
+            "bot-6867",
+        )
+        .await;
+        let member_jwt = member["token"].as_str().unwrap();
+
+        // 1. Machine offline -> trigger marks run "fallback" and returns fallback=true.
+        let (st_fb, fb_body) = call_json(
+            &state,
+            Method::POST,
+            "/api/embed/workspace/runs/trigger",
+            Some(member_jwt),
+            Some(json!({
+                "kind": "morning_briefing",
+                "partitionKey": "2026-12-26",
+                "trigger": "on_first_open"
+            })),
+        )
+        .await;
+        assert_eq!(st_fb, StatusCode::OK, "{fb_body}");
+        assert_eq!(fb_body["ok"], true);
+        assert_eq!(fb_body["triggered"], false);
+        assert_eq!(fb_body["alreadyExists"], false);
+        assert_eq!(fb_body["fallback"], true);
+        assert!(fb_body["fallbackReason"].as_str().is_some());
+        assert_eq!(fb_body["run"]["status"], "fallback");
+        let ws_sid = fb_body["sessionId"].as_str().unwrap().to_string();
+        let run_id = fb_body["run"]["id"].as_str().unwrap().to_string();
+
+        // 2. Duplicate on_first_open is idempotent (alreadyExists=true, triggered=false).
+        let (st_dup1, dup1) = call_json(
+            &state,
+            Method::POST,
+            "/api/embed/workspace/runs/trigger",
+            Some(member_jwt),
+            Some(json!({
+                "sessionId": ws_sid,
+                "kind": "morning_briefing",
+                "trigger": "on_first_open"
+            })),
+        )
+        .await;
+        assert_eq!(st_dup1, StatusCode::OK, "{dup1}");
+        assert_eq!(dup1["triggered"], false);
+        assert_eq!(dup1["alreadyExists"], true);
+        assert_eq!(dup1["run"]["id"], run_id);
+
+        // 3. Bring machine online; manual retry reclaims the fallback run and dispatches turn.
+        let mut cmd_rx = register_online_machine(&state).await;
+        let (st_retry, retry_body) = call_json(
+            &state,
+            Method::POST,
+            "/api/embed/workspace/runs/trigger",
+            Some(member_jwt),
+            Some(json!({
+                "sessionId": ws_sid,
+                "kind": "morning_briefing",
+                "trigger": "manual"
+            })),
+        )
+        .await;
+        assert_eq!(st_retry, StatusCode::OK, "{retry_body}");
+        assert_eq!(retry_body["ok"], true);
+        assert_eq!(retry_body["triggered"], true);
+        assert_eq!(retry_body["alreadyExists"], false);
+        assert_eq!(retry_body["run"]["id"], run_id);
+        assert_eq!(retry_body["run"]["status"], "running");
+        assert!(retry_body["run"]["watermarkAt"].as_str().is_some());
+
+        // Drain AgentSessionStart + AgentSessionPrompt dispatched to machine.
+        assert!(matches!(
+            cmd_rx.recv().await.unwrap(),
+            HubToMachine::AgentSessionStart { .. }
+        ));
+        assert!(matches!(
+            cmd_rx.recv().await.unwrap(),
+            HubToMachine::AgentSessionPrompt { .. }
+        ));
+
+        // 4. Subsequent on_first_open AND manual triggers for same (kind, date) are strictly idempotent.
+        for trig in ["on_first_open", "manual"] {
+            let (st_dup, dup_body) = call_json(
+                &state,
+                Method::POST,
+                "/api/embed/workspace/runs/trigger",
+                Some(member_jwt),
+                Some(json!({
+                    "sessionId": ws_sid,
+                    "kind": "morning_briefing",
+                    "trigger": trig
+                })),
+            )
+            .await;
+            assert_eq!(st_dup, StatusCode::OK, "{dup_body}");
+            assert_eq!(dup_body["ok"], true);
+            assert_eq!(dup_body["triggered"], false);
+            assert_eq!(dup_body["alreadyExists"], true);
+            assert_eq!(dup_body["run"]["id"], run_id);
+        }
+        assert!(
+            cmd_rx.try_recv().is_err(),
+            "duplicate triggers must not dispatch any extra prompts"
+        );
+
+        // 5. History reflects morning_briefing status & watermark for 2026-12-26.
+        let (st_hist, hist_body) = call_json(
+            &state,
+            Method::GET,
+            "/api/embed/workspace/history?limit=14",
+            Some(member_jwt),
+            None,
+        )
+        .await;
+        assert_eq!(st_hist, StatusCode::OK, "{hist_body}");
+        let item = hist_body["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|i| i["partitionKey"] == "2026-12-26")
+            .unwrap();
+        assert_eq!(item["hasMorningBriefing"], true);
+        assert_eq!(item["morningStatus"], "running");
+        assert_eq!(item["hasEveningSummary"], false);
+        assert!(item["watermarkAt"].as_str().is_some());
     }
 }

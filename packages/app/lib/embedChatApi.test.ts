@@ -20,6 +20,7 @@ import {
   listEmbedConsultTargets,
   listEmbedConsults,
   listEmbedMemories,
+  listEmbedWorkspaceHistory,
   onEmbedAuthExpired,
   redeemEmbedSsoCode,
   resetEmbedAuthStateForTests,
@@ -30,6 +31,7 @@ import {
   setEmbedToken,
   subscribeEmbedEvents,
   triggerBlobDownload,
+  triggerEmbedWorkspaceRun,
 } from "./embedChatApi";
 import { buildEmbedChatItems, splitMarkdownCodeBlocks } from "./embedTranscript";
 
@@ -888,5 +890,137 @@ describe("embedChatApi ODK-366 customerAccessToken & peer session helpers", () =
       ],
     ).toBe("expired_tok");
     unsub();
+  });
+});
+
+describe("embedChatApi ODK-621 workspace mode endpoints", () => {
+  beforeEach(() => {
+    resetEmbedAuthStateForTests();
+    setEmbedToken("jwt-workspace");
+  });
+
+  afterEach(() => {
+    resetEmbedAuthStateForTests();
+    vi.restoreAllMocks();
+  });
+
+  it("resolves workspace session without X-Offdesk-Customer-Token and returns workspace metadata", async () => {
+    const fetchMock = vi.fn<typeof fetch>().mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          sessionId: "ws_sess_1",
+          customerId: "",
+          scopeType: "workspace",
+          entityType: "workspace",
+          partitionKey: "2026-12-26",
+          capabilityProfile: "read_only",
+          status: "idle",
+          events: [],
+          lastSeq: 0,
+          outputs: [],
+          workspaceRuns: [],
+          priorWatermarkAt: "2026-12-25T18:30:00+08:00",
+        }),
+        { status: 200 },
+      ),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    const res = await resolveEmbedSession(
+      {
+        scopeType: "workspace",
+        entityType: "workspace",
+        partitionKey: "2026-12-26",
+        businessTimezone: "Asia/Shanghai",
+      },
+      { customerAccessToken: "should_not_be_sent" },
+    );
+
+    expect(res.sessionId).toBe("ws_sess_1");
+    expect(res.scopeType).toBe("workspace");
+    expect(res.capabilityProfile).toBe("read_only");
+    expect(res.partitionKey).toBe("2026-12-26");
+    expect(res.priorWatermarkAt).toBe("2026-12-25T18:30:00+08:00");
+
+    const [url, init] = fetchMock.mock.calls[0];
+    expect(url).toBe("/api/embed/sessions/resolve");
+    expect(
+      (init?.headers as Record<string, string>)[CUSTOMER_ACCESS_TOKEN_HEADER],
+    ).toBeUndefined();
+    expect(JSON.parse(String(init?.body))).toEqual({
+      scopeType: "workspace",
+      entityType: "workspace",
+      partitionKey: "2026-12-26",
+      businessTimezone: "Asia/Shanghai",
+    });
+  });
+
+  it("lists workspace history and triggers workspace runs", async () => {
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            items: [
+              {
+                sessionId: "ws_sess_1",
+                partitionKey: "2026-12-26",
+                title: "2026-12-26 工作区",
+                hasMorningBriefing: true,
+                hasEveningSummary: false,
+                morningStatus: "completed",
+                eveningStatus: null,
+                watermarkAt: "2026-12-26T08:30:00+08:00",
+                turnCount: 2,
+                createdAt: 1000,
+                updatedAt: 2000,
+              },
+            ],
+          }),
+          { status: 200 },
+        ),
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            ok: true,
+            triggered: true,
+            alreadyExists: false,
+            sessionId: "ws_sess_1",
+            run: {
+              id: "run_1",
+              sessionId: "ws_sess_1",
+              kind: "morning_briefing",
+              businessDate: "2026-12-26",
+              status: "running",
+              createdAt: 1000,
+              updatedAt: 1000,
+            },
+          }),
+          { status: 200 },
+        ),
+      );
+    vi.stubGlobal("fetch", fetchMock);
+
+    const history = await listEmbedWorkspaceHistory(14);
+    expect(history).toHaveLength(1);
+    expect(history[0].partitionKey).toBe("2026-12-26");
+    expect(fetchMock.mock.calls[0][0]).toBe(
+      "/api/embed/workspace/history?limit=14",
+    );
+
+    const triggered = await triggerEmbedWorkspaceRun({
+      sessionId: "ws_sess_1",
+      kind: "morning_briefing",
+      partitionKey: "2026-12-26",
+      businessTimezone: "Asia/Shanghai",
+      trigger: "on_first_open",
+    });
+    expect(triggered.ok).toBe(true);
+    expect(triggered.triggered).toBe(true);
+    expect(triggered.alreadyExists).toBe(false);
+    expect(fetchMock.mock.calls[1][0]).toBe(
+      "/api/embed/workspace/runs/trigger",
+    );
   });
 });
