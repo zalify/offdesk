@@ -58,9 +58,11 @@ import type { MemoryRow } from "@/lib/botDossierApi";
 import {
   buildAllowedEmbedOrigins,
   isAllowedEmbedOrigin,
+  isReactNativeWebViewHost,
   KITIK_MESSAGE_ID_RE,
   parseEmbedUrlParams,
   parseKitikContextMessage,
+  parseNativeKitikContextMessage,
   resolveInitialParentOrigin,
   sendEmbedAuthExpired,
   sendEmbedCustomerAccessExpired,
@@ -68,6 +70,7 @@ import {
   sendEmbedReady,
   stripEmbedCodeFromUrl,
   type EmbedThemePreference,
+  type KitikContextMessage,
   type ParsedKitikUri,
 } from "@/lib/embedBridge";
 import {
@@ -2002,17 +2005,11 @@ export function EmbedChatShell(): React.ReactElement {
     });
   }, []);
 
-  // Listen to Kitik -> Offdesk postMessage bridge (strict origin check!)
+  // Listen to Kitik -> Offdesk bridge:
+  // - Web iframe: window `message` listener with strict `isAllowedEmbedOrigin` check (zero weakening).
+  // - Native React Native WebView (top-level only): `window.__kitikReceiveNativeMessage`.
   React.useEffect(() => {
-    const handleMessage = (event: MessageEvent) => {
-      if (!isAllowedEmbedOrigin(event.origin, allowedOriginsRef.current)) {
-        return;
-      }
-      const parsed = parseKitikContextMessage(event.data);
-      if (!parsed) return;
-
-      parentOriginRef.current = event.origin;
-
+    const applyKitikContext = (parsed: KitikContextMessage) => {
       if (parsed.theme) {
         setEmbedTheme(parsed.theme);
       }
@@ -2059,8 +2056,38 @@ export function EmbedChatShell(): React.ReactElement {
       });
     };
 
+    const handleMessage = (event: MessageEvent) => {
+      if (!isAllowedEmbedOrigin(event.origin, allowedOriginsRef.current)) {
+        return;
+      }
+      const parsed = parseKitikContextMessage(event.data);
+      if (!parsed) return;
+
+      parentOriginRef.current = event.origin;
+      applyKitikContext(parsed);
+    };
+
     window.addEventListener("message", handleMessage);
-    return () => window.removeEventListener("message", handleMessage);
+
+    let receiveNative: ((raw: unknown) => void) | null = null;
+    if (isReactNativeWebViewHost(window)) {
+      receiveNative = (raw: unknown) => {
+        const parsed = parseNativeKitikContextMessage(raw);
+        if (!parsed) return;
+        applyKitikContext(parsed);
+      };
+      window.__kitikReceiveNativeMessage = receiveNative;
+    }
+
+    return () => {
+      window.removeEventListener("message", handleMessage);
+      if (
+        receiveNative &&
+        window.__kitikReceiveNativeMessage === receiveNative
+      ) {
+        delete window.__kitikReceiveNativeMessage;
+      }
+    };
   }, []);
 
   // Initial auth bootstrap: redeem ?code= once, strip code from URL, send offdesk:ready
@@ -3741,7 +3768,7 @@ export function EmbedChatShell(): React.ReactElement {
       ) : (
         <footer
           className={cn(
-            "shrink-0 border-t border-border-outline bg-background-secondary/80 px-3 py-2.5 transition-colors",
+            "shrink-0 border-t border-border-outline bg-background-secondary/80 px-3 pt-2.5 pb-[max(0.625rem,env(safe-area-inset-bottom))] transition-colors",
             dragActive && "border-brand bg-brand/5",
           )}
         >
