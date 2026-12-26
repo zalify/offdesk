@@ -36,6 +36,15 @@ export interface TerminalTranscriptMessage {
   plan?: TerminalPlanStep[];
 }
 
+export type SwarmMemberState = "working" | "idle" | "stopped";
+
+export interface SwarmMemberInfo {
+  name: string;
+  conversation_id: string;
+  model?: string;
+  state: SwarmMemberState;
+}
+
 export interface TerminalTranscriptResponse {
   messages: TerminalTranscriptMessage[];
   found: boolean;
@@ -43,6 +52,8 @@ export interface TerminalTranscriptResponse {
   reset?: boolean;
   /** Whether `before` can read older ones; absent on `after` reads and older Hubs or nodes. */
   has_earlier?: boolean;
+  /** Observed Antigravity Swarm workers for this session, when present. */
+  swarm_members?: SwarmMemberInfo[];
 }
 
 export type SessionViewActivity =
@@ -66,6 +77,8 @@ export interface TerminalSessionViewResponse {
   /** `true` when the caller's `after` cursor was stale and `messages` is a fresh tail. */
   reset?: boolean;
   has_earlier?: boolean;
+  /** Observed Antigravity Swarm workers for this session, when present. */
+  swarm_members?: SwarmMemberInfo[];
 }
 
 export interface GetTerminalTranscriptOptions {

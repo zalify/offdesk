@@ -6100,6 +6100,7 @@ mod tests {
                                 usage: None,
                                 reset: false,
                                 has_earlier: None,
+                                swarm_members: vec![],
                                 messages: vec![
                                     AgentMessage {
                                         id: "1:0".into(),
@@ -6434,6 +6435,7 @@ mod tests {
                     usage: None,
                     reset: false,
                     has_earlier: None,
+                    swarm_members: vec![],
                     messages: vec![AgentMessage {
                         id: "1:0".into(),
                         role: AgentMessageRole::Agent,
@@ -6747,6 +6749,7 @@ mod tests {
                                 usage: None,
                                 reset: false,
                                 has_earlier: None,
+                                swarm_members: vec![],
                                 messages: vec![AgentMessage {
                                     id: "1:0".into(),
                                     role: AgentMessageRole::User,
@@ -7248,6 +7251,7 @@ mod tests {
                                     usage: None,
                                     reset: false,
                                     has_earlier: None,
+                                    swarm_members: vec![],
                                 },
                             )
                             .await;

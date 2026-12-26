@@ -818,6 +818,7 @@ export function PrecisionLiveBridge({
     sendingByThread,
     interruptedAtByThread,
     usageByThread,
+    swarmMembersByThread,
     answeredQuestions,
     answeredQuestionAt,
     questionErrorByMsgId,
@@ -3835,6 +3836,9 @@ export function PrecisionLiveBridge({
                   sessionUsage={
                     activeThread ? (usageByThread[activeThread.id] ?? null) : null
                   }
+                  swarmMembers={
+                    activeThread ? swarmMembersByThread[activeThread.id] : undefined
+                  }
                   queuedPrompts={(() => {
                     if (!activeThread) return EMPTY_QUEUED_PROMPTS;
                     const raw = queuedByThread[activeThread.id];
@@ -4103,6 +4107,7 @@ export function PrecisionLiveBridge({
       selectAgent,
       transcriptsByThread,
       usageByThread,
+      swarmMembersByThread,
       waitingRunsMap,
       chatAgentOf,
       chatHeadingOf,

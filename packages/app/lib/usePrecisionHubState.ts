@@ -17,7 +17,10 @@ import {
   writeThreadComposerPrefs,
   type SessionUsageSummary,
 } from "@/lib/composerEngineControls";
-import type { TerminalTranscriptMessage } from "@/lib/terminalTranscriptApi";
+import type {
+  SwarmMemberInfo,
+  TerminalTranscriptMessage,
+} from "@/lib/terminalTranscriptApi";
 import {
   formatOdkRef,
   isOdkRef,
@@ -186,6 +189,7 @@ export interface AgentTranscriptDeltaEvent {
   messages: TerminalTranscriptMessage[];
   reset?: boolean;
   usage?: SessionUsageSummary | null;
+  swarm_members?: SwarmMemberInfo[];
 }
 
 const agentTranscriptDeltaListeners = new Set<
@@ -254,6 +258,9 @@ export function dispatchAgentTranscriptDeltaFrame(
     ...(typeof payload.reset === "boolean" ? { reset: payload.reset } : null),
     ...(payload.usage !== undefined
       ? { usage: (payload.usage as SessionUsageSummary | null) ?? null }
+      : null),
+    ...(Array.isArray(payload.swarm_members)
+      ? { swarm_members: payload.swarm_members as SwarmMemberInfo[] }
       : null),
   };
   emitAgentTranscriptDelta(event);

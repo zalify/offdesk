@@ -571,6 +571,11 @@ fn startup_command_in(
         "env".to_string(),
         format!("OFFDESK_RUN_ID={}", start.run_id),
     ];
+    if start.agent == RunAgent::Antigravity {
+        // Prevent agy's background auto-updater from replacing the binary mid-session
+        // or stealing focus while Offdesk manages the terminal.
+        words.push("AGY_CLI_DISABLE_AUTO_UPDATE=true".to_string());
+    }
     if let Some(reference) = &start.external_ref {
         words.push(format!(
             "OFFDESK_EXTERNAL_REF={}",
@@ -1897,7 +1902,9 @@ mod tests {
         let command = startup_command_in(&dir, TERMINAL, &ask, &no_hooks()).unwrap();
         assert_eq!(
             command,
-            format!(r#"env OFFDESK_RUN_ID={RUN} agy --settings '{{"agentMode":""}}'"#)
+            format!(
+                r#"env OFFDESK_RUN_ID={RUN} AGY_CLI_DISABLE_AUTO_UPDATE=true agy --settings '{{"agentMode":""}}'"#
+            )
         );
         // Its Default mode, which asks: agy starts in Auto without it
         assert_eq!(run_fake(&command).0, ["--settings", r#"{"agentMode":""}"#]);

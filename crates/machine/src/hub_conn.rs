@@ -749,11 +749,17 @@ impl HubConnection {
                         }
                         last_sent_attention.insert(terminal_id.clone(), attention);
                     }
+                    let swarm_workers_active = agent
+                        == Some(offdesk_protocol::RunAgent::Antigravity)
+                        && pty_for_titles.has_active_agy_swarm_workers(&terminal_id);
                     if agent == Some(offdesk_protocol::RunAgent::Antigravity) {
                         let signal = agy_status
                             .entry(terminal_id.clone())
                             .or_default()
-                            .poll(screen.agent_working == Some(true), attention.is_some());
+                            .poll(
+                                screen.agent_working == Some(true) || swarm_workers_active,
+                                attention.is_some(),
+                            );
                         if let Some(signal) = signal {
                             // "hooks": the hub only accepts hooks/report from a node, and
                             // the status line is agy's stand-in for lifecycle hooks
@@ -795,7 +801,11 @@ impl HubConnection {
                                     | offdesk_protocol::RunAgent::Antigravity
                             )
                         })
-                        .and(screen.agent_working);
+                        .and(if swarm_workers_active {
+                            Some(true)
+                        } else {
+                            screen.agent_working
+                        });
                     let activity_ms = terminal_activity(
                         last_sent,
                         output_ms,
@@ -1490,6 +1500,7 @@ async fn handle_hub_message(
                         usage: checked.usage,
                         reset: checked.reset,
                         has_earlier: checked.has_earlier,
+                        swarm_members: checked.swarm_members,
                     },
                     Ok(None) => MachineToHub::AgentTranscriptResult {
                         request_id,
@@ -1498,6 +1509,7 @@ async fn handle_hub_message(
                         usage: None,
                         reset: false,
                         has_earlier: None,
+                        swarm_members: Vec::new(),
                     },
                     Err(error) => MachineToHub::AgentTranscriptError { request_id, error },
                 };
@@ -1610,6 +1622,7 @@ async fn handle_hub_message(
                         usage: checked.usage,
                         reset: checked.reset,
                         has_earlier: checked.has_earlier,
+                        swarm_members: checked.swarm_members,
                     },
                     Ok(None) => MachineToHub::AgentTranscriptResult {
                         request_id,
@@ -1618,6 +1631,7 @@ async fn handle_hub_message(
                         usage: None,
                         reset: false,
                         has_earlier: None,
+                        swarm_members: Vec::new(),
                     },
                     Err(error) => MachineToHub::AgentTranscriptError { request_id, error },
                 };

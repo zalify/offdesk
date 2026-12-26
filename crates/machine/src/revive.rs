@@ -361,76 +361,11 @@ pub fn sanitize_agy_argv(argv: &[String], conversation_id: &str) -> Vec<String> 
 /// prefers `.../antigravity-cli/presence/<uuid>.lock`, and when no presence lock
 /// is open (e.g. a zero-turn `agy` session) falls back to its open SQLite
 /// database handle `.../antigravity-cli/conversations/<uuid>.db{,-wal,-shm}`.
+///
+/// Supports Antigravity Swarm mode where multiple presence/conversation files are
+/// open simultaneously by disambiguating to the coordinator via `swarm/members.json`.
 pub fn agy_conversation_id_from_files(files: &[PathBuf]) -> Option<String> {
-    let mut from_presence: Option<String> = None;
-    let mut presence_ambiguous = false;
-    let mut from_conversations: Option<String> = None;
-    let mut conversations_ambiguous = false;
-
-    for path in files {
-        let Some(name) = path.file_name().and_then(|s| s.to_str()) else {
-            continue;
-        };
-        let Some(parent_dir) = path.parent() else {
-            continue;
-        };
-        let Some(parent_name) = parent_dir.file_name().and_then(|s| s.to_str()) else {
-            continue;
-        };
-        let Some(root_dir) = parent_dir.parent() else {
-            continue;
-        };
-        if root_dir.file_name().and_then(|s| s.to_str()) != Some("antigravity-cli") {
-            continue;
-        }
-
-        let (id, is_presence) = match parent_name {
-            "presence" => match name.strip_suffix(".lock") {
-                Some(id) => (id, true),
-                None => continue,
-            },
-            "conversations" => match name
-                .strip_suffix(".db")
-                .or_else(|| name.strip_suffix(".db-wal"))
-                .or_else(|| name.strip_suffix(".db-shm"))
-            {
-                Some(id) => (id, false),
-                None => continue,
-            },
-            _ => continue,
-        };
-
-        if uuid::Uuid::parse_str(id).is_err() {
-            continue;
-        }
-
-        if is_presence {
-            if let Some(existing) = &from_presence {
-                if existing != id {
-                    presence_ambiguous = true;
-                }
-            } else {
-                from_presence = Some(id.to_string());
-            }
-        } else if let Some(existing) = &from_conversations {
-            if existing != id {
-                conversations_ambiguous = true;
-            }
-        } else {
-            from_conversations = Some(id.to_string());
-        }
-    }
-
-    if presence_ambiguous {
-        return None;
-    }
-    if from_presence.is_some() {
-        return from_presence;
-    }
-    if conversations_ambiguous {
-        return None;
-    }
-    from_conversations
+    crate::agent_transcript::agy_conversation_root_from_files(files).map(|(_, id)| id)
 }
 
 // ── Claude session identity ─────────────────────────────────────────
@@ -624,10 +559,8 @@ fn resume_command_for_pane(
     }
 
     let conversation = agy_conversation?;
-    let [pid] = agy_pids.as_slice() else {
-        return None;
-    };
-    let argv = read_argv(*pid)?;
+    let pid = crate::agent_transcript::pick_root_agy_pid(processes, pane_pid)?;
+    let argv = read_argv(pid)?;
     Some(Some(ResumeCommand {
         agent: AgentKind::Antigravity,
         argv: sanitize_agy_argv(&argv, &conversation),
@@ -646,11 +579,9 @@ pub fn resolve_resume_commands(
         let tmux_name = crate::pty::tmux_session_name(id);
         let codex_thread = crate::codex_title::thread_id_for_pane(pane, &processes);
         let agy_conversation = pane.pid.and_then(|pane_pid| {
-            let pids = crate::codex_title::find_named_descendants(&processes, pane_pid, "agy");
-            let [pid] = pids.as_slice() else {
-                return None;
-            };
-            agy_conversation_id_from_files(&crate::codex_title::open_files(*pid))
+            crate::agent_transcript::ordered_agy_pids(&processes, pane_pid)
+                .into_iter()
+                .find_map(|pid| agy_conversation_id_from_files(&crate::codex_title::open_files(pid)))
         });
         if let Some(command) = resume_command_for_pane(
             pane,
