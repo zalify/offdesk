@@ -131,6 +131,10 @@ pub struct TerminalBotRow {
     pub due_label: Option<String>,
     /// Optional one-line progress/blocker note (max 40 chars).
     pub status_text: Option<String>,
+    /// Runtime mode: `"pty"` (legacy PTY terminal) or `"structured"` (native Wave 2 driver).
+    pub runtime_mode: String,
+    /// Bound `agent_sessions.id` when `runtime_mode == "structured"`.
+    pub structured_session_id: Option<String>,
 }
 
 /// Categories of system notifications a Bot can emit to the owner.
@@ -184,7 +188,8 @@ impl TerminalBotRow {
 const BOT_COLUMNS: &str = "id, user_id, space_id, terminal_id, machine_id, name, handle, role, engine, \
      agent_session_ref, created_at, updated_at, archived_at, is_manager, dossier_version, dossier_notices, \
      sleep_state, hibernated_at, keep_awake, idle_ttl_minutes, resume_json, group_name, inject_notes, \
-     notify_muted, notify_on_permission, notify_on_done, notify_on_error, due_at, due_label, status_text";
+     notify_muted, notify_on_permission, notify_on_done, notify_on_error, due_at, due_label, status_text, \
+     runtime_mode, structured_session_id";
 
 fn bot_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<TerminalBotRow> {
     let sleep_state_str: String = row.get(16)?;
@@ -219,6 +224,8 @@ fn bot_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<TerminalBotRow> {
         due_at: row.get(27)?,
         due_label: row.get(28)?,
         status_text: row.get(29)?,
+        runtime_mode: row.get(30)?,
+        structured_session_id: row.get(31)?,
     })
 }
 
@@ -377,6 +384,19 @@ pub fn init_schema(conn: &Connection) -> rusqlite::Result<()> {
     if !super::column_exists(conn, "terminal_bots", "status_text")? {
         conn.execute("ALTER TABLE terminal_bots ADD COLUMN status_text TEXT", [])?;
     }
+    // Wave 3: Structured runtime mode (`pty` | `structured`) and bound `agent_sessions.id`.
+    if !super::column_exists(conn, "terminal_bots", "runtime_mode")? {
+        conn.execute(
+            "ALTER TABLE terminal_bots ADD COLUMN runtime_mode TEXT NOT NULL DEFAULT 'pty'",
+            [],
+        )?;
+    }
+    if !super::column_exists(conn, "terminal_bots", "structured_session_id")? {
+        conn.execute(
+            "ALTER TABLE terminal_bots ADD COLUMN structured_session_id TEXT",
+            [],
+        )?;
+    }
     // Batch 4 (delegation): who handed an item over (NULL = owner/self) and what kind of
     // work it is (`general` | `code`; code items need a PR or diff to enter review).
     if !super::column_exists(conn, "bot_work_items", "requested_by_bot_id")? {
@@ -418,7 +438,10 @@ pub fn init_schema(conn: &Connection) -> rusqlite::Result<()> {
             ON bot_work_items(requested_by_bot_id) WHERE requested_by_bot_id IS NOT NULL;
          CREATE UNIQUE INDEX IF NOT EXISTS idx_terminal_bots_manager
             ON terminal_bots(user_id, COALESCE(space_id, ''))
-            WHERE is_manager = 1 AND archived_at IS NULL;",
+            WHERE is_manager = 1 AND archived_at IS NULL;
+         CREATE INDEX IF NOT EXISTS idx_terminal_bots_structured_session
+            ON terminal_bots(structured_session_id)
+            WHERE archived_at IS NULL AND structured_session_id IS NOT NULL;",
     )
 }
 
@@ -1095,6 +1118,131 @@ pub fn set_runtime_target(
         } else if let Some(bot) = find_bot_by_id(conn, bot_id)? {
             super::bot_dossier::ensure_notice(conn, &bot)?;
         }
+    }
+    Ok(changed > 0)
+}
+
+/// Update a non-archived Bot's `runtime_mode` (`"pty"` or `"structured"`) and bound
+/// `structured_session_id`.
+pub fn update_bot_runtime_mode(
+    conn: &Connection,
+    bot_id: &str,
+    runtime_mode: &str,
+    structured_session_id: Option<&str>,
+) -> rusqlite::Result<bool> {
+    let now = now_ms();
+    let changed = conn.execute(
+        "UPDATE terminal_bots
+         SET runtime_mode = ?1,
+             structured_session_id = ?2,
+             updated_at = ?3
+         WHERE id = ?4 AND archived_at IS NULL",
+        params![runtime_mode, structured_session_id, now, bot_id],
+    )?;
+    Ok(changed > 0)
+}
+
+/// Look up the active (non-archived) Terminal Bot bound to a structured `agent_sessions.id`.
+pub fn find_active_bot_by_structured_session(
+    conn: &Connection,
+    session_id: &str,
+) -> rusqlite::Result<Option<TerminalBotRow>> {
+    let sid = session_id.trim();
+    if sid.is_empty() {
+        return Ok(None);
+    }
+    conn.query_row(
+        &format!(
+            "SELECT {BOT_COLUMNS} FROM terminal_bots
+             WHERE structured_session_id = ?1 AND archived_at IS NULL
+             LIMIT 1"
+        ),
+        params![sid],
+        bot_row,
+    )
+    .optional()
+}
+
+/// Persist a structured Bot's mode, bound session, engine, and Active sleep state.
+pub fn set_structured_runtime(
+    conn: &Connection,
+    bot_id: &str,
+    engine: &str,
+    structured_session_id: &str,
+    clear_agent_session_ref: bool,
+) -> rusqlite::Result<bool> {
+    let now = now_ms();
+    let changed = if clear_agent_session_ref {
+        conn.execute(
+            "UPDATE terminal_bots
+             SET runtime_mode = 'structured',
+                 structured_session_id = ?1,
+                 engine = ?2,
+                 sleep_state = 'active',
+                 hibernated_at = NULL,
+                 agent_session_ref = NULL,
+                 updated_at = ?3
+             WHERE id = ?4 AND archived_at IS NULL",
+            params![structured_session_id, engine, now, bot_id],
+        )?
+    } else {
+        conn.execute(
+            "UPDATE terminal_bots
+             SET runtime_mode = 'structured',
+                 structured_session_id = ?1,
+                 engine = ?2,
+                 sleep_state = 'active',
+                 hibernated_at = NULL,
+                 updated_at = ?3
+             WHERE id = ?4 AND archived_at IS NULL",
+            params![structured_session_id, engine, now, bot_id],
+        )?
+    };
+    Ok(changed > 0)
+}
+
+/// Transition a structured Bot back to PTY mode, persisting optional carried-over
+/// `agent_session_ref` + `resume_json` and marking the PTY `hibernated` so the caller
+/// can immediately wake it via `ensure_bot_awake`.
+pub fn restore_pty_from_structured(
+    conn: &Connection,
+    bot_id: &str,
+    terminal_id: &str,
+    engine: Option<&str>,
+    agent_session_ref: Option<&str>,
+    resume_json: &str,
+    hibernated_at: i64,
+) -> rusqlite::Result<bool> {
+    let now = now_ms();
+    let changed = conn.execute(
+        "UPDATE terminal_bots
+         SET runtime_mode = 'pty',
+             structured_session_id = NULL,
+             engine = COALESCE(?1, engine),
+             agent_session_ref = ?2,
+             resume_json = ?3,
+             sleep_state = 'hibernated',
+             hibernated_at = ?4,
+             updated_at = ?5
+         WHERE id = ?6 AND archived_at IS NULL",
+        params![
+            engine,
+            agent_session_ref,
+            resume_json,
+            hibernated_at,
+            now,
+            bot_id
+        ],
+    )?;
+    if !terminal_id.trim().is_empty() {
+        let _ = conn.execute(
+            "UPDATE terminal_sessions
+             SET resume_json = ?1,
+                 agent_session_ref = ?2,
+                 hibernated_at = COALESCE(hibernated_at, ?3)
+             WHERE id = ?4 AND destroyed_at IS NULL",
+            params![resume_json, agent_session_ref, hibernated_at, terminal_id],
+        );
     }
     Ok(changed > 0)
 }
@@ -2346,13 +2494,22 @@ pub fn bot_views(
             }
         };
         let machine_online = online_machines.contains(&machine_id);
+        let structured_session = if bot.runtime_mode == "structured" {
+            bot.structured_session_id
+                .as_deref()
+                .and_then(|sid| super::agent_sessions::find_session(conn, sid).ok().flatten())
+        } else {
+            None
+        };
         let run = if bot.terminal_id.trim().is_empty() {
             None
         } else {
             agent_runs::latest_for_terminal(conn, &bot.terminal_id)?
         };
-        // Keep `engine` accurate across runtime switches (waking/hibernated) and live runs.
-        if matches!(
+        // Keep `engine` accurate across structured sessions, runtime switches, and live runs.
+        if let Some(ref ss) = structured_session {
+            bot.engine = Some(ss.agent_kind.clone());
+        } else if matches!(
             bot.sleep_state,
             BotSleepState::Hibernated | BotSleepState::Waking | BotSleepState::WakeFailed
         ) {
@@ -2370,17 +2527,64 @@ pub fn bot_views(
                 .or_else(|| run.as_ref().map(|r| r.agent))
                 .map(|a| a.as_str().to_string());
         }
-        let run_reporting = match &run {
-            Some(run) => agent_runs::has_hook_signal(conn, &run.id)?,
-            None => false,
-        };
-        let stuck_reason = if stale.contains(&bot.id) {
-            Some("stale_item".to_string())
-        } else if run.as_ref().is_some_and(|r| r.status == offdesk_protocol::AgentRunStatus::Error) {
-            Some("run_error".to_string())
-        } else {
-            None
-        };
+        let (effective_cwd, effective_reachable, agent_present, run_status, run_reporting, stuck_reason) =
+            if let Some(ref ss) = structured_session {
+                let effective_cwd = cwd.or_else(|| {
+                    let c = ss.cwd.trim();
+                    (!c.is_empty()).then(|| c.to_string())
+                });
+                let live_driver = matches!(
+                    ss.status.as_str(),
+                    "starting" | "working" | "asked" | "idle"
+                );
+                let mapped_status = match ss.status.as_str() {
+                    "starting" => Some("starting".to_string()),
+                    "working" => Some("working".to_string()),
+                    "asked" => Some("waiting".to_string()),
+                    "idle" => Some("idle".to_string()),
+                    "error" => Some("error".to_string()),
+                    "disconnected" => Some("idle".to_string()),
+                    _ => None,
+                };
+                let stuck = if stale.contains(&bot.id) {
+                    Some("stale_item".to_string())
+                } else if ss.status == "error" {
+                    Some("run_error".to_string())
+                } else {
+                    None
+                };
+                (
+                    effective_cwd,
+                    machine_online,
+                    live_driver,
+                    mapped_status,
+                    true,
+                    stuck,
+                )
+            } else {
+                let run_reporting = match &run {
+                    Some(run) => agent_runs::has_hook_signal(conn, &run.id)?,
+                    None => false,
+                };
+                let stuck_reason = if stale.contains(&bot.id) {
+                    Some("stale_item".to_string())
+                } else if run
+                    .as_ref()
+                    .is_some_and(|r| r.status == offdesk_protocol::AgentRunStatus::Error)
+                {
+                    Some("run_error".to_string())
+                } else {
+                    None
+                };
+                (
+                    cwd,
+                    reachable,
+                    run.as_ref().is_some_and(agent_runs::agent_present),
+                    run.as_ref().map(|r| r.status.as_str().to_string()),
+                    run_reporting,
+                    stuck_reason,
+                )
+            };
         let mut sessions = sessions_by_bot.remove(&bot.id).unwrap_or_default();
         if !bot.terminal_id.is_empty()
             && !primary_destroyed
@@ -2403,12 +2607,12 @@ pub fn bot_views(
             open_asks: asks.get(&bot.id).copied().unwrap_or(0),
             open_reviews: reviews.get(&bot.id).copied().unwrap_or(0),
             terminal_title: title,
-            cwd,
-            reachable,
+            cwd: effective_cwd,
+            reachable: effective_reachable,
             machine_online,
             stuck_reason,
-            agent_present: run.as_ref().is_some_and(agent_runs::agent_present),
-            run_status: run.as_ref().map(|r| r.status.as_str().to_string()),
+            agent_present,
+            run_status,
             run_reporting,
             last_text: preview.map(|p| p.text.clone()),
             last_role: preview.map(|p| p.role.clone()),
@@ -3401,5 +3605,67 @@ pub(crate) mod tests {
             )
             .unwrap();
         }
+    }
+
+    #[test]
+    fn runtime_mode_migration_helpers_and_structured_bot_view() {
+        let conn = test_conn();
+        add_terminal(&conn, "t1", "m1");
+        // Idempotent re-init keeps schema healthy.
+        init_schema(&conn).unwrap();
+        assert!(crate::db::column_exists(&conn, "terminal_bots", "runtime_mode").unwrap());
+        assert!(crate::db::column_exists(&conn, "terminal_bots", "structured_session_id").unwrap());
+
+        let bot = adopt(&conn, "t1", "StructBot").unwrap();
+        assert_eq!(bot.runtime_mode, "pty");
+        assert_eq!(bot.structured_session_id, None);
+        assert!(find_active_bot_by_structured_session(&conn, "s-struct-1")
+            .unwrap()
+            .is_none());
+
+        // Insert a structured agent_session and link it via update_bot_runtime_mode.
+        crate::db::agent_sessions::insert_session(
+            &conn,
+            "s-struct-1",
+            "u1",
+            "m1",
+            offdesk_protocol::AgentKind::Claude,
+            "/work/project",
+            "StructBot",
+            offdesk_protocol::AgentSessionStatus::Idle,
+            true,
+            None,
+            Some("claude-opus-4-6"),
+        )
+        .unwrap();
+        assert!(update_bot_runtime_mode(&conn, &bot.id, "structured", Some("s-struct-1")).unwrap());
+
+        let found = find_active_bot_by_structured_session(&conn, "s-struct-1")
+            .unwrap()
+            .expect("active bot found by structured_session_id");
+        assert_eq!(found.id, bot.id);
+        assert_eq!(found.runtime_mode, "structured");
+        assert_eq!(found.structured_session_id.as_deref(), Some("s-struct-1"));
+
+        // Blank session id never matches.
+        assert!(find_active_bot_by_structured_session(&conn, "   ")
+            .unwrap()
+            .is_none());
+
+        // bot_views surfaces runtime_mode, structured_session_id, cwd, reachable, agent_present, run_status.
+        let view = view_of(&conn, &bot.id, &HashMap::new(), &["m1"]);
+        let json = serde_json::to_value(&view).unwrap();
+        assert_eq!(json["runtime_mode"], "structured");
+        assert_eq!(json["structured_session_id"], "s-struct-1");
+        assert_eq!(view.bot.engine.as_deref(), Some("claude"));
+        assert!(view.reachable);
+        assert!(view.agent_present);
+        assert_eq!(view.run_status.as_deref(), Some("idle"));
+
+        // Archived bot is excluded from find_active_bot_by_structured_session.
+        archive_bot(&conn, "u1", &bot.id).unwrap();
+        assert!(find_active_bot_by_structured_session(&conn, "s-struct-1")
+            .unwrap()
+            .is_none());
     }
 }

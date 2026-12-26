@@ -12,12 +12,18 @@ pub use agent_rewind::{RewindError, RewindOutcome};
 pub use bot_skills::BotSkillsRpcError;
 pub use mcp_servers::McpServersError;
 mod bot_hibernation;
+mod structured_bots;
 mod terminal_reload;
 pub use terminal_reload::ReloadError;
 pub use agent_runs::{AnswerError, StartError, START_TIMEOUT};
 pub use bot_hibernation::{
     BotRuntimeInfo, HibernateError, RestartBotRequest, SwitchBotModelRequest,
     SwitchRuntimeError, SwitchRuntimeRequest, SwitchTerminalRuntimeRequest, WakeError,
+};
+pub use structured_bots::{StructuredModeError, SwitchRuntimeModeRequest};
+pub(crate) use structured_bots::{
+    build_structured_session_env_vars, build_structured_session_system_prompt,
+    is_structured_session_inactive,
 };
 use offdesk_protocol::{
     AgentBrowserController, AgentBrowserHandoff, AgentBrowserInfo, AgentBrowserInputEvent,
@@ -613,6 +619,9 @@ pub struct MachineManager {
     /// How long to wait before marking a keepalive-capable node's agent sessions
     /// disconnected after its WS drops (survives Hub blue-green restarts / brief blips).
     agent_session_disconnect_grace_duration: Duration,
+    /// Derived Vault encryption key set once at Hub startup so background structured
+    /// session resumes can resolve project Vault secrets alongside `OFFDESK_TERMINAL_ID`.
+    vault_key: std::sync::OnceLock<[u8; 32]>,
 }
 
 impl MachineManager {
@@ -725,6 +734,7 @@ impl MachineManager {
             bloat_recycle_bots: Arc::new(std::sync::Mutex::new(std::collections::HashSet::new())),
             agent_session_disconnect_grace: Arc::new(std::sync::Mutex::new(HashMap::new())),
             agent_session_disconnect_grace_duration: Duration::from_secs(60),
+            vault_key: std::sync::OnceLock::new(),
         }
     }
 
@@ -1184,6 +1194,21 @@ impl MachineManager {
                         None => dir_block.clone(),
                     });
                 }
+                let env_vars = self
+                    .db
+                    .get()
+                    .ok()
+                    .map(|conn| {
+                        build_structured_session_env_vars(
+                            &conn,
+                            user_id,
+                            &bot.cwd,
+                            &bot.id,
+                            self.effective_vault_key(None),
+                            None,
+                        )
+                    })
+                    .unwrap_or_default();
                 let resumed = self
                     .send_to_machine(
                         &bot.machine_id,
@@ -1195,7 +1220,7 @@ impl MachineManager {
                             resume_acp_session_id: bot.acp_session_id.clone(),
                             model_id: bot.requested_model_id.clone(),
                             initial_seq: Some(bot.last_event_seq.max(0) as u64),
-                            env_vars: HashMap::new(),
+                            env_vars,
                             system_prompt_extra,
                             sandbox: None,
                         },

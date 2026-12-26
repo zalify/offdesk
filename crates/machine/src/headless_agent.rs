@@ -524,14 +524,18 @@ impl HeadlessActor {
                          for showing results to people outside Offdesk — only use it when the user asked for \
                          a shareable/public link.",
                     );
-                    if !self.env_vars.is_empty() {
-                        let mut keys: Vec<&str> =
-                            self.env_vars.keys().map(String::as_str).collect();
-                        keys.sort_unstable();
+                    let mut secret_keys: Vec<&str> = self
+                        .env_vars
+                        .keys()
+                        .map(String::as_str)
+                        .filter(|k| *k != "OFFDESK_TERMINAL_ID")
+                        .collect();
+                    if !secret_keys.is_empty() {
+                        secret_keys.sort_unstable();
                         sys.push_str(&format!(
                             " Scoped Vault credentials are pre-injected in your environment as: {}. \
                              Use them via `$VAR` without printing raw secret values.",
-                            keys.join(", ")
+                            secret_keys.join(", ")
                         ));
                     }
                     if let Some(extra) = self
@@ -644,7 +648,8 @@ impl HeadlessActor {
         for (name, secret) in &self.env_vars {
             if matches!(
                 name.as_str(),
-                "OFFDESK_SANDBOX_API_URL"
+                "OFFDESK_TERMINAL_ID"
+                    | "OFFDESK_SANDBOX_API_URL"
                     | "OFFDESK_SANDBOX_CUSTOMER_ID"
                     | "JIASHUN_OUTPUTS_DIR"
                     | "JIASHUN_GAPS_DIR"

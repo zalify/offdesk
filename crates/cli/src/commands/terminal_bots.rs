@@ -214,6 +214,12 @@ pub struct TerminalBot {
     /// Optional stored default engine from the Hub (`claude`, `codex`, `antigravity`).
     #[serde(default)]
     pub engine: Option<String>,
+    /// Runtime mode (`pty` or `structured`).
+    #[serde(default)]
+    pub runtime_mode: Option<String>,
+    /// Bound `agent_sessions.id` when running in `structured` mode.
+    #[serde(default)]
+    pub structured_session_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -870,6 +876,67 @@ pub async fn restart(
     super::out_line(&format!(
         "Restarted Bot {} (@{}) in place{}.",
         updated.name, updated.handle, suffix
+    ));
+    Ok(())
+}
+
+pub async fn runtime_mode(
+    client: &HubClient,
+    bot: String,
+    mode: String,
+    carry_context: bool,
+    force: bool,
+    json_out: bool,
+) -> Result<(), CliError> {
+    let target = target_bot(client, Some(&bot)).await?;
+    let path = format!("/terminal-bots/{}/runtime-mode", target.id);
+    let body = json!({
+        "mode": mode,
+        "carry_context": carry_context,
+        "force": force,
+    });
+    let raw: Value = client
+        .call_bot(
+            Method::POST,
+            &path,
+            Some(&body),
+            terminal_id_from_env().as_deref(),
+        )
+        .await?;
+    if json_out {
+        super::out_line(&super::json_pretty(&raw)?);
+        return Ok(());
+    }
+    let updated = raw
+        .get("bot")
+        .cloned()
+        .and_then(|v| from_value::<TerminalBot>(v).ok())
+        .unwrap_or(target);
+    let sid = raw
+        .get("structured_session_id")
+        .and_then(|v| v.as_str())
+        .or(updated.structured_session_id.as_deref())
+        .filter(|s| !s.is_empty());
+    let effective_mode = updated.runtime_mode.as_deref().unwrap_or(&mode);
+    let resumed = raw
+        .get("resumed_session_ref")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty());
+    let mut details = Vec::new();
+    if let Some(sid) = sid {
+        details.push(format!("session={}", short_id(sid)));
+    }
+    if let Some(r) = resumed {
+        details.push(format!("resumed={}", short_id(r)));
+    }
+    let detail_str = if details.is_empty() {
+        String::new()
+    } else {
+        format!(" ({})", details.join(", "))
+    };
+    super::out_line(&format!(
+        "Switched Bot {} (@{}) runtime mode to {}{}.",
+        updated.name, updated.handle, effective_mode, detail_str
     ));
     Ok(())
 }
@@ -1712,6 +1779,8 @@ mod tests {
             status_text: None,
             is_manager: false,
             engine: None,
+            runtime_mode: None,
+            structured_session_id: None,
         }
     }
 

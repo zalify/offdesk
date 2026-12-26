@@ -75,6 +75,14 @@ pub(crate) async fn kick_delivery(state: &AppState, user_id: &str, bot_id: &str)
         due.iter().filter(|m| !m.needs_new_chat).map(|m| m.to_terminal_id.as_str()).collect();
     terminals.sort_unstable();
     terminals.dedup();
+    if bot.runtime_mode == "structured" && bot.structured_session_id.is_some() {
+        if bot.terminal_id.trim().is_empty() {
+            state.manager.deliver_due_bot_messages().await;
+        } else {
+            state.manager.deliver_bot_messages_for_terminal(&bot.terminal_id).await;
+        }
+        return;
+    }
     for terminal_id in terminals {
         if !terminal_id.trim().is_empty() {
             let sleep_state = state

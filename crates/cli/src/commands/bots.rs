@@ -154,6 +154,23 @@ pub enum BotAction {
         #[arg(long)]
         json: bool,
     },
+    /// Switch a Terminal Bot's runtime mode between native structured driver (`structured`) and PTY (`pty`)
+    RuntimeMode {
+        /// Bot @handle or id
+        bot: String,
+        /// Target runtime mode (`structured` or `pty`)
+        #[arg(value_parser = ["structured", "pty"])]
+        mode: String,
+        /// Do not carry conversation context across the mode switch
+        #[arg(long)]
+        no_carry_context: bool,
+        /// Force switch even if the Bot is currently busy
+        #[arg(long)]
+        force: bool,
+        /// Machine-readable JSON on stdout
+        #[arg(long)]
+        json: bool,
+    },
     /// Fork an existing terminal session into a new independent Terminal Bot
     Fork {
         /// Terminal session id or unique prefix
@@ -567,6 +584,16 @@ pub async fn run(client: &HubClient, action: BotAction) -> Result<(), CliError> 
         BotAction::Restore { bot, json } => super::terminal_bots::restore(client, bot, json).await,
         BotAction::Restart { bot, force, fresh, json } => {
             super::terminal_bots::restart(client, bot, force, fresh, json).await
+        }
+        BotAction::RuntimeMode {
+            bot,
+            mode,
+            no_carry_context,
+            force,
+            json,
+        } => {
+            super::terminal_bots::runtime_mode(client, bot, mode, !no_carry_context, force, json)
+                .await
         }
         BotAction::Fork {
             terminal_id,

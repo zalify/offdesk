@@ -1,6 +1,6 @@
 mod agent_browser;
 pub(crate) mod agent_runs;
-mod agent_sessions;
+pub(crate) mod agent_sessions;
 mod api_tokens;
 mod auth;
 mod side_chats;

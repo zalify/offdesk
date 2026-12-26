@@ -4128,6 +4128,49 @@ mod tests {
     }
 
     #[test]
+    fn bot_runtime_mode_subcommand_parses_flags_and_validates_mode() {
+        let cli = parse(&[
+            "bot",
+            "runtime-mode",
+            "@probe",
+            "structured",
+            "--no-carry-context",
+            "--force",
+            "--json",
+        ])
+        .unwrap();
+        assert!(matches!(
+            cli.command,
+            Commands::Bot {
+                action: commands::bots::BotAction::RuntimeMode {
+                    ref bot,
+                    ref mode,
+                    no_carry_context: true,
+                    force: true,
+                    json: true,
+                }
+            } if bot == "@probe" && mode == "structured"
+        ));
+
+        let pty = parse(&["bot", "runtime-mode", "@probe", "pty"]).unwrap();
+        assert!(matches!(
+            pty.command,
+            Commands::Bot {
+                action: commands::bots::BotAction::RuntimeMode {
+                    ref bot,
+                    ref mode,
+                    no_carry_context: false,
+                    force: false,
+                    json: false,
+                }
+            } if bot == "@probe" && mode == "pty"
+        ));
+
+        assert!(parse(&["bot", "runtime-mode", "@probe", "invalid"]).is_err());
+        assert!(parse(&["bot", "runtime-mode", "@probe"]).is_err());
+    }
+
+    #[test]
     fn token_and_webhook_arguments_never_shadow_the_hub_url_or_token() {
         // A positional named like a global flag would replace the hub's token or URL
         let cli = parse(&["tokens", "rm", "t3"]).unwrap();

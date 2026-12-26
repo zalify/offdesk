@@ -969,7 +969,7 @@ impl MachineManager {
         user_id: &str,
         bot_id: &str,
     ) -> Result<BotRuntimeInfo, SwitchRuntimeError> {
-        let (bot, current_agent) = {
+        let (bot, current_agent, structured_info) = {
             let conn = self
                 .db
                 .get()
@@ -978,24 +978,41 @@ impl MachineManager {
                 .map_err(|e| SwitchRuntimeError::Internal(e.to_string()))?
                 .filter(|b| b.archived_at.is_none())
                 .ok_or_else(|| SwitchRuntimeError::NotFound("Bot not found".into()))?;
-            let run = agent_runs::latest_for_terminal(&conn, &bot.terminal_id)
-                .ok()
-                .flatten();
-            let current = match bot.sleep_state {
-                BotSleepState::Active => run
+            if bot.runtime_mode == "structured" {
+                let ss = bot
+                    .structured_session_id
+                    .as_deref()
+                    .and_then(|sid| crate::db::agent_sessions::find_session(&conn, sid).ok().flatten());
+                let engine = ss
                     .as_ref()
-                    .filter(|r| r.ended_at.is_none() && r.agent != RunAgent::Other)
-                    .map(|r| r.agent)
-                    .or_else(|| bot.parsed_resume().and_then(|s| s.agent))
-                    .or_else(|| bot.engine.as_deref().map(RunAgent::from_name))
-                    .filter(|a| *a != RunAgent::Other),
-                _ => bot
-                    .parsed_resume()
-                    .and_then(|s| s.agent)
-                    .or_else(|| bot.engine.as_deref().map(RunAgent::from_name))
-                    .filter(|a| *a != RunAgent::Other),
-            };
-            (bot, current)
+                    .map(|s| s.agent_kind.clone())
+                    .or_else(|| bot.engine.clone());
+                let model = ss.as_ref().and_then(|s| {
+                    s.current_model_id
+                        .clone()
+                        .or_else(|| s.requested_model_id.clone())
+                });
+                (bot, None, Some((engine, model)))
+            } else {
+                let run = agent_runs::latest_for_terminal(&conn, &bot.terminal_id)
+                    .ok()
+                    .flatten();
+                let current = match bot.sleep_state {
+                    BotSleepState::Active => run
+                        .as_ref()
+                        .filter(|r| r.ended_at.is_none() && r.agent != RunAgent::Other)
+                        .map(|r| r.agent)
+                        .or_else(|| bot.parsed_resume().and_then(|s| s.agent))
+                        .or_else(|| bot.engine.as_deref().map(RunAgent::from_name))
+                        .filter(|a| *a != RunAgent::Other),
+                    _ => bot
+                        .parsed_resume()
+                        .and_then(|s| s.agent)
+                        .or_else(|| bot.engine.as_deref().map(RunAgent::from_name))
+                        .filter(|a| *a != RunAgent::Other),
+                };
+                (bot, current, None)
+            }
         };
 
         let (installed_agents, reachable) = {
@@ -1010,6 +1027,18 @@ impl MachineManager {
                 None => (Vec::new(), false),
             }
         };
+
+        if let Some((engine, model)) = structured_info {
+            return Ok(BotRuntimeInfo {
+                bot_id: bot.id,
+                terminal_id: bot.terminal_id,
+                machine_id: bot.machine_id,
+                engine,
+                model,
+                sleep_state: bot.sleep_state,
+                installed_agents,
+            });
+        }
 
         let live_model = if bot.sleep_state == BotSleepState::Active && reachable {
             match tokio::time::timeout(
@@ -1093,6 +1122,14 @@ impl MachineManager {
             };
             (bot, current, run)
         };
+
+        if bot.runtime_mode == "structured" {
+            if let Some(ref sid) = bot.structured_session_id {
+                return self
+                    .switch_structured_bot_model(user_id, &bot, sid, req, effort, model_req)
+                    .await;
+            }
+        }
 
         let (online, supported, reachable, installed_agents) = {
             let machines = self.machines.lock().await;
@@ -1929,7 +1966,10 @@ impl MachineManager {
             let mut candidates = Vec::new();
             let mut bloat_recycle_candidates: Vec<TerminalBotRow> = Vec::new();
             for bot in bots {
-                if bot.terminal_id.is_empty() || bot.sleep_state != BotSleepState::Active {
+                if bot.runtime_mode == "structured"
+                    || bot.terminal_id.is_empty()
+                    || bot.sleep_state != BotSleepState::Active
+                {
                     continue;
                 }
                 let Some(term) = terminals.get(&bot.terminal_id).filter(|t| t.reachable) else {
@@ -2595,6 +2635,14 @@ impl MachineManager {
                 .ok_or_else(|| HibernateError::NotFound("Bot not found".into()))?
         };
 
+        if bot.runtime_mode == "structured" {
+            if let Some(ref sid) = bot.structured_session_id {
+                return self
+                    .restart_structured_bot(user_id, &bot, sid, req.fresh)
+                    .await;
+            }
+        }
+
         if bot.terminal_id.trim().is_empty() {
             return Err(HibernateError::Conflict(
                 "Bot has no terminal session to restart".into(),
@@ -2894,6 +2942,24 @@ impl MachineManager {
                 .filter(|b| b.archived_at.is_none())
                 .ok_or_else(|| SwitchRuntimeError::NotFound("Bot not found".into()))?
         };
+
+        if bot.runtime_mode == "structured" {
+            if let Some(ref sid) = bot.structured_session_id {
+                let carried_messages = self
+                    .switch_structured_bot_engine(
+                        user_id,
+                        &bot,
+                        sid,
+                        req.agent,
+                        codex_model.map(str::to_string),
+                        codex_effort.map(str::to_string),
+                        req.carry_context,
+                        req.force,
+                    )
+                    .await?;
+                return Ok(SwitchRuntimeOutcome { carried_messages });
+            }
+        }
 
         // Determine current effective agent before touching anything.
         let (current_agent, latest_run) = {
@@ -3901,6 +3967,20 @@ impl MachineManager {
                 .filter(|b| b.archived_at.is_none())
                 .ok_or(WakeError::NotFound)?
         };
+
+        if initial.runtime_mode == "structured" {
+            if let Some(ref sid) = initial.structured_session_id {
+                self.ensure_structured_session_running(&initial.user_id, sid, None)
+                    .await
+                    .map_err(|e| match e {
+                        super::StructuredModeError::NotFound(_) => WakeError::NotFound,
+                        super::StructuredModeError::BadRequest(m)
+                        | super::StructuredModeError::Conflict(m) => WakeError::Conflict(m),
+                        super::StructuredModeError::Internal(m) => WakeError::Internal(m),
+                    })?;
+                return Ok(BotSleepState::Active);
+            }
+        }
 
         if initial.terminal_id.trim().is_empty() {
             return if initial.sleep_state == BotSleepState::Active {

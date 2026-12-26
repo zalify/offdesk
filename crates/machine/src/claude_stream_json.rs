@@ -1149,7 +1149,8 @@ impl ClaudeStreamJsonActor {
         for (name, secret) in &self.env_vars {
             if matches!(
                 name.as_str(),
-                "OFFDESK_SANDBOX_API_URL"
+                "OFFDESK_TERMINAL_ID"
+                    | "OFFDESK_SANDBOX_API_URL"
                     | "OFFDESK_SANDBOX_CUSTOMER_ID"
                     | "JIASHUN_OUTPUTS_DIR"
                     | "JIASHUN_GAPS_DIR"
@@ -1267,13 +1268,17 @@ fn compose_system_prompt(
     }
 
     let mut sys = String::from(DEFAULT_BOT_SYSTEM_PROMPT);
-    if !env_vars.is_empty() {
-        let mut keys: Vec<&str> = env_vars.keys().map(String::as_str).collect();
-        keys.sort_unstable();
+    let mut secret_keys: Vec<&str> = env_vars
+        .keys()
+        .map(String::as_str)
+        .filter(|k| *k != "OFFDESK_TERMINAL_ID")
+        .collect();
+    if !secret_keys.is_empty() {
+        secret_keys.sort_unstable();
         sys.push_str(&format!(
             " Scoped Vault credentials are pre-injected in your environment as: {}. \
              Use them via `$VAR` without printing raw secret values.",
-            keys.join(", ")
+            secret_keys.join(", ")
         ));
     }
     if let Some(extra) = extra {
@@ -2721,5 +2726,50 @@ log({"event": "eof_exit"})
         let effort_args = with_effort.build_claude_args();
         assert!(effort_args.windows(2).any(|w| w == ["--model", "claude-opus-4-6"]));
         assert!(effort_args.windows(2).any(|w| w == ["--effort", "high"]));
+    }
+
+    #[test]
+    fn offdesk_terminal_id_is_exempt_from_redaction_and_vault_prompt() {
+        let (tx, _rx) = mpsc::channel(8);
+        let mut env_vars = HashMap::new();
+        env_vars.insert(
+            "OFFDESK_TERMINAL_ID".to_string(),
+            "term-bot-uuid-12345".to_string(),
+        );
+        env_vars.insert("MY_API_SECRET".to_string(), "super-secret-value".to_string());
+        let actor = ClaudeStreamJsonActor {
+            session_id: "s-env".to_string(),
+            binary: "/usr/local/bin/claude".to_string(),
+            cwd: "/tmp".to_string(),
+            auto_run: true,
+            cli_session_id: None,
+            model_id: None,
+            seq: 0,
+            env_vars: env_vars.clone(),
+            system_prompt_extra: None,
+            sandbox: None,
+            idle_release_timeout: DEFAULT_IDLE_RELEASE_TIMEOUT,
+            interrupt_grace: DEFAULT_INTERRUPT_GRACE,
+            outbound: tx,
+            ended: Arc::new(AtomicBool::new(false)),
+            live: None,
+            active_turn: false,
+            active_turn_permit: None,
+            pending_permission: None,
+            pending_cancel: None,
+            turn_state: TurnParseState::default(),
+            next_control_req_id: 1,
+            pending_control_requests: HashMap::new(),
+            queued_prompts: VecDeque::new(),
+            idle_deadline: None,
+        };
+
+        let out = actor.redact("tid=term-bot-uuid-12345 secret=super-secret-value".to_string());
+        assert!(out.contains("term-bot-uuid-12345"), "OFFDESK_TERMINAL_ID must not be redacted");
+        assert!(out.contains("[REDACTED:MY_API_SECRET]"));
+
+        let sys = compose_system_prompt(&env_vars, None, false).unwrap();
+        assert!(sys.contains("MY_API_SECRET"));
+        assert!(!sys.contains("OFFDESK_TERMINAL_ID"));
     }
 }

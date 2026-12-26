@@ -1700,7 +1700,8 @@ impl CodexAppServerActor {
         for (name, secret) in &self.env_vars {
             if matches!(
                 name.as_str(),
-                "OFFDESK_SANDBOX_API_URL"
+                "OFFDESK_TERMINAL_ID"
+                    | "OFFDESK_SANDBOX_API_URL"
                     | "OFFDESK_SANDBOX_CUSTOMER_ID"
                     | "JIASHUN_OUTPUTS_DIR"
                     | "JIASHUN_GAPS_DIR"
@@ -3431,5 +3432,42 @@ log({"event": "exit"})
             matches!(m, MachineToHub::AgentSessionExited { .. })
         })
         .await;
+    }
+
+    #[test]
+    fn offdesk_terminal_id_is_exempt_from_redaction() {
+        let (tx, _rx) = mpsc::channel(8);
+        let mut env_vars = HashMap::new();
+        env_vars.insert(
+            "OFFDESK_TERMINAL_ID".to_string(),
+            "term-codex-uuid-9876".to_string(),
+        );
+        env_vars.insert("SECRET_TOKEN".to_string(), "codex-secret-token".to_string());
+        let actor = CodexAppServerActor {
+            session_id: "s-codex-env".to_string(),
+            binary: "codex".to_string(),
+            cwd: "/tmp".to_string(),
+            auto_run: true,
+            thread_id: None,
+            current_model_spec: None,
+            current_model: None,
+            current_effort: None,
+            seq: 0,
+            env_vars,
+            system_prompt_extra: None,
+            sandbox: None,
+            idle_release_timeout: DEFAULT_IDLE_RELEASE_TIMEOUT,
+            outbound: tx,
+            ended: Arc::new(AtomicBool::new(false)),
+            server: None,
+            active_turn: None,
+            pending_approvals: HashMap::new(),
+            queued_prompts: VecDeque::new(),
+            initial_ready_emitted: false,
+        };
+
+        let out = actor.redact("tid=term-codex-uuid-9876 key=codex-secret-token".to_string());
+        assert!(out.contains("term-codex-uuid-9876"));
+        assert!(out.contains("[REDACTED:SECRET_TOKEN]"));
     }
 }
