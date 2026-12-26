@@ -1,7 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
   EXIT_CONFIRM_WINDOW_MS,
-  chooseGuardRearmMethod,
   decideMobileBackAction,
   hasOpenChildOverlayInDom,
   hasRegisteredMobileBackHandler,
@@ -240,18 +239,6 @@ describe("Chromium History Manipulation Intervention guards", () => {
     expect(hasUserActivation({ userActivation: { hasBeenActive: true } })).toBe(true);
     expect(hasUserActivation({})).toBe(true);
     expect(hasUserActivation(null)).toBe(true);
-  });
-
-  it("uses history.forward() instead of pushState when re-arming from popstate", () => {
-    expect(
-      chooseGuardRearmMethod({ fromPopstate: true, hasGuardState: false }),
-    ).toBe("forward");
-    expect(
-      chooseGuardRearmMethod({ fromPopstate: false, hasGuardState: false }),
-    ).toBe("push");
-    expect(
-      chooseGuardRearmMethod({ fromPopstate: true, hasGuardState: true }),
-    ).toBe("none");
   });
 
   it("detects back_forward navigation entries cleanly", () => {

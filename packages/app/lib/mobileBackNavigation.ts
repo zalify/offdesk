@@ -11,18 +11,22 @@ export type RootExitStrategy =
   | "native_history_pop"
   | "keep_guard_and_process_exit";
 
-export type GuardRearmMethod = "none" | "forward" | "push";
-
 /**
  * True when the current document has already received a real user gesture (or
  * when the browser does not implement `navigator.userActivation`).
  *
- * Chromium's History Manipulation Intervention marks the current history entry
- * as `should_skip_on_back_forward_ui = true` whenever a page calls
- * `history.pushState()` before any user activation. On Android WebView in
- * `mobile_hub` mode, calling `pushState` on mount therefore causes the very
- * first Back press to skip the Hub entry entirely and jump straight back into
- * `http://tauri.localhost/` ("Can't reach Hub / Not reached on launch").
+ * Chromium's History Manipulation Intervention (`SetShouldSkipOnBackForwardUIIfNeeded`)
+ * checks `previous_document_was_activated` (sticky document-level user activation)
+ * and marks the current history entry as `should_skip_on_back_forward_ui = true`
+ * whenever a page calls `history.pushState()` before any user activation.
+ * On Android WebView in `mobile_hub` mode, calling `pushState` on mount therefore
+ * causes the very first Back press to skip the Hub entry entirely and jump straight
+ * back into `http://tauri.localhost/` ("Can't reach Hub / Not reached on launch").
+ *
+ * Waiting until `hasBeenActive` is true (first touch/pointer/key gesture) keeps
+ * `previous_document_was_activated = true` permanently for the document, so
+ * synchronous `pushState` re-arming inside `popstate` is both race-free for
+ * rapid Back presses and immune to History Manipulation Intervention.
  */
 export function hasUserActivation(
   nav: { userActivation?: { hasBeenActive?: boolean } } | null = typeof navigator !==
@@ -32,23 +36,6 @@ export function hasUserActivation(
 ): boolean {
   if (!nav || !nav.userActivation) return true;
   return Boolean(nav.userActivation.hasBeenActive);
-}
-
-/**
- * Choose how to re-arm the back-guard sentinel entry:
- * - Already on the guard entry -> `"none"`.
- * - Inside a `popstate` callback -> `"forward"` (`history.forward()`), because
- *   `popstate` has no user activation and calling `history.pushState()` there
- *   would mark the base Hub entry skippable under Chromium's History
- *   Manipulation Intervention.
- * - Outside `popstate` (initial arming on user gesture) -> `"push"`.
- */
-export function chooseGuardRearmMethod(params: {
-  fromPopstate: boolean;
-  hasGuardState: boolean;
-}): GuardRearmMethod {
-  if (params.hasGuardState) return "none";
-  return params.fromPopstate ? "forward" : "push";
 }
 
 /**
@@ -365,8 +352,6 @@ export function useMobileBackNavigation(
   const poppingNavRef = useRef(false);
   const lastRootBackAtRef = useRef<number | null>(null);
   const exitHintTimerRef = useRef<number | null>(null);
-  const restoringGuardRef = useRef(false);
-  const restoringTimerRef = useRef<number | null>(null);
   const armOnGestureCleanupRef = useRef<(() => void) | null>(null);
 
   const armGuardWithUserGesture = () => {
@@ -406,32 +391,6 @@ export function useMobileBackNavigation(
     };
   };
 
-  const rearmGuard = (fromPopstate: boolean) => {
-    if (typeof window === "undefined") return;
-    const method = chooseGuardRearmMethod({
-      fromPopstate,
-      hasGuardState: hasBackGuardState(),
-    });
-    if (method === "none") return;
-    if (method === "forward") {
-      restoringGuardRef.current = true;
-      if (restoringTimerRef.current !== null) {
-        window.clearTimeout(restoringTimerRef.current);
-      }
-      restoringTimerRef.current = window.setTimeout(() => {
-        restoringGuardRef.current = false;
-        restoringTimerRef.current = null;
-      }, 300);
-      try {
-        window.history.forward();
-      } catch {
-        restoringGuardRef.current = false;
-      }
-      return;
-    }
-    ensureGestureArming();
-  };
-
   const clearExitWarning = () => {
     if (exitHintTimerRef.current !== null) {
       window.clearTimeout(exitHintTimerRef.current);
@@ -443,9 +402,9 @@ export function useMobileBackNavigation(
     }
   };
 
-  const cancelExitWarningAndRearm = (fromPopstate = false) => {
+  const cancelExitWarningAndRearm = () => {
     clearExitWarning();
-    rearmGuard(fromPopstate);
+    ensureGestureArming();
   };
 
   // Track user-initiated tab switches into the bounded back stack.
@@ -541,9 +500,8 @@ export function useMobileBackNavigation(
           return "exit";
         }
         if (resolveRootExitStrategy() === "keep_guard_and_process_exit") {
-          // Step forward onto the existing guard entry (never pushState inside
-          // popstate) and exit cleanly via Tauri process plugin.
-          rearmGuard(true);
+          // Never pop WebView history back into the bundled `tauri.localhost` shell.
+          ensureGestureArming();
           void import("@tauri-apps/plugin-process")
             .then(({ exit }) => exit(0))
             .catch(() => {});
@@ -564,27 +522,28 @@ export function useMobileBackNavigation(
           !fromNativeBridge &&
           resolveRootExitStrategy() === "keep_guard_and_process_exit"
         ) {
-          // Keep the guard armed via history.forward() on remote Hub origins so
-          // a 2nd Back press stays in JS and never falls back to tauri.localhost.
-          rearmGuard(true);
+          // Keep the guard armed on remote Hub origins so a 2nd Back press stays
+          // in JS rather than letting Android WebView goBack() to tauri.localhost.
+          ensureGestureArming();
         }
         exitHintTimerRef.current = window.setTimeout(() => {
           exitHintTimerRef.current = null;
           lastRootBackAtRef.current = null;
           setExitHintVisible(false);
           if (!fromNativeBridge) {
-            rearmGuard(true);
+            ensureGestureArming();
           }
         }, EXIT_CONFIRM_WINDOW_MS);
         return "handled";
       }
 
-      // Re-arm the sentinel guard entry via history.forward() (not pushState)
-      // when triggered via popstate so Chromium never marks the base Hub entry skippable.
+      // Re-arm the sentinel guard entry synchronously before mutating UI state.
+      // Because initial arming waited for user activation, the document's sticky
+      // activation is already true so Chromium will not mark the base entry skippable.
       if (fromNativeBridge) {
         clearExitWarning();
       } else {
-        cancelExitWarningAndRearm(true);
+        cancelExitWarningAndRearm();
       }
 
       switch (action.type) {
@@ -621,15 +580,6 @@ export function useMobileBackNavigation(
     window.__odkHandleNativeBack = nativeHandler;
 
     releasePopstate = claimSamePagePops(() => {
-      // Ignore the popstate fired when we step forward back onto the guard entry.
-      if (restoringGuardRef.current || hasBackGuardState()) {
-        restoringGuardRef.current = false;
-        if (restoringTimerRef.current !== null) {
-          window.clearTimeout(restoringTimerRef.current);
-          restoringTimerRef.current = null;
-        }
-        return;
-      }
       handleBackPress(false);
     });
 
@@ -643,10 +593,6 @@ export function useMobileBackNavigation(
       if (exitHintTimerRef.current !== null) {
         window.clearTimeout(exitHintTimerRef.current);
         exitHintTimerRef.current = null;
-      }
-      if (restoringTimerRef.current !== null) {
-        window.clearTimeout(restoringTimerRef.current);
-        restoringTimerRef.current = null;
       }
     };
   }, []);
