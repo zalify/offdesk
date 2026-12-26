@@ -12,6 +12,8 @@ export interface WorkspaceSquareLogoProps {
   size?: "xs" | "sm" | "md" | "lg";
   /** A space without a logo shows its initial on its color, instead of a color dot. */
   initial?: boolean;
+  /** Whose it is isn't known yet: an empty tile. */
+  loading?: boolean;
   className?: string;
 }
 
@@ -41,6 +43,7 @@ export function WorkspaceSquareLogo({
   color,
   size = "md",
   initial = false,
+  loading = false,
   className,
 }: WorkspaceSquareLogoProps) {
   const [failedSrc, setFailedSrc] = useState<string | null>(null);
@@ -69,6 +72,14 @@ export function WorkspaceSquareLogo({
           className="size-full object-cover"
         />
       </span>
+    );
+  }
+
+  if (loading) {
+    return (
+      <span
+        className={cn("inline-flex aspect-square shrink-0 bg-muted", SIZE_CLASSES[size], className)}
+      />
     );
   }
 

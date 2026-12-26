@@ -113,10 +113,12 @@ import {
   resolveThreadOrigins,
   removeThreadForkLink,
   saveThreadForkLink,
+  seedThreadForkLinks,
   stripRuntimeSuffix,
   useThreadForkLinks,
   doneThreadIds,
 } from "@/lib/threadForks";
+import { seedAgentAvatarChoices } from "@/lib/agentAvatarChoice";
 import {
   buildMentionDispatchPrompt,
   resolveAgentHandle,
@@ -1151,13 +1153,15 @@ export function PrecisionLiveBridge({
   // agents, last words, pins and groups look like somebody else's list
   const [prefsLoaded, setPrefsLoaded] = useState(false);
   const [pinsLoaded, setPinsLoaded] = useState(false);
+  const [cloudConfigLoaded, setCloudConfigLoaded] = useState(false);
+  const listSeededRef = useRef(false);
   const listLoading = useFirstLoad({
     ready: firstSync === "done" && prefsLoaded && pinsLoaded,
     failed: firstSync === "failed",
     skip: seedIfEmpty || firstSync === "done",
   });
-  // Sort by each conversation's real last message, not the Hub's older stamps
-  useThreadLastMessageBackfill(records, hubConnected);
+  // Sort by each conversation's real last message, where an older Hub doesn't say when it was
+  useThreadLastMessageBackfill(records, hubSnapshot?.terminals, hubConnected && !listLoading);
   const threadForkLinks = useThreadForkLinks(hubConnected);
   // Side chats the Hub tracks (with their state) on top of the links saved in settings
   // and, under them, agents another agent started (orchestration workers)
@@ -1187,7 +1191,12 @@ export function PrecisionLiveBridge({
     let cancelled = false;
     void getSettings()
       .then((res) => {
-        if (!cancelled) hydrateHubPrefs(res?.settings);
+        if (cancelled) return;
+        hydrateHubPrefs(res?.settings);
+        if (listSeededRef.current) return;
+        listSeededRef.current = true;
+        seedAgentAvatarChoices(res?.settings);
+        seedThreadForkLinks(res?.settings);
       })
       .catch(() => {})
       .finally(() => {
@@ -1229,7 +1238,10 @@ export function PrecisionLiveBridge({
         void updateSettings({ "cloud.config": JSON.stringify(carried) }).catch(() => {});
         if (cloudWorkspace.status !== "connected") void cloudWorkspace.connect(carried);
       })
-      .catch(() => {});
+      .catch(() => {})
+      .finally(() => {
+        if (!cancelled) setCloudConfigLoaded(true);
+      });
     return () => {
       cancelled = true;
     };
@@ -1317,6 +1329,17 @@ export function PrecisionLiveBridge({
     orgName: activeOrgMeta.name,
     userName: cloudWorkspace.me?.name,
     isZh,
+  });
+  // Until Cloud says who this is, no name: a stand-in would change to the real one
+  const orgNameLoading = useFirstLoad({
+    ready:
+      Boolean(cloudWorkspace.me) ||
+      cloudWorkspace.status === "connected" ||
+      cloudWorkspace.status === "error" ||
+      cloudWorkspace.status === "offline" ||
+      (cloudConfigLoaded && !loadCloudConfig()?.token),
+    failed: firstSync === "failed",
+    skip: seedIfEmpty,
   });
   const workspaceLogos = useWorkspaceLogos({
     hubConnected: effectiveHubConnected,
@@ -5251,6 +5274,7 @@ export function PrecisionLiveBridge({
         spaces={hubSpaces}
         unifiedSpaces={unifiedSpaces}
         orgName={activeOrgName}
+        orgNameLoading={orgNameLoading}
         orgLayer={orgLayer}
         orgLogo={orgLayer ? workspaceLogos.orgLogo : null}
         onRenameOrg={orgLayer ? handleRenameOrg : undefined}

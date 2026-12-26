@@ -1874,7 +1874,16 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
       await page.locator('[data-testid="precision-org-space-trigger"]').first().click();
       const sheet = page.locator('[data-testid="precision-org-space-popover"]');
       await expect(sheet.locator('[data-testid^="precision-space-option-"]')).toHaveCount(20);
-      await page.waitForTimeout(600);
+      // Slid all the way in: a busy machine takes longer than the animation says
+      await page.waitForTimeout(300);
+      const top = async () => (await sheet.getByTestId("precision-switcher-new-space").boundingBox())!.y;
+      await expect
+        .poll(async () => {
+          const before = await top();
+          await page.waitForTimeout(100);
+          return (await top()) - before;
+        })
+        .toBe(0);
       const shot = async (state: string) => {
         if (!process.env.LAYOUT_SHOTS) return;
         await page.screenshot({
@@ -3977,6 +3986,91 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
       await page.reload({ waitUntil: "domcontentloaded" });
       await expect(rows.first()).toBeVisible({ timeout: 8_000 });
       await expect(loading).toHaveCount(0);
+      await context.close();
+    });
+  }
+
+  for (const viewport of [
+    { width: 390, height: 844 },
+    { width: 800, height: 900 },
+    { width: 1280, height: 800 },
+  ]) {
+    test(`The first message list shown is the final one, whatever comes last (${viewport.width}px)`, async ({ browser }) => {
+      const context = await browser.newContext({ viewport, locale: "zh-CN" });
+      const page = await context.newPage();
+      await setupApiMocks(page);
+      await setupCloudMocks(page);
+      const bots = buildMockFixture().bots;
+      await hideFeedbackHint(page, {
+        "cloud.config": JSON.stringify({ baseUrl: "https://cloud.test", token: "t" }),
+        "pinned.threads": JSON.stringify(["term-9"]),
+        "thread.fork.term-10": JSON.stringify({ parentId: "term-2", agent: "codex" }),
+        "agent.avatars": JSON.stringify(Object.fromEntries(bots.map((b) => [b.id, { bg: "#123456" }]))),
+      });
+      await page.route(/\/api\/bot-groups(\?|$)/, (route) =>
+        route.fulfill({
+          json: [{
+            id: "g1", user_id: "u1", space_id: null, name: "发布小组", stopped_through_seq: 0, latest_seq: 0,
+            created_at: 1, updated_at: Date.now() - 200_000, members: [], last_message: null,
+          }],
+        }),
+      );
+      // A last message newer than the time the Hub gives: the Hub's time is the one that counts.
+      // Not in the ones at work (term-11 to 13), where a reply is news: the work is done.
+      await page.route(/\/terminals\/term-(?!1[123]\/)[^/]+\/transcript/, (route) =>
+        route.fulfill({ json: { found: true, messages: [{ id: "100:0", role: "agent", text: "好了", at_ms: Date.now() }] } }),
+      );
+      // Every look the list and the tile at the top left had, frame by frame (a minute may
+      // well go by in the test, so not which one)
+      await page.addInitScript(() => {
+        const seen = { lists: [] as string[], tiles: [] as string[] };
+        Object.assign(window, { __seen: seen });
+        const look = () => {
+          const rows = [...document.querySelectorAll<HTMLElement>('[data-testid^="message-row-"][role="listitem"]')];
+          const list = rows
+            .map((r) => `${r.innerText.replace(/\s+/g, " ").replace(/\d+ 分钟/, "分钟")} ${r.querySelector("[data-avatar-bg]")?.getAttribute("data-avatar-bg") ?? ""}`)
+            .join("\n");
+          if (rows.length > 0 && seen.lists.at(-1) !== list) seen.lists.push(list);
+          const tile = document.querySelector<HTMLElement>('[data-testid="precision-org-space-trigger"] > span')?.innerText;
+          if (tile && seen.tiles.at(-1) !== tile) seen.tiles.push(tile);
+          requestAnimationFrame(look);
+        };
+        requestAnimationFrame(look);
+      });
+      const seen = () =>
+        page.evaluate(() => (window as unknown as { __seen: { lists: string[]; tiles: string[] } }).__seen);
+
+      const lateOnes = [
+        /\/api\/settings/,
+        /\/api\/bot-groups/,
+        // The wait is the same code at every width: each request on its own once is enough
+        ...(viewport.width === 390
+          ? [
+              /\/api\/bootstrap/,
+              /\/api\/(terminal-)?bots(\?|$)/,
+              /\/api\/local-task-refs/,
+              /\/api\/machines(\?|$)/,
+              /cloud\.test\/api\/(me|teams)/,
+            ]
+          : []),
+      ];
+      for (const slow of lateOnes) {
+        const wait = async (route: import("@playwright/test").Route) => {
+          await new Promise((resolve) => setTimeout(resolve, 900));
+          await route.fallback();
+        };
+        await page.route(slow, wait);
+        await page.goto(`${baseUrl}/?token=layout-guard`, { waitUntil: "domcontentloaded" });
+        await expect(page.locator('[data-testid^="message-row-"][role="listitem"]').first()).toBeVisible();
+        // Past the reads that start 1.5 s after the list
+        await page.waitForTimeout(2_600);
+        const { lists, tiles } = await seen();
+        expect(lists, `${slow}`).toHaveLength(1);
+        expect(lists[0]).toContain("发布小组");
+        expect(lists[0]).toContain("#123456");
+        expect(tiles, `${slow}`).toEqual(["D"]);
+        await page.unroute(slow, wait);
+      }
       await context.close();
     });
   }

@@ -509,6 +509,8 @@ export interface PrecisionDesktopShellProps {
   unifiedSpaces?: readonly UnifiedSpace[];
   /** Top-level Org display name (e.g. "Zalify" from Better Auth Org or custom HQ name). */
   orgName?: string;
+  /** Not known yet: the tile stays empty rather than show a stand-in's initial. */
+  orgNameLoading?: boolean;
   /** Show the org layer (组织): only in two or more Cloud orgs (see orgLayer.ts). */
   orgLayer?: boolean;
   orgLogo?: string | null;
@@ -679,6 +681,7 @@ export function PrecisionDesktopShell({
   onPeekThread,
   unifiedSpaces = [],
   orgName,
+  orgNameLoading,
   orgLogo,
   onRenameOrg,
   orgLayer = false,
@@ -1705,6 +1708,7 @@ export function PrecisionDesktopShell({
     <PrecisionAccountMenu
       variant={sidebarOpen ? "named" : "rail"}
       orgName={orgName}
+      orgNameLoading={orgNameLoading}
       orgLogo={orgLogo}
       unifiedSpaces={unifiedSpaces}
       activeSpaceId={activeOfficeSpaceId}

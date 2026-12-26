@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 
 /** The Hub can't be reached: how long the start still looks like loading, for a retry to get through. */
-export const FIRST_LOAD_FAILED_MS = 3_000;
+export const FIRST_LOAD_FAILED_MS = 6_000;
 /** Whatever happens, what is known is shown after this. */
 export const FIRST_LOAD_MAX_MS = 12_000;
 

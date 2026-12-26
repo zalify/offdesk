@@ -1,5 +1,5 @@
 import { useEffect, useRef } from "react";
-import type { LocalAgentTaskRecord } from "@offdesk/shared";
+import type { BrowserStateSnapshot, LocalAgentTaskRecord } from "@offdesk/shared";
 import {
   getTerminalTranscript,
   type TerminalTranscriptMessage,
@@ -14,6 +14,8 @@ import {
  * be far older than that (a run whose last update fell in a Hub restart counts only
  * from when it started), so for each conversation this app hasn't read yet, read the
  * time of its last few messages once. Real times only, forward only (OFF-177).
+ * Newer Hubs say when each conversation's last message was (`last_message_ms`): those
+ * are right from the first paint, and reading them again would only move rows after it.
  */
 const TAIL = 5;
 const CONCURRENCY = 2;
@@ -54,6 +56,13 @@ export function transcriptActivityAt(
   return newSinceHistory ? now : 0;
 }
 
+/** Conversations whose last message time the Hub itself gives. */
+export function hubTimedThreadIds(
+  terminals: BrowserStateSnapshot["terminals"] | undefined,
+): Set<string> {
+  return new Set((terminals ?? []).filter((t) => (t.last_message_ms ?? 0) > 0).map((t) => t.id));
+}
+
 /** Conversations still to read: on a machine, not read before, not tried this session. */
 export function backfillTargets(
   records: readonly Pick<LocalAgentTaskRecord, "id" | "machineId" | "updatedAt">[],
@@ -70,13 +79,22 @@ export function backfillTargets(
 
 export function useThreadLastMessageBackfill(
   records: readonly LocalAgentTaskRecord[],
+  terminals: BrowserStateSnapshot["terminals"] | undefined,
   enabled: boolean,
 ): void {
   const triedRef = useRef(new Set<string>());
   const runningRef = useRef(false);
+  // Read when needed: a snapshot comes often, and each would start the wait over
+  const terminalsRef = useRef(terminals);
+  terminalsRef.current = terminals;
   useEffect(() => {
     if (!enabled || runningRef.current) return;
-    const targets = backfillTargets(records, lastTranscriptMessageAt, triedRef.current);
+    const hubTimed = hubTimedThreadIds(terminalsRef.current);
+    const targets = backfillTargets(
+      records.filter((r) => !hubTimed.has(r.id)),
+      lastTranscriptMessageAt,
+      triedRef.current,
+    );
     if (targets.length === 0) return;
     let cancelled = false;
     const timer = window.setTimeout(() => {

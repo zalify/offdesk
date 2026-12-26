@@ -84,6 +84,17 @@ export function useThreadForkLinks(hubConnected: boolean): ThreadForkMap {
   return data;
 }
 
+/** The links from settings already read at the start: the message list nests from its first paint. */
+export function seedThreadForkLinks(
+  settings: Record<string, string> | null | undefined,
+): void {
+  setSharedQueryData<ThreadForkMap>(
+    odkQueryKeys.threadForks(),
+    parseThreadForkSettings(settings),
+    EMPTY_THREAD_FORKS,
+  );
+}
+
 /** Persist a fork link to the Hub and update the shared cache right away. */
 export async function saveThreadForkLink(
   childId: string,

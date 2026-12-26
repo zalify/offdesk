@@ -21,6 +21,7 @@ import {
   type UnifiedSpace,
 } from "@/lib/unifiedSpaces";
 import { listBotGroups, type BotGroupSummary } from "@/lib/botGroupsApi";
+import { useFirstLoad } from "@/lib/useFirstLoad";
 import { CloudMigrationBanner } from "./CloudMigrationBanner.web";
 import type { LocalTaskRefStore } from "@/lib/localTaskRefs";
 import type { ThreadLiveActivity } from "@/lib/threadLiveActivity";
@@ -232,6 +233,8 @@ export interface PrecisionWorkbenchProps {
   unifiedSpaces?: readonly UnifiedSpace[];
   /** Top-level Org display name (e.g. "Zalify" from Better Auth Org or custom HQ name). */
   orgName?: string;
+  /** Not known yet: the tile stays empty rather than show a stand-in's initial. */
+  orgNameLoading?: boolean;
   /** Show the org layer (组织): only in two or more Cloud orgs (see orgLayer.ts). */
   orgLayer?: boolean;
   orgLogo?: string | null;
@@ -481,12 +484,13 @@ export function PrecisionWorkbench({
   onNewAgent,
   agents,
   hubLoading = false,
-  listLoading = false,
+  listLoading: restLoading = false,
   threadLiveActivityById,
   threadForks,
   spaces,
   unifiedSpaces = [],
   orgName,
+  orgNameLoading,
   orgLayer = false,
   orgLogo,
   onRenameOrg,
@@ -598,6 +602,12 @@ export function PrecisionWorkbench({
   )
     ? botGroupsQuery.data
     : [];
+  // Groups are rows of the message list too: it starts with them, not a moment before
+  const listLoading = useFirstLoad({
+    ready: !restLoading && (!hubConnected || !botGroupsQuery.isPending),
+    failed: false,
+    skip: !restLoading,
+  });
 
   const scopedGroupAgents = useMemo(
     () =>
@@ -1662,6 +1672,7 @@ export function PrecisionWorkbench({
           threadForks={threadForks}
           unifiedSpaces={unifiedSpaces}
           orgName={orgName}
+          orgNameLoading={orgNameLoading}
           orgLayer={orgLayer}
           orgLogo={orgLogo}
           onRenameOrg={onRenameOrg}
@@ -1735,6 +1746,7 @@ export function PrecisionWorkbench({
         onPeekThread={onPeekThread}
         unifiedSpaces={unifiedSpaces}
         orgName={orgName}
+        orgNameLoading={orgNameLoading}
         orgLayer={orgLayer}
         orgLogo={orgLogo}
         onRenameOrg={onRenameOrg}
