@@ -1070,6 +1070,75 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
     await context.close();
   });
 
+  // The other chat is working all along, as when this was reported
+  for (const closed of [false, true]) {
+    test(`Phone: the title menu goes back to the main chat${closed ? " after it was closed" : ""} (OFF-233)`, async ({ browser }) => {
+      const context = await browser.newContext({
+        viewport: { width: 390, height: 844 },
+        hasTouch: true,
+        isMobile: true,
+        locale: "zh-CN",
+      });
+      const page = await context.newPage();
+      await setupApiMocks(page);
+      await hideFeedbackHint(page);
+      const f = buildMockFixture();
+      const sub = "term-1";
+      // Closed: no terminal, so no conversation is listed for it until the agent starts again
+      const main = closed ? "term-closed" : "term-2";
+      const bot = {
+        ...f.bots[0],
+        terminal_id: main,
+        cwd: "/Users/dev/workspaces/ODK",
+        engine: "claude",
+        sleep_state: "active",
+        reachable: !closed,
+        machine_online: true,
+        sessions: [{ terminal_id: sub, title: "editor 重构", task_ref: "ODK-34", created_at: 1 }],
+      };
+      const restarts: unknown[] = [];
+      await page.route(/\/api\/(terminal-bots|bots|agent-sessions)$/, (route) =>
+        route.fulfill({ json: [bot, ...f.bots.slice(1)] }),
+      );
+      await page.route("**/api/terminal-bots/bot-1/restart", (route) => {
+        restarts.push(route.request().postDataJSON());
+        bot.sleep_state = "waking";
+        return route.fulfill({ json: { bot } });
+      });
+      await page.route(/\/terminals\/[^/]+\/(session-view|transcript|session)/, (route) => {
+        const tid = /\/terminals\/([^/]+)\//.exec(route.request().url())![1];
+        if (!route.request().url().includes("/transcript")) return route.fulfill({ status: 404, body: "" });
+        return route.fulfill({
+          json: { found: true, messages: [{ id: "1:0", role: "agent", text: `内容 ${tid}`, at_ms: Date.now() - 60_000 }] },
+        });
+      });
+      await page.goto(`${baseUrl}/?token=layout-guard`, { waitUntil: "networkidle" });
+      await page.locator(`[data-testid="message-row-${sub}"] button`).first().click();
+
+      const chat = page.locator('[data-testid="precision-live-chat"]');
+      const title = chat.locator('[data-testid="precision-chat-title"]');
+      const menu = page.locator('[data-testid="precision-chat-title-menu"]');
+      const current = menu.locator('[aria-current="true"]');
+      const go = async (id: string) => {
+        await title.tap();
+        await menu.locator(`[data-testid="precision-chat-switch-${id}"]`).tap();
+        await expect(menu).toHaveCount(0);
+        await expect(chat.getByText(`内容 ${id}`)).toBeVisible();
+      };
+      for (let i = 0; i < 4; i++) {
+        await go(main);
+        await go(sub);
+      }
+      await go(main);
+      await title.tap();
+      await expect(current).toHaveText("主对话");
+      // Still working while the main chat is open
+      await expect(menu.locator(`[data-testid="precision-chat-switch-${sub}"] [data-tone="run"]`)).toBeVisible();
+      expect(restarts).toEqual(closed ? [{ force: true }] : []);
+      await context.close();
+    });
+  }
+
   for (const width of [360, 390]) {
     test(`Phone chat has one title row that opens everything about it, at ${width}px`, async ({ browser }) => {
       const context = await browser.newContext({

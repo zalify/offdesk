@@ -442,12 +442,21 @@ impl HubConnection {
         let _watcher =
             SessionWatcher::start(pty.clone(), deaths_tx, std::time::Duration::from_secs(5));
         let send_tx_for_deaths = send_tx.clone();
+        let pty_for_deaths = pty.clone();
         tokio::spawn(async move {
             while let Some(death) = deaths_rx.recv().await {
+                let resume = pty_for_deaths.forget_dead_session(&death.terminal_id);
                 let _ = send_tx_for_deaths
                     .send(OutboundHubMessage::Json(MachineToHub::TerminalDied {
                         terminal_id: death.terminal_id,
                         reason: "tmux session vanished".into(),
+                        agent: resume
+                            .as_ref()
+                            .map(|r| crate::pty::agent_kind_to_run_agent(r.agent)),
+                        session_id: resume
+                            .as_ref()
+                            .and_then(|r| r.session_id().map(str::to_string)),
+                        resume_argv: resume.map(|r| r.argv).unwrap_or_default(),
                     }))
                     .await;
             }

@@ -76,6 +76,7 @@ import {
   type WorkItem,
 } from "@/lib/terminalBotsApi";
 import { changeBotTask } from "@/lib/botTasks";
+import { isClosedMainChat } from "@/lib/agentChats";
 import { resolveBotActiveThreadId } from "@/lib/botRuntimeMode";
 import {
   getComposerEngineSpec,
@@ -4058,15 +4059,43 @@ export function PrecisionLiveBridge({
   );
 
   /** What the chat's title menu and its 摘要 tab list, on every end. */
+  const reopenMainChat = useCallback(
+    async (bot: TerminalBot) => {
+      const noticeId = `reopen-main-chat-${bot.id}`;
+      showNotice(isZh ? "主对话已关闭，正在重新打开" : "The main chat was closed. Opening it again", {
+        id: noticeId,
+        progress: true,
+      });
+      try {
+        await restartBot(bot.id, { force: true });
+        await syncFromRealHub();
+        useOdkUiStore.getState().setSelectedAgentId(bot.id);
+        setActiveThreadId(bot.terminal_id);
+        dismissNotice(noticeId);
+      } catch {
+        showNotice(
+          isZh ? "没能打开主对话，请稍后再试" : "Couldn't open the main chat, try again",
+          { id: noticeId, tone: "error" },
+        );
+      }
+    },
+    [isZh, setActiveThreadId, syncFromRealHub],
+  );
   const openChatById = useCallback(
     (threadId: string) => {
       setStackedChatIds([]);
       const record = records.find((r) => r.id === threadId);
+      // With no conversation behind it, selecting it would show the latest one instead
+      const closed = record ? undefined : hubBots.find((b) => isClosedMainChat(b, threadId));
+      if (closed) {
+        void reopenMainChat(closed);
+        return;
+      }
       const owner = record ? chatAgentOf(record) : null;
       if (owner) useOdkUiStore.getState().setSelectedAgentId(owner.id);
       setActiveThreadId(threadId);
     },
-    [chatAgentOf, records, setActiveThreadId],
+    [chatAgentOf, hubBots, records, reopenMainChat, setActiveThreadId],
   );
   // What an agent has open changes while it works: look again when a chat opens
   useEffect(() => {

@@ -824,6 +824,22 @@ pub fn find_bot_by_id(conn: &Connection, id: &str) -> rusqlite::Result<Option<Te
     .optional()
 }
 
+/// Own chats of a machine's Bots that count as awake though their terminal was destroyed.
+pub fn orphaned_primary_terminals(
+    conn: &Connection,
+    machine_id: &str,
+) -> rusqlite::Result<Vec<String>> {
+    let mut stmt = conn.prepare(
+        "SELECT b.terminal_id FROM terminal_bots b
+         JOIN terminal_sessions t ON t.id = b.terminal_id
+         WHERE t.machine_id = ?1 AND t.destroyed_at IS NOT NULL
+           AND b.archived_at IS NULL AND b.sleep_state = 'active'
+           AND b.runtime_mode != 'structured'",
+    )?;
+    let ids = stmt.query_map(params![machine_id], |r| r.get(0))?.collect();
+    ids
+}
+
 /// The non-archived Bot on a terminal, regardless of owner (for hub-internal machine handlers).
 /// Matches either the Bot's primary `terminal_id` or any additional 1:N session attached to it.
 pub fn find_active_bot_by_terminal(

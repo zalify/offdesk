@@ -1317,6 +1317,23 @@ impl PtyManager {
             .unwrap_or_default()
     }
 
+    /// Drop a terminal whose session ended by itself, and return what resumes the agent
+    /// that ran in it. Left in the list it would count as live: a wake under the same id
+    /// would start nothing, and a reconnect would report it to the hub again.
+    pub fn forget_dead_session(&self, id: &str) -> Option<crate::revive::ResumeCommand> {
+        let resume = self.take_dead_session(id);
+        self.persist();
+        resume
+    }
+
+    fn take_dead_session(&self, id: &str) -> Option<crate::revive::ResumeCommand> {
+        self.sessions.lock().unwrap().remove(id);
+        self.cpu_tick_samples.lock().unwrap().remove(id);
+        self.transcript_cache.lock().unwrap().remove(id);
+        self.revive_cache.lock().unwrap().remove(id);
+        self.resume_commands.lock().unwrap().remove(id)
+    }
+
     /// The agent session running (or hibernated) in terminal `id`, from the last pane
     /// poll: what a branch of that conversation starts from.
     pub fn agent_session(&self, id: &str) -> Option<(crate::revive::AgentKind, String)> {
@@ -6478,6 +6495,22 @@ mod tests {
         assert!(cache.contains_key("t2"));
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_dead_session_is_dropped_and_says_how_to_resume_its_agent() {
+        let pty = test_pty_manager(&["gone", "live"]);
+        let resume = crate::revive::ResumeCommand {
+            agent: crate::revive::AgentKind::Claude,
+            argv: ["claude", "--resume", "s1"].map(String::from).into(),
+        };
+        pty.resume_commands.lock().unwrap().insert("gone".into(), resume.clone());
+
+        assert_eq!(pty.take_dead_session("gone"), Some(resume));
+        // A wake under the same id starts the terminal again
+        assert!(!pty.has_live_session("gone"));
+        assert!(pty.has_live_session("live"));
+        assert_eq!(pty.take_dead_session("live"), None);
     }
 
     #[test]
