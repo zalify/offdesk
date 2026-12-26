@@ -4145,11 +4145,14 @@ mod tests {
                 action: commands::bots::BotAction::RuntimeMode {
                     ref bot,
                     ref mode,
+                    all: false,
+                    wake: false,
+                    no_wake: false,
                     no_carry_context: true,
                     force: true,
                     json: true,
                 }
-            } if bot == "@probe" && mode == "structured"
+            } if bot.as_deref() == Some("@probe") && mode.as_deref() == Some("structured")
         ));
 
         let pty = parse(&["bot", "runtime-mode", "@probe", "pty"]).unwrap();
@@ -4159,15 +4162,45 @@ mod tests {
                 action: commands::bots::BotAction::RuntimeMode {
                     ref bot,
                     ref mode,
+                    all: false,
+                    wake: false,
+                    no_wake: false,
                     no_carry_context: false,
                     force: false,
                     json: false,
                 }
-            } if bot == "@probe" && mode == "pty"
+            } if bot.as_deref() == Some("@probe") && mode.as_deref() == Some("pty")
         ));
 
+        let all = parse(&["bot", "runtime-mode", "--all", "structured", "--no-wake"]).unwrap();
+        assert!(matches!(
+            all.command,
+            Commands::Bot {
+                action: commands::bots::BotAction::RuntimeMode {
+                    ref bot,
+                    ref mode,
+                    all: true,
+                    wake: false,
+                    no_wake: true,
+                    ..
+                }
+            } if bot.as_deref() == Some("structured") && mode.is_none()
+        ));
+        assert_eq!(
+            commands::terminal_bots::resolve_runtime_mode_args(
+                Some("structured".into()),
+                None,
+                true,
+            )
+            .unwrap(),
+            (None, "structured".to_string())
+        );
+
         assert!(parse(&["bot", "runtime-mode", "@probe", "invalid"]).is_err());
-        assert!(parse(&["bot", "runtime-mode", "@probe"]).is_err());
+        assert!(
+            commands::terminal_bots::resolve_runtime_mode_args(Some("@probe".into()), None, false)
+                .is_err()
+        );
     }
 
     #[test]
