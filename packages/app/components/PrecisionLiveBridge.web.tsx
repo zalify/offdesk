@@ -12,6 +12,7 @@ import { hydrateHubPrefs, setHubPrefsWriter } from "@/lib/hubPrefs";
 import { useThreadLastMessageBackfill } from "@/lib/threadLastMessageBackfill";
 import type {
   AgentBrowserInfo,
+  AgentKind,
   AgentRunInfo,
   BrowserStateSnapshot,
   CloudTaskItem,
@@ -46,6 +47,8 @@ import {
 } from "@/lib/botAsksApi";
 import {
   adoptTerminalBot,
+  normalizeBotRuntimeMode,
+  normalizeBotStructuredSessionId,
   patchTerminalBot,
   restartBot,
   sendToBot,
@@ -56,11 +59,15 @@ import {
   startSideChat,
   switchBotModel,
   switchBotRuntime,
+  switchBotRuntimeMode,
   switchTerminalRuntime,
   reloadTerminal,
   type RestartBotOptions,
+  type SwitchBotRuntimeModeResponse,
   type TerminalBot,
+  type TerminalBotRuntimeMode,
 } from "@/lib/terminalBotsApi";
+import { resolveBotActiveThreadId } from "@/lib/botRuntimeMode";
 import {
   getComposerEngineSpec,
   readThreadComposerPrefs,
@@ -175,7 +182,11 @@ import {
 } from "@/lib/odkUiStore";
 import { resolveMobileFormFactor } from "@/lib/mobileFormFactor";
 import { useTerminalThreadIds } from "@/lib/terminalThreads";
-import { odkQueryClient, odkQueryKeys } from "@/lib/queryClient";
+import {
+  odkQueryClient,
+  odkQueryKeys,
+  setSharedQueryData,
+} from "@/lib/queryClient";
 import {
   CloudApiError,
   CloudClient,
@@ -406,12 +417,25 @@ export function isTerminalBackedThread(
         agent_sessions?: BrowserStateSnapshot["agent_sessions"];
       }
     | null,
-  hubBots: readonly Pick<TerminalBot, "terminal_id" | "archived_at" | "sessions">[],
+  hubBots: readonly Pick<
+    TerminalBot,
+    "terminal_id" | "archived_at" | "sessions" | "runtime_mode" | "structured_session_id"
+  >[],
 ): boolean {
   const isAgentSession = Boolean(
     hubSnapshot?.agent_sessions?.some((s) => s.id === thread.id),
   );
   if (isAgentSession) return false;
+  if (
+    hubBots.some(
+      (b) =>
+        !b.archived_at &&
+        b.runtime_mode === "structured" &&
+        b.structured_session_id === thread.id,
+    )
+  ) {
+    return false;
+  }
   if (thread.agentKind === "terminal") return true;
   if (hubSnapshot?.terminals?.some((t) => t.id === thread.id)) return true;
   if (
@@ -1340,6 +1364,7 @@ export function PrecisionLiveBridge({
         !b.archived_at &&
         b.unread &&
         (b.terminal_id === tid ||
+          b.structured_session_id === tid ||
           b.sessions?.some((s) => s.terminal_id === tid)),
     );
     return bot?.id ?? null;
@@ -1463,6 +1488,7 @@ export function PrecisionLiveBridge({
       hubBots,
       hubSnapshot?.agent_runs,
       hubSnapshot?.terminals,
+      hubSnapshot?.agent_sessions,
     );
     const stabilized = stabilizeAgentMembers(
       prevAgentMembersRef.current,
@@ -1470,7 +1496,12 @@ export function PrecisionLiveBridge({
     );
     prevAgentMembersRef.current = stabilized;
     return stabilized;
-  }, [hubBots, hubSnapshot?.agent_runs, hubSnapshot?.terminals]);
+  }, [
+    hubBots,
+    hubSnapshot?.agent_runs,
+    hubSnapshot?.agent_sessions,
+    hubSnapshot?.terminals,
+  ]);
 
   const recentCwds = useMemo(
     () =>
@@ -2726,7 +2757,9 @@ export function PrecisionLiveBridge({
       const targetMember =
         agentMembers.find((a) => a.id === agentId) ?? null;
       const targetTerminalId =
-        targetBot?.terminal_id ?? targetMember?.terminalId ?? null;
+        resolveBotActiveThreadId(targetBot) ||
+        resolveBotActiveThreadId(targetMember) ||
+        null;
       const targetMachineId =
         targetBot?.machine_id ?? targetMember?.machineId ?? null;
 
@@ -2794,6 +2827,121 @@ export function PrecisionLiveBridge({
     string | null
   >(null);
 
+  const handleSwitchBotRuntimeMode = useCallback(
+    async (
+      agentId: string,
+      options: {
+        mode: TerminalBotRuntimeMode;
+        carryContext: boolean;
+        force?: boolean;
+      },
+    ): Promise<SwitchBotRuntimeModeResponse> => {
+      const prevBot = hubBots.find((b) => b.id === agentId) ?? null;
+      const wasViewingThisBot = Boolean(
+        prevBot &&
+          activeThreadId &&
+          (activeThreadId === prevBot.terminal_id ||
+            activeThreadId === prevBot.structured_session_id ||
+            prevBot.sessions?.some((s) => s.terminal_id === activeThreadId)),
+      );
+
+      const res = await switchBotRuntimeMode(agentId, {
+        mode: options.mode,
+        carry_context: options.carryContext,
+        ...(options.force ? { force: true } : {}),
+      });
+
+      setSharedQueryData<TerminalBot[]>(
+        odkQueryKeys.hubBots(),
+        (prev) => prev.map((b) => (b.id === res.bot.id ? res.bot : b)),
+        [],
+      );
+
+      const nextMode = normalizeBotRuntimeMode(
+        res.bot.runtime_mode ?? options.mode,
+      );
+      const nextStructuredId = normalizeBotStructuredSessionId(
+        res.structured_session_id ?? res.bot.structured_session_id,
+      );
+      const nextThreadId =
+        nextMode === "structured" && nextStructuredId
+          ? nextStructuredId
+          : res.bot.terminal_id?.trim() || null;
+
+      if (nextThreadId) {
+        const existing = taskRefStore.getBySessionId(nextThreadId);
+        const record =
+          existing ??
+          taskRefStore.allocate({
+            sessionId: nextThreadId,
+            title: res.bot.name,
+            cwd: res.bot.cwd || "~",
+            machineId: res.bot.machine_id,
+            agentKind: res.bot.engine || "claude",
+            status: "in-progress",
+          });
+        protectSessionRecord(record);
+
+        if (nextMode === "structured" && nextStructuredId) {
+          setHubSnapshot((prev) => {
+            if (!prev) return prev;
+            const already = (prev.agent_sessions ?? []).some(
+              (s) => s.id === nextStructuredId,
+            );
+            if (already) return prev;
+            const engineKind = (res.bot.engine || "claude") as AgentKind;
+            return {
+              ...prev,
+              agent_sessions: [
+                {
+                  id: nextStructuredId,
+                  machine_id: res.bot.machine_id,
+                  agent_kind: engineKind,
+                  cwd: res.bot.cwd || "~",
+                  title: res.bot.name,
+                  status: "idle" as const,
+                  auto_run: true,
+                  acp_session_id: res.resumed_session_ref ?? null,
+                  last_event_seq: 0,
+                  created_at_ms: Date.now(),
+                },
+                ...(prev.agent_sessions ?? []),
+              ],
+            };
+          });
+        }
+
+        if (wasViewingThisBot || botSettingsAgentId === agentId) {
+          setActiveThreadId(nextThreadId);
+        }
+      }
+
+      await syncFromRealHub();
+
+      showNotice(
+        isZh
+          ? nextMode === "structured"
+            ? "已切到原生结构化模式（免终端）"
+            : "已切回终端 PTY 模式"
+          : nextMode === "structured"
+            ? "Switched to Native Structured mode (terminal-free)"
+            : "Switched back to Terminal PTY mode",
+      );
+      return res;
+    },
+    [
+      activeThreadId,
+      botSettingsAgentId,
+      hubBots,
+      isZh,
+      protectSessionRecord,
+      setActiveThreadId,
+      setHubSnapshot,
+      syncFromRealHub,
+      taskRefStore,
+    ],
+  );
+
   const botSettingsAgent = useMemo(
     () =>
       botSettingsAgentId
@@ -2831,6 +2979,7 @@ export function PrecisionLiveBridge({
         (b) =>
           !b.archived_at &&
           (b.terminal_id === rec.id ||
+            b.structured_session_id === rec.id ||
             Boolean(b.sessions?.some((s) => s.terminal_id === rec.id))),
       );
       if (
@@ -3441,9 +3590,16 @@ export function PrecisionLiveBridge({
     (thread: LocalAgentTaskRecord | null) =>
       Boolean(
         thread &&
+          !(hubSnapshot?.agent_sessions ?? []).some((s) => s.id === thread.id) &&
+          !hubBots.some(
+            (b) =>
+              !b.archived_at &&
+              b.runtime_mode === "structured" &&
+              b.structured_session_id === thread.id,
+          ) &&
           resolveTerminalSlotConfig(thread, hubSnapshot?.terminals, primaryMachine?.id),
       ),
-    [hubSnapshot?.terminals, primaryMachine?.id],
+    [hubBots, hubSnapshot?.agent_sessions, hubSnapshot?.terminals, primaryMachine?.id],
   );
   const terminalThreadIds = useTerminalThreadIds(hubConnected);
   const mainShowsTerminal = useCallback(
@@ -3575,7 +3731,10 @@ export function PrecisionLiveBridge({
   const chatAgentOf = useCallback(
     (thread: LocalAgentTaskRecord) =>
       agentMembers.find(
-        (a) => a.terminalId === thread.id || Boolean(a.sessionIds?.includes(thread.id)),
+        (a) =>
+          a.terminalId === thread.id ||
+          a.structuredSessionId === thread.id ||
+          Boolean(a.sessionIds?.includes(thread.id)),
       ) ?? null,
     [agentMembers],
   );
@@ -3752,6 +3911,16 @@ export function PrecisionLiveBridge({
             (s) => s.id === activeThread.id,
           ) ?? null
         : null;
+      const isStructuredActiveThread = Boolean(
+        activeAgentSession ||
+          (activeThread &&
+            activeAgent &&
+            activeAgent.runtimeMode === "structured" &&
+            activeAgent.structuredSessionId === activeThread.id),
+      );
+      const activeStructuredSessionId =
+        activeAgentSession?.id ??
+        (isStructuredActiveThread && activeThread ? activeThread.id : null);
       const baseSessionUsage = activeThread
         ? (usageByThread[activeThread.id] ?? null)
         : null;
@@ -3845,7 +4014,7 @@ export function PrecisionLiveBridge({
               if (activeThread) setThreadMainView(activeThread.id, view);
             }}
             onOpenSessionTerminal={
-              activeAgentSession ? handleOpenSessionTerminal : undefined
+              isStructuredActiveThread ? handleOpenSessionTerminal : undefined
             }
             sessionAcpId={activeAgentSession?.acp_session_id ?? null}
             openingSessionTerminal={Boolean(
@@ -4038,18 +4207,19 @@ export function PrecisionLiveBridge({
                   }
                   onSend={(finalText) => handleSendMessage(activeThread, finalText)}
                   onSwitchModel={(modelId, command) => {
-                    if (activeAgentSession) {
+                    if (activeStructuredSessionId) {
                       const currentEffort =
-                        splitModelEffort(activeAgentSession.current_model_id)
+                        splitModelEffort(activeAgentSession?.current_model_id)
                           .effort ??
-                        readThreadComposerPrefs(activeAgentSession.id).effort ??
+                        readThreadComposerPrefs(activeStructuredSessionId)
+                          .effort ??
                         undefined;
                       const persisted =
                         currentEffort && !modelId.includes("::")
                           ? `${modelId}::${currentEffort}`
                           : modelId;
                       return setAgentSessionModel(
-                        activeAgentSession.id,
+                        activeStructuredSessionId,
                         modelId,
                         currentEffort,
                         getDeviceId(),
@@ -4062,13 +4232,14 @@ export function PrecisionLiveBridge({
                                   agent_sessions: (
                                     prev.agent_sessions ?? []
                                   ).map((s) =>
-                                    s.id === activeAgentSession.id
+                                    s.id === activeStructuredSessionId
                                       ? { ...s, current_model_id: persisted }
                                       : s,
                                   ),
                                 }
                               : prev,
                           );
+                          void syncFromRealHub();
                           return true;
                         })
                         .catch((err) => {
@@ -4117,7 +4288,7 @@ export function PrecisionLiveBridge({
                     return handleRunControlCommand(activeThread, command);
                   }}
                   onSwitchEffort={(effortId, command) => {
-                    if (activeAgentSession) {
+                    if (activeStructuredSessionId) {
                       const activeBrand = activeThread
                         ? resolveConversationAgent({
                             agentKind: activeThread.agentKind,
@@ -4125,18 +4296,19 @@ export function PrecisionLiveBridge({
                           })
                         : null;
                       const parsed = splitModelEffort(
-                        activeAgentSession.current_model_id,
+                        activeAgentSession?.current_model_id,
                       );
                       const baseModel =
                         parsed.modelId ||
-                        readThreadComposerPrefs(activeAgentSession.id).model ||
+                        readThreadComposerPrefs(activeStructuredSessionId)
+                          .model ||
                         getComposerEngineSpec(activeBrand ?? "claude")
                           ?.models[0]?.id ||
                         "";
                       if (!baseModel) return false;
                       const persisted = `${baseModel}::${effortId}`;
                       return setAgentSessionModel(
-                        activeAgentSession.id,
+                        activeStructuredSessionId,
                         baseModel,
                         effortId,
                         getDeviceId(),
@@ -4149,13 +4321,14 @@ export function PrecisionLiveBridge({
                                   agent_sessions: (
                                     prev.agent_sessions ?? []
                                   ).map((s) =>
-                                    s.id === activeAgentSession.id
+                                    s.id === activeStructuredSessionId
                                       ? { ...s, current_model_id: persisted }
                                       : s,
                                   ),
                                 }
                               : prev,
                           );
+                          void syncFromRealHub();
                           return true;
                         })
                         .catch((err) => {
@@ -4812,8 +4985,7 @@ export function PrecisionLiveBridge({
           }
           if (fallbackAgentId) {
             const agent = agentMembers.find((a) => a.id === fallbackAgentId);
-            const fallbackTid =
-              agent?.terminalId || agent?.sessionIds?.[0] || null;
+            const fallbackTid = resolveBotActiveThreadId(agent) || null;
             if (fallbackTid && records.some((r) => r.id === fallbackTid)) {
               openStackedChat(fallbackTid);
               return;
@@ -5058,6 +5230,7 @@ export function PrecisionLiveBridge({
               useOdkUiStore.getState().setActiveNav("bots");
             }}
             onSwitchRuntime={handleSwitchAgentRuntime}
+            onSwitchRuntimeMode={handleSwitchBotRuntimeMode}
             onRestartBot={handleRestartBot}
             onOpenDossier={(section) => {
               const ui = useOdkUiStore.getState();

@@ -22,6 +22,10 @@ import type { CloudTeamMember } from "@/lib/cloudClient";
 import { cn } from "@/lib/cn";
 import { useI18n } from "@/lib/i18n";
 import {
+  dormantPtyTerminalIdForBot,
+  resolveBotActiveThreadId,
+} from "@/lib/botRuntimeMode";
+import {
   filterAgentsForFocusMode,
   isAgentPinned,
   partitionCompactAgentThreads,
@@ -183,10 +187,16 @@ export function collectAgentThreads(
   agent: PrecisionAgentMember,
   threads: readonly LocalAgentTaskRecord[],
 ): LocalAgentTaskRecord[] {
+  const dormantPtyId = dormantPtyTerminalIdForBot(agent);
+  const primaryId = resolveBotActiveThreadId(agent);
   const ids = new Set<string>();
-  if (agent.terminalId) ids.add(agent.terminalId);
+  if (primaryId) ids.add(primaryId);
+  if (agent.structuredSessionId) ids.add(agent.structuredSessionId);
+  if (agent.terminalId && agent.terminalId !== dormantPtyId) {
+    ids.add(agent.terminalId);
+  }
   for (const id of agent.sessionIds ?? []) {
-    if (id) ids.add(id);
+    if (id && id !== dormantPtyId) ids.add(id);
   }
   const rank = (rec: LocalAgentTaskRecord): number => {
     const live = agent.sessionStatuses?.[rec.id];
@@ -199,8 +209,8 @@ export function collectAgentThreads(
     .sort((a, b) => {
       // Keep the Bot's primary session anchored first so temporary handoff/question
       // sessions never push the main conversation out of view.
-      const aPrimary = a.id === agent.terminalId;
-      const bPrimary = b.id === agent.terminalId;
+      const aPrimary = a.id === primaryId;
+      const bPrimary = b.id === primaryId;
       if (aPrimary !== bPrimary) return aPrimary ? -1 : 1;
       const ra = rank(a);
       const rb = rank(b);
@@ -211,15 +221,17 @@ export function collectAgentThreads(
 
 /**
  * Resolve the primary conversation to open when clicking a Bot's top row:
- * always prefer its canonical primary terminal (`agent.terminalId`) so
+ * prefers the bound `structuredSessionId` when running in structured mode,
+ * otherwise its canonical primary terminal (`agent.terminalId`) so
  * temporary handoff/question threads never hijack the main row click.
  */
 export function resolveAgentPrimaryThread(
   agent: PrecisionAgentMember,
   threads: readonly LocalAgentTaskRecord[],
 ): LocalAgentTaskRecord | null {
-  if (agent.terminalId) {
-    const primary = threads.find((t) => t.id === agent.terminalId);
+  const primaryId = resolveBotActiveThreadId(agent);
+  if (primaryId) {
+    const primary = threads.find((t) => t.id === primaryId);
     if (primary) return primary;
   }
   return collectAgentThreads(agent, threads)[0] ?? null;

@@ -1,4 +1,5 @@
 import type { LocalAgentTaskRecord } from "@offdesk/shared";
+import { resolveBotActiveThreadId } from "@/lib/botRuntimeMode";
 import type { PrecisionAgentMember } from "@/components/PrecisionDesktopShell.web";
 
 /** Maximum number of simultaneously stacked Bot peek sheets. */
@@ -73,9 +74,16 @@ export function pruneStackedChats(
 
 /** Resolve the primary live thread ID for an Agent from loaded records. */
 export function resolveAgentThreadId(
-  agent: Pick<PrecisionAgentMember, "terminalId" | "sessionIds">,
+  agent: Pick<
+    PrecisionAgentMember,
+    "terminalId" | "sessionIds" | "runtimeMode" | "structuredSessionId"
+  >,
   threads: readonly LocalAgentTaskRecord[],
 ): string | null {
+  const primary = resolveBotActiveThreadId(agent);
+  if (primary && threads.some((t) => t.id === primary)) {
+    return primary;
+  }
   if (agent.terminalId && threads.some((t) => t.id === agent.terminalId)) {
     return agent.terminalId;
   }

@@ -1,11 +1,13 @@
 import React, { useEffect, useRef, useState } from "react";
-import { ChevronDown } from "lucide-react";
+import { ChevronDown, Sparkles } from "lucide-react";
 import type { LocalAgentTaskRecord } from "@offdesk/shared";
+import { isStructuredBot } from "@/lib/botRuntimeMode";
 import type { ChatHeading } from "@/lib/chatHeading";
 import { cn } from "@/lib/cn";
 import { isImeComposingEvent } from "@/lib/imeGuard";
 import { threadProject } from "@/lib/imInboxModel";
 import {
+  Badge,
   Input,
   ListAvatar,
   MenuPopoverPopup,
@@ -104,6 +106,11 @@ export function PrecisionChatTitle({
     );
   }
 
+  const showStructuredBadge = Boolean(
+    agent &&
+      isStructuredBot(agent) &&
+      agent.structuredSessionId === thread.id,
+  );
   const under = [heading.taskRef, heading.agentName, heading.place].filter(
     (part): part is string => Boolean(part),
   );
@@ -111,13 +118,24 @@ export function PrecisionChatTitle({
     <>
       {avatar}
       <span className="flex min-w-0 flex-col">
-        <span className="flex min-w-0 items-center gap-1">
+        <span className="flex min-w-0 items-center gap-1.5">
           <span
             data-testid="precision-header-thread-title"
             className="min-w-0 truncate text-[14.5px] font-semibold leading-5 text-foreground"
           >
             {heading.title}
           </span>
+          {showStructuredBadge ? (
+            <Badge
+              variant="outline"
+              size="sm"
+              data-testid="precision-header-runtime-mode-badge"
+              className="shrink-0 gap-1 px-1.5 text-[10.5px] font-normal text-foreground-secondary"
+            >
+              <Sparkles size={10} aria-hidden="true" />
+              <span>{isZh ? "结构化" : "Structured"}</span>
+            </Badge>
+          ) : null}
           {overview ? (
             <ChevronDown
               size={14}

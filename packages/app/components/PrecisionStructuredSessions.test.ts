@@ -18,7 +18,12 @@ import { resolveStructuredLaunchModelId } from "@/lib/usePrecisionHubState";
 import {
   OpenSessionTerminalDialog,
   openSessionTerminalCommandHint,
+  PrecisionLiveChatHeader,
 } from "./PrecisionLiveChatHeader.web";
+import { BotRuntimeModeSwitchDialog } from "./PrecisionBotSettingsDrawer.web";
+import { I18nProvider } from "@/lib/i18n";
+import { chatHeading } from "@/lib/chatHeading";
+import type { PrecisionAgentMember } from "./PrecisionDesktopShell.web";
 
 const DIR = path.dirname(fileURLToPath(import.meta.url));
 const read = (file: string) => fs.readFileSync(path.join(DIR, file), "utf8") as string;
@@ -27,6 +32,7 @@ const HEADER_SRC = read("PrecisionLiveChatHeader.web.tsx");
 const NEW_AGENT_SRC = read("PrecisionNewAgentDialog.web.tsx");
 const NEW_CHAT_SRC = read("PrecisionNewChatPage.web.tsx");
 const LIVE_BRIDGE_SRC = read("PrecisionLiveBridge.web.tsx");
+const BOT_DRAWER_SRC = read("PrecisionBotSettingsDrawer.web.tsx");
 
 const baseThread: LocalAgentTaskRecord = {
   id: "sess-struct-1",
@@ -265,5 +271,175 @@ describe("Structured vs PTY mode selector and LiveBridge wiring", () => {
     expect(LIVE_BRIDGE_SRC).toContain("setAgentSessionModel(");
     expect(LIVE_BRIDGE_SRC).toContain("openAgentSessionTerminal(");
     expect(LIVE_BRIDGE_SRC).toContain("onOpenSessionTerminal={");
+    expect(LIVE_BRIDGE_SRC).toContain("switchBotRuntimeMode(");
+    expect(LIVE_BRIDGE_SRC).toContain("onSwitchRuntimeMode={handleSwitchBotRuntimeMode}");
+  });
+});
+
+describe("Wave 3: Bot runtime mode switching UI & structured Bot header", () => {
+  function collectElements(
+    node: unknown,
+    out: Array<{ type: unknown; props: Record<string, unknown> }> = [],
+  ) {
+    if (!node || typeof node !== "object") return out;
+    if (Array.isArray(node)) {
+      for (const item of node) collectElements(item, out);
+      return out;
+    }
+    const el = node as { type?: unknown; props?: Record<string, unknown> };
+    if (el.props) {
+      out.push({ type: el.type, props: el.props });
+      collectElements(el.props.children, out);
+    }
+    return out;
+  }
+
+  function collectText(node: unknown): string {
+    if (typeof node === "string" || typeof node === "number") return String(node);
+    if (!node || typeof node !== "object") return "";
+    if (Array.isArray(node)) return node.map(collectText).join(" ");
+    const el = node as { props?: { children?: unknown } };
+    return collectText(el.props?.children);
+  }
+
+  it("exposes 运行通道 row, badges, and toggle buttons in PrecisionBotSettingsDrawer", () => {
+    expect(BOT_DRAWER_SRC).toContain('data-testid="bot-drawer-runtime-mode-row"');
+    expect(BOT_DRAWER_SRC).toContain('data-testid="bot-drawer-runtime-mode-badge"');
+    expect(BOT_DRAWER_SRC).toContain('data-testid="bot-drawer-switch-runtime-mode"');
+    expect(BOT_DRAWER_SRC).toContain("运行通道");
+    expect(BOT_DRAWER_SRC).toContain("原生结构化（免终端）");
+    expect(BOT_DRAWER_SRC).toContain("终端 PTY");
+    expect(BOT_DRAWER_SRC).toContain("切到原生结构化模式");
+    expect(BOT_DRAWER_SRC).toContain("切回终端 PTY");
+  });
+
+  it("BotRuntimeModeSwitchDialog explains reversible switch, defaults carry_context=true, and handles confirm/cancel/error", () => {
+    const onOpenChange = vi.fn();
+    const onCarryContextChange = vi.fn();
+    const onConfirm = vi.fn();
+
+    const treeToStructured = BotRuntimeModeSwitchDialog({
+      open: true,
+      onOpenChange,
+      agentName: "Nova",
+      targetMode: "structured",
+      carryContext: true,
+      onCarryContextChange,
+      switching: false,
+      error: null,
+      isZh: true,
+      onConfirm,
+    });
+    const elements = collectElements(treeToStructured);
+    const text = collectText(treeToStructured);
+    expect(text).toContain("切到原生结构化模式？");
+    expect(text).toContain("携带当前对话上下文");
+    expect(text).toContain("可逆");
+
+    const checkbox = elements.find(
+      (e) => e.props["data-testid"] === "bot-drawer-runtime-mode-carry-context",
+    );
+    expect(checkbox?.props.checked).toBe(true);
+    (checkbox!.props.onCheckedChange as (v: boolean) => void)(false);
+    expect(onCarryContextChange).toHaveBeenCalledWith(false);
+
+    const cancelBtn = elements.find(
+      (e) => e.props["data-testid"] === "bot-drawer-switch-runtime-mode-cancel",
+    );
+    (cancelBtn!.props.onClick as () => void)();
+    expect(onOpenChange).toHaveBeenCalledWith(false);
+    expect(onConfirm).not.toHaveBeenCalled();
+
+    const confirmBtn = elements.find(
+      (e) => e.props["data-testid"] === "bot-drawer-switch-runtime-mode-confirm",
+    );
+    (confirmBtn!.props.onClick as () => void)();
+    expect(onConfirm).toHaveBeenCalledTimes(1);
+
+    // Structured -> PTY with inline error banner and loading lock
+    const treeToPtyError = BotRuntimeModeSwitchDialog({
+      open: true,
+      onOpenChange,
+      agentName: "Nova",
+      targetMode: "pty",
+      carryContext: true,
+      onCarryContextChange,
+      switching: true,
+      error: "Machine offline",
+      isZh: true,
+      onConfirm,
+    });
+    const errElements = collectElements(treeToPtyError);
+    expect(collectText(treeToPtyError)).toContain("切回终端 PTY 模式？");
+    const errBanner = errElements.find(
+      (e) => e.props["data-testid"] === "bot-drawer-runtime-mode-error-banner",
+    );
+    expect(errBanner?.props.title).toBe("Machine offline");
+    const lockedConfirm = errElements.find(
+      (e) => e.props["data-testid"] === "bot-drawer-switch-runtime-mode-confirm",
+    );
+    expect(lockedConfirm?.props.disabled).toBe(true);
+  });
+
+  it("shows subtle structured runtime badge on structured Bot header and keeps Open-in-Terminal confirmation intact", () => {
+    const structuredAgent: PrecisionAgentMember = {
+      id: "bot-1",
+      terminalId: "sess-struct-1",
+      machineId: "machine-1",
+      name: "Nova",
+      status: "idle",
+      runtimeMode: "structured",
+      structuredSessionId: "sess-struct-1",
+    };
+    const htmlStructured = renderToStaticMarkup(
+      createElement(I18nProvider, {
+        initialPreference: "zh-CN",
+        children: createElement(PrecisionLiveChatHeader, {
+          activeThread: baseThread,
+          activeAgent: structuredAgent,
+          heading: chatHeading({
+            thread: baseThread,
+            agent: structuredAgent,
+            isZh: true,
+          }),
+          stageOpen: false,
+          hideHeader: false,
+          place: { density: "dense" },
+          onSelectStageTab: () => {},
+          onToggleStage: () => {},
+          onOpenSessionTerminal: () => {},
+        }),
+      }),
+    );
+    expect(htmlStructured).toContain('data-testid="precision-header-runtime-mode-badge"');
+    expect(htmlStructured).toContain("结构化");
+    expect(htmlStructured).toContain('data-testid="precision-header-open-terminal"');
+
+    // Default PTY Bot does NOT render the structured badge
+    const ptyAgent: PrecisionAgentMember = {
+      ...structuredAgent,
+      runtimeMode: "pty",
+      structuredSessionId: null,
+    };
+    const htmlPty = renderToStaticMarkup(
+      createElement(I18nProvider, {
+        initialPreference: "zh-CN",
+        children: createElement(PrecisionLiveChatHeader, {
+          activeThread: baseThread,
+          activeAgent: ptyAgent,
+          heading: chatHeading({
+            thread: baseThread,
+            agent: ptyAgent,
+            isZh: true,
+          }),
+          stageOpen: false,
+          hideHeader: false,
+          place: { density: "dense" },
+          onSelectStageTab: () => {},
+          onToggleStage: () => {},
+        }),
+      }),
+    );
+    expect(htmlPty).not.toContain('data-testid="precision-header-runtime-mode-badge"');
   });
 });

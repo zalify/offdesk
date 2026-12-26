@@ -77,6 +77,11 @@ import {
 } from "@/lib/precisionLiveDerivations";
 import { RelayFailoverController } from "@/lib/relayFailover";
 import {
+  collectDormantPtyTerminalIds,
+  isStructuredBot,
+  resolveBotActiveThreadId,
+} from "@/lib/botRuntimeMode";
+import {
   adoptTerminalBot,
   archiveTerminalBot,
   attachBotSession,
@@ -342,9 +347,18 @@ export function buildLiveItemsFromSnapshot(params: {
 
   const taskRefByTerminalId = new Map<string, string>();
   const botLastAtByTerminalId = new Map<string, number>();
+  const activeBots = (bots ?? []).filter((b) => !b.archived_at);
+  const dormantPtyIds = collectDormantPtyTerminalIds(activeBots);
   for (const bot of bots ?? []) {
+    const structuredSid = bot.structured_session_id?.trim() || "";
     if (bot.terminal_id) {
       recordMax(botLastAtByTerminalId, bot.terminal_id, bot.last_at);
+    }
+    if (structuredSid) {
+      recordMax(botLastAtByTerminalId, structuredSid, bot.last_at);
+      if (bot.space_id && !termSpaceById.has(structuredSid)) {
+        termSpaceById.set(structuredSid, bot.space_id);
+      }
     }
     if (bot.space_id && bot.terminal_id && !termSpaceById.has(bot.terminal_id)) {
       termSpaceById.set(bot.terminal_id, bot.space_id);
@@ -533,6 +547,7 @@ export function buildLiveItemsFromSnapshot(params: {
   }
 
   for (const term of terminals) {
+    if (dormantPtyIds.has(term.id)) continue;
     const existingSession = mergedById.get(term.id);
     if (existingSession) {
       if ((!existingSession.cwd || existingSession.cwd === "~") && term.cwd) {
@@ -594,7 +609,48 @@ export function buildLiveItemsFromSnapshot(params: {
   for (const bot of bots ?? []) {
     if (bot.archived_at) continue;
     const isMachineOffline = bot.machine_online === false;
-    if (bot.terminal_id) {
+    const structuredMode = isStructuredBot(bot);
+    const structuredSid = bot.structured_session_id?.trim() || "";
+    if (structuredMode && structuredSid) {
+      const existingStructured = mergedById.get(structuredSid);
+      if (existingStructured) {
+        if (bot.space_id && !existingStructured.spaceId) {
+          existingStructured.spaceId = bot.space_id;
+        }
+        if (bot.engine && existingStructured.agentKind === "terminal") {
+          existingStructured.agentKind = bot.engine;
+        }
+      } else {
+        const prev = existingById?.get(structuredSid);
+        if (
+          isMachineOffline ||
+          bot.sleep_state === "waking" ||
+          Boolean(prev)
+        ) {
+          mergedById.set(structuredSid, {
+            id: structuredSid,
+            title: bot.name || prev?.title || bot.cwd || "Bot",
+            cwd: bot.cwd || prev?.cwd || "~",
+            machineId: bot.machine_id,
+            agentKind:
+              bot.engine ||
+              (prev?.agentKind && prev.agentKind !== "terminal"
+                ? prev.agentKind
+                : "claude"),
+            status: bot.sleep_state === "waking" ? "in-progress" : "not-started",
+            createdAt: bot.created_at ?? prev?.createdAt ?? 0,
+            spaceId:
+              bot.space_id ??
+              termSpaceById.get(structuredSid) ??
+              prev?.spaceId ??
+              null,
+            groupId: termGroupById.get(structuredSid) ?? prev?.groupId ?? null,
+            ...(prev?.cloudBinding ? { cloudBinding: prev.cloudBinding } : null),
+          });
+        }
+      }
+    }
+    if (bot.terminal_id && !dormantPtyIds.has(bot.terminal_id)) {
       const existing = mergedById.get(bot.terminal_id);
       if (existing) {
         // When a Bot has no open run yet (e.g. immediately after switching engines
@@ -650,7 +706,7 @@ export function buildLiveItemsFromSnapshot(params: {
 
     for (const link of bot.sessions ?? []) {
       const sid = link.terminal_id;
-      if (!sid || mergedById.has(sid)) continue;
+      if (!sid || dormantPtyIds.has(sid) || mergedById.has(sid)) continue;
       const isHibernatedSub = Boolean(link.hibernated_at);
       const prev = existingById?.get(sid);
       if (!isHibernatedSub && !(isMachineOffline && prev)) continue;
@@ -2040,14 +2096,27 @@ export function usePrecisionHubState({
   const selectAgent = useCallback(
     (agent: PrecisionAgentMember) => {
       useOdkUiStore.getState().setSelectedAgentId(agent.id);
-      // Prefer an already-tracked thread belonging to this agent (primary or 1:N session)
+      // Prefer an already-tracked thread belonging to this agent (bound structured
+      // session when in structured mode, otherwise primary terminal or 1:N session)
       // instead of fabricating a temporary local record that gets wiped on next Hub sync.
-      const primaryTid = agent.terminalId?.trim() || "";
+      const primaryTid = resolveBotActiveThreadId(agent);
       const existingPrimary = primaryTid
         ? taskRefStore.getBySessionId(primaryTid)
         : undefined;
       if (existingPrimary) {
         setActiveThreadId(existingPrimary.id);
+        return;
+      }
+      if (isStructuredBot(agent) && primaryTid) {
+        taskRefStore.allocate({
+          sessionId: primaryTid,
+          title: agent.name,
+          cwd: agent.cwd || "~",
+          machineId: agent.machineId,
+          agentKind: agent.engine || "claude",
+          status: agent.status === "working" ? "in-progress" : "not-started",
+        });
+        setActiveThreadId(primaryTid);
         return;
       }
       for (const sid of agent.sessionIds ?? []) {

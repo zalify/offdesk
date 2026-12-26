@@ -27,6 +27,33 @@ export type WorkItemStatus =
   | "done"
   | "canceled";
 
+export type TerminalBotRuntimeMode = "pty" | "structured";
+
+export interface SwitchBotRuntimeModeRequest {
+  mode: TerminalBotRuntimeMode;
+  carry_context?: boolean;
+  force?: boolean;
+}
+
+export interface SwitchBotRuntimeModeResponse {
+  bot: TerminalBot;
+  structured_session_id?: string | null;
+  resumed_session_ref?: string | null;
+}
+
+export function normalizeBotRuntimeMode(
+  raw?: string | null,
+): TerminalBotRuntimeMode {
+  return raw === "structured" ? "structured" : "pty";
+}
+
+export function normalizeBotStructuredSessionId(
+  raw?: string | null,
+): string | null {
+  const trimmed = raw?.trim();
+  return trimmed ? trimmed : null;
+}
+
 export interface BotSessionLink {
   terminal_id: string;
   task_ref?: string | null;
@@ -120,6 +147,10 @@ export interface TerminalBot {
   embed_session_count?: number;
   /** Number of active scheduled routines configured on this Bot. */
   active_routine_count?: number;
+  /** Execution channel for this Bot: `"pty"` (default) or `"structured"` (native headless agent_session). Absent on older hubs (= "pty"). */
+  runtime_mode?: TerminalBotRuntimeMode;
+  /** Bound native structured `agent_session` ID when `runtime_mode === "structured"`, else null. Absent on older hubs (= null). */
+  structured_session_id?: string | null;
   /** Populated with `"member"` when viewed by an invited Space Member. */
   shared_role?: "member" | string | null;
 }
@@ -464,6 +495,25 @@ export function switchBotRuntime(
     "POST",
     `/api/terminal-bots/${encodeURIComponent(id)}/switch-runtime`,
     body,
+  );
+}
+
+/**
+ * Switch a Bot's execution channel between `"pty"` (terminal) and `"structured"`
+ * (native headless `agent_session`), gracefully stopping the old runtime and
+ * optionally carrying conversation context into the new channel.
+ */
+export function switchBotRuntimeMode(
+  botId: string,
+  body: SwitchBotRuntimeModeRequest,
+): Promise<SwitchBotRuntimeModeResponse> {
+  const payload: SwitchBotRuntimeModeRequest = { mode: body.mode };
+  if (body.carry_context !== undefined) payload.carry_context = body.carry_context;
+  if (body.force !== undefined) payload.force = body.force;
+  return orchRequest<SwitchBotRuntimeModeResponse>(
+    "POST",
+    `/api/terminal-bots/${encodeURIComponent(botId)}/runtime-mode`,
+    payload,
   );
 }
 

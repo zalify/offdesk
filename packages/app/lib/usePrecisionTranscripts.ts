@@ -521,12 +521,21 @@ export interface ShouldAutoDrainInput {
  * secondary sub-sessions (`bot.sessions[].sleep_state` / `hibernated_at`).
  */
 export function resolveThreadSleepState(
-  hubBots: readonly Pick<TerminalBot, "terminal_id" | "archived_at" | "sleep_state" | "sessions">[],
+  hubBots: readonly Pick<
+    TerminalBot,
+    "terminal_id" | "archived_at" | "sleep_state" | "sessions" | "runtime_mode" | "structured_session_id"
+  >[],
   threadId: string | null | undefined,
 ): BotSleepState | null {
   if (!threadId) return null;
   for (const bot of hubBots) {
     if (bot.archived_at) continue;
+    if (
+      bot.runtime_mode === "structured" &&
+      bot.structured_session_id === threadId
+    ) {
+      return bot.sleep_state ?? "active";
+    }
     if (bot.terminal_id === threadId) {
       return bot.sleep_state ?? null;
     }
@@ -3144,9 +3153,13 @@ export function usePrecisionTranscripts({
     };
     const nextById = new Map<string, string>();
     for (const bot of hubBots ?? []) {
-      if (bot.archived_at || !bot.terminal_id) continue;
+      if (bot.archived_at) continue;
       const eng = normalizeEngine(bot.engine);
-      if (eng) nextById.set(bot.terminal_id, eng);
+      if (!eng) continue;
+      if (bot.terminal_id) nextById.set(bot.terminal_id, eng);
+      if (bot.structured_session_id) {
+        nextById.set(bot.structured_session_id, eng);
+      }
     }
     for (const run of hubSnapshot?.agent_runs ?? []) {
       if (!run.terminal_id || run.ended_at_ms || run.status === "done") continue;

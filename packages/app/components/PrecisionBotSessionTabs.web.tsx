@@ -1,6 +1,10 @@
 import React, { useState } from "react";
 import { Plus, X } from "lucide-react";
 import type { LocalAgentTaskRecord } from "@offdesk/shared";
+import {
+  dormantPtyTerminalIdForBot,
+  resolveBotActiveThreadId,
+} from "@/lib/botRuntimeMode";
 import type { TerminalBot } from "@/lib/terminalBotsApi";
 import type { ThreadLiveActivity } from "@/lib/threadLiveActivity";
 import { cn } from "@/lib/cn";
@@ -36,9 +40,20 @@ export interface BotSessionTabItem {
 export function buildBotSessionTabs(params: {
   agent: Pick<
     PrecisionAgentMember,
-    "terminalId" | "name" | "sessionIds" | "sessionTaskRefs" | "sessionStatuses"
+    | "terminalId"
+    | "name"
+    | "sessionIds"
+    | "sessionTaskRefs"
+    | "sessionStatuses"
+    | "runtimeMode"
+    | "structuredSessionId"
   >;
-  bot?: Pick<TerminalBot, "sessions"> | null;
+  bot?: Partial<
+    Pick<
+      TerminalBot,
+      "sessions" | "terminal_id" | "runtime_mode" | "structured_session_id"
+    >
+  > | null;
   threads: readonly LocalAgentTaskRecord[];
   liveActivityById?: ReadonlyMap<string, ThreadLiveActivity>;
   isZh: boolean;
@@ -56,7 +71,9 @@ export function buildBotSessionTabs(params: {
     linkById.set(link.terminal_id, link);
   }
 
-  const primaryId = agent.terminalId;
+  const primaryId = resolveBotActiveThreadId(agent);
+  const dormantPtyId =
+    dormantPtyTerminalIdForBot(agent) ?? dormantPtyTerminalIdForBot(bot);
   const orderedIds: string[] = [];
   const seen = new Set<string>();
 
@@ -67,12 +84,14 @@ export function buildBotSessionTabs(params: {
 
   const secondaryIds: string[] = [];
   for (const sid of agent.sessionIds ?? []) {
-    if (!sid || seen.has(sid)) continue;
+    if (!sid || sid === dormantPtyId || seen.has(sid)) continue;
     seen.add(sid);
     secondaryIds.push(sid);
   }
   for (const link of bot?.sessions ?? []) {
-    if (!link.terminal_id || seen.has(link.terminal_id)) continue;
+    if (!link.terminal_id || link.terminal_id === dormantPtyId || seen.has(link.terminal_id)) {
+      continue;
+    }
     seen.add(link.terminal_id);
     secondaryIds.push(link.terminal_id);
   }

@@ -282,7 +282,7 @@ export function PrecisionLiveChatHeader({
       Boolean(onOpenSessionTerminal) ||
       (onOpenBrowser && browserCount > 0) ||
       onOpenSideBySide ||
-      (activeAgent && !phone && onToggleBotSettings) ||
+      (activeAgent && onToggleBotSettings) ||
       (activeAgent && onRestartBot),
   );
 
@@ -366,7 +366,7 @@ export function PrecisionLiveChatHeader({
                       <span>{isZh ? "侧面板" : "Side panel"}</span>
                     </MenuItem>
                   ) : null}
-                  {touch ? (
+                  {touch && !onOpenSessionTerminal ? (
                     <MenuItem
                       data-testid="precision-header-terminal-item"
                       onClick={() => onSelectStageTab("terminal")}
@@ -412,7 +412,7 @@ export function PrecisionLiveChatHeader({
                       <span>{isZh ? "并排显示多个对话" : "Show chats side by side"}</span>
                     </MenuItem>
                   ) : null}
-                  {activeAgent && !phone && onToggleBotSettings ? (
+                  {activeAgent && onToggleBotSettings ? (
                     <MenuItem
                       data-testid="precision-header-agent-settings-item"
                       onClick={onToggleBotSettings}

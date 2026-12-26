@@ -418,6 +418,7 @@ export function PrecisionMobileShell({
   const agentByTerminalId = useMemo(() => {
     const map = new Map<string, PrecisionAgentMember>();
     for (const a of agents) {
+      if (a.structuredSessionId) map.set(a.structuredSessionId, a);
       if (a.terminalId) map.set(a.terminalId, a);
       for (const sid of a.sessionIds ?? []) {
         if (sid) map.set(sid, a);
