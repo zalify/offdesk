@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   EXIT_CONFIRM_WINDOW_MS,
+  USER_ACTIVATION_ARM_EVENTS,
   decideMobileBackAction,
   hasOpenChildOverlayInDom,
   hasRegisteredMobileBackHandler,
@@ -253,5 +254,13 @@ describe("Chromium History Manipulation Intervention guards", () => {
       }),
     ).toBe(false);
     expect(isBackForwardNavigation(null)).toBe(false);
+  });
+
+  it("only arms on real user-activation events (never touchstart or pointerdown)", () => {
+    expect(USER_ACTIVATION_ARM_EVENTS).not.toContain("touchstart");
+    expect(USER_ACTIVATION_ARM_EVENTS).not.toContain("pointerdown");
+    expect(USER_ACTIVATION_ARM_EVENTS).toEqual(
+      expect.arrayContaining(["click", "touchend", "pointerup", "keydown"]),
+    );
   });
 });

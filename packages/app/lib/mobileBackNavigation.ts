@@ -7,6 +7,20 @@ export const EXIT_CONFIRM_WINDOW_MS = 2_000;
 const MAX_NAV_HISTORY = 8;
 const GUARD_STATE_KEY = "__odkMobileBackGuard";
 
+/**
+ * Events that can grant sticky `navigator.userActivation.hasBeenActive` on Android
+ * Chromium / WebView. `touchstart` and touch `pointerdown` are intentionally excluded:
+ * Chromium does NOT treat them as user activation (nor scrolling gestures), so calling
+ * `history.pushState()` from `touchstart`/`pointerdown` triggers Chromium's History
+ * Manipulation Intervention and marks the base entry skippable on Back.
+ */
+export const USER_ACTIVATION_ARM_EVENTS: ReadonlyArray<keyof WindowEventMap> = [
+  "click",
+  "touchend",
+  "pointerup",
+  "keydown",
+];
+
 export type RootExitStrategy =
   | "native_history_pop"
   | "keep_guard_and_process_exit";
@@ -370,22 +384,17 @@ export function useMobileBackNavigation(
       return;
     }
     if (armOnGestureCleanupRef.current) return;
-    const events: ReadonlyArray<keyof WindowEventMap> = [
-      "pointerdown",
-      "touchstart",
-      "keydown",
-      "click",
-    ];
     const onGesture = () => {
+      if (!hasUserActivation()) return;
       pushBackGuard();
       armOnGestureCleanupRef.current?.();
       armOnGestureCleanupRef.current = null;
     };
-    for (const ev of events) {
+    for (const ev of USER_ACTIVATION_ARM_EVENTS) {
       window.addEventListener(ev, onGesture, { capture: true, passive: true });
     }
     armOnGestureCleanupRef.current = () => {
-      for (const ev of events) {
+      for (const ev of USER_ACTIVATION_ARM_EVENTS) {
         window.removeEventListener(ev, onGesture, { capture: true });
       }
     };
