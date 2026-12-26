@@ -1,0 +1,573 @@
+//! Swarm observer for native persistent `agy acp` sessions.
+//!
+//! When an Antigravity ACP session spawns Swarm workers, `agy` writes their
+//! roster and live states to:
+//! `<app_data_dir>/brain/<acp_session_id>/.system_generated/swarm/members.json`.
+//!
+//! This observer polls that file on an adaptive cadence (1s while any worker is
+//! `working`, 3s while idle/empty) with `(mtime, size)` stat skipping so idle
+//! overhead is near-zero. It reuses `crate::agent_transcript::read_agy_swarm_members`
+//! to classify worker states, exposes `has_active_workers()` to protect active
+//! Swarms from idle auto-release, and emits structured `AgentEvent::Plan` updates
+//! whenever the Swarm roster or worker states change.
+
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, SystemTime};
+
+use offdesk_protocol::{AgentEvent, SwarmMemberInfo, SwarmMemberState};
+use serde_json::json;
+use tokio::sync::mpsc;
+use tokio::task::JoinHandle;
+
+/// Poll cadence while at least one Swarm worker is `Working`.
+pub const ACTIVE_POLL_INTERVAL: Duration = Duration::from_secs(1);
+/// Poll cadence when no Swarm worker is `Working` (all idle/stopped or no Swarm yet).
+pub const IDLE_POLL_INTERVAL: Duration = Duration::from_secs(3);
+/// Default Antigravity app data directory name beneath `~/.gemini`.
+const DEFAULT_APP_DATA_DIR_NAME: &str = "antigravity-cli";
+/// Guard window around a file's mtime so writes happening within the same
+/// filesystem timestamp tick are never skipped by stat caching.
+const RACY_STAT_WINDOW: Duration = Duration::from_millis(50);
+
+/// Configuration for [`AgySwarmObserver`].
+#[derive(Debug, Clone)]
+pub struct SwarmObserverConfig {
+    /// Explicit override for `<app_data_dir>/brain` (used by tests to avoid
+    /// mutating process-global environment variables).
+    pub brain_dir: Option<PathBuf>,
+    /// Poll interval when any worker is `Working`.
+    pub active_poll_interval: Duration,
+    /// Poll interval when idle or before a Swarm is created.
+    pub idle_poll_interval: Duration,
+}
+
+impl Default for SwarmObserverConfig {
+    fn default() -> Self {
+        Self {
+            brain_dir: None,
+            active_poll_interval: ACTIVE_POLL_INTERVAL,
+            idle_poll_interval: IDLE_POLL_INTERVAL,
+        }
+    }
+}
+
+/// Snapshot emitted whenever the observed Swarm roster/states change.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SwarmSnapshot {
+    pub members: Vec<SwarmMemberInfo>,
+    pub has_active_workers: bool,
+}
+
+/// Validate that an Antigravity conversation / ACP session ID is safe to join
+/// as a single path component beneath `brain/`.
+pub fn is_safe_acp_session_id(session_id: &str) -> bool {
+    let bytes = session_id.as_bytes();
+    if bytes.is_empty() || bytes.len() > 128 {
+        return false;
+    }
+    let first = bytes[0];
+    if !first.is_ascii_alphanumeric() {
+        return false;
+    }
+    bytes
+        .iter()
+        .all(|b| b.is_ascii_alphanumeric() || *b == b'-' || *b == b'_')
+}
+
+/// Resolve the Antigravity `brain/` directory from optional overrides and
+/// environment variables:
+/// 1. `override_brain_dir` if provided
+/// 2. `AGY_APP_DATA_DIR`:
+///    - if absolute, `<AGY_APP_DATA_DIR>/brain`
+///    - if relative, `<home>/.gemini/<AGY_APP_DATA_DIR>/brain`
+/// 3. `<home>/.gemini/antigravity-cli/brain`
+pub fn resolve_agy_brain_dir(override_brain_dir: Option<&Path>) -> Option<PathBuf> {
+    if let Some(dir) = override_brain_dir {
+        return Some(dir.to_path_buf());
+    }
+    let env_app_data = std::env::var("AGY_APP_DATA_DIR").ok();
+    let home = std::env::var_os("HOME")
+        .filter(|h| !h.is_empty())
+        .map(PathBuf::from)
+        .or_else(dirs::home_dir);
+    resolve_agy_brain_dir_from(env_app_data.as_deref(), home.as_deref())
+}
+
+fn resolve_agy_brain_dir_from(
+    agy_app_data_dir: Option<&str>,
+    home_dir: Option<&Path>,
+) -> Option<PathBuf> {
+    if let Some(raw) = agy_app_data_dir.map(str::trim).filter(|s| !s.is_empty()) {
+        let path = PathBuf::from(raw);
+        if path.is_absolute() {
+            return Some(path.join("brain"));
+        }
+        return home_dir.map(|home| home.join(".gemini").join(path).join("brain"));
+    }
+    home_dir.map(|home| {
+        home.join(".gemini")
+            .join(DEFAULT_APP_DATA_DIR_NAME)
+            .join("brain")
+    })
+}
+
+/// Resolve `<brain_dir>/<acp_session_id>/.system_generated/swarm/members.json`.
+pub fn resolve_swarm_members_path(
+    acp_session_id: &str,
+    override_brain_dir: Option<&Path>,
+) -> Option<PathBuf> {
+    if !is_safe_acp_session_id(acp_session_id) {
+        return None;
+    }
+    let brain_dir = resolve_agy_brain_dir(override_brain_dir)?;
+    Some(
+        brain_dir
+            .join(acp_session_id)
+            .join(".system_generated")
+            .join("swarm")
+            .join("members.json"),
+    )
+}
+
+/// Companion transcript path passed to `crate::agent_transcript::read_agy_swarm_members`,
+/// which resolves sibling `../swarm/members.json`.
+fn companion_transcript_path(brain_dir: &Path, acp_session_id: &str) -> PathBuf {
+    brain_dir
+        .join(acp_session_id)
+        .join(".system_generated")
+        .join("logs")
+        .join("transcript.jsonl")
+}
+
+/// Format Swarm worker states into a backwards-compatible ACP `AgentEvent::Plan`
+/// JSON array: `[{ "content": "Swarm: <name> (<model>)", "status": "in_progress"|"pending"|"completed" }]`.
+pub fn format_swarm_plan_entries(members: &[SwarmMemberInfo]) -> String {
+    let entries: Vec<serde_json::Value> = members
+        .iter()
+        .map(|member| {
+            let content = match member.model.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                Some(model) => format!("Swarm: {} ({model})", member.name),
+                None => format!("Swarm: {}", member.name),
+            };
+            let status = match member.state {
+                SwarmMemberState::Working => "in_progress",
+                SwarmMemberState::Idle => "pending",
+                SwarmMemberState::Stopped => "completed",
+            };
+            json!({
+                "content": content,
+                "status": status,
+            })
+        })
+        .collect();
+    serde_json::to_string(&entries).unwrap_or_else(|_| "[]".to_string())
+}
+
+/// Build an `AgentEvent::Plan` representing the current Swarm workers.
+pub fn swarm_plan_event(members: &[SwarmMemberInfo]) -> AgentEvent {
+    AgentEvent::Plan {
+        entries_json: format_swarm_plan_entries(members),
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct FileStatKey {
+    modified: Option<SystemTime>,
+    len: u64,
+}
+
+impl FileStatKey {
+    fn from_metadata(meta: &std::fs::Metadata) -> Self {
+        Self {
+            modified: meta.modified().ok(),
+            len: meta.len(),
+        }
+    }
+
+    /// True if `self` matches `prev` and `modified` is safely outside the
+    /// filesystem timestamp racy window.
+    fn is_clean_unchanged(&self, prev: &FileStatKey, now: SystemTime) -> bool {
+        if self != prev {
+            return false;
+        }
+        let Some(mtime) = self.modified else {
+            return false;
+        };
+        match now.duration_since(mtime) {
+            Ok(age) => age >= RACY_STAT_WINDOW,
+            Err(_) => false,
+        }
+    }
+}
+
+/// Outcome of one stat-guarded poll tick.
+#[derive(Debug, PartialEq, Eq)]
+enum PollTick {
+    /// File stat matched cache (or file remained absent); no disk read done.
+    Unchanged,
+    /// Roster read from disk (may still equal the previously emitted roster).
+    Read(Vec<SwarmMemberInfo>),
+}
+
+struct SwarmPollState {
+    members_path: PathBuf,
+    transcript_path: PathBuf,
+    cached_stat: Option<FileStatKey>,
+    last_emitted: Option<Vec<SwarmMemberInfo>>,
+    has_active: bool,
+}
+
+impl SwarmPollState {
+    fn new(members_path: PathBuf, transcript_path: PathBuf) -> Self {
+        Self {
+            members_path,
+            transcript_path,
+            cached_stat: None,
+            last_emitted: None,
+            has_active: false,
+        }
+    }
+
+    fn poll_once(&mut self) -> Option<SwarmSnapshot> {
+        let members = match self.read_if_changed() {
+            PollTick::Unchanged => return None,
+            PollTick::Read(members) => members,
+        };
+        let has_active_workers = members
+            .iter()
+            .any(|m| m.state == SwarmMemberState::Working);
+        self.has_active = has_active_workers;
+
+        // Avoid emitting an empty Plan for non-Swarm sessions that never had workers.
+        if self.last_emitted.is_none() && members.is_empty() {
+            return None;
+        }
+        if self.last_emitted.as_ref() == Some(&members) {
+            return None;
+        }
+        self.last_emitted = Some(members.clone());
+        Some(SwarmSnapshot {
+            members,
+            has_active_workers,
+        })
+    }
+
+    fn read_if_changed(&mut self) -> PollTick {
+        let now = SystemTime::now();
+        let meta = match std::fs::metadata(&self.members_path) {
+            Ok(meta) if meta.is_file() => meta,
+            _ => {
+                if self.cached_stat.is_none() && self.last_emitted.is_none() {
+                    return PollTick::Unchanged;
+                }
+                self.cached_stat = None;
+                return PollTick::Read(Vec::new());
+            }
+        };
+
+        let stat_key = FileStatKey::from_metadata(&meta);
+        if let Some(prev) = self.cached_stat {
+            if stat_key.is_clean_unchanged(&prev, now) {
+                return PollTick::Unchanged;
+            }
+        }
+        self.cached_stat = Some(stat_key);
+
+        let members =
+            crate::agent_transcript::read_agy_swarm_members(&self.transcript_path).unwrap_or_default();
+        PollTick::Read(members)
+    }
+}
+
+/// Live background Swarm observer attached to one Antigravity ACP session.
+pub struct AgySwarmObserver {
+    has_active: Arc<AtomicBool>,
+    transcript_path: PathBuf,
+    task: JoinHandle<()>,
+}
+
+impl AgySwarmObserver {
+    /// Start observing Swarm workers for `acp_session_id`.
+    /// Returns `None` if `acp_session_id` is unsafe or the brain directory cannot
+    /// be resolved.
+    pub fn spawn(
+        acp_session_id: &str,
+        config: SwarmObserverConfig,
+        updates_tx: mpsc::Sender<SwarmSnapshot>,
+    ) -> Option<Self> {
+        let members_path = resolve_swarm_members_path(acp_session_id, config.brain_dir.as_deref())?;
+        let brain_dir = resolve_agy_brain_dir(config.brain_dir.as_deref())?;
+        let transcript_path = companion_transcript_path(&brain_dir, acp_session_id);
+        let initial_active =
+            crate::agent_transcript::has_active_agy_swarm_workers(&transcript_path);
+        let has_active = Arc::new(AtomicBool::new(initial_active));
+        let has_active_task = has_active.clone();
+        let transcript_path_task = transcript_path.clone();
+
+        let task = tokio::spawn(async move {
+            let mut state = SwarmPollState::new(members_path, transcript_path_task);
+            loop {
+                let maybe_snapshot = state.poll_once();
+                has_active_task.store(state.has_active, Ordering::Release);
+                if let Some(snapshot) = maybe_snapshot {
+                    if updates_tx.send(snapshot).await.is_err() {
+                        break;
+                    }
+                }
+                let delay = if state.has_active {
+                    config.active_poll_interval
+                } else {
+                    config.idle_poll_interval
+                };
+                tokio::time::sleep(delay).await;
+            }
+        });
+
+        Some(Self {
+            has_active,
+            transcript_path,
+            task,
+        })
+    }
+
+    /// Fast lock-free check of whether any Swarm worker was observed in
+    /// `Working` state on the most recent poll tick.
+    pub fn has_active_workers(&self) -> bool {
+        self.has_active.load(Ordering::Acquire)
+    }
+
+    /// Authoritative check right before an idle auto-release decision: checks
+    /// the cached flag and also refreshes directly from `members.json` so a
+    /// worker spawned during an idle poll gap is never missed.
+    pub fn has_active_workers_fresh(&self) -> bool {
+        let fresh = crate::agent_transcript::has_active_agy_swarm_workers(&self.transcript_path);
+        self.has_active.store(fresh, Ordering::Release);
+        fresh
+    }
+
+    /// Stop background polling immediately.
+    pub fn stop(&self) {
+        self.task.abort();
+    }
+}
+
+impl Drop for AgySwarmObserver {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    fn write_members(brain_dir: &Path, session_id: &str, body: &serde_json::Value) {
+        let path = brain_dir
+            .join(session_id)
+            .join(".system_generated")
+            .join("swarm")
+            .join("members.json");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, serde_json::to_vec_pretty(body).unwrap()).unwrap();
+    }
+
+    #[test]
+    fn resolves_brain_dir_from_agy_app_data_dir_and_home() {
+        let home = Path::new("/tmp/fake-home");
+
+        // Default: <HOME>/.gemini/antigravity-cli/brain
+        assert_eq!(
+            resolve_agy_brain_dir_from(None, Some(home)),
+            Some(PathBuf::from("/tmp/fake-home/.gemini/antigravity-cli/brain"))
+        );
+
+        // Relative AGY_APP_DATA_DIR: <HOME>/.gemini/<name>/brain
+        assert_eq!(
+            resolve_agy_brain_dir_from(Some("custom-slot"), Some(home)),
+            Some(PathBuf::from("/tmp/fake-home/.gemini/custom-slot/brain"))
+        );
+
+        // Absolute AGY_APP_DATA_DIR: <abs>/brain
+        assert_eq!(
+            resolve_agy_brain_dir_from(Some("/var/tmp/agy-test-data"), Some(home)),
+            Some(PathBuf::from("/var/tmp/agy-test-data/brain"))
+        );
+    }
+
+    #[test]
+    fn rejects_unsafe_session_ids() {
+        assert!(is_safe_acp_session_id("78d54455-2082-41aa-aba9-6ed0511b2dd7"));
+        assert!(is_safe_acp_session_id("session_123"));
+        assert!(!is_safe_acp_session_id(""));
+        assert!(!is_safe_acp_session_id("../escape"));
+        assert!(!is_safe_acp_session_id("a/b"));
+        assert!(!is_safe_acp_session_id(".hidden"));
+        assert!(resolve_swarm_members_path("../escape", Some(Path::new("/tmp/brain"))).is_none());
+    }
+
+    #[test]
+    fn formats_swarm_plan_entries_compatibly() {
+        let members = vec![
+            SwarmMemberInfo {
+                name: "coder-1".to_string(),
+                conversation_id: "c1".to_string(),
+                model: Some("gemini-3.8-flash-high".to_string()),
+                state: SwarmMemberState::Working,
+            },
+            SwarmMemberInfo {
+                name: "reviewer".to_string(),
+                conversation_id: "c2".to_string(),
+                model: None,
+                state: SwarmMemberState::Idle,
+            },
+            SwarmMemberInfo {
+                name: "verifier".to_string(),
+                conversation_id: "c3".to_string(),
+                model: Some("gemini-3.1-pro-high".to_string()),
+                state: SwarmMemberState::Stopped,
+            },
+        ];
+        let json_str = format_swarm_plan_entries(&members);
+        let parsed: serde_json::Value = serde_json::from_str(&json_str).unwrap();
+        assert_eq!(
+            parsed,
+            json!([
+                { "content": "Swarm: coder-1 (gemini-3.8-flash-high)", "status": "in_progress" },
+                { "content": "Swarm: reviewer", "status": "pending" },
+                { "content": "Swarm: verifier (gemini-3.1-pro-high)", "status": "completed" }
+            ])
+        );
+    }
+
+    #[test]
+    fn stat_cache_skips_unchanged_and_re_reads_on_change() {
+        let root = std::env::temp_dir().join(format!("offdesk-agy-swarm-stat-{}", uuid::Uuid::new_v4()));
+        let brain = root.join("brain");
+        let sid = "11111111-2222-3333-4444-555555555555";
+        let members_path = resolve_swarm_members_path(sid, Some(&brain)).unwrap();
+        let transcript_path = companion_transcript_path(&brain, sid);
+        let mut poller = SwarmPollState::new(members_path, transcript_path);
+
+        // Missing file emits nothing.
+        assert!(poller.poll_once().is_none());
+        assert!(!poller.has_active);
+
+        // Write active worker -> emits snapshot and marks active.
+        write_members(
+            &brain,
+            sid,
+            &json!({
+                "members": {
+                    "coordinator": { "conversation_id": sid, "role": "coordinator" },
+                    "worker-a": {
+                        "conversation_id": "22222222-2222-3333-4444-555555555555",
+                        "applied_model": "gemini-3.8-flash",
+                        "phase": "RUNNING"
+                    }
+                }
+            }),
+        );
+        let snap1 = poller.poll_once().expect("first snapshot");
+        assert!(snap1.has_active_workers);
+        assert_eq!(snap1.members.len(), 1);
+        assert_eq!(snap1.members[0].name, "worker-a");
+        assert_eq!(snap1.members[0].state, SwarmMemberState::Working);
+
+        // Identical state produces no duplicate snapshot.
+        assert!(poller.poll_once().is_none());
+
+        // Transition worker to idle (`wake_mode: "mentions"`) -> emits update.
+        write_members(
+            &brain,
+            sid,
+            &json!({
+                "members": {
+                    "coordinator": { "conversation_id": sid, "role": "coordinator" },
+                    "worker-a": {
+                        "conversation_id": "22222222-2222-3333-4444-555555555555",
+                        "applied_model": "gemini-3.8-flash",
+                        "wake_mode": "mentions"
+                    }
+                }
+            }),
+        );
+        let snap2 = poller.poll_once().expect("idle transition snapshot");
+        assert!(!snap2.has_active_workers);
+        assert_eq!(snap2.members[0].state, SwarmMemberState::Idle);
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn observer_emits_transitions_and_tracks_active_workers() {
+        let root = std::env::temp_dir().join(format!("offdesk-agy-swarm-obs-{}", uuid::Uuid::new_v4()));
+        let brain = root.join("brain");
+        let sid = "33333333-2222-3333-4444-555555555555";
+        let (tx, mut rx) = mpsc::channel(16);
+
+        let observer = AgySwarmObserver::spawn(
+            sid,
+            SwarmObserverConfig {
+                brain_dir: Some(brain.clone()),
+                active_poll_interval: Duration::from_millis(15),
+                idle_poll_interval: Duration::from_millis(20),
+            },
+            tx,
+        )
+        .expect("observer spawns");
+
+        assert!(!observer.has_active_workers());
+
+        write_members(
+            &brain,
+            sid,
+            &json!({
+                "members": {
+                    "builder": {
+                        "conversation_id": "44444444-2222-3333-4444-555555555555",
+                        "model": "gemini-3.1-pro",
+                        "phase": "RUNNING"
+                    }
+                }
+            }),
+        );
+
+        let snap = tokio::time::timeout(Duration::from_secs(2), rx.recv())
+            .await
+            .expect("received working snapshot")
+            .expect("channel open");
+        assert!(snap.has_active_workers);
+        assert!(observer.has_active_workers());
+        assert!(observer.has_active_workers_fresh());
+
+        // Switch worker to stopped.
+        write_members(
+            &brain,
+            sid,
+            &json!({
+                "members": {
+                    "builder": {
+                        "conversation_id": "44444444-2222-3333-4444-555555555555",
+                        "model": "gemini-3.1-pro",
+                        "killed": true
+                    }
+                }
+            }),
+        );
+
+        let snap2 = tokio::time::timeout(Duration::from_secs(2), rx.recv())
+            .await
+            .expect("received stopped snapshot")
+            .expect("channel open");
+        assert!(!snap2.has_active_workers);
+        assert_eq!(snap2.members[0].state, SwarmMemberState::Stopped);
+        assert!(!observer.has_active_workers());
+        assert!(!observer.has_active_workers_fresh());
+
+        observer.stop();
+        let _ = std::fs::remove_dir_all(&root);
+    }
+}

@@ -29,6 +29,10 @@ const TOOL_CONTENT_CAP: usize = 8 * 1024;
 
 /// Locate a direct local CLI binary (`claude` or `codex`) if installed and
 /// not explicitly overridden via `acp_agents` in `machine.json`.
+///
+/// `AgentKind::Antigravity` intentionally returns `None` here so standard
+/// Antigravity sessions route to the native persistent `agy acp` driver in
+/// `acp.rs` instead of spawning one-shot `agy -p` processes.
 pub fn resolve_direct_binary(
     overrides: &HashMap<String, Vec<String>>,
     kind: AgentKind,
@@ -36,8 +40,7 @@ pub fn resolve_direct_binary(
     let key = match kind {
         AgentKind::Claude => "claude",
         AgentKind::Codex => "codex",
-        AgentKind::Antigravity => "agy",
-        AgentKind::Grok | AgentKind::Kimi => return None,
+        AgentKind::Antigravity | AgentKind::Grok | AgentKind::Kimi => return None,
     };
     if overrides.contains_key(key) {
         return None;
