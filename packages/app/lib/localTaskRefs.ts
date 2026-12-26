@@ -32,6 +32,8 @@ export interface UpdateLocalTaskInput {
   machineId?: string
   agentKind?: string
   status?: LocalAgentTaskStatus
+  /** When its last message was. Left out, it stays: no other change makes a conversation recent. */
+  updatedAt?: number
 }
 
 export interface LocalTaskRefStoreOptions {
@@ -323,7 +325,7 @@ export function createLocalTaskRefStore(
       if (patch.machineId !== undefined) rec.machineId = patch.machineId
       if (patch.agentKind !== undefined) rec.agentKind = patch.agentKind
       if (patch.status !== undefined) rec.status = patch.status
-      rec.updatedAt = now()
+      if (patch.updatedAt !== undefined) rec.updatedAt = patch.updatedAt
 
       emit()
       return cloneRecord(rec)
@@ -342,7 +344,6 @@ export function createLocalTaskRefStore(
         cloudRef: cloudBinding.cloudRef,
         taskId: cloudBinding.taskId,
       }
-      rec.updatedAt = now()
 
       emit()
       return cloneRecord(rec)

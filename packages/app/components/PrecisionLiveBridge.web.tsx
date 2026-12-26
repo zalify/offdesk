@@ -2400,7 +2400,7 @@ export function PrecisionLiveBridge({
             relayStatus.machineName,
         });
 
-      taskRefStore.update(targetThread.id, {});
+      taskRefStore.update(targetThread.id, { updatedAt: Date.now() });
 
       // Immediately replace a generic placeholder title (e.g. "ODK-36" or cwd name)
       // on the first substantive prompt sent in a non-Bot conversation.

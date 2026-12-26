@@ -159,14 +159,25 @@ describe("assignLocalTaskRefOnHub & syncLocalTaskRefsFromHub", () => {
     ).toBeNull();
   });
 
-  it("puts the Hub's titles and Cloud bindings on known conversations, and adds none", async () => {
-    const store = createLocalTaskRefStore({ storage: createMemoryStorage() });
+  it("puts the Hub's Cloud bindings on known conversations, and adds none", async () => {
+    let clock = 1_000;
+    const store = createLocalTaskRefStore({
+      storage: createMemoryStorage(),
+      now: () => (clock += 1_000),
+    });
     store.allocate({
       sessionId: "sess-1",
-      title: "Terminal",
+      title: "",
       cwd: "/Users/dev/shop",
       machineId: "m1",
       agentKind: "codex",
+    });
+    const named = store.allocate({
+      sessionId: "sess-3",
+      title: "Coupon plan",
+      cwd: "/Users/dev/shop",
+      machineId: "m1",
+      agentKind: "claude",
     });
     const fetchImpl = vi.fn<HubFetchLike>().mockResolvedValueOnce(
       jsonResponse([
@@ -176,6 +187,17 @@ describe("assignLocalTaskRefOnHub & syncLocalTaskRefsFromHub", () => {
           session_id: "sess-1",
           title: "Fix WebSocket reconnect",
           promoted_cloud_ref: "OFF-162",
+          promoted_list_id: "off",
+          created_at: 100,
+          updated_at: 200,
+        },
+        // The title is from when the number was given out
+        {
+          local_ref: "ODK-3",
+          seq: 3,
+          session_id: "sess-3",
+          title: "✳ Claude Code",
+          promoted_cloud_ref: "OFF-163",
           promoted_list_id: "off",
           created_at: 100,
           updated_at: 200,
@@ -200,8 +222,14 @@ describe("assignLocalTaskRefOnHub & syncLocalTaskRefsFromHub", () => {
     });
 
     expect(res.synced).toBe(1);
-    expect(res.records).toHaveLength(2);
-    expect(store.list().map((r) => r.id)).toEqual(["sess-1"]);
+    expect(res.records).toHaveLength(3);
+    expect(store.list().map((r) => r.id)).toEqual(["sess-1", "sess-3"]);
+    // Neither its name nor the time of its last message
+    expect(store.getBySessionId("sess-3")).toMatchObject({
+      title: "Coupon plan",
+      updatedAt: named.updatedAt,
+      cloudBinding: { cloudRef: "OFF-163" },
+    });
     const local = store.getBySessionId("sess-1");
     expect(local).toBeDefined();
     expect(local?.title).toBe("Fix WebSocket reconnect");
