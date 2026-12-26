@@ -71,6 +71,13 @@ struct CreateTodoRequest {
     draft_id: Option<String>,
     #[serde(default)]
     source_terminal_id: Option<String>,
+    /// One of the person's lists on Cloud (`GET /api/task-lists`). Theirs when there's none.
+    #[serde(default)]
+    list_id: Option<String>,
+    /// Answer once Cloud has it, with its number there. Not for long: without Cloud, or when
+    /// it can't be reached, the to-do is made all the same.
+    #[serde(default)]
+    wait_cloud: bool,
 }
 
 #[derive(Deserialize)]
@@ -106,6 +113,9 @@ struct UpdateTodoRequest {
     cloud_ref: Option<Option<String>>,
     #[serde(default, deserialize_with = "deserialize_double_option")]
     cloud_synced_at: Option<Option<i64>>,
+    /// Moves it to another of the person's lists on Cloud; null is their own.
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    list_id: Option<Option<String>>,
 }
 
 type ApiErr = (StatusCode, Json<serde_json::Value>);
@@ -302,18 +312,84 @@ async fn todo_counts(
     Ok(Json(out))
 }
 
+/// The list by its id, if it's one of theirs.
+fn list_by_id(conn: &rusqlite::Connection, user_id: &str, id: Option<&str>) -> Result<Option<db::todo_cloud::List>, ApiErr> {
+    let Some(id) = id else { return Ok(None) };
+    let lists = db::todo_cloud::lists(conn, user_id).map_err(db_err)?;
+    let found = lists.into_iter().find(|l| l.id.as_deref() == Some(id));
+    found.map(Some).ok_or_else(|| bad_req("no such list; `GET /api/task-lists` has them"))
+}
+
+#[derive(Serialize)]
+struct TaskLists {
+    /// The to-dos here and their list on Cloud are kept the same right now.
+    syncing: bool,
+    lists: Vec<db::todo_cloud::List>,
+}
+
+/// The lists on Cloud the person can put a to-do on, as last heard.
+async fn task_lists(State(state): State<AppState>, auth_user: AuthUser) -> Result<Json<TaskLists>, ApiErr> {
+    let user_id = auth_user.user_id.clone();
+    let lists = db_blocking(&state, move |conn| db::todo_cloud::lists(conn, &user_id).map_err(db_err)).await?;
+    Ok(Json(TaskLists { syncing: crate::bridge::todos::is_syncing(&auth_user.user_id), lists }))
+}
+
+/// The to-do once Cloud heard of it, with its number there; as it is when Cloud doesn't answer.
+async fn once_on_cloud(state: &AppState, owner: String, todo: TodoInfo) -> Result<TodoInfo, ApiErr> {
+    if !crate::bridge::todos::is_syncing(&owner) {
+        return Ok(todo);
+    }
+    crate::bridge::todos::now(&owner).await;
+    let id = todo.id.clone();
+    let there = db_blocking(state, move |conn| db::todos::get_todo(conn, &owner, &id).map_err(db_err)).await?;
+    Ok(there.unwrap_or(todo))
+}
+
+#[derive(Deserialize)]
+struct AlikeQuery {
+    title: String,
+}
+
+/// Open tasks on the person's Cloud lists that may say the same as `title`.
+async fn alike_tasks(auth_user: AuthUser, Query(query): Query<AlikeQuery>) -> Json<Vec<crate::bridge::todos::Alike>> {
+    Json(crate::bridge::todos::alike(&auth_user.user_id, &query.title).await)
+}
+
+#[derive(Deserialize)]
+struct FromCloudRequest {
+    /// `APP-12`, `acme/APP-12` or the task's id.
+    task: String,
+}
+
+/// A task that's only on Cloud (a team's) as a to-do here, to work on.
+async fn todo_from_cloud(
+    State(state): State<AppState>,
+    auth_user: AuthUser,
+    Json(req): Json<FromCloudRequest>,
+) -> Result<Json<TodoInfo>, ApiErr> {
+    let user_id = auth_user.user_id.clone();
+    let task = crate::bridge::todos::task(&user_id, req.task.trim())
+        .await
+        .map_err(|(status, error)| (status, Json(serde_json::json!({ "error": error }))))?;
+    let todo = db_blocking(&state, move |conn| db::todo_cloud::adopt(conn, &user_id, &task).map_err(db_err)?.ok_or_else(not_found)).await?;
+    state.manager.publish_todo_created(&auth_user.user_id, todo.clone());
+    Ok(Json(todo))
+}
+
 async fn create_todo(
     State(state): State<AppState>,
     auth_user: AuthUser,
     Json(req): Json<CreateTodoRequest>,
 ) -> Result<Json<TodoInfo>, ApiErr> {
     let priority = db::todos::validate_priority(req.priority).map_err(bad_req)?;
-    let user_id = auth_user.user_id.clone();
-    let (todo, effective_owner) = db_blocking(&state, move |conn| {
+    let (user_id, wait_cloud) = (auth_user.user_id.clone(), req.wait_cloud);
+    let (mut todo, effective_owner) = db_blocking(&state, move |conn| {
         let requested_space = req.space_id.as_ref().and_then(|v| v.as_deref());
         let owner_id = db::space_members::effective_space_owner(conn, &user_id, requested_space)
             .map_err(db_err)?;
-        let todo = db::todos::create_todo(
+        let list = list_by_id(conn, &owner_id, req.list_id.as_deref())?;
+        let tx = db::write_tx::WriteTx::begin(conn).map_err(db_err)?;
+        let mut todo = db::todos::create_todo(
             conn,
             &owner_id,
             NewTodo {
@@ -332,12 +408,20 @@ async fn create_todo(
             TodoWriteError::BadRequest(msg) => bad_req(msg),
             TodoWriteError::Db(err) => db_err(err),
         })?;
+        if list.is_some() {
+            db::todos::set_list(conn, &owner_id, &todo.id, list.as_ref()).map_err(db_err)?;
+            todo = db::todos::get_todo(conn, &owner_id, &todo.id).map_err(db_err)?.ok_or_else(not_found)?;
+        }
+        tx.commit().map_err(db_err)?;
         Ok((todo, owner_id))
     })
     .await?;
     state
         .manager
         .publish_todo_created(&effective_owner, todo.clone());
+    if wait_cloud {
+        todo = once_on_cloud(&state, effective_owner, todo).await?;
+    }
     Ok(Json(todo))
 }
 
@@ -407,13 +491,17 @@ async fn update_todo(
     Path(todo_id): Path<String>,
     Json(req): Json<UpdateTodoRequest>,
 ) -> Result<Json<TodoInfo>, ApiErr> {
-    let user_id = auth_user.user_id.clone();
-    let (updated, bot) = db_blocking(&state, move |conn| {
+    let (user_id, moved) = (auth_user.user_id.clone(), req.list_id.is_some());
+    let (mut updated, bot) = db_blocking(&state, move |conn| {
         let owner_id =
             db::space_members::resolve_space_scoped_item_owner(conn, &user_id, "todos", &todo_id)
                 .map_err(db_err)?
                 .ok_or_else(not_found)?;
         let before = db::todos::get_todo(conn, &owner_id, &todo_id).map_err(db_err)?;
+        if let Some(list_id) = &req.list_id {
+            let list = list_by_id(conn, &owner_id, list_id.as_deref())?;
+            db::todos::set_list(conn, &owner_id, &todo_id, list.as_ref()).map_err(db_err)?;
+        }
         let after = db::todos::update_todo(
             conn,
             &owner_id,
@@ -452,6 +540,10 @@ async fn update_todo(
     state
         .manager
         .publish_todo_updated(&auth_user.user_id, updated.clone());
+    if moved {
+        // Another list, another number
+        updated = once_on_cloud(&state, updated.user_id.clone(), updated).await?;
+    }
     Ok(Json(updated))
 }
 
@@ -671,11 +763,23 @@ async fn list_todo_comments(
     Path(todo_id): Path<String>,
 ) -> Result<Json<Vec<ItemCommentInfo>>, ApiErr> {
     let user_id = auth_user.user_id;
-    let comments = db_blocking(&state, move |conn| {
-        db::todos::list_item_comments(conn, &user_id, "todo", &todo_id).map_err(db_err)
+    let (user, id) = (user_id.clone(), todo_id.clone());
+    let (mut here, said, task_id) = db_blocking(&state, move |conn| {
+        let here = db::todos::list_item_comments(conn, &user, "todo", &id).map_err(db_err)?;
+        let said = db::todo_cloud::said(conn, &user, &id).map_err(db_err)?;
+        let task_id = db::todos::get_todo(conn, &user, &id).map_err(db_err)?.and_then(|t| t.cloud_id);
+        Ok((here, said, task_id))
     })
     .await?;
-    Ok(Json(comments))
+    // On Cloud others write there too: all of those, and what's still on its way
+    if let Some(task_id) = task_id {
+        if let Some(mut there) = crate::bridge::todos::comments(&user_id, &todo_id, &task_id).await {
+            here.retain(|c| !said.contains(&c.id));
+            there.append(&mut here);
+            return Ok(Json(there));
+        }
+    }
+    Ok(Json(here))
 }
 
 async fn add_todo_comment(
@@ -701,6 +805,7 @@ async fn add_todo_comment(
         })
     })
     .await?;
+    crate::bridge::wake();
     Ok((StatusCode::CREATED, Json(comment)))
 }
 
@@ -1189,6 +1294,9 @@ pub fn router() -> Router<AppState> {
         .route("/api/tasks/ai-draft/jobs/{id}", get(get_ai_draft_job))
         .route("/api/todos", get(list_todos).post(create_todo))
         .route("/api/todos/counts", get(todo_counts))
+        .route("/api/todos/from-cloud", post(todo_from_cloud))
+        .route("/api/task-lists", get(task_lists))
+        .route("/api/tasks-alike", get(alike_tasks))
         .route(
             "/api/todos/{todo_id}",
             get(get_todo).patch(update_todo).delete(delete_todo),

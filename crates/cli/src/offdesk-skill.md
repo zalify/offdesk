@@ -60,6 +60,7 @@ offdesk task ls                                        # Open tasks: yours first
 offdesk task show ODK-12                               # Details, plus the log when a Bot has it
 offdesk task add "Rotate prod API key @today !1 #ops"  # Write one down for the user (pass --raw to disable @/! parsing)
 offdesk task add "Review PR #42" --due tmr -P p2 --note "<details>" --note-id <note-id>
+offdesk task add "Fix the menu" --list APP              # On a team's list on Offdesk Cloud (`offdesk task lists` shows them)
 offdesk task comment ODK-12 --text "<progress, link, result>"
 offdesk task done ODK-12 [ODK-13...]
 offdesk task cancel ODK-12                             # Won't be done after all (not the same as done)
@@ -70,7 +71,8 @@ offdesk task from-note <note-id> --due today           # Promote a note/memo int
 offdesk task                                           # Today + Inbox/Overdue/Upcoming counts (also: today, inbox, upcoming)
 ```
 - Inline in a title: `#tag/subtag`, `@today`/`@tmr`/`@+3d`/`@fri`/`@YYYY-MM-DD`, and `!1` high / `!2` med / `!3` low.
-- **One piece of work is one task.** If `task add` says one like it is open already, go on with that one (`take` or `comment`); use `--new` only when yours really is something else.
+- **One piece of work is one task.** If `task add` says one like it is open already, go on with that one (`take` or `comment`); use `--new` only when yours really is something else. With Offdesk Cloud connected it looks through the user's team lists too, and `task take` works on what it finds there.
+- With Offdesk Cloud connected, the user's to-dos here and their own list on Cloud are the same: a change or a deletion on one side reaches the other by itself.
 - Bots also `take`, `set`, `review`, `accept` and `reject` tasks: see section 10. `offdesk item …` is the old name for that part and still works.
 
 ### 3. Quick memos & rich Notes → `offdesk memo` / `offdesk note` *(alias: `offdesk draft`)*
@@ -168,7 +170,7 @@ offdesk vault reveal <id-or-prefix>
 
 ### 10. Bots: your tasks, asking the user and your dossier → `offdesk bot whoami`, `task`, `ask`, `dossier`, `memory`, `rule`, `soul`
 If `offdesk bot whoami` says you are a Bot (exit 1 = you are not; skip this section), you are a long-lived worker the user tracks:
-- Keep **every commitment as a task of yours**. Something on the user's list: `offdesk task take <n>`. Anything else you take on: `offdesk task add --mine "<title>" --done-means "<one line>"`, then `offdesk task set <n> --status working`. Check `offdesk task ls --mine` before starting and after a restart. In a conversation started on a task, that task is the one: report on it with `offdesk run note|done`.
+- Keep **every commitment as a task of yours**. Something on the user's list: `offdesk task take <n>`. Anything else you take on: `offdesk task add --mine "<title>" --done-means "<one line>"` (`--list <key>` when it belongs to a team), then `offdesk task set <n> --status working`. Check `offdesk task ls --mine` before starting and after a restart. In a conversation started on a task, that task is the one: report on it with `offdesk run note|done`.
 - Blocked on something external (CI, a person, a deploy)? `offdesk task set <n> --status waiting --waiting-on "<what>"`.
 - Need the user's decision? Ask concisely in your chat reply with clear numbered options and your recommendation, so the user can reply naturally in chat. Do not call `offdesk ask` to pop up persistent decision cards during normal conversation.
 - What the user gave you is theirs to accept: `offdesk task review <n> --pr <url>` (or `--note "<what was done>"`). Close your own with `offdesk task done <n> --note "<what shipped + PR/diff links>"`; drop work with `offdesk task cancel <n> --reason "..."`.

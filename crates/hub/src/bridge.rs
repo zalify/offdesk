@@ -68,6 +68,7 @@ fn shares_message(state: &AppState, bridge: &Integration) -> Value {
 mod items;
 mod mentions;
 mod task_refs;
+pub mod todos;
 
 /// How a bridge's connection is doing, for its listing.
 #[derive(Debug, Clone, Default, Serialize, PartialEq)]
@@ -294,6 +295,8 @@ async fn connect_and_serve(
     // The Bots a comment can mention, again whenever they change
     let mut bots_sent: Option<Value> = None;
     let taken = mentions::Taken::default();
+    // Next to the connection, for as long as it's open
+    let _todos = todos::start(state, bridge, &hub);
     let mut last_sent = 0i64;
     let mut heard = Instant::now();
     let mut ping = tokio::time::interval(PING_EVERY);
@@ -595,6 +598,8 @@ enum ServerMessage {
     /// The person mentioned one of their Bots in a task's comment. Sent again until it's
     /// answered with `mention_ack`.
     Mention { mention_id: String, bot_id: String, task: mentions::Task, comment: mentions::Comment },
+    /// Something on the person's own list changed there (`todos`).
+    TodosChanged,
     Pong,
     #[serde(other)]
     Other,
@@ -626,6 +631,10 @@ async fn handle(state: &AppState, bridge: &Integration, items_out: &items::Outgo
                 Ok(Err(error)) => tracing::warn!("bridge ack: {}", error),
                 Err(error) => tracing::warn!("bridge ack task: {}", error),
             }
+            return None;
+        }
+        ServerMessage::TodosChanged => {
+            todos::changed_there(&bridge.user_id);
             return None;
         }
         ServerMessage::Pong | ServerMessage::Other => return None,
@@ -905,6 +914,7 @@ async fn command(state: &AppState, bridge: &Integration, message: ServerMessage)
             json!({ "ok": false, "status": 501, "error": reason })
         }
         ServerMessage::Ack { .. }
+        | ServerMessage::TodosChanged
         | ServerMessage::Pong
         | ServerMessage::Other
         | ServerMessage::ItemsAck { .. }

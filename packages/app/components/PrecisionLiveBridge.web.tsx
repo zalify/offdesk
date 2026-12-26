@@ -668,6 +668,9 @@ export function PrecisionLiveBridge({
           })),
         });
         changed ||= res.migratedTodos > 0 || res.migratedDrafts > 0;
+        if (res.todosLeftToHub) {
+          for (const t of freshTodos) autoSyncedIdsRef.current.delete(`todo:${t.id}`);
+        }
       }
       if (editedDrafts.length > 0) {
         const res = await pushLocalDraftEditsToCloud({ cloud, drafts: editedDrafts });

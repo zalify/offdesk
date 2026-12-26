@@ -301,7 +301,8 @@ export function buildCloudTaskCreatePayload(
     (todo.tags ?? []).map((t) => t.trim()).filter((t) => t.length > 0),
   );
   if (todo.priority >= 1 && todo.priority <= 3) {
-    tagSet.add(`p${todo.priority}`);
+    // The Hub's 3 is the highest, Cloud's p1 is
+    tagSet.add(`p${4 - todo.priority}`);
   }
   const trimmedNotes = todo.notes.trim();
   return {

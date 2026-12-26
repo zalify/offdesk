@@ -363,6 +363,10 @@ export interface TodoInfo {
   ref?: string | null;
   /** What the Bot that took it on keeps about it. */
   item_id?: string | null;
+  /** The Hub's own `ODK-12`, when its Cloud task has another number. */
+  local_ref?: string | null;
+  /** Its list on Offdesk Cloud; none is the person's own. */
+  list_id?: string | null;
   user_id: string;
   title: string;
   notes: string;
@@ -473,6 +477,15 @@ export const createTodo = (payload: {
   source_terminal_id?: string | null;
 }) => request<TodoInfo>("POST", "/api/todos", payload);
 
+/** Whether the Hub keeps the to-dos and Offdesk Cloud the same by itself. Older Hubs don't. */
+export const hubSyncsTodos = async (): Promise<boolean> => {
+  try {
+    return (await request<{ syncing: boolean }>("GET", "/api/task-lists")).syncing === true;
+  } catch (err) {
+    if (err instanceof ApiError && err.status === 404) return false;
+    throw err;
+  }
+};
 export const patchTodo = (
   todoId: string,
   patch: {

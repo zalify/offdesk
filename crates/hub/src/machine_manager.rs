@@ -2106,6 +2106,7 @@ impl MachineManager {
     }
 
     pub fn publish_todo_created(&self, user_id: &str, todo: TodoInfo) {
+        crate::bridge::wake();
         self.send_event(
             Some(user_id.to_string()),
             BrowserEvent::TodoCreated { todo },
@@ -2113,6 +2114,7 @@ impl MachineManager {
     }
 
     pub fn publish_todo_updated(&self, user_id: &str, todo: TodoInfo) {
+        crate::bridge::wake();
         self.send_event(
             Some(user_id.to_string()),
             BrowserEvent::TodoUpdated { todo },
@@ -2120,6 +2122,7 @@ impl MachineManager {
     }
 
     pub fn publish_todo_deleted(&self, user_id: &str, todo_id: &str) {
+        crate::bridge::wake();
         self.send_event(
             Some(user_id.to_string()),
             BrowserEvent::TodoDeleted {

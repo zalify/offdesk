@@ -131,6 +131,10 @@ export interface TodoInfo {
   ref?: string | null
   /** What the Bot that took it on keeps about it. */
   item_id?: string | null
+  /** The Hub's own `ODK-12`, when its Cloud task has another number. */
+  local_ref?: string | null
+  /** Its list on Offdesk Cloud; none is the person's own. */
+  list_id?: string | null
   user_id: string
   title: string
   notes: string

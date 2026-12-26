@@ -100,7 +100,7 @@ offdesk handoff <agent> <goal> --done-means <text> [--code] [--chat new|main|<id
 offdesk question <agent> <text>                 # ask a teammate and keep the responsibility
 offdesk reply <message> <text>                  # answer a teammate's question
 offdesk inbox                                   # messages you sent and received
-offdesk task add|ls|show|take|set|comment|review|accept|reject|done|cancel   # `offdesk item` still works
+offdesk task add|lists|ls|show|take|set|comment|review|accept|reject|done|cancel   # `offdesk item` still works
                                                 # your work items and their log
 offdesk ask <question> --option <text>... [--recommended <text>]
                                                 # ask the owner; the answer is typed into this terminal

@@ -145,6 +145,28 @@ describe("migrateLocalDataToCloud", () => {
     expect(stampedTodos).toEqual([{ id: "t1", cloud_id: "cloud-102", cloud_ref: "OFF-102" }]);
   });
 
+  it.each([
+    ["syncs them itself", async () => true],
+    ["can't say", async () => Promise.reject(new Error("offline"))],
+  ])("leaves the to-dos to a Hub that %s, and still uploads the docs", async (_name, syncsTodos) => {
+    const kinds: unknown[] = [];
+    const result = await migrateLocalDataToCloud({
+      cloud: {
+        baseUrl: "https://cloud.offdesk.dev",
+        token: "tok-123",
+        fetchImpl: (async (_url: unknown, init?: RequestInit) => {
+          kinds.push(JSON.parse(String(init?.body)).kind);
+          return new Response(JSON.stringify({ id: "cloud-1", ref: "OFF-1" }), { status: 201 });
+        }) as unknown as typeof fetch,
+      },
+      drafts: [makeDraft({ id: "d1" })],
+      todos: [makeTodo({ id: "t1" })],
+      hubAdapters: { stampDraft: async () => {}, stampTodo: async () => {}, syncsTodos },
+    });
+    expect(kinds).toEqual(["doc"]);
+    expect(result).toMatchObject({ migratedDrafts: 1, migratedTodos: 0, skippedTodos: 1, todosLeftToHub: true, errors: [] });
+  });
+
   it("puts a to-do made for a team's list in that team, and the others in the personal list", async () => {
     const teams: Record<string, string | null> = {};
     const fetchImpl = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {

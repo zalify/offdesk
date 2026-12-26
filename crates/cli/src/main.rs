@@ -935,6 +935,10 @@ enum TodoAction {
         /// Optional project group (defaults to `~`)
         #[arg(short, long)]
         project: Option<String>,
+        /// The Offdesk Cloud list it goes on, by key or name (`offdesk task lists`); without it, the
+        /// person's own
+        #[arg(long, conflicts_with = "project")]
+        list: Option<String>,
         /// Details, in markdown
         #[arg(long, visible_alias = "body", conflicts_with = "file")]
         note: Option<String>,
@@ -964,7 +968,14 @@ enum TodoAction {
         #[arg(long)]
         json: bool,
     },
-    /// Take a task of the person's on: you (the Bot in this conversation) do it from now on
+    /// The lists on Offdesk Cloud a task can go on (`task add --list`)
+    Lists {
+        /// Machine-readable JSON on stdout
+        #[arg(long)]
+        json: bool,
+    },
+    /// Take a task of the person's or their team's on: you (the Bot in this conversation) do it
+    /// from now on
     Take {
         /// The task's number (`ODK-12`), link or id
         id: String,
@@ -1179,6 +1190,9 @@ enum TodoAction {
         /// Link to a note/draft id or unique prefix (pass `none` to unlink)
         #[arg(long = "draft", visible_alias = "note-id")]
         draft: Option<String>,
+        /// Move it to another Offdesk Cloud list, by key or name; `personal` is the person's own
+        #[arg(long)]
+        list: Option<String>,
         /// Add explicit tag(s) (repeatable or comma-separated)
         #[arg(long = "add-tag", value_delimiter = ',')]
         add_tags: Vec<String>,
@@ -4067,6 +4081,7 @@ async fn run(cli: Cli) -> Result<(), CliError> {
                 space,
                 no_space,
                 project,
+                list,
                 note,
                 file,
                 draft,
@@ -4087,6 +4102,7 @@ async fn run(cli: Cli) -> Result<(), CliError> {
                         space,
                         no_space,
                         project,
+                        list,
                         note,
                         file,
                         draft,
@@ -4100,6 +4116,7 @@ async fn run(cli: Cli) -> Result<(), CliError> {
                 )
                 .await
             }
+            Some(TodoAction::Lists { json }) => commands::task::lists(&hub_client, json).await,
             Some(TodoAction::Take { id, done_means, json }) => {
                 commands::task::take_on(&hub_client, &id, done_means, json).await
             }
@@ -4219,6 +4236,7 @@ async fn run(cli: Cli) -> Result<(), CliError> {
                 space,
                 no_space,
                 draft,
+                list,
                 add_tags,
                 rm_tags,
                 json,
@@ -4236,6 +4254,7 @@ async fn run(cli: Cli) -> Result<(), CliError> {
                         space,
                         no_space,
                         draft,
+                        list,
                         add_tags,
                         rm_tags,
                         json,

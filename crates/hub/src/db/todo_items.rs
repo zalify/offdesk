@@ -115,8 +115,13 @@ pub fn first_in(conn: &Connection, user_id: &str, terminal_id: &str) -> rusqlite
             |r| r.get(0),
         )
         .optional()?;
-    let Some(todo_id) = on.flatten().as_deref().and_then(checklist::local_todo_id).map(str::to_string) else {
-        return Ok(None);
+    let todo_id = match on.flatten().as_deref().and_then(checklist::local_todo_id) {
+        Some(id) => id.to_string(),
+        // Started on the Cloud task a to-do here is
+        None => match on_cloud(conn, user_id, terminal_id)? {
+            Some(id) => id,
+            None => return Ok(None),
+        },
     };
     let free: bool = conn.query_row(
         "SELECT EXISTS (SELECT 1 FROM todos WHERE id = ?1 AND user_id = ?2)
@@ -126,6 +131,22 @@ pub fn first_in(conn: &Connection, user_id: &str, terminal_id: &str) -> rusqlite
         |r| r.get(0),
     )?;
     Ok(free.then_some(todo_id))
+}
+
+/// The to-do that is the Cloud task this terminal's conversation was started on. Not when a
+/// Bot's item is that task already.
+fn on_cloud(conn: &Connection, user_id: &str, terminal_id: &str) -> rusqlite::Result<Option<String>> {
+    let Some(task_id) = super::task_ids::of_terminal(conn, terminal_id)?.and_then(|on| on.id) else {
+        return Ok(None);
+    };
+    conn.query_row(
+        "SELECT id FROM todos t WHERE t.cloud_id = ?1 AND t.user_id = ?2
+            AND NOT EXISTS (SELECT 1 FROM bot_item_cloud c JOIN bot_work_items i ON i.id = c.item_id
+                            WHERE COALESCE(c.task_id, c.on_id) = ?1 AND i.todo_id IS NULL AND i.user_id = ?2 AND i.closed_at IS NULL)",
+        params![task_id, user_id],
+        |r| r.get(0),
+    )
+    .optional()
 }
 
 #[derive(Default)]
