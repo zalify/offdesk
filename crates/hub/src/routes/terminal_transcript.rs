@@ -229,7 +229,7 @@ async fn get_terminal_session_view(
         }
     };
 
-    let (active_run, queued_prompts) = {
+    let (active_run, queued_prompts, structured_session) = {
         let pool = state.db.clone();
         let tid = terminal_id.clone();
         let mid = machine_id.clone();
@@ -243,17 +243,54 @@ async fn get_terminal_session_view(
                     .and_then(|r| crate::db::agent_runs::to_info(&conn, &r).ok());
                 let queued =
                     crate::db::prompt_queue::list_queued(&conn, &uid, &tid).unwrap_or_default();
-                (run, queued)
+                let sess = crate::db::agent_sessions::find_session(&conn, &tid)
+                    .ok()
+                    .flatten()
+                    .filter(|s| s.user_id == uid && s.machine_id == mid);
+                (run, queued, sess)
             }
-            Err(_) => (None, Vec::new()),
+            Err(_) => (None, Vec::new(), None),
         })
         .await
-        .unwrap_or_else(|_| (None, Vec::new()))
+        .unwrap_or_else(|_| (None, Vec::new(), None))
     };
 
-    let activity = derive_session_activity(active_run.as_ref(), &conversation.messages);
+    let mut usage = conversation.usage;
+    let activity = if let Some(ref sess) = structured_session {
+        if usage.as_ref().and_then(|u| u.model.as_deref()).is_none() {
+            if let Some(model) = sess
+                .current_model_id
+                .clone()
+                .or_else(|| sess.requested_model_id.clone())
+                .filter(|m| !m.trim().is_empty())
+            {
+                let mut u = usage.unwrap_or_default();
+                u.model = Some(model);
+                usage = Some(u);
+            }
+        }
+        match sess.status.as_str() {
+            "starting" => "thinking",
+            "working" => {
+                if conversation
+                    .messages
+                    .last()
+                    .is_some_and(|m| matches!(m.role, AgentMessageRole::Tool))
+                {
+                    "tooling"
+                } else {
+                    "thinking"
+                }
+            }
+            "asked" => "waiting_user",
+            _ => "idle",
+        }
+    } else {
+        derive_session_activity(active_run.as_ref(), &conversation.messages)
+    };
     let revision_ms = chrono::Utc::now().timestamp_millis();
-    let can_rewind = is_owner
+    let can_rewind = structured_session.is_none()
+        && is_owner
         && auth_user.is_full()
         && state
             .manager
@@ -265,7 +302,7 @@ async fn get_terminal_session_view(
         machine_id,
         found: conversation.found,
         messages: conversation.messages,
-        usage: conversation.usage,
+        usage,
         active_run,
         queued_prompts,
         activity,
@@ -878,5 +915,177 @@ mod tests {
         let conv: AgentConversation = serde_json::from_slice(&body).unwrap();
         assert!(!conv.found);
         assert!(conv.messages.is_empty());
+    }
+
+    #[tokio::test]
+    async fn structured_session_serves_native_transcript_and_routes_steer_prompt() {
+        let (state, token) = test_state();
+        let (_conn_id, mut rx) = state
+            .manager
+            .register_machine_with_capabilities(
+                MachineInfo {
+                    id: "machine-1".to_string(),
+                    name: "devbox".to_string(),
+                    os: "linux".to_string(),
+                    home_dir: "/home/alice".to_string(),
+                    production: false,
+                },
+                Some("user-1".to_string()),
+                vec![
+                    AGENT_TRANSCRIPT_CAPABILITY.to_string(),
+                    offdesk_protocol::LOCAL_SESSIONS_CAPABILITY.to_string(),
+                ],
+            )
+            .await;
+
+        let sess_id = "sess-structured-geo";
+        {
+            let conn = state.db.get().unwrap();
+            crate::db::terminal_sessions::insert(
+                &conn,
+                "term-geo",
+                "machine-1",
+                "GEO",
+                "/work/geo",
+                120,
+                36,
+            )
+            .unwrap();
+            let bot = crate::db::terminal_bots::adopt_terminal(
+                &conn,
+                "user-1",
+                &crate::db::terminal_bots::AdoptRequest {
+                    terminal_id: "term-geo",
+                    name: "GEO Lab",
+                    role: None,
+                    handle: Some("geo-lab"),
+                    space_id: None,
+                    is_manager: false,
+                },
+            )
+            .unwrap();
+            crate::db::agent_sessions::insert_session(
+                &conn,
+                sess_id,
+                "user-1",
+                "machine-1",
+                offdesk_protocol::AgentKind::Codex,
+                "/work/geo",
+                "GEO Lab",
+                offdesk_protocol::AgentSessionStatus::Idle,
+                true,
+                None,
+                Some("gpt-5.4"),
+            )
+            .unwrap();
+            crate::db::agent_sessions::apply_update(
+                &conn,
+                sess_id,
+                None,
+                None,
+                Some("01a2b0ea-7eeb-7903-a6f9-bd3db4c6991e"),
+                None,
+                Some("gpt-5.4"),
+            )
+            .unwrap();
+            crate::db::terminal_bots::set_structured_runtime(
+                &conn, &bot.id, "codex", sess_id, false,
+            )
+            .unwrap();
+        }
+
+        // 1. `session-view` resolves the structured session's native JSONL transcript via
+        //    `LocalSessionTranscript` and maps status/model cleanly.
+        let app = router().with_state(state.clone());
+        let manager = state.manager.clone();
+        let responder = tokio::spawn(async move {
+            match rx.recv().await {
+                Some(HubToMachine::LocalSessionTranscript {
+                    request_id,
+                    agent,
+                    session_id,
+                    ..
+                }) => {
+                    assert_eq!(agent, offdesk_protocol::RunAgent::Codex);
+                    assert_eq!(session_id, "01a2b0ea-7eeb-7903-a6f9-bd3db4c6991e");
+                    manager
+                        .handle_machine_message(
+                            "machine-1",
+                            MachineToHub::AgentTranscriptResult {
+                                request_id,
+                                found: true,
+                                usage: None,
+                                reset: false,
+                                has_earlier: Some(false),
+                                swarm_members: vec![],
+                                messages: vec![
+                                    AgentMessage {
+                                        id: "10:0".to_string(),
+                                        role: AgentMessageRole::User,
+                                        text: "Summarize Wave 1-3".to_string(),
+                                        at_ms: Some(1_700_000_000_000),
+                                        tool_name: None,
+                                        questions: None,
+                                        plan: None,
+                                    },
+                                    AgentMessage {
+                                        id: "20:0".to_string(),
+                                        role: AgentMessageRole::Agent,
+                                        text: "Here are the 5 key findings.".to_string(),
+                                        at_ms: Some(1_700_000_005_000),
+                                        tool_name: None,
+                                        questions: None,
+                                        plan: None,
+                                    },
+                                ],
+                            },
+                        )
+                        .await;
+                }
+                other => panic!("expected LocalSessionTranscript, got {other:?}"),
+            }
+            rx
+        });
+
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .uri(format!(
+                        "/api/machines/machine-1/terminals/{sess_id}/session-view"
+                    ))
+                    .header("authorization", format!("Bearer {token}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let mut rx = responder.await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = response.into_body().collect().await.unwrap().to_bytes();
+        let view: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(view["found"], true);
+        assert_eq!(view["activity"], "idle");
+        assert_eq!(view["can_rewind"], false);
+        assert_eq!(view["usage"]["model"], "gpt-5.4");
+        assert_eq!(view["messages"].as_array().unwrap().len(), 2);
+        assert_eq!(view["messages"][0]["text"], "Summarize Wave 1-3");
+
+        // 2. `steer_terminal_prompt` routes directly to `HubToMachine::AgentSessionPrompt`
+        //    instead of failing with "terminal not found".
+        let snap = state
+            .manager
+            .steer_terminal_prompt("user-1", sess_id, "Follow-up question", Some("dev-1"))
+            .await
+            .expect("steer_terminal_prompt should route to structured session");
+        assert_eq!(snap.terminal_id, sess_id);
+        match rx.recv().await {
+            Some(HubToMachine::AgentSessionPrompt {
+                session_id, text, ..
+            }) => {
+                assert_eq!(session_id, sess_id);
+                assert_eq!(text, "Follow-up question");
+            }
+            other => panic!("expected AgentSessionPrompt, got {other:?}"),
+        }
     }
 }

@@ -719,6 +719,82 @@ impl MachineManager {
                 .unwrap_or((false, false))
         };
         if !is_live {
+            // Check whether `terminal_id` is a native structured `agent_sessions` row first.
+            // Structured sessions read their full native transcript from disk via
+            // `LocalSessionTranscript` (preserving 100% of pre-switch PTY history + new
+            // structured turns, tool calls, usage, and Swarm members), falling back to
+            // `agent_session_events` before the first native transcript flush.
+            let structured_ref = self.db.get().ok().and_then(|db| {
+                let sess = crate::db::agent_sessions::find_session(&db, terminal_id)
+                    .ok()
+                    .flatten()
+                    .filter(|s| s.user_id == user_id && s.machine_id == machine_id)?;
+                let kind = crate::db::agent_sessions::kind_from_name(&sess.agent_kind);
+                let agent = super::structured_bots::agent_kind_to_run_agent(kind);
+                let native_ref = sess
+                    .acp_session_id
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty() && offdesk_protocol::is_session_id(s))
+                    .map(str::to_string)
+                    .or_else(|| {
+                        crate::db::terminal_bots::find_active_bot_by_structured_session(
+                            &db,
+                            &sess.id,
+                        )
+                        .ok()
+                        .flatten()
+                        .and_then(|bot| bot.agent_session_ref)
+                        .map(|s| s.trim().to_string())
+                        .filter(|s| !s.is_empty() && offdesk_protocol::is_session_id(s))
+                    });
+                Some((sess.id, agent, native_ref))
+            });
+            if let Some((sess_id, agent, native_ref)) = structured_ref {
+                if let (Some(agent), Some(native_ref)) = (agent, native_ref) {
+                    if self
+                        .machine_supports(machine_id, LOCAL_SESSIONS_CAPABILITY)
+                        .await
+                    {
+                        if let Ok(conv) = self
+                            .local_session_conversation(
+                                user_id,
+                                machine_id,
+                                agent,
+                                &native_ref,
+                                after.clone(),
+                                before.clone(),
+                                limit,
+                            )
+                            .await
+                        {
+                            if conv.found && (!conv.messages.is_empty() || after.is_some()) {
+                                return Ok(conv);
+                            }
+                        }
+                    }
+                }
+                if after.is_some() {
+                    return Ok(offdesk_protocol::AgentConversation::default());
+                }
+                let fallback_msgs = self
+                    .db
+                    .get()
+                    .ok()
+                    .map(|conn| {
+                        super::structured_bots::extract_structured_session_messages(&conn, &sess_id)
+                    })
+                    .unwrap_or_default();
+                return Ok(offdesk_protocol::AgentConversation {
+                    found: !fallback_msgs.is_empty(),
+                    messages: fallback_msgs,
+                    usage: None,
+                    reset: false,
+                    has_earlier: Some(false),
+                    swarm_members: Vec::new(),
+                });
+            }
+
             let offline_ref = self.db.get().ok().and_then(|db| {
                 if let Some(bot) =
                     crate::db::terminal_bots::find_bot_for_terminal(&db, user_id, terminal_id)

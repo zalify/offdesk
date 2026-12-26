@@ -259,7 +259,10 @@ pub fn resolve_terminal_access(
     caller_user_id: &str,
     terminal_id: &str,
 ) -> rusqlite::Result<Option<TerminalSpaceAccess>> {
-    let bot = super::terminal_bots::find_active_bot_by_terminal(conn, terminal_id)?;
+    let bot = match super::terminal_bots::find_active_bot_by_terminal(conn, terminal_id)? {
+        Some(bot) => Some(bot),
+        None => super::terminal_bots::find_active_bot_by_structured_session(conn, terminal_id)?,
+    };
     let Some(bot) = bot else {
         return Ok(None);
     };
