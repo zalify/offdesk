@@ -489,6 +489,8 @@ export interface PrecisionDesktopShellProps {
   agents?: readonly PrecisionAgentMember[];
   /** True while the initial Hub bootstrap/agents sync is still in flight. */
   hubLoading?: boolean;
+  /** The first load isn't in yet: 消息 and the agents say so, not the half there is. */
+  listLoading?: boolean;
   /** Live per-thread AI activity map (working/waiting/error) for sidebar loaders & tickers. */
   threadLiveActivityById?: ReadonlyMap<string, ThreadLiveActivity>;
   /** Temporary engine-switch links (child → parent) used to nest chats. */
@@ -665,6 +667,7 @@ export function PrecisionDesktopShell({
   onStartAgentThread,
   agents = [],
   hubLoading = false,
+  listLoading = false,
   threadLiveActivityById,
   threadForks,
   spaces = [],
@@ -1727,6 +1730,7 @@ export function PrecisionDesktopShell({
 
   const onMessages = activeNav === "chat" || activeNav === "bots";
   const messages: PrecisionMessageColumnProps["messages"] = {
+    loading: listLoading,
     threads: regularThreads,
     agents: scopedAgents,
     botGroups,
@@ -1770,6 +1774,7 @@ export function PrecisionDesktopShell({
         withoutHeader={sidebarOpen}
         messages={messages}
         agents={{
+          loading: listLoading,
           agents: scopedAgents,
           archivedAgents,
           threadLiveActivityById,

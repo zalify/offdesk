@@ -159,8 +159,15 @@ describe("assignLocalTaskRefOnHub & syncLocalTaskRefsFromHub", () => {
     ).toBeNull();
   });
 
-  it("reconciles GET /api/local-task-refs into LocalTaskRefStore including cloud promotion", async () => {
+  it("puts the Hub's titles and Cloud bindings on known conversations, and adds none", async () => {
     const store = createLocalTaskRefStore({ storage: createMemoryStorage() });
+    store.allocate({
+      sessionId: "sess-1",
+      title: "Terminal",
+      cwd: "/Users/dev/shop",
+      machineId: "m1",
+      agentKind: "codex",
+    });
     const fetchImpl = vi.fn<HubFetchLike>().mockResolvedValueOnce(
       jsonResponse([
         {
@@ -173,6 +180,17 @@ describe("assignLocalTaskRefOnHub & syncLocalTaskRefsFromHub", () => {
           created_at: 100,
           updated_at: 200,
         },
+        // A session that ended long ago: the Hub keeps its number
+        {
+          local_ref: "ODK-2",
+          seq: 2,
+          session_id: "sess-gone",
+          title: "Last month's report",
+          promoted_cloud_ref: null,
+          promoted_list_id: null,
+          created_at: 100,
+          updated_at: 200,
+        },
       ]),
     );
 
@@ -182,7 +200,8 @@ describe("assignLocalTaskRefOnHub & syncLocalTaskRefsFromHub", () => {
     });
 
     expect(res.synced).toBe(1);
-    expect(res.records).toHaveLength(1);
+    expect(res.records).toHaveLength(2);
+    expect(store.list().map((r) => r.id)).toEqual(["sess-1"]);
     const local = store.getBySessionId("sess-1");
     expect(local).toBeDefined();
     expect(local?.title).toBe("Fix WebSocket reconnect");

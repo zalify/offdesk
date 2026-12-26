@@ -35,6 +35,7 @@ import {
   ListBody,
   ListCount,
   ListEmpty,
+  ListLoading,
   ListNotice,
   ListRow,
   ListSection,
@@ -96,6 +97,8 @@ export interface MessageRowHandlers {
 }
 
 export interface PrecisionMessageListProps extends MessageRowHandlers {
+  /** Not everything is here yet: say so, not the half there is. */
+  loading?: boolean;
   /** Already limited to the space being shown, like `agents` and `botGroups`. */
   threads: readonly LocalAgentTaskRecord[];
   agents: readonly PrecisionAgentMember[];
@@ -136,6 +139,7 @@ const DONE = "__done__";
  * in one list by time. An agent's own chat, a task it is on and a plain chat are all rows of it.
  */
 export function PrecisionMessageList({
+  loading = false,
   threads,
   agents,
   botGroups = NO_GROUPS,
@@ -281,6 +285,14 @@ export function PrecisionMessageList({
   const doneFolded = collapsedMap[DONE] ?? true;
   const narrowed = searching || filter !== "all";
   const isEmpty = !showPinned && view.rows.length === 0 && view.done.length === 0;
+
+  if (loading) {
+    return (
+      <ListBody testId="message-list">
+        <ListLoading />
+      </ListBody>
+    );
+  }
 
   return (
     <>

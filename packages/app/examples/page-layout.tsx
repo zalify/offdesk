@@ -48,6 +48,7 @@ import {
   ListDetailPage,
   ListEmpty,
   ListHeader,
+  ListLoading,
   FormChoice,
   FormName,
   FormPage,
@@ -166,6 +167,7 @@ function ExamplePage() {
   const [moreAsks, setMoreAsks] = useState(false);
   const [kind, setKind] = useState<"all" | "doc" | "table">("all");
   const [query, setQuery] = useState("");
+  const loading = false;
   const [openId, setOpenId] = useState<string | null>(null);
   const [folded, setFolded] = useState(false);
   const [place, setPlace] = useState("示例");
@@ -300,6 +302,8 @@ function ExamplePage() {
               ))}
             </ListTiles>
             <ListSectionHeading label="普通分组" />
+            {/* The first load: in place of everything in the list, never beside half of it */}
+            {loading ? <ListLoading /> : null}
             {shown.length === 0 ? <ListEmpty>没有找到</ListEmpty> : null}
             {shown.map((item) => (
               <ListRow

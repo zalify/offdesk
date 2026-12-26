@@ -66,7 +66,7 @@ import {
   TabsTab,
 } from "./overlays";
 import { NoticeBanner, UnstyledAction } from "./patterns";
-import { StatusDot } from "./surfaces";
+import { Skeleton, StatusDot } from "./surfaces";
 
 // ── What the shell says about its screen ────────────────────────────────────
 
@@ -2232,6 +2232,51 @@ export function ListEmpty({
     >
       <span className="max-w-[260px]">{children}</span>
       {action}
+    </div>
+  );
+}
+
+// Uneven, as names and messages are: how long the two lines of each row are, in percent
+const LOADING_ROWS = [
+  [38, 72],
+  [52, 58],
+  [30, 80],
+  [46, 64],
+  [34, 50],
+  [56, 74],
+  [42, 60],
+  [28, 68],
+] as const;
+
+/** In place of the rows while the list loads for the first time: rows without their words. */
+export function ListLoading() {
+  const touch = usePageFrame().density === "touch";
+  const { locale } = useI18n();
+  return (
+    <div
+      role="status"
+      aria-label={locale === "zh-CN" ? "正在加载…" : "Loading…"}
+      data-testid="list-loading"
+      className="flex shrink-0 flex-col"
+    >
+      {LOADING_ROWS.map(([title, meta], i) => (
+        <div
+          key={i}
+          aria-hidden="true"
+          className={cn(
+            "flex shrink-0 items-center",
+            touch ? "mx-2 gap-3 px-2.5 py-[9px]" : "mx-1.5 gap-2.5 px-2 py-2",
+          )}
+          // Fades out downwards: how many there will be isn't known
+          style={{ opacity: 1 - i / (LOADING_ROWS.length + 2) }}
+        >
+          <Skeleton className={cn("shrink-0", touch ? "size-10 rounded-[10px]" : "size-8 rounded-lg")} />
+          <span className={cn("flex min-w-0 flex-1 flex-col", touch ? "gap-2" : "gap-1.5")}>
+            <Skeleton className={touch ? "h-3.5" : "h-3"} style={{ width: `${title}%` }} />
+            <Skeleton className={touch ? "h-3" : "h-2.5"} style={{ width: `${meta}%` }} />
+          </span>
+        </div>
+      ))}
     </div>
   );
 }

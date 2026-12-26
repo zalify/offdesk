@@ -24,6 +24,7 @@ import {
   ListEmpty,
   ListLink,
   ListLinks,
+  ListLoading,
   ListRow,
   ListSection,
   ListState,
@@ -57,6 +58,8 @@ export interface AgentRowHandlers {
 }
 
 export interface PrecisionAgentListProps extends AgentRowHandlers {
+  /** The agents aren't here yet. */
+  loading?: boolean;
   /** Already limited to the space being shown. */
   agents: readonly PrecisionAgentMember[];
   archivedAgents?: readonly PrecisionAgentMember[];
@@ -124,6 +127,7 @@ function archivedOn(at: number | null | undefined, isZh: boolean): string {
 
 /** 智能体: who there is, what each does, and who is busy. */
 export function PrecisionAgentList({
+  loading = false,
   agents,
   archivedAgents = [],
   threadLiveActivityById,
@@ -229,6 +233,14 @@ export function PrecisionAgentList({
       />
     );
   };
+
+  if (loading) {
+    return (
+      <ListBody testId="agent-list">
+        <ListLoading />
+      </ListBody>
+    );
+  }
 
   return (
     <>

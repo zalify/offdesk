@@ -10,6 +10,7 @@ import { useQuery } from "@tanstack/react-query";
 import type { NewChatStart } from "./PrecisionNewChatPage.web";
 import type { NewAgentPayload } from "./PrecisionNewAgentDialog.web";
 import { hydrateHubPrefs, setHubPrefsWriter } from "@/lib/hubPrefs";
+import { useFirstLoad } from "@/lib/useFirstLoad";
 import { useThreadLastMessageBackfill } from "@/lib/threadLastMessageBackfill";
 import type {
   AgentBrowserInfo,
@@ -522,6 +523,7 @@ export function PrecisionLiveBridge({
   const {
     hubSnapshot,
     hubHydrating,
+    firstSync,
     setHubSnapshot,
     hubTodos,
     hubDrafts,
@@ -1100,6 +1102,15 @@ export function PrecisionLiveBridge({
   );
 
   const hubConnected = relayStatus.mode !== "offline";
+  // The start shows the message list whole or as loading: conversations without their
+  // agents, last words, pins and groups look like somebody else's list
+  const [prefsLoaded, setPrefsLoaded] = useState(false);
+  const [pinsLoaded, setPinsLoaded] = useState(false);
+  const listLoading = useFirstLoad({
+    ready: firstSync === "done" && prefsLoaded && pinsLoaded,
+    failed: firstSync === "failed",
+    skip: seedIfEmpty || firstSync === "done",
+  });
   // Sort by each conversation's real last message, not the Hub's older stamps
   useThreadLastMessageBackfill(records, hubConnected);
   const threadForkLinks = useThreadForkLinks(hubConnected);
@@ -1133,7 +1144,10 @@ export function PrecisionLiveBridge({
       .then((res) => {
         if (!cancelled) hydrateHubPrefs(res?.settings);
       })
-      .catch(() => {});
+      .catch(() => {})
+      .finally(() => {
+        if (!cancelled) setPrefsLoaded(true);
+      });
     return () => {
       cancelled = true;
     };
@@ -1279,7 +1293,10 @@ export function PrecisionLiveBridge({
           }
         }
       })
-      .catch(() => {});
+      .catch(() => {})
+      .finally(() => {
+        if (!cancelled) setPinsLoaded(true);
+      });
     return () => {
       cancelled = true;
       setPinnedThreadsPersistence(null);
@@ -4924,6 +4941,7 @@ export function PrecisionLiveBridge({
         cloudSignedIn={cloudSignedIn}
         hubConnected={hubConnected}
         hubLoading={hubHydrating}
+        listLoading={listLoading}
         preferredNameSuggestion={preferredNameSuggestion}
         taskRefStore={taskRefStore}
         threads={records}

@@ -1494,6 +1494,10 @@ export function usePrecisionHubState({
         odkQueryKeys.hubBootstrap(),
       ),
   );
+  /** How the first load of conversations and agents together went. */
+  const [firstSync, setFirstSync] = useState<"loading" | "failed" | "done">(() =>
+    hubHydrating ? "loading" : "done",
+  );
   const coreInFlightRef = useRef(false);
   const corePendingScopeRef = useRef<HubSyncScope | null>(null);
   const draftsInFlightRef = useRef(false);
@@ -1803,6 +1807,7 @@ export function usePrecisionHubState({
                   }
                 }
                 taskRefStore.reconcile(finalReconciled);
+                if (bots) setFirstSync("done");
               }
             } else if (liveItems.length > 0) {
               const nowMs = Date.now();
@@ -1852,6 +1857,7 @@ export function usePrecisionHubState({
           // or app resume before encrypted transport finishes re-handshaking), retry
           // quickly instead of leaving stale/empty lists for 30s.
           if (snapshot === null || bots === null) {
+            setFirstSync((prev) => (prev === "done" ? prev : "failed"));
             if (typeof window !== "undefined" && !retryTimerRef.current) {
               retryTimerRef.current = window.setTimeout(() => {
                 retryTimerRef.current = null;
@@ -1860,6 +1866,8 @@ export function usePrecisionHubState({
             }
           } else {
             setHubHydrating(false);
+            // An older Hub without task refs, or one with no conversations at all
+            if (hubRefs === null) setFirstSync("done");
           }
         }
       } catch {
@@ -2949,6 +2957,7 @@ export function usePrecisionHubState({
   return {
     hubSnapshot,
     hubHydrating,
+    firstSync,
     setHubSnapshot,
     hubTodos,
     hubDrafts,
