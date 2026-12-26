@@ -400,20 +400,36 @@ impl AcpManager {
         if let Some(binary) =
             crate::headless_agent::resolve_direct_binary(&self.overrides, agent_kind)
         {
-            let handle = crate::headless_agent::spawn_headless_session(
-                session_id.clone(),
-                agent_kind,
-                binary,
-                cwd,
-                auto_run,
-                resume_acp_session_id,
-                requested_model_id,
-                initial_seq,
-                env_vars,
-                system_prompt_extra,
-                sandbox,
-                self.outbound.clone(),
-            );
+            let handle = if agent_kind == AgentKind::Claude {
+                crate::claude_stream_json::spawn_claude_stream_json_session(
+                    session_id.clone(),
+                    binary,
+                    cwd,
+                    auto_run,
+                    resume_acp_session_id,
+                    requested_model_id,
+                    initial_seq,
+                    env_vars,
+                    system_prompt_extra,
+                    sandbox,
+                    self.outbound.clone(),
+                )
+            } else {
+                crate::headless_agent::spawn_headless_session(
+                    session_id.clone(),
+                    agent_kind,
+                    binary,
+                    cwd,
+                    auto_run,
+                    resume_acp_session_id,
+                    requested_model_id,
+                    initial_seq,
+                    env_vars,
+                    system_prompt_extra,
+                    sandbox,
+                    self.outbound.clone(),
+                )
+            };
             self.sessions.lock().unwrap().insert(
                 session_id,
                 AcpSessionHandle {

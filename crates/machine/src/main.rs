@@ -1,5 +1,6 @@
 mod acp;
 mod bwrap_sandbox;
+mod claude_stream_json;
 mod headless_agent;
 mod kitik_auth;
 mod agent_detect;
