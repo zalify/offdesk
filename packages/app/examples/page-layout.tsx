@@ -21,6 +21,9 @@ import {
   DetailTabs,
   DetailTitle,
   FilterChips,
+  ListAsk,
+  ListAskRow,
+  ListAsks,
   ListAvatar,
   ListBody,
   ListCount,
@@ -30,6 +33,7 @@ import {
   ListHeaderAction,
   ListLink,
   ListLinks,
+  ListPins,
   ListRow,
   ListSection,
   ListSectionHeading,
@@ -45,6 +49,8 @@ import {
   type ActionsAt,
   type PageFrame,
 } from "@/components/odk-ui";
+import { AgentFigure } from "@/components/AgentFigure.web";
+import { AgentPortrait } from "@/components/AgentPortrait.web";
 import { I18nProvider } from "@/lib/i18n";
 
 const Avatar = () => (
@@ -106,6 +112,18 @@ function ExamplePage() {
   const [deleting, setDeleting] = useState(false);
   const [actionsAt, setActionsAt] = useState<ActionsAt | null>(null);
   const [group, setGroup] = useState("本周");
+  const [pins, setPins] = useState(["网站开发", "写作", "测试"]);
+  const [unfolded, setUnfolded] = useState(false);
+  const pin = (name: string) => ({
+    id: name,
+    title: name,
+    count: name === "测试" ? 1 : 0,
+    picture: (
+      <ListAvatar size="lg">
+        <AgentPortrait agent={{ name }} />
+      </ListAvatar>
+    ),
+  });
   const open = items.find((item) => item.id === openId) ?? null;
   const shown = items.filter(
     (item) => (kind === "all" || item.kind === kind) && item.title.includes(query),
@@ -136,18 +154,56 @@ function ExamplePage() {
               <Plus />
             </ListHeaderAction>
           </ListHeader>
-          <FilterChips
-            testId="example"
-            label="类型"
-            items={[
-              { id: "all", label: "全部" },
-              { id: "doc", label: "文档" },
-              { id: "table", label: "表格" },
-            ]}
-            value={kind}
-            onChange={setKind}
-          />
-          <ListBody>
+          <ListBody
+            top={
+              <>
+                <ListPins
+                  testId="example-pins"
+                  label="置顶"
+                  pins={pins.map(pin)}
+                  others={["设计", "客服"].map(pin)}
+                  actions={[{ id: "new", label: "新智能体", icon: <Plus />, onSelect: () => {} }]}
+                  expanded={unfolded}
+                  onToggle={() => setUnfolded((prev) => !prev)}
+                  onOpen={() => {}}
+                  onOpenActions={(_, at) => setActionsAt(at)}
+                  onReorder={setPins}
+                />
+                <ListAsks label="等你处理">
+                  <ListAsk
+                    who="数据分析 问你"
+                    question="退款要不要算进月报？"
+                    choices={["算进去", "单独列"].map((label) => ({
+                      key: `example:${label}`,
+                      label,
+                      onChoose: () => {},
+                    }))}
+                    open="去回答"
+                    onOpen={() => {}}
+                    figure={<AgentFigure agent={{ name: "数据分析" }} pose="asking" />}
+                  />
+                  <ListAskRow
+                    picture={<ListAvatar size="sm" text="acme-shop" mark={<Bot />} />}
+                    title="有一步操作等你允许"
+                    meta="升级依赖"
+                    open="看看"
+                    onOpen={() => {}}
+                  />
+                </ListAsks>
+                <FilterChips
+                  testId="example"
+                  label="类型"
+                  items={[
+                    { id: "all", label: "全部" },
+                    { id: "doc", label: "文档" },
+                    { id: "table", label: "表格" },
+                  ]}
+                  value={kind}
+                  onChange={setKind}
+                />
+              </>
+            }
+          >
             <ListSectionHeading label="普通分组" />
             {shown.length === 0 ? <ListEmpty>没有找到</ListEmpty> : null}
             {shown.map((item) => (

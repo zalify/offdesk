@@ -42,9 +42,9 @@ import {
   resolveMobileFormFactor,
 } from "@/lib/mobileFormFactor";
 import {
+  MOBILE_RECENT_STORAGE_KEY,
   readStoredRecentEntries,
   recordRecentMobileEntry,
-  type StoredRecentEntry,
 } from "@/lib/mobilePullDown";
 import {
   PrecisionMobilePullDownArea,
@@ -501,17 +501,14 @@ export function PrecisionMobileShell({
   );
 
   const [pullDownTrayOpen, setPullDownTrayOpen] = useState(false);
-  const [recentMobileEntries, setRecentMobileEntries] = useState<StoredRecentEntry[]>(() =>
-    readStoredRecentEntries(),
-  );
+  const [recentSaved] = useHubPref(MOBILE_RECENT_STORAGE_KEY);
+  const recentMobileEntries = useMemo(() => readStoredRecentEntries(), [recentSaved]);
 
   const handleSelectInboxThread = useCallback(
     (rec: LocalAgentTaskRecord) => {
       const owner = agentByTerminalId.get(rec.id) ?? null;
-      setRecentMobileEntries(
-        recordRecentMobileEntry(
-          owner ? { kind: "agent", id: owner.id } : { kind: "thread", id: rec.id },
-        ),
+      recordRecentMobileEntry(
+        owner ? { kind: "agent", id: owner.id } : { kind: "thread", id: rec.id },
       );
       setSelectedAgentId(owner ? owner.id : null);
       onSelectThread(rec);
@@ -525,7 +522,7 @@ export function PrecisionMobileShell({
 
   const handleSelectInboxAgent = useCallback(
     (agent: PrecisionAgentMember) => {
-      setRecentMobileEntries(recordRecentMobileEntry({ kind: "agent", id: agent.id }));
+      recordRecentMobileEntry({ kind: "agent", id: agent.id });
       setSelectedAgentId(agent.id);
       const matched = resolveAgentPrimaryThread(agent, sortedThreads);
       if (matched) {
@@ -863,7 +860,7 @@ export function PrecisionMobileShell({
 
   const listSegment: "chat" | "bots" = activeNav === "bots" ? "bots" : "chat";
   const openAgentFromList = (agent: PrecisionAgentMember) => {
-    setRecentMobileEntries(recordRecentMobileEntry({ kind: "agent", id: agent.id }));
+    recordRecentMobileEntry({ kind: "agent", id: agent.id });
     setManageAgentsOpen(false);
     setSelectedAgentId(agent.id);
     const matched = resolveAgentPrimaryThread(agent, sortedThreads);
@@ -1507,7 +1504,7 @@ export function PrecisionMobileShell({
         threads={regularThreads}
         botGroups={scopedBotGroups}
         recentEntries={recentMobileEntries}
-        unreadOnly={messageSearch.unreadOnly}
+        unreadOnly={messageSearch.filter === "unread"}
         onSelectAgent={handleSelectInboxAgent}
         onSelectThread={handleSelectInboxThread}
         onSelectBotGroup={onSelectBotGroup ? handleSelectInboxBotGroup : undefined}
@@ -1529,7 +1526,7 @@ export function PrecisionMobileShell({
         }}
         onToggleUnreadOnly={() => {
           setActiveNav("chat");
-          messageSearch.setUnreadOnly(!messageSearch.unreadOnly);
+          messageSearch.setFilter(messageSearch.filter === "unread" ? "all" : "unread");
         }}
         nativeSafeAreaHandled={nativeSafeAreaHandled}
       />

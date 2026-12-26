@@ -490,7 +490,8 @@ describe("buildThreadLiveActivityMap", () => {
 
     expect(map.get("t-ask")).toMatchObject({
       state: "waiting",
-      summary: "等你回复问题",
+      summary: "Pick one",
+      asks: "question",
     });
   });
 

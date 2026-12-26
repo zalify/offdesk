@@ -40,8 +40,6 @@ import {
   IconButton,
   Input,
   SearchInput,
-  SegmentedControl,
-  SegmentedControlItem,
   type ButtonProps,
 } from "./controls";
 import {
@@ -577,22 +575,26 @@ export function ListDetailPage({
 export function ListHeader({
   testId,
   title,
+  onBack,
+  backLabel,
   busy = false,
   search,
   children,
 }: {
   /** Prefix: `<testId>-list-header`, `-search-toggle`, `-search`. */
   testId: string;
-  /** Text, or a menu or segments that say what is listed. */
+  /** Text, or a `ListTitleMenu`. */
   title: React.ReactNode;
+  /** This list was opened from another one: the way back, in place of the avatar. */
+  onBack?: () => void;
+  /** 返回消息 */
+  backLabel?: string;
   busy?: boolean;
   /** The magnifier opens a field under the row; Escape or a second press closes and clears it. */
   search?: {
     label: string;
     query: string;
     onQueryChange: (next: string) => void;
-    /** Beside the field, a way to narrow the list further: 只看未读. */
-    filter?: { label: string; on: boolean; onChange: (next: boolean) => void };
   };
   children?: React.ReactNode;
 }) {
@@ -600,15 +602,13 @@ export function ListHeader({
   const { locale } = useI18n();
   const touch = density === "touch";
   // Coming back to a list that was searched shows what was found
-  const [searchOpen, setSearchOpen] = React.useState(
-    Boolean(search?.query || search?.filter?.on),
-  );
+  const [searchOpen, setSearchOpen] = React.useState(Boolean(search?.query));
   const closeSearch = () => {
     setSearchOpen(false);
     search?.onQueryChange("");
-    search?.filter?.onChange(false);
   };
   const hidden = React.useContext(ListHiddenContext);
+  useMobileBackHandler(Boolean(onBack) && !searchOpen && !hidden, () => onBack?.());
   useMobileBackHandler(searchOpen && !hidden, closeSearch);
   return (
     <div data-testid={`${testId}-list-header`} className="shrink-0">
@@ -619,7 +619,17 @@ export function ListHeader({
           touch ? "gap-1.5 pr-2 pl-3" : "gap-0.5 pr-2 pl-1.5",
         )}
       >
-        {account}
+        {onBack ? (
+          <ListHeaderAction
+            label={backLabel ?? (locale === "zh-CN" ? "返回" : "Back")}
+            data-testid={`${testId}-list-back`}
+            onClick={onBack}
+          >
+            <ArrowLeft />
+          </ListHeaderAction>
+        ) : (
+          account
+        )}
         {typeof title === "string" ? (
           <h2
             data-tauri-drag-region
@@ -670,15 +680,6 @@ export function ListHeader({
             autoFocus
             data-testid={`${testId}-search`}
           />
-          {search.filter ? (
-            <Chip
-              on={search.filter.on}
-              testId={`${testId}-search-filter`}
-              onClick={() => search.filter?.onChange(!search.filter.on)}
-            >
-              {search.filter.label}
-            </Chip>
-          ) : null}
         </div>
       ) : null}
     </div>
@@ -778,25 +779,29 @@ function Chip({
   on,
   testId,
   onClick,
+  onOpenActions,
   children,
 }: {
   on: boolean;
   testId: string;
   onClick: () => void;
+  onOpenActions?: (at: { x: number; y: number }) => void;
   children: string;
 }) {
   const touch = usePageFrame().density === "touch";
+  const press = useActionsPress(onClick, onOpenActions);
   return (
     <UnstyledAction
       aria-pressed={on}
       data-testid={testId}
-      onClick={onClick}
+      {...press}
       className={cn(
-        "inline-flex shrink-0 items-center justify-center rounded-full transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
-        touch ? "h-8 px-3.5 text-[13px] max-[379px]:px-2.5" : "h-[26px] px-2.5 text-xs",
-        on
-          ? "bg-foreground font-medium text-background"
-          : "bg-accent text-muted-foreground hover:text-foreground",
+        "inline-flex shrink-0 items-center justify-center whitespace-nowrap font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+        touch
+          ? "h-9 rounded-[11px] px-3 text-sm max-[379px]:px-2.5"
+          : "h-7 rounded-[9px] px-2.5 text-[13px]",
+        on ? "bg-foreground/6 text-foreground" : "text-muted-foreground hover:text-foreground",
+        onOpenActions && "select-none [-webkit-touch-callout:none]",
       )}
     >
       {children}
@@ -804,46 +809,11 @@ function Chip({
   );
 }
 
-export interface ListSegment<Id extends string> {
-  id: Id;
-  label: string;
-}
-
-/** Two or three lists that share one place, for the `title` of a `ListHeader`: 消息 | 智能体. */
-export function ListSegments<Id extends string>({
-  label,
-  testId,
-  items,
-  value,
-  onChange,
-}: {
-  /** What they choose between, for screen readers. */
-  label: string;
-  /** Prefix: `<testId>-segment-<id>`. */
-  testId: string;
-  items: readonly ListSegment<Id>[];
-  value: Id;
-  onChange: (next: Id) => void;
-}) {
-  return (
-    <SegmentedControl aria-label={label}>
-      {items.map((item) => (
-        <SegmentedControlItem
-          key={item.id}
-          aria-pressed={item.id === value}
-          data-testid={`${testId}-segment-${item.id}`}
-          onClick={() => onChange(item.id)}
-        >
-          {item.label}
-        </SegmentedControlItem>
-      ))}
-    </SegmentedControl>
-  );
-}
-
 export interface FilterChip<Id extends string> {
   id: Id;
   label: string;
+  /** What can be done with it (a group the person made), after a long press or a right click. */
+  onOpenActions?: (at: { x: number; y: number }) => void;
 }
 
 /** One row of kinds or states; one of them is on. It scrolls sideways when they don't fit. */
@@ -880,6 +850,7 @@ export function FilterChips<Id extends string>({
           on={item.id === value}
           testId={`${testId}-filter-${item.id}`}
           onClick={() => onChange(item.id)}
+          onOpenActions={item.onOpenActions}
         >
           {item.label}
         </Chip>
@@ -892,21 +863,31 @@ export function FilterChips<Id extends string>({
 export function ListBody({
   ref,
   testId,
+  top,
   children,
 }: {
   /** To scroll to a row. */
   ref?: React.Ref<HTMLDivElement>;
   testId?: string;
+  /** Over the rows, and scrolls with them: `ListPins`, `ListAsks`, `FilterChips`. */
+  top?: React.ReactNode;
   children?: React.ReactNode;
 }) {
   return (
     <div
       ref={ref}
-      role="list"
+      role={top ? undefined : "list"}
       data-testid={testId}
       className="flex min-h-0 flex-1 flex-col overflow-x-hidden overflow-y-auto overscroll-contain pb-2"
     >
-      {children}
+      {top}
+      {top ? (
+        <div role="list" className="flex shrink-0 flex-col">
+          {children}
+        </div>
+      ) : (
+        children
+      )}
     </div>
   );
 }
@@ -921,16 +902,18 @@ export function ListNotice(props: React.ComponentProps<typeof NoticeBanner>) {
   );
 }
 
-/** How many are new, in red; nothing at 0. */
+/** How many are new; nothing at 0. Red, or `quiet` in a list where most rows could have one. */
 export function ListCount({
   count,
   small = false,
+  quiet = false,
   label,
   testId,
 }: {
   count: number;
   /** On the corner of an icon. */
   small?: boolean;
+  quiet?: boolean;
   /** For screen readers: 3 条未读. */
   label?: string;
   testId?: string;
@@ -942,7 +925,8 @@ export function ListCount({
       role={label ? "img" : undefined}
       aria-label={label}
       className={cn(
-        "inline-flex shrink-0 items-center justify-center rounded-full bg-danger px-1 font-semibold leading-none tabular-nums text-white",
+        "inline-flex shrink-0 items-center justify-center rounded-full px-1 font-semibold leading-none tabular-nums",
+        quiet ? "bg-foreground text-background" : "bg-danger text-white",
         small ? "h-4 min-w-4 text-[10px]" : "h-[18px] min-w-[18px] text-[11px]",
       )}
     >
@@ -955,7 +939,7 @@ export function ListCount({
  * Handlers for a row or a heading that opens on a press and shows its actions after a long
  * press or a right click, at the pointer.
  */
-function useActionsPress(
+export function useActionsPress(
   onPress: () => void,
   onOpenActions: ((at: { x: number; y: number }) => void) | undefined,
 ) {
@@ -1132,29 +1116,83 @@ export function ListSection({
   );
 }
 
+const AVATAR_SIZE = {
+  touch: { sm: 36, md: 44, lg: 54 },
+  dense: { sm: 32, md: 36, lg: 44 },
+} as const;
+
+/** A folder's name short enough for a tile: "acme-shop" → "acme". */
+export function shortPlaceName(name: string): string {
+  const clean = name.trim();
+  if (/[\u3400-\u9fff]/.test(clean)) return Array.from(clean).slice(0, 3).join("");
+  const parts = clean.split(/[\s._-]+/).filter(Boolean);
+  const first = parts[0] ?? clean;
+  return (first.length < 3 && parts[1] ? `${first}-${parts[1]}` : first).slice(0, 7);
+}
+
 /**
- * Who a row is about, for `ListRow`'s `picture`. A portrait shows by itself that its Agent works;
- * with `plain`, `working` makes the icon breathe.
+ * Who or what a row is about, for `ListRow`'s `picture`. A portrait shows by itself that its Agent
+ * works. What has no portrait shows an icon (`plain`) or a name in letters (`text`, with the
+ * `mark` of the tool on its corner), and moves a little while `working`.
  */
 export function ListAvatar({
   working = false,
   plain = false,
+  text,
+  mark,
+  size = "md",
   children,
 }: {
   working?: boolean;
   /** An icon in place of a portrait, on grey. */
   plain?: boolean;
-  children: React.ReactNode;
+  /** In place of a portrait, a name: the folder a chat works in. */
+  text?: string;
+  /** With `text`: a small picture on the corner. */
+  mark?: React.ReactNode;
+  /** `sm` in a card, `lg` in `ListPins`. */
+  size?: "sm" | "md" | "lg";
+  children?: React.ReactNode;
 }) {
-  const touch = usePageFrame().density === "touch";
+  const { density } = usePageFrame();
+  const px = AVATAR_SIZE[density][size];
+  const box = { width: px, height: px, borderRadius: Math.round(px * 0.27) };
+  if (text !== undefined) {
+    const letters = shortPlaceName(text);
+    const widths = Array.from(letters).reduce((sum, ch) => sum + (ch > "\u2e80" ? 1 : 0.58), 0);
+    const markPx = Math.round(px * 0.42);
+    return (
+      <span
+        data-working={working ? "" : undefined}
+        style={box}
+        className="relative flex shrink-0 items-center justify-center border border-border bg-card font-semibold tracking-tight text-foreground shadow-xs/5"
+      >
+        <span
+          aria-hidden="true"
+          className="leading-none"
+          style={{ fontSize: Math.min(px * 0.29, (px * 0.84) / Math.max(widths, 1)) }}
+        >
+          {letters}
+        </span>
+        {mark ? (
+          <span
+            style={{ width: markPx, height: markPx }}
+            className="absolute -right-[3px] -bottom-[3px] flex items-center justify-center rounded-full border border-border bg-card [&_svg]:size-[72%]"
+          >
+            {working ? <span className="odk-avatar-icon-working size-full items-center justify-center">{mark}</span> : mark}
+          </span>
+        ) : null}
+      </span>
+    );
+  }
   return (
     <span
       data-working={working ? "" : undefined}
+      style={box}
       className={cn(
         "flex shrink-0 items-center justify-center overflow-hidden",
-        touch ? "size-11 rounded-xl" : "size-9 rounded-[10px]",
         plain && "bg-muted text-muted-foreground [&_svg]:stroke-[1.8]",
-        plain && (touch ? "[&_svg]:size-5" : "[&_svg]:size-[17px]"),
+        plain && (density === "touch" ? "[&_svg]:size-5" : "[&_svg]:size-[17px]"),
       )}
     >
       {plain && working ? <span className="odk-avatar-icon-working">{children}</span> : children}
@@ -1162,10 +1200,12 @@ export function ListAvatar({
   );
 }
 
-export type ListTone = "default" | "live" | "attention" | "danger";
+/** `new`: there is something the person has not read. */
+export type ListTone = "default" | "new" | "live" | "attention" | "danger";
 
 const LIST_TONE: Record<ListTone, string> = {
   default: "text-muted-foreground",
+  new: "text-foreground",
   live: "text-info-foreground",
   attention: "text-amber-700 dark:text-amber-400",
   danger: "text-danger",
@@ -1257,7 +1297,7 @@ export function ListRow({
       className={cn(
         "group/listrow relative flex shrink-0 items-start transition-colors",
         touch ? "mx-2 rounded-xl" : "mx-1.5 rounded-[10px]",
-        on ? "bg-brand/10" : onOpen && "hover:bg-accent active:bg-accent",
+        on ? "bg-card shadow-xs/5 ring-1 ring-border" : onOpen && "hover:bg-accent active:bg-accent",
         marked && !on && "bg-accent",
         onOpenActions && "select-none [-webkit-touch-callout:none]",
       )}

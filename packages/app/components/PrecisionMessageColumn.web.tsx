@@ -1,9 +1,8 @@
 import React, { useCallback, useState } from "react";
-import { ListFilter, Plus, Search } from "lucide-react";
+import { Plus, Search } from "lucide-react";
 import {
   ListHeader,
   ListHeaderAction,
-  ListSegments,
   Menu,
   MenuItem,
   MenuPopup,
@@ -12,29 +11,30 @@ import {
   MenuTrigger,
 } from "@/components/odk-ui";
 import { useI18n } from "@/lib/i18n";
-import type { ImInboxCollapsedMap } from "@/lib/imInboxFolders";
+import type { ImInboxCollapsedMap, InboxFilter } from "@/lib/imInboxFolders";
 import { PrecisionAgentList, type PrecisionAgentListProps } from "./PrecisionAgentList.web";
 import { PrecisionMessageList, type PrecisionMessageListProps } from "./PrecisionMessageList.web";
 
+/** `bots`: every agent with its groups, opened from the pins. */
 export type MessageSegment = "chat" | "bots";
 
 /** What is typed over the lists. The shell keeps it, so coming back from a chat shows it again. */
 export interface MessageSearch {
   query: string;
-  unreadOnly: boolean;
+  filter: InboxFilter;
   setQuery: (next: string) => void;
-  setUnreadOnly: (next: boolean) => void;
+  setFilter: (next: InboxFilter) => void;
   clear: () => void;
 }
 
 export function useMessageSearch(): MessageSearch {
   const [query, setQuery] = useState("");
-  const [unreadOnly, setUnreadOnly] = useState(false);
+  const [filter, setFilter] = useState<InboxFilter>("all");
   const clear = useCallback(() => {
     setQuery("");
-    setUnreadOnly(false);
+    setFilter("all");
   }, []);
-  return { query, unreadOnly, setQuery, setUnreadOnly, clear };
+  return { query, filter, setQuery, setFilter, clear };
 }
 
 /** One thing the + makes. */
@@ -58,14 +58,17 @@ export interface PrecisionMessageColumnProps {
   onOpenCommandPalette?: () => void;
   /** Behind the +: a single choice happens at once, several are a menu. */
   create: readonly CreateChoice[];
-  messages: Omit<PrecisionMessageListProps, "query" | "unreadOnly" | "onShowAll">;
+  messages: Omit<
+    PrecisionMessageListProps,
+    "query" | "filter" | "onFilterChange" | "onShowAll" | "onNewAgent" | "onManageAgents"
+  >;
   /** In place of 消息 while there is nothing at all: how to begin. */
   welcome?: React.ReactNode;
   agents: Omit<PrecisionAgentListProps, "query">;
   defaultCollapsedMap?: ImInboxCollapsedMap;
 }
 
-/** The start of the app on every device: 消息 and 智能体, under one row. */
+/** The start of the app on every device: 消息, and the list of agents behind it. */
 export function PrecisionMessageColumn({
   segment,
   onSegmentChange,
@@ -81,24 +84,14 @@ export function PrecisionMessageColumn({
   const { locale } = useI18n();
   const isZh = locale === "zh-CN";
   const chats = segment === "chat";
-  const unreadLabel = isZh ? "只看未读" : "Unread only";
   const only = create.length === 1 ? create[0] : null;
   return (
     <>
       <ListHeader
         testId="messages"
-        title={
-          <ListSegments
-            label={isZh ? "消息和智能体" : "Messages and agents"}
-            testId="messages"
-            items={[
-              { id: "chat", label: isZh ? "消息" : "Messages" },
-              { id: "bots", label: isZh ? "智能体" : "Agents" },
-            ]}
-            value={segment}
-            onChange={onSegmentChange}
-          />
-        }
+        title={chats ? (isZh ? "消息" : "Messages") : isZh ? "智能体" : "Agents"}
+        onBack={chats ? undefined : () => onSegmentChange("chat")}
+        backLabel={isZh ? "返回消息" : "Back to messages"}
         search={
           searchesEverything
             ? undefined
@@ -112,9 +105,6 @@ export function PrecisionMessageColumn({
                     : "Search agents",
                 query: search.query,
                 onQueryChange: search.setQuery,
-                filter: chats
-                  ? { label: unreadLabel, on: search.unreadOnly, onChange: search.setUnreadOnly }
-                  : undefined,
               }
         }
       >
@@ -126,17 +116,6 @@ export function PrecisionMessageColumn({
             onClick={onOpenCommandPalette}
           >
             <Search />
-          </ListHeaderAction>
-        ) : null}
-        {searchesEverything && chats ? (
-          <ListHeaderAction
-            label={unreadLabel}
-            active={search.unreadOnly}
-            aria-pressed={search.unreadOnly}
-            data-testid="messages-unread-only"
-            onClick={() => search.setUnreadOnly(!search.unreadOnly)}
-          >
-            <ListFilter />
           </ListHeaderAction>
         ) : null}
         {only ? (
@@ -181,8 +160,11 @@ export function PrecisionMessageColumn({
         <PrecisionMessageList
           {...messages}
           query={search.query}
-          unreadOnly={search.unreadOnly}
+          filter={search.filter}
+          onFilterChange={search.setFilter}
           onShowAll={search.clear}
+          onNewAgent={agents.onNewAgent}
+          onManageAgents={() => onSegmentChange("bots")}
           defaultCollapsedMap={defaultCollapsedMap}
         />
       ) : (

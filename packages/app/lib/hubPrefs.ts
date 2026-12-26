@@ -41,6 +41,7 @@ export const HUB_PREF_KEYS: readonly string[] = [
   "offdesk:bot-group-order",
   "odk:im-inbox-custom-folders:v1",
   "odk:im-inbox-collapsed:v1",
+  "odk.mobile.recent.v1",
   "offdesk:drafts-tag-collapsed",
   "offdesk:terminal-always-dark",
   "offdesk.terminalViewMode.v1",

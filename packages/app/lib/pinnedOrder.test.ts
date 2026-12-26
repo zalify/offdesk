@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
-  computeDragRowOffsetY,
-  computeVerticalDragTargetIndex,
+  dragTargetIndex,
+  dragTileOffset,
   moveItemInList,
   reorderVisiblePinnedIds,
   resolvePinnedRowKey,
@@ -49,40 +49,27 @@ describe("pinnedOrder", () => {
     ).toBe("bot-offline");
   });
 
-  it("computes symmetric midpoint target indices when dragging up or down", () => {
-    const rects = [
-      { top: 0, height: 60 },
-      { top: 60, height: 60 },
-      { top: 120, height: 60 },
-    ];
-    // Dragging index 0 down
-    expect(computeVerticalDragTargetIndex({ rects, dragIndex: 0, deltaY: 0 })).toBe(0);
-    expect(computeVerticalDragTargetIndex({ rects, dragIndex: 0, deltaY: 59 })).toBe(0);
-    expect(computeVerticalDragTargetIndex({ rects, dragIndex: 0, deltaY: 61 })).toBe(1);
-    expect(computeVerticalDragTargetIndex({ rects, dragIndex: 0, deltaY: 121 })).toBe(2);
+  // Two rows of three
+  const rects = [0, 1, 2, 3, 4].map((i) => ({
+    left: (i % 3) * 60,
+    top: Math.floor(i / 3) * 80,
+    width: 60,
+    height: 80,
+  }));
 
-    // Dragging index 2 up
-    expect(computeVerticalDragTargetIndex({ rects, dragIndex: 2, deltaY: -59 })).toBe(2);
-    expect(computeVerticalDragTargetIndex({ rects, dragIndex: 2, deltaY: -61 })).toBe(1);
-    expect(computeVerticalDragTargetIndex({ rects, dragIndex: 2, deltaY: -121 })).toBe(0);
+  it("finds the slot a dragged tile is over, in its row and in the next one", () => {
+    expect(dragTargetIndex(rects, 0, { x: 0, y: 0 })).toBe(0);
+    expect(dragTargetIndex(rects, 0, { x: 29, y: 0 })).toBe(0);
+    expect(dragTargetIndex(rects, 0, { x: 31, y: 0 })).toBe(1);
+    expect(dragTargetIndex(rects, 0, { x: 62, y: 75 })).toBe(4);
+    expect(dragTargetIndex(rects, 4, { x: -60, y: -80 })).toBe(0);
+    expect(dragTargetIndex(rects, 0, { x: 900, y: 900 })).toBe(4);
   });
 
-  it("computes visual offsets for dragged row (clamped) and shifted siblings", () => {
-    const rects = [
-      { top: 100, height: 56 },
-      { top: 160, height: 56 },
-      { top: 220, height: 56 },
-    ]; // stride = 60
-
-    // Dragging row 0 down to slot 2
-    expect(computeDragRowOffsetY({ rects, index: 0, dragIndex: 0, targetIndex: 2, deltaY: 105 })).toBe(105);
-    expect(computeDragRowOffsetY({ rects, index: 0, dragIndex: 0, targetIndex: 2, deltaY: 500 })).toBe(128);
-    expect(computeDragRowOffsetY({ rects, index: 1, dragIndex: 0, targetIndex: 2, deltaY: 105 })).toBe(-60);
-    expect(computeDragRowOffsetY({ rects, index: 2, dragIndex: 0, targetIndex: 2, deltaY: 105 })).toBe(-60);
-
-    // Dragging row 2 up to slot 0
-    expect(computeDragRowOffsetY({ rects, index: 0, dragIndex: 2, targetIndex: 0, deltaY: -105 })).toBe(60);
-    expect(computeDragRowOffsetY({ rects, index: 1, dragIndex: 2, targetIndex: 0, deltaY: -105 })).toBe(60);
-    expect(computeDragRowOffsetY({ rects, index: 2, dragIndex: 2, targetIndex: 0, deltaY: -500 })).toBe(-128);
+  it("moves the tiles in between aside by one slot, across the end of a row", () => {
+    expect(dragTileOffset(rects, 1, 0, 3)).toEqual({ x: -60, y: 0 });
+    expect(dragTileOffset(rects, 3, 0, 3)).toEqual({ x: 120, y: -80 });
+    expect(dragTileOffset(rects, 4, 0, 3)).toEqual({ x: 0, y: 0 });
+    expect(dragTileOffset(rects, 2, 4, 1)).toEqual({ x: -120, y: 80 });
   });
 });

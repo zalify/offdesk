@@ -7,10 +7,9 @@ import {
   IM_INBOX_COLLAPSED_STORAGE_KEY,
   IM_INBOX_CUSTOM_FOLDERS_STORAGE_KEY,
   assignRowToImInboxFolder,
-  buildImInboxSections,
+  buildImInboxView,
   createImInboxCustomFolder,
   deleteImInboxCustomFolder,
-  isImInboxSectionCollapsed,
   loadImInboxCollapsedMap,
   loadImInboxCustomFolders,
   mergeImInboxCustomFolders,
@@ -191,7 +190,7 @@ describe("imInboxFolders persistence helpers", () => {
   });
 });
 
-describe("buildImInboxSections", () => {
+describe("buildImInboxView", () => {
   const fixedNow = new Date(2026, 11, 25, 10, 0, 0);
 
   const rows = buildImInboxRows({
@@ -271,57 +270,43 @@ describe("buildImInboxSections", () => {
     ],
     assignments: { "t-growth-1": "vip", "t-growth-2": "vip", "t-pin": "vip" },
   };
-  const idsIn = (narrowed: boolean, from = rows) =>
-    buildImInboxSections({ rows: from, customFolders, narrowed, isZh: true }).map((s) => [
-      s.id,
-      s.rows.map((r) => r.id),
-    ]);
+  const view = (options: Partial<Parameters<typeof buildImInboxView>[0]> = {}) => {
+    const { pins, waiting, rows: list, done } = buildImInboxView({ rows, customFolders, ...options });
+    const ids = (from: typeof list) => from.map((r) => r.id);
+    return { pins: ids(pins), waiting: ids(waiting), rows: ids(list), done: ids(done) };
+  };
 
-  it("puts each conversation in one place: waiting for the user, pinned, its group, or recent", () => {
-    expect(idsIn(false)).toEqual([
-      // Waiting for the user beats its group, and pinned beats its group
-      ["__approval__", ["t-growth-1"]],
-      ["__pinned__", ["t-pin"]],
-      ["custom:vip", ["t-growth-2"]],
-      ["custom:empty-f", []],
-      ["__recent__", expect.arrayContaining(["t-ops-1", "t-adhoc", "group:g-space", "group:g-global"])],
+  it("puts everything in one list by time, what is pinned, grouped or waiting included", () => {
+    const { pins, waiting, rows: list, done } = view();
+    expect(pins).toEqual(["t-pin"]);
+    expect(waiting).toEqual(["t-growth-1"]);
+    expect(list.filter((id) => id.startsWith("t-"))).toEqual([
+      "t-pin",
+      "t-growth-1",
+      "t-growth-2",
+      "t-ops-1",
+      "t-adhoc",
     ]);
+    expect(list).toHaveLength(rows.length);
+    expect(done).toEqual([]);
   });
 
-  it("leaves empty groups out while searching or filtering", () => {
-    expect(idsIn(true, rows.filter((r) => r.unread)).map(([id]) => id)).toEqual([
-      "__approval__",
-      "__recent__",
-    ]);
+  it("shows only one group, or only what is new, without taking the pins away", () => {
+    expect(view({ filter: "folder:vip" })).toMatchObject({
+      pins: ["t-pin"],
+      rows: ["t-pin", "t-growth-1", "t-growth-2"],
+    });
+    expect(view({ filter: "folder:empty-f" }).rows).toEqual([]);
+    expect(view({ filter: "unread" }).rows).toEqual(["t-growth-1", "t-ops-1"]);
   });
 
-  it("keeps finished side chats at the end, folded, unless they are pinned, grouped or have news", () => {
+  it("keeps finished side chats at the end, unless they are pinned, grouped or have news", () => {
     const doneIds = new Set(["t-pin", "t-growth-2", "t-ops-1", "t-adhoc"]);
-    const sections = buildImInboxSections({ rows, customFolders, doneIds, isZh: true });
-    expect(sections.map((s) => s.id)).toEqual([
-      "__approval__",
-      "__pinned__",
-      "custom:vip",
-      "custom:empty-f",
-      "__recent__",
-      "__done__",
-    ]);
-    const done = sections[sections.length - 1];
-    expect(done.rows.map((r) => r.id)).toEqual(["t-adhoc"]);
-    expect(isImInboxSectionCollapsed({ section: done, collapsedMap: {} })).toBe(true);
-    expect(isImInboxSectionCollapsed({ section: done, collapsedMap: { __done__: false } })).toBe(false);
-    expect(isImInboxSectionCollapsed({ section: done, collapsedMap: {}, query: "脚本" })).toBe(false);
-  });
-
-  it("folds only the user's own groups, and opens them while searching", () => {
-    const collapsedMap = { "custom:vip": true, __pinned__: true };
-    const vip = { id: "custom:vip", kind: "custom" as const };
-    expect(isImInboxSectionCollapsed({ section: vip, collapsedMap })).toBe(true);
-    expect(isImInboxSectionCollapsed({ section: vip, collapsedMap, query: "   " })).toBe(true);
-    expect(isImInboxSectionCollapsed({ section: vip, collapsedMap, query: "总控" })).toBe(false);
-    expect(
-      isImInboxSectionCollapsed({ section: { id: "__pinned__", kind: "pinned" }, collapsedMap }),
-    ).toBe(false);
+    expect(view({ doneIds }).done).toEqual(["t-adhoc"]);
+    expect(view({ doneIds }).rows).not.toContain("t-adhoc");
+    // A search goes through them as well
+    expect(view({ doneIds, searching: true })).toMatchObject({ done: [] });
+    expect(view({ doneIds, searching: true }).rows).toContain("t-adhoc");
   });
 });
 

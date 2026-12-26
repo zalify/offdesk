@@ -103,24 +103,6 @@ export function AgentPortrait({
             isThinking ? "odk-avatar-img-thinking" : "odk-avatar-img-approval",
           )}
         />
-        {isThinking ? null : (
-          <svg
-            viewBox="0 0 64 64"
-            aria-hidden="true"
-            className="pointer-events-none absolute inset-0 block size-full"
-          >
-            <circle
-              cx="32"
-              cy="32"
-              r="29.5"
-              pathLength={100}
-              fill="none"
-              strokeWidth="3.2"
-              strokeLinecap="round"
-              className="odk-avatar-ring-approval"
-            />
-          </svg>
-        )}
       </span>
     );
   }
@@ -144,26 +126,13 @@ export function AgentPortrait({
       {parts.desk ? (
         <g className="odk-avatar-desk" dangerouslySetInnerHTML={parts.deskHtml} />
       ) : null}
-      {isThinking ? (
-        parts.desk ? <WorkingHands /> : null
-      ) : (
-        <circle
-          cx="32"
-          cy="32"
-          r="29.5"
-          pathLength={100}
-          fill="none"
-          strokeWidth="3.2"
-          strokeLinecap="round"
-          className="odk-avatar-ring-approval"
-        />
-      )}
+      {isThinking && parts.desk ? <WorkingHands /> : null}
     </svg>
   );
 }
 
 /** On the desk only while the Agent works, typing. */
-function WorkingHands() {
+export function WorkingHands() {
   return (
     <>
       {[13.5, 40.5].map((x) => (

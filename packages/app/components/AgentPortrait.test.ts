@@ -154,7 +154,7 @@ describe("AgentPortrait SSR rendering", () => {
     expect(html).toContain("odk-avatar-approval");
     expect(html).toContain("odk-avatar-head");
     expect(html).toContain("odk-avatar-desk");
-    expect(html).toContain("odk-avatar-ring-approval");
+    expect(html).not.toContain("odk-avatar-ring");
   });
 
   it("animates custom uploaded avatar images and rings them only while they wait for an answer", () => {
@@ -181,6 +181,5 @@ describe("AgentPortrait SSR rendering", () => {
     expect(approvalHtml).toContain('data-avatar="custom"');
     expect(approvalHtml).toContain('data-mood="approval"');
     expect(approvalHtml).toContain("odk-avatar-img-approval");
-    expect(approvalHtml).toContain("odk-avatar-ring-approval");
   });
 });
