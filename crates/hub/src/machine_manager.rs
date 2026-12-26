@@ -16,7 +16,7 @@ mod terminal_reload;
 pub use terminal_reload::ReloadError;
 pub use agent_runs::{AnswerError, StartError, START_TIMEOUT};
 pub use bot_hibernation::{
-    BotRuntimeInfo, HibernateError, SwitchBotModelRequest,
+    BotRuntimeInfo, HibernateError, RestartBotRequest, SwitchBotModelRequest,
     SwitchRuntimeError, SwitchRuntimeRequest, SwitchTerminalRuntimeRequest, WakeError,
 };
 use offdesk_protocol::{

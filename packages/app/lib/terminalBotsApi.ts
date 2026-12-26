@@ -384,6 +384,32 @@ export async function wakeBot(id: string): Promise<TerminalBot> {
   return res.bot;
 }
 
+export interface RestartBotOptions {
+  /** Force restart even if stuck in hibernating/waking state. */
+  force?: boolean;
+  /** Clear the saved resume/conversation session ID so the restarted agent starts a fresh conversation. */
+  fresh?: boolean;
+}
+
+/**
+ * Restart a Bot in place under the same `terminal_id` (wakes directly if hibernated/wake_failed).
+ * By default preserves conversation context while refreshing process, hooks, skills, and MCP.
+ */
+export async function restartBot(
+  id: string,
+  opts?: RestartBotOptions,
+): Promise<TerminalBot> {
+  const body: RestartBotOptions = {};
+  if (opts?.force !== undefined) body.force = opts.force;
+  if (opts?.fresh !== undefined) body.fresh = opts.fresh;
+  const res = await orchRequest<{ bot: TerminalBot }>(
+    "POST",
+    `/api/terminal-bots/${encodeURIComponent(id)}/restart`,
+    body,
+  );
+  return res.bot;
+}
+
 /** Switch a Bot's underlying agent runtime (e.g. antigravity <-> codex <-> claude), keeping its terminal_id and dossier. */
 export function switchBotRuntime(
   id: string,

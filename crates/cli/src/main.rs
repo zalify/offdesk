@@ -4244,6 +4244,14 @@ mod tests {
             Commands::Bot { action: BotAction::Restore { ref bot, json: false } } if bot == "@atlas"
         ));
         assert!(matches!(
+            parse(&["bot", "restart", "@atlas"]).unwrap().command,
+            Commands::Bot { action: BotAction::Restart { ref bot, force: false, fresh: false, json: false } } if bot == "@atlas"
+        ));
+        assert!(matches!(
+            parse(&["bot", "restart", "@atlas", "--force", "--fresh", "--json"]).unwrap().command,
+            Commands::Bot { action: BotAction::Restart { ref bot, force: true, fresh: true, json: true } } if bot == "@atlas"
+        ));
+        assert!(matches!(
             parse(&["bot", "fork", "term-1", "--name", "Clone", "--handle", "clone-1", "--role", "QA", "--group", "核心", "--space", "default", "--no-soul", "--no-rules"]).unwrap().command,
             Commands::Bot {
                 action: BotAction::Fork {

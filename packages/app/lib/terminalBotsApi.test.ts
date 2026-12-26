@@ -14,6 +14,7 @@ import {
   sendToDispatcher,
   listMachineAgents,
   markBotSeen,
+  restartBot,
   restoreTerminalBot,
   sendToBot,
   patchTerminalBot,
@@ -90,6 +91,31 @@ describe("hibernateBot / wakeBot", () => {
     request.mockResolvedValueOnce({ bot: { id: "b/1", sleep_state: "waking" } });
     await expect(wakeBot("b/1")).resolves.toEqual({ id: "b/1", sleep_state: "waking" });
     expect(request).toHaveBeenLastCalledWith("POST", "/api/terminal-bots/b%2F1/wake");
+  });
+
+  it("posts to /restart with optional force/fresh flags and unwraps the bot view", async () => {
+    request.mockResolvedValueOnce({ bot: { id: "b/1", sleep_state: "waking" } });
+    await expect(restartBot("b/1")).resolves.toEqual({ id: "b/1", sleep_state: "waking" });
+    expect(request).toHaveBeenLastCalledWith("POST", "/api/terminal-bots/b%2F1/restart", {});
+
+    request.mockResolvedValueOnce({ bot: { id: "b1", sleep_state: "waking" } });
+    await expect(restartBot("b1", { force: false, fresh: true })).resolves.toEqual({
+      id: "b1",
+      sleep_state: "waking",
+    });
+    expect(request).toHaveBeenLastCalledWith("POST", "/api/terminal-bots/b1/restart", {
+      force: false,
+      fresh: true,
+    });
+
+    request.mockResolvedValueOnce({ bot: { id: "b1", sleep_state: "waking" } });
+    await expect(restartBot("b1", { force: true })).resolves.toEqual({
+      id: "b1",
+      sleep_state: "waking",
+    });
+    expect(request).toHaveBeenLastCalledWith("POST", "/api/terminal-bots/b1/restart", {
+      force: true,
+    });
   });
 });
 

@@ -9,13 +9,17 @@ import {
   Bot,
   Brain,
   CalendarClock,
+  ChevronDown,
   ChevronRight,
+  Eraser,
   GraduationCap,
   Laptop,
   Moon,
   Plus,
+  RotateCcw,
   Sparkles,
   Trash2,
+  Zap,
 } from "lucide-react";
 import {
   getSoul,
@@ -45,7 +49,12 @@ import {
   odkQueryKeys,
   setSharedQueryData,
 } from "@/lib/queryClient";
-import { patchTerminalBot, type TerminalBot } from "@/lib/terminalBotsApi";
+import {
+  patchTerminalBot,
+  restartBot,
+  type RestartBotOptions,
+  type TerminalBot,
+} from "@/lib/terminalBotsApi";
 import { showNotice } from "@/lib/workspaceToast";
 import {
   Badge,
@@ -57,7 +66,12 @@ import {
   DialogFooter,
   DialogHeader,
   DialogTitle,
+  IconButton,
   Input,
+  Menu,
+  MenuItem,
+  MenuPopup,
+  MenuTrigger,
   SegmentedControl,
   SegmentedControlItem,
   Select,
@@ -130,6 +144,11 @@ export interface PrecisionBotSettingsDrawerProps {
   ) => Promise<unknown> | void;
   /** Called after a successful Bot patch so parent state stays synchronized immediately. */
   onBotPatched?: (updated: TerminalBot) => void;
+  /** Optional custom handler for in-place Bot restart (falls back directly to `restartBot` API). */
+  onRestartBot?: (
+    agentId: string,
+    opts?: RestartBotOptions,
+  ) => Promise<TerminalBot | void> | void;
 }
 
 function formatEngineLabel(engine?: string | null): string {
@@ -311,12 +330,17 @@ export function PrecisionBotSettingsDrawer({
   onEditProfile,
   onArchiveAgent,
   onBotPatched,
+  onRestartBot,
 }: PrecisionBotSettingsDrawerProps) {
   const { locale } = useI18n();
   const isZh = locale === "zh-CN";
 
   const [savingKey, setSavingKey] = useState<string | null>(null);
   const [archiveConfirmOpen, setArchiveConfirmOpen] = useState(false);
+  const [restartingMode, setRestartingMode] = useState<
+    "normal" | "fresh" | "force" | null
+  >(null);
+  const [freshRestartConfirmOpen, setFreshRestartConfirmOpen] = useState(false);
 
   // Switch Engine dialog state
   const [switchEngineOpen, setSwitchEngineOpen] = useState(false);
@@ -627,6 +651,66 @@ export function PrecisionBotSettingsDrawer({
     }
   }, [agent, carryContext, isZh, onSwitchRuntime, switchingEngine, targetEngine]);
 
+  const handleRestartBot = useCallback(
+    async (opts: { force: boolean; fresh: boolean }) => {
+      if (!agent || restartingMode) return;
+      const mode: "normal" | "fresh" | "force" = opts.fresh
+        ? "fresh"
+        : opts.force
+          ? "force"
+          : "normal";
+      setRestartingMode(mode);
+      try {
+        if (onRestartBot) {
+          const updated = await onRestartBot(agent.id, opts);
+          if (updated) {
+            setSharedQueryData<TerminalBot[]>(
+              odkQueryKeys.hubBots(),
+              (prev) => prev.map((b) => (b.id === updated.id ? updated : b)),
+              [],
+            );
+            onBotPatched?.(updated);
+          }
+        } else {
+          const updated = await restartBot(agent.id, opts);
+          setSharedQueryData<TerminalBot[]>(
+            odkQueryKeys.hubBots(),
+            (prev) => prev.map((b) => (b.id === updated.id ? updated : b)),
+            [],
+          );
+          onBotPatched?.(updated);
+          showNotice(
+            isZh
+              ? opts.fresh
+                ? "已清空上下文并在原地重启智能体"
+                : opts.force
+                  ? "已强制原地重启智能体"
+                  : "已发起原地重启，上下文与配置将保留"
+              : opts.fresh
+                ? "Restarted agent in place with a fresh conversation"
+                : opts.force
+                  ? "Force-restarted agent in place"
+                  : "Restarting agent in place with context preserved",
+          );
+        }
+        if (opts.fresh) {
+          setFreshRestartConfirmOpen(false);
+        }
+      } catch (err) {
+        showNotice(
+          err instanceof Error
+            ? err.message
+            : isZh
+              ? "原地重启失败，请重试"
+              : "Failed to restart agent",
+        );
+      } finally {
+        setRestartingMode(null);
+      }
+    },
+    [agent, isZh, onBotPatched, onRestartBot, restartingMode],
+  );
+
   if (!agent) return null;
 
   const statusBadge = resolveBotStatusBadge(agent, isZh);
@@ -767,6 +851,103 @@ export function PrecisionBotSettingsDrawer({
                         })
                       }
                     />
+                  }
+                />
+                <DrawerRow
+                  icon={<RotateCcw size={14} />}
+                  title={isZh ? "原地重启" : "Restart in place"}
+                  subtitle={
+                    agent.sleepState === "hibernated" ||
+                    agent.sleepState === "wake_failed"
+                      ? isZh
+                        ? "原地唤醒并刷新进程、钩子、技能与 MCP"
+                        : "Wake in place and refresh process, hooks, skills & MCP"
+                      : isZh
+                        ? "保留上下文，刷新进程、钩子、技能与 MCP"
+                        : "Keep context while refreshing process, hooks, skills & MCP"
+                  }
+                  testId="bot-drawer-restart-row"
+                  end={
+                    <div className="flex items-center gap-1">
+                      <Button
+                        variant="outline"
+                        size="xs"
+                        disabled={
+                          restartingMode !== null ||
+                          agent.machineOnline === false
+                        }
+                        data-testid="bot-drawer-restart-btn"
+                        className="gap-1"
+                        onClick={() =>
+                          void handleRestartBot({ force: false, fresh: false })
+                        }
+                      >
+                        {restartingMode !== null ? (
+                          <Spinner className="size-3" />
+                        ) : (
+                          <RotateCcw size={11} />
+                        )}
+                        <span>
+                          {restartingMode !== null
+                            ? isZh
+                              ? "重启中…"
+                              : "Restarting…"
+                            : isZh
+                              ? "原地重启"
+                              : "Restart"}
+                        </span>
+                      </Button>
+                      <Menu>
+                        <MenuTrigger
+                          render={
+                            <IconButton
+                              variant="outline"
+                              size="icon-xs"
+                              disabled={
+                                restartingMode !== null ||
+                                agent.machineOnline === false
+                              }
+                              aria-label={
+                                isZh ? "更多重启选项" : "More restart options"
+                              }
+                              title={
+                                isZh ? "更多重启选项" : "More restart options"
+                              }
+                              data-testid="bot-drawer-restart-more"
+                            >
+                              <ChevronDown size={12} />
+                            </IconButton>
+                          }
+                        />
+                        <MenuPopup align="end" className="min-w-[188px]">
+                          <MenuItem
+                            data-testid="bot-drawer-restart-fresh"
+                            onClick={() => setFreshRestartConfirmOpen(true)}
+                          >
+                            <Eraser size={14} />
+                            <span>
+                              {isZh
+                                ? "清空上下文重开"
+                                : "Restart fresh (clear context)"}
+                            </span>
+                          </MenuItem>
+                          <MenuItem
+                            data-testid="bot-drawer-restart-force"
+                            onClick={() =>
+                              void handleRestartBot({
+                                force: true,
+                                fresh: false,
+                              })
+                            }
+                          >
+                            <Zap size={14} />
+                            <span>
+                              {isZh ? "强制重启" : "Force restart"}
+                            </span>
+                          </MenuItem>
+                        </MenuPopup>
+                      </Menu>
+                    </div>
                   }
                 />
               </DrawerGroup>
@@ -1320,6 +1501,47 @@ export function PrecisionBotSettingsDrawer({
           </DialogFooter>
         </Dialog>
       ) : null}
+
+      {/* Fresh Restart (Clear Context) Confirmation Dialog */}
+      <Dialog
+        open={freshRestartConfirmOpen}
+        onOpenChange={setFreshRestartConfirmOpen}
+        maxWidth="sm"
+        data-testid="bot-drawer-restart-fresh-dialog"
+      >
+        <DialogHeader>
+          <DialogTitle>
+            {isZh ? "清空上下文并在原地重开？" : "Restart fresh and clear context?"}
+          </DialogTitle>
+          <DialogDescription>
+            {isZh
+              ? `将在同一终端（保留工作目录、运行引擎、人设、记忆、规则与群组身份）下清空 ${agent.name} 的当前会话记录，开启一段全新对话。`
+              : `Clears ${agent.name}'s saved conversation session ID and starts a clean conversation in place while keeping its directory, engine, SOUL, memory, rules, and group memberships.`}
+          </DialogDescription>
+        </DialogHeader>
+        <DialogFooter>
+          <Button
+            variant="outline"
+            size="sm"
+            disabled={restartingMode === "fresh"}
+            onClick={() => setFreshRestartConfirmOpen(false)}
+          >
+            {isZh ? "取消" : "Cancel"}
+          </Button>
+          <Button
+            variant="destructive"
+            size="sm"
+            disabled={restartingMode === "fresh"}
+            data-testid="bot-drawer-restart-fresh-confirm"
+            onClick={() =>
+              void handleRestartBot({ force: false, fresh: true })
+            }
+          >
+            {restartingMode === "fresh" ? <Spinner className="size-3.5" /> : null}
+            <span>{isZh ? "确认清空重开" : "Clear & Restart"}</span>
+          </Button>
+        </DialogFooter>
+      </Dialog>
 
       {/* Archive confirmation dialog */}
       {onArchiveAgent ? (

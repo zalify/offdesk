@@ -142,6 +142,12 @@ pub enum SwitchRuntimeError {
     Internal(String),
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct RestartBotRequest {
+    pub force: bool,
+    pub fresh: bool,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SwitchRuntimeRequest {
     pub agent: RunAgent,
@@ -2175,6 +2181,336 @@ impl MachineManager {
     /// Waits for the node's `TerminalHibernated` or `TerminalHibernateRejected` response.
     pub async fn hibernate_bot(&self, user_id: &str, bot_id: &str) -> Result<(), HibernateError> {
         self.hibernate_bot_inner(user_id, bot_id, false).await
+    }
+
+    /// Strip session-resumption arguments (`--resume`, `--continue`, `--conversation`,
+    /// `codex resume <id>`, etc.) from a saved `resume_argv` so a fresh in-place restart
+    /// preserves the executable and non-session flags (such as `--model`, `--effort`,
+    /// permission flags) while starting a brand-new conversation under the same `terminal_id`.
+    pub(crate) fn strip_resume_flags_from_argv(
+        argv: &[String],
+        agent: Option<RunAgent>,
+    ) -> Vec<String> {
+        let inferred = argv.first().and_then(|bin| {
+            let base = std::path::Path::new(bin)
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or(bin.as_str());
+            match base {
+                "claude" => Some(RunAgent::Claude),
+                "codex" => Some(RunAgent::Codex),
+                "agy" => Some(RunAgent::Antigravity),
+                _ => None,
+            }
+        });
+        let effective_agent = agent
+            .filter(|a| *a != RunAgent::Other)
+            .or(inferred);
+
+        let mut out = Vec::with_capacity(argv.len());
+        let mut i = 0usize;
+        let mut prev_took_value = false;
+        while i < argv.len() {
+            let tok = &argv[i];
+            if i == 0 {
+                out.push(tok.clone());
+                i += 1;
+                continue;
+            }
+            if prev_took_value {
+                out.push(tok.clone());
+                prev_took_value = false;
+                i += 1;
+                continue;
+            }
+            if tok == "--resume"
+                || tok == "--conversation"
+                || tok == "--session-id"
+                || tok == "-r"
+            {
+                if argv.get(i + 1).is_some_and(|next| !next.starts_with('-')) {
+                    i += 2;
+                } else {
+                    i += 1;
+                }
+                continue;
+            }
+            if tok.starts_with("--resume=")
+                || tok.starts_with("--conversation=")
+                || tok.starts_with("--session-id=")
+                || tok.starts_with("-r=")
+            {
+                i += 1;
+                continue;
+            }
+            if tok == "--continue" || (tok == "-c" && effective_agent != Some(RunAgent::Codex)) {
+                i += 1;
+                continue;
+            }
+            if effective_agent == Some(RunAgent::Codex) && tok == "resume" {
+                if argv
+                    .get(i + 1)
+                    .is_some_and(|next| next == "--last" || !next.starts_with('-'))
+                {
+                    i += 2;
+                } else {
+                    i += 1;
+                }
+                continue;
+            }
+            // Track value-bearing flags so their argument (e.g. `-c resume=...` or `-m ...`)
+            // is never misinterpreted as a subcommand.
+            if matches!(
+                tok.as_str(),
+                "-m" | "--model"
+                    | "--effort"
+                    | "-c"
+                    | "--config"
+                    | "--permission-mode"
+                    | "--settings"
+                    | "--mode"
+                    | "-a"
+                    | "--ask-for-approval"
+                    | "-s"
+                    | "--sandbox"
+            ) {
+                prev_took_value = true;
+            }
+            out.push(tok.clone());
+            i += 1;
+        }
+
+        if out.is_empty() {
+            match effective_agent {
+                Some(RunAgent::Claude) => vec!["claude".to_string()],
+                Some(RunAgent::Codex) => vec!["codex".to_string()],
+                Some(RunAgent::Antigravity) => vec!["agy".to_string()],
+                _ => Vec::new(),
+            }
+        } else {
+            out
+        }
+    }
+
+    /// In-place restart for a Bot (`POST /api/terminal-bots/{id}/restart`):
+    /// - If already `hibernated` or `wake_failed`: optionally strips the saved session/conversation
+    ///   ID when `req.fresh` is true, then immediately calls `ensure_bot_awake` under the same
+    ///   `terminal_id`.
+    /// - If `active`: gracefully hibernates (`require_idle: false`), optionally strips resume
+    ///   session flags when `req.fresh` is true, and immediately wakes in-place under the same
+    ///   `terminal_id`.
+    /// - When `req.force` is true: clears stale in-flight wake/hibernate watchdogs & state even if
+    ///   stuck in `hibernating`/`waking`, re-hibernating if the PTY is still live or forcing
+    ///   `hibernated` before waking cleanly in-place.
+    pub async fn restart_bot(
+        &self,
+        user_id: &str,
+        bot_id: &str,
+        req: RestartBotRequest,
+    ) -> Result<(), HibernateError> {
+        let bot = {
+            let conn = self
+                .db
+                .get()
+                .map_err(|e| HibernateError::Internal(e.to_string()))?;
+            terminal_bots::get_bot(&conn, user_id, bot_id)
+                .map_err(|e| HibernateError::Internal(e.to_string()))?
+                .filter(|b| b.archived_at.is_none())
+                .ok_or_else(|| HibernateError::NotFound("Bot not found".into()))?
+        };
+
+        if bot.terminal_id.trim().is_empty() {
+            return Err(HibernateError::Conflict(
+                "Bot has no terminal session to restart".into(),
+            ));
+        }
+
+        let (online, supported, reachable) = {
+            let machines = self.machines.lock().await;
+            match machines.get(&bot.machine_id) {
+                None => (false, false, false),
+                Some(conn) => {
+                    let supported = conn
+                        .capabilities
+                        .iter()
+                        .any(|c| c == TERMINAL_HIBERNATE_CAPABILITY);
+                    let reachable = conn
+                        .terminals
+                        .get(&bot.terminal_id)
+                        .is_some_and(|t| t.reachable);
+                    (true, supported, reachable)
+                }
+            }
+        };
+        if !online {
+            return Err(HibernateError::Conflict("Bot's machine is offline".into()));
+        }
+        if !supported {
+            return Err(HibernateError::Conflict(
+                "Machine does not support terminal hibernation/restart".into(),
+            ));
+        }
+
+        match (bot.sleep_state, req.force) {
+            (BotSleepState::Hibernated | BotSleepState::WakeFailed, _) => {}
+            (BotSleepState::Active, false) => {
+                self.hibernate_bot_inner(user_id, bot_id, false).await?;
+            }
+            (BotSleepState::Hibernating, false) => {
+                return Err(HibernateError::Conflict(
+                    "Bot is currently hibernating; retry shortly or pass force: true".into(),
+                ));
+            }
+            (BotSleepState::Waking, false) => {
+                return Err(HibernateError::Conflict(
+                    "Bot is currently waking up; retry shortly or pass force: true".into(),
+                ));
+            }
+            (BotSleepState::Active | BotSleepState::Hibernating | BotSleepState::Waking, true) => {
+                // Clear stale in-flight watchdogs and transient state before forcing re-hibernate/wake.
+                self.cancel_wake_watchdog(&bot.terminal_id);
+                self.cancel_hibernate_watchdog(&bot.terminal_id);
+                self.bloat_recycle_bots.lock().unwrap().remove(&bot.id);
+                self.sub_session_states
+                    .lock()
+                    .unwrap()
+                    .remove(&bot.terminal_id);
+                self.pending_terminal_switches
+                    .lock()
+                    .unwrap()
+                    .remove(&bot.terminal_id);
+
+                if reachable {
+                    if bot.sleep_state != BotSleepState::Active {
+                        let conn = self
+                            .db
+                            .get()
+                            .map_err(|e| HibernateError::Internal(e.to_string()))?;
+                        let _ = terminal_bots::compare_and_set_sleep_state(
+                            &conn,
+                            &bot.id,
+                            &[BotSleepState::Hibernating, BotSleepState::Waking],
+                            BotSleepState::Active,
+                            Some(None),
+                        )
+                        .map_err(|e| HibernateError::Internal(e.to_string()))?;
+                    }
+                    self.hibernate_bot_inner(user_id, bot_id, false).await?;
+                } else {
+                    let now = now_ms();
+                    {
+                        let conn = self
+                            .db
+                            .get()
+                            .map_err(|e| HibernateError::Internal(e.to_string()))?;
+                        let _ = terminal_bots::compare_and_set_sleep_state(
+                            &conn,
+                            &bot.id,
+                            &[
+                                BotSleepState::Active,
+                                BotSleepState::Hibernating,
+                                BotSleepState::Waking,
+                            ],
+                            BotSleepState::Hibernated,
+                            Some(Some(now)),
+                        )
+                        .map_err(|e| HibernateError::Internal(e.to_string()))?;
+                    }
+                    self.emit_bot_sleep_state(
+                        bot.user_id.clone(),
+                        bot.id.clone(),
+                        bot.machine_id.clone(),
+                        bot.terminal_id.clone(),
+                        BotSleepState::Hibernated,
+                        Some(now),
+                    );
+                }
+            }
+        }
+
+        if req.fresh {
+            let conn = self
+                .db
+                .get()
+                .map_err(|e| HibernateError::Internal(e.to_string()))?;
+            let fresh_bot = terminal_bots::get_bot(&conn, user_id, bot_id)
+                .map_err(|e| HibernateError::Internal(e.to_string()))?
+                .filter(|b| b.archived_at.is_none())
+                .ok_or_else(|| HibernateError::NotFound("Bot not found".into()))?;
+            let session = terminal_sessions::find_by_id(&conn, &fresh_bot.terminal_id)
+                .ok()
+                .flatten();
+            let old_snap = fresh_bot.parsed_resume();
+            let effective_agent = old_snap
+                .as_ref()
+                .and_then(|s| s.agent)
+                .or_else(|| fresh_bot.engine.as_deref().map(RunAgent::from_name))
+                .filter(|a| *a != RunAgent::Other);
+            let cwd = old_snap
+                .as_ref()
+                .map(|s| s.cwd.clone())
+                .filter(|c| !c.is_empty())
+                .or_else(|| session.as_ref().map(|s| s.cwd.clone()))
+                .filter(|c| !c.is_empty())
+                .unwrap_or_else(|| "~".to_string());
+            let cols = old_snap
+                .as_ref()
+                .map(|s| s.cols)
+                .filter(|&c| c > 0)
+                .or_else(|| {
+                    session
+                        .as_ref()
+                        .and_then(|s| u16::try_from(s.cols).ok())
+                        .filter(|&c| c > 0)
+                })
+                .unwrap_or(120);
+            let rows = old_snap
+                .as_ref()
+                .map(|s| s.rows)
+                .filter(|&r| r > 0)
+                .or_else(|| {
+                    session
+                        .as_ref()
+                        .and_then(|s| u16::try_from(s.rows).ok())
+                        .filter(|&r| r > 0)
+                })
+                .unwrap_or(36);
+            let stripped_argv = Self::strip_resume_flags_from_argv(
+                old_snap.as_ref().map(|s| s.argv.as_slice()).unwrap_or(&[]),
+                effective_agent,
+            );
+            let new_snap = BotResumeSnapshot {
+                agent: effective_agent,
+                argv: stripped_argv,
+                cwd,
+                cols,
+                rows,
+                bot: old_snap.as_ref().map(|s| s.bot).unwrap_or(true),
+                manager: fresh_bot.is_manager,
+                permission_mode: old_snap
+                    .as_ref()
+                    .and_then(|s| s.permission_mode)
+                    .or(Some(AgentPermissionMode::Auto)),
+            };
+            let resume_json = serde_json::to_string(&new_snap)
+                .map_err(|e| HibernateError::Internal(e.to_string()))?;
+            terminal_bots::clear_resume_session(
+                &conn,
+                &fresh_bot.id,
+                &fresh_bot.terminal_id,
+                &resume_json,
+            )
+            .map_err(|e| HibernateError::Internal(e.to_string()))?;
+        }
+
+        self.ensure_bot_awake(&bot.id).await.map_err(|e| match e {
+            WakeError::NotFound => HibernateError::NotFound("Bot not found".into()),
+            WakeError::MachineOffline(m) | WakeError::Unsupported(m) | WakeError::Conflict(m) => {
+                HibernateError::Conflict(m)
+            }
+            WakeError::Internal(m) => HibernateError::Internal(m),
+        })?;
+        Ok(())
     }
 
     /// Gracefully hot-upgrade an adopted Bot's agent hooks and permissions in place:

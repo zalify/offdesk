@@ -1191,6 +1191,72 @@ async fn wake_bot(
     Ok(Json(BotActionResponse { bot: view }))
 }
 
+#[derive(Deserialize, Default)]
+struct RestartBotBody {
+    #[serde(default)]
+    force: bool,
+    #[serde(default)]
+    fresh: bool,
+}
+
+/// Owner-triggered in-place Bot restart (`POST /api/terminal-bots/{id}/restart`).
+/// Gracefully hibernates an active Bot (or wakes a hibernated/wake_failed one directly) and
+/// boots it right back up under the exact same `terminal_id`. When `fresh: true`, clears the
+/// saved resume/conversation session ID so the restarted agent begins a clean conversation
+/// while preserving `cwd`, `engine`, model/effort flags, dossier, memory, and group memberships.
+async fn restart_bot(
+    State(state): State<AppState>,
+    auth_user: AuthUser,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    body: axum::body::Bytes,
+) -> Result<Json<BotActionResponse>, ApiErr> {
+    let user_id = auth_user.user_id.clone();
+    db_blocking(&state, move |conn| {
+        check_owner(conn, &user_id, &headers, "仅限用户本人原地重启 Bot")
+    })
+    .await?;
+    let opts = if body.iter().all(|b| b.is_ascii_whitespace()) {
+        RestartBotBody::default()
+    } else {
+        serde_json::from_slice::<RestartBotBody>(&body)
+            .map_err(|e| err_resp(StatusCode::BAD_REQUEST, format!("Invalid JSON body: {e}")))?
+    };
+    state
+        .manager
+        .restart_bot(
+            &auth_user.user_id,
+            &id,
+            crate::machine_manager::RestartBotRequest {
+                force: opts.force,
+                fresh: opts.fresh,
+            },
+        )
+        .await
+        .map_err(|e| match e {
+            crate::machine_manager::HibernateError::NotFound(m) => {
+                err_resp(StatusCode::NOT_FOUND, m)
+            }
+            crate::machine_manager::HibernateError::Conflict(m) => {
+                err_resp(StatusCode::CONFLICT, m)
+            }
+            crate::machine_manager::HibernateError::Internal(m) => {
+                err_resp(StatusCode::INTERNAL_SERVER_ERROR, m)
+            }
+        })?;
+    hot_cache::invalidate_terminal_bots(&state, &auth_user.user_id);
+    let user_id = auth_user.user_id.clone();
+    let bot = db_blocking(&state, move |conn| {
+        terminal_bots::get_bot(conn, &user_id, &id)
+            .map_err(db_err)?
+            .filter(|b| b.archived_at.is_none())
+            .ok_or_else(|| err_resp(StatusCode::NOT_FOUND, "Bot not found"))
+    })
+    .await?;
+    let view = view_one(&state, &auth_user.user_id, bot).await?;
+    Ok(Json(BotActionResponse { bot: view }))
+}
+
 /// Owner-triggered graceful hook hot-upgrade (`POST /api/terminal-bots/{id}/upgrade-hooks`).
 /// Hibernates only when idle (`require_idle: true`) and immediately wakes the terminal under
 /// the same `terminal_id` so managed Claude settings/hooks, Codex notify hooks, and Bot
@@ -1851,6 +1917,7 @@ pub fn router() -> Router<AppState> {
         .route("/api/terminal-bots/{id}/seen", put(mark_bot_seen))
         .route("/api/terminal-bots/{id}/hibernate", post(hibernate_bot))
         .route("/api/terminal-bots/{id}/wake", post(wake_bot))
+        .route("/api/terminal-bots/{id}/restart", post(restart_bot))
         .route("/api/terminal-bots/{id}/upgrade-hooks", post(upgrade_bot_hooks))
         .route("/api/terminal-bots/{id}/switch-runtime", post(switch_bot_runtime))
         .route("/api/terminal-bots/{id}/model", get(get_bot_model).post(switch_bot_model))
@@ -4544,5 +4611,373 @@ mod tests {
         )
         .await;
         assert_eq!(st, StatusCode::CONFLICT);
+    }
+
+    #[tokio::test]
+    async fn restart_bot_route_preserves_context_fresh_clears_session_force_recovers_and_enforces_owner() {
+        use offdesk_protocol::{
+            BotSleepState, HubToMachine, MachineInfo, MachineToHub, RunAgent, TerminalInfo,
+            TERMINAL_HIBERNATE_CAPABILITY,
+        };
+
+        let state = test_state();
+        let bot_id = adopt(&state, "t1", "RestartBot").await;
+
+        // 1. Bot actor gets 403 Forbidden.
+        let (st, _) = call(
+            &state,
+            Method::POST,
+            &format!("/api/terminal-bots/{bot_id}/restart"),
+            Some("t1"),
+            None,
+        )
+        .await;
+        assert_eq!(st, StatusCode::FORBIDDEN);
+
+        // 2. Machine offline gets 409 Conflict.
+        let (st, err) = call(
+            &state,
+            Method::POST,
+            &format!("/api/terminal-bots/{bot_id}/restart"),
+            None,
+            None,
+        )
+        .await;
+        assert_eq!(st, StatusCode::CONFLICT, "{err}");
+
+        // Connect machine with hibernation capability + live terminal t1.
+        let (_conn_id, mut rx) = state
+            .manager
+            .register_machine_with_capabilities(
+                MachineInfo {
+                    id: "m-a".into(),
+                    name: "m-a".into(),
+                    os: "linux".into(),
+                    home_dir: "/tmp".into(),
+                    production: false,
+                },
+                Some("user-a".into()),
+                vec![TERMINAL_HIBERNATE_CAPABILITY.into()],
+            )
+            .await;
+        let term_info = |id: &str| TerminalInfo {
+            id: id.into(),
+            machine_id: "m-a".into(),
+            title: "claude".into(),
+            title_source: Default::default(),
+            cwd: "/workspace/app".into(),
+            workspace_group_id: None,
+            cols: 120,
+            rows: 36,
+            reachable: true,
+            attention: None,
+            opened_by: None,
+            last_activity_ms: None,
+            last_message_ms: None,
+            last_said: None,
+            custom_title: None,
+        };
+        state
+            .manager
+            .handle_machine_message(
+                "m-a",
+                MachineToHub::ExistingTerminals {
+                    terminals: vec![term_info("t1")],
+                },
+            )
+            .await;
+
+        // 3. Default restart with EMPTY body (None): hibernates (require_idle=false) then wakes
+        //    with full resume_argv intact under the exact same terminal_id.
+        let mgr = state.manager.clone();
+        let responder = tokio::spawn(async move {
+            let Some(HubToMachine::HibernateTerminal {
+                request_id,
+                terminal_id,
+                require_idle,
+            }) = rx.recv().await
+            else {
+                panic!("expected HibernateTerminal");
+            };
+            assert!(!require_idle);
+            assert_eq!(terminal_id, "t1");
+            mgr.handle_machine_message(
+                "m-a",
+                MachineToHub::TerminalHibernated {
+                    request_id,
+                    terminal_id,
+                    resume_argv: vec![
+                        "claude".into(),
+                        "--resume".into(),
+                        "sess-preserve-1".into(),
+                        "--model".into(),
+                        "claude-opus-4-6".into(),
+                        "--effort".into(),
+                        "high".into(),
+                    ],
+                    agent: Some(RunAgent::Claude),
+                    session_id: Some("sess-preserve-1".into()),
+                    cwd: "/workspace/app".into(),
+                    cols: 120,
+                    rows: 36,
+                    freed_bytes: 256_000,
+                },
+            )
+            .await;
+            let Some(HubToMachine::WakeTerminal {
+                terminal_id,
+                cwd,
+                resume_argv,
+                agent,
+                ..
+            }) = rx.recv().await
+            else {
+                panic!("expected WakeTerminal");
+            };
+            assert_eq!(terminal_id, "t1");
+            assert_eq!(cwd, "/workspace/app");
+            assert_eq!(agent, Some(RunAgent::Claude));
+            assert_eq!(
+                resume_argv,
+                vec![
+                    "claude",
+                    "--resume",
+                    "sess-preserve-1",
+                    "--model",
+                    "claude-opus-4-6",
+                    "--effort",
+                    "high"
+                ]
+            );
+            rx
+        });
+
+        let (st, resp) = call(
+            &state,
+            Method::POST,
+            &format!("/api/terminal-bots/{bot_id}/restart"),
+            None,
+            None,
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK, "{resp}");
+        assert_eq!(resp["bot"]["terminal_id"], "t1");
+        assert_eq!(resp["bot"]["sleep_state"], "waking");
+        let mut rx = responder.await.unwrap();
+
+        // 4. Stuck in `waking` without force -> 409 Conflict.
+        let (st, _) = call(
+            &state,
+            Method::POST,
+            &format!("/api/terminal-bots/{bot_id}/restart"),
+            None,
+            Some(json!({})),
+        )
+        .await;
+        assert_eq!(st, StatusCode::CONFLICT);
+
+        // 5. `force: true` while stuck in `waking` (terminal not reachable) clears stale state and wakes!
+        let (st, resp) = call(
+            &state,
+            Method::POST,
+            &format!("/api/terminal-bots/{bot_id}/restart"),
+            None,
+            Some(json!({ "force": true })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK, "{resp}");
+        assert_eq!(resp["bot"]["sleep_state"], "waking");
+        let Some(HubToMachine::WakeTerminal {
+            terminal_id,
+            resume_argv,
+            ..
+        }) = rx.recv().await
+        else {
+            panic!("expected WakeTerminal after force restart");
+        };
+        assert_eq!(terminal_id, "t1");
+        assert!(resume_argv.contains(&"--resume".to_string()));
+
+        // 6. `fresh: true` on an already hibernated Bot clears `--resume <id>` and `agent_session_ref`
+        //    while preserving cwd, engine, `--model`, `--effort`, and `terminal_id`.
+        {
+            let conn = state.db.get().unwrap();
+            crate::db::terminal_bots::compare_and_set_sleep_state(
+                &conn,
+                &bot_id,
+                &[BotSleepState::Waking],
+                BotSleepState::Hibernated,
+                None,
+            )
+            .unwrap();
+        }
+        let (st, resp) = call(
+            &state,
+            Method::POST,
+            &format!("/api/terminal-bots/{bot_id}/restart"),
+            None,
+            Some(json!({ "fresh": true })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK, "{resp}");
+        assert_eq!(resp["bot"]["terminal_id"], "t1");
+        assert_eq!(resp["bot"]["engine"], "claude");
+        assert_eq!(resp["bot"]["sleep_state"], "waking");
+
+        let Some(HubToMachine::WakeTerminal {
+            terminal_id,
+            cwd,
+            resume_argv,
+            agent,
+            ..
+        }) = rx.recv().await
+        else {
+            panic!("expected WakeTerminal for fresh restart");
+        };
+        assert_eq!(terminal_id, "t1");
+        assert_eq!(cwd, "/workspace/app");
+        assert_eq!(agent, Some(RunAgent::Claude));
+        assert_eq!(
+            resume_argv,
+            vec!["claude", "--model", "claude-opus-4-6", "--effort", "high"]
+        );
+        {
+            let conn = state.db.get().unwrap();
+            let row = crate::db::terminal_bots::get_bot(&conn, "user-a", &bot_id)
+                .unwrap()
+                .unwrap();
+            assert_eq!(row.agent_session_ref, None);
+            assert_eq!(row.engine.as_deref(), Some("claude"));
+        }
+
+        // 7. `fresh: true` on an ACTIVE Bot (Antigravity with --conversation) hibernates first,
+        //    strips `--conversation <id>`, preserves `--model` and `cwd`, and wakes in-place.
+        {
+            let conn = state.db.get().unwrap();
+            crate::db::terminal_bots::compare_and_set_sleep_state(
+                &conn,
+                &bot_id,
+                &[BotSleepState::Waking],
+                BotSleepState::Active,
+                Some(None),
+            )
+            .unwrap();
+        }
+        state
+            .manager
+            .handle_machine_message(
+                "m-a",
+                MachineToHub::ExistingTerminals {
+                    terminals: vec![term_info("t1")],
+                },
+            )
+            .await;
+
+        let mgr = state.manager.clone();
+        let responder = tokio::spawn(async move {
+            let Some(HubToMachine::HibernateTerminal {
+                request_id,
+                terminal_id,
+                require_idle,
+            }) = rx.recv().await
+            else {
+                panic!("expected HibernateTerminal for active fresh restart");
+            };
+            assert!(!require_idle);
+            mgr.handle_machine_message(
+                "m-a",
+                MachineToHub::TerminalHibernated {
+                    request_id,
+                    terminal_id,
+                    resume_argv: vec![
+                        "agy".into(),
+                        "--conversation".into(),
+                        "conv-old-99".into(),
+                        "--model".into(),
+                        "gemini-4-neon-high".into(),
+                    ],
+                    agent: Some(RunAgent::Antigravity),
+                    session_id: Some("conv-old-99".into()),
+                    cwd: "/workspace/app".into(),
+                    cols: 120,
+                    rows: 36,
+                    freed_bytes: 128_000,
+                },
+            )
+            .await;
+            let Some(HubToMachine::WakeTerminal {
+                terminal_id,
+                cwd,
+                resume_argv,
+                agent,
+                ..
+            }) = rx.recv().await
+            else {
+                panic!("expected WakeTerminal after active fresh restart");
+            };
+            assert_eq!(terminal_id, "t1");
+            assert_eq!(cwd, "/workspace/app");
+            assert_eq!(agent, Some(RunAgent::Antigravity));
+            assert_eq!(resume_argv, vec!["agy", "--model", "gemini-4-neon-high"]);
+        });
+
+        let (st, resp) = call(
+            &state,
+            Method::POST,
+            &format!("/api/terminal-bots/{bot_id}/restart"),
+            None,
+            Some(json!({ "fresh": true })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK, "{resp}");
+        assert_eq!(resp["bot"]["terminal_id"], "t1");
+        assert_eq!(resp["bot"]["sleep_state"], "waking");
+        responder.await.unwrap();
+    }
+
+    #[test]
+    fn restart_strip_resume_flags_preserves_model_effort_across_engines() {
+        use offdesk_protocol::RunAgent;
+        let strip = |argv: &[&str], agent: Option<RunAgent>| {
+            let v: Vec<String> = argv.iter().map(|s| (*s).to_string()).collect();
+            MachineManager::strip_resume_flags_from_argv(&v, agent)
+        };
+
+        assert_eq!(
+            strip(
+                &["claude", "--resume", "s1", "--model", "opus", "--effort", "high", "--continue"],
+                Some(RunAgent::Claude),
+            ),
+            vec!["claude", "--model", "opus", "--effort", "high"]
+        );
+        assert_eq!(
+            strip(
+                &["claude", "-c", "-r=s2", "--permission-mode", "bypassPermissions"],
+                Some(RunAgent::Claude),
+            ),
+            vec!["claude", "--permission-mode", "bypassPermissions"]
+        );
+        assert_eq!(
+            strip(
+                &["agy", "--conversation=conv-1", "--model", "gemini-4-neon-high"],
+                Some(RunAgent::Antigravity),
+            ),
+            vec!["agy", "--model", "gemini-4-neon-high"]
+        );
+        // Codex `-c` is `--config` and MUST be preserved while `resume <id>` is stripped!
+        assert_eq!(
+            strip(
+                &["codex", "resume", "019a-uuid", "-m", "gpt-5.3-codex", "-c", "model_reasoning_effort=\"high\""],
+                Some(RunAgent::Codex),
+            ),
+            vec!["codex", "-m", "gpt-5.3-codex", "-c", "model_reasoning_effort=\"high\""]
+        );
+        assert_eq!(
+            strip(&["codex", "resume", "--last", "--yolo"], Some(RunAgent::Codex)),
+            vec!["codex", "--yolo"]
+        );
+        assert_eq!(strip(&[], Some(RunAgent::Claude)), vec!["claude"]);
+        assert_eq!(strip(&[], Some(RunAgent::Codex)), vec!["codex"]);
+        assert_eq!(strip(&[], Some(RunAgent::Antigravity)), vec!["agy"]);
     }
 }

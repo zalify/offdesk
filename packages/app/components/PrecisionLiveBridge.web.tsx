@@ -43,6 +43,7 @@ import {
 import {
   adoptTerminalBot,
   patchTerminalBot,
+  restartBot,
   sendToBot,
   registerSideChat,
   removeSideChat,
@@ -52,6 +53,7 @@ import {
   switchBotRuntime,
   switchTerminalRuntime,
   reloadTerminal,
+  type RestartBotOptions,
   type TerminalBot,
 } from "@/lib/terminalBotsApi";
 import {
@@ -2694,6 +2696,31 @@ export function PrecisionLiveBridge({
     [isZh, syncFromRealHub],
   );
 
+  const handleRestartBot = useCallback(
+    async (
+      agentId: string,
+      opts?: RestartBotOptions,
+    ): Promise<TerminalBot> => {
+      const updated = await restartBot(agentId, opts);
+      await syncFromRealHub();
+      showNotice(
+        isZh
+          ? opts?.fresh
+            ? "已清空上下文并在原地重启智能体"
+            : opts?.force
+              ? "已强制原地重启智能体"
+              : "已发起原地重启，上下文与配置将保留"
+          : opts?.fresh
+            ? "Restarted agent in place with a fresh conversation"
+            : opts?.force
+              ? "Force-restarted agent in place"
+              : "Restarting agent in place with context preserved",
+      );
+      return updated;
+    },
+    [isZh, syncFromRealHub],
+  );
+
   const [switchRuntimeThread, setSwitchRuntimeThread] =
     useState<LocalAgentTaskRecord | null>(null);
   const [botSettingsAgentId, setBotSettingsAgentId] = useState<string | null>(
@@ -3617,6 +3644,21 @@ export function PrecisionLiveBridge({
                     )
                 : undefined
             }
+            onRestartBot={
+              activeAgent
+                ? (agent, opts) => {
+                    void handleRestartBot(agent.id, opts).catch((err) =>
+                      showNotice(
+                        err instanceof Error
+                          ? err.message
+                          : isZh
+                            ? "原地重启失败，请重试"
+                            : "Failed to restart agent",
+                      ),
+                    );
+                  }
+                : undefined
+            }
             onDeleteThread={handleDeleteThread}
             onStartAgentThread={(agent) => {
               void handleStartAgentSession(agent).catch((err) =>
@@ -4033,6 +4075,7 @@ export function PrecisionLiveBridge({
       handleDispatchMentionToAgent,
       handleBranchThread,
       handleRenameThread,
+      handleRestartBot,
       handleResolveSideChat,
       handleRunControlCommand,
       handleSendMessage,
@@ -4628,6 +4671,7 @@ export function PrecisionLiveBridge({
               useOdkUiStore.getState().setActiveNav("bots");
             }}
             onSwitchRuntime={handleSwitchAgentRuntime}
+            onRestartBot={handleRestartBot}
             onOpenDossier={(section) => {
               const ui = useOdkUiStore.getState();
               ui.focusDossierTab(section);
