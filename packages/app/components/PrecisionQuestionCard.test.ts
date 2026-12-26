@@ -5,6 +5,39 @@ import { I18nProvider } from "../lib/i18n";
 import { PrecisionQuestionCard } from "./PrecisionQuestionCard.web";
 
 describe("PrecisionQuestionCard", () => {
+  const atComposer = (questions: { question: string; multi_select: boolean }[]) =>
+    renderToStaticMarkup(
+      createElement(
+        I18nProvider,
+        null,
+        createElement(PrecisionQuestionCard, {
+          messageId: "msg-ask",
+          resolved: false,
+          atComposer: true,
+          answeredQuestions: {},
+          questions: questions.map((q) => ({
+            ...q,
+            options: [{ label: "Yes", description: "The usual" }, { label: "No" }],
+          })),
+          onSubmitQuestions: () => {},
+        }),
+      ),
+    );
+
+  it("takes one press at the composer for one choice, and a button for more", () => {
+    const one = atComposer([{ question: "Ship it?", multi_select: false }]);
+    expect(one).toContain('data-testid="question-option-0"');
+    expect(one).toContain("The usual");
+    expect(one).not.toContain('data-testid="question-submit-0"');
+    const many = atComposer([{ question: "Which ones?", multi_select: true }]);
+    expect(many).toContain('data-testid="question-submit-0"');
+    const batch = atComposer([
+      { question: "Ship it?", multi_select: false },
+      { question: "Where?", multi_select: false },
+    ]);
+    expect(batch).toContain('data-testid="question-submit-all"');
+  });
+
   it("renders resolved single-select and multi-select cards safely when answeredQuestions is empty", () => {
     const html = renderToStaticMarkup(
       createElement(

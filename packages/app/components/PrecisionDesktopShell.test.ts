@@ -14,7 +14,6 @@ import {
 } from "@/lib/precisionThreadGrouping";
 import { resolveStableActiveThread } from "@/lib/precisionThreadGrouping";
 import { resolveEffectiveActiveThread } from "@/lib/precisionLiveDerivations";
-import { PrecisionConfirmCard } from "./PrecisionConfirmCard.web";
 import { chatHeading } from "@/lib/chatHeading";
 import { ChatMenuItems } from "./PrecisionChatMenuItems.web";
 import { PrecisionLiveChatHeader } from "./PrecisionLiveChatHeader.web";
@@ -387,32 +386,6 @@ describe("matchPrecisionGlobalShortcut", () => {
   });
 });
 
-describe("PrecisionConfirmCard", () => {
-  it("renders Coss UI confirmation markup with warning StatusDot and localized i18n actions", () => {
-    const html = renderToStaticMarkup(
-      createElement(I18nProvider, {
-        initialPreference: "en-US",
-        children: createElement(PrecisionConfirmCard, {
-          command: "pnpm --filter @offdesk/app test",
-          onApprove: () => {},
-          onDecline: () => {},
-          onAllowSession: () => {},
-        }),
-      }),
-    );
-
-    expect(html).toContain('data-testid="precision-confirm-card"');
-    expect(html).toContain('data-testid="precision-confirm-card-command"');
-    expect(html).toContain('data-slot="odk-status-dot"');
-    expect(html).toContain('data-tone="wa"');
-    expect(html).toContain("Approval required");
-    expect(html).toContain("pnpm --filter @offdesk/app test");
-    expect(html).toContain("Approve");
-    expect(html).toContain("Decline");
-    expect(html).toContain("Allow for this session");
-  });
-});
-
 describe("formatThreadActivityAge", () => {
   const now = 1_700_000_000_000;
 
@@ -473,7 +446,8 @@ describe("Agent-owned thread title & owner badge visibility", () => {
     );
 
     expect(html).toContain('data-testid="precision-header-thread-title"');
-    expect(html).toContain("CAN-45 提取视频提示词");
+    expect(html).toContain("提取视频提示词");
+    expect(html).toContain("CAN-45 · ");
     expect(html).toContain('data-testid="precision-header-agent-name"');
     expect(html).toContain("app全栈工程师");
   });

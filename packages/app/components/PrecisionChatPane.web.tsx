@@ -196,8 +196,9 @@ import {
   resolveApprovalPromptPreview,
 } from "@/lib/chatApprovalAndMcp";
 import type { PrecisionAgentMember } from "./PrecisionDesktopShell.web";
-import { PrecisionConfirmCard } from "./PrecisionConfirmCard.web";
+import { PrecisionChatSeat, type ChatSeatState } from "./PrecisionChatSeat.web";
 import { PrecisionQuestionCard } from "./PrecisionQuestionCard.web";
+import { PrecisionRunAsk } from "./PrecisionRunAsk.web";
 import { chatBubbleFullTime, chatBubbleTimeLabel } from "@/lib/chatTimeLabel";
 import { computeToolGroupDurationMs, formatToolGroupDuration } from "@/lib/toolDurationSummary";
 import { summarizeTools, toolKind } from "@/lib/toolSummary";
@@ -207,8 +208,8 @@ import { mentionedArtifactsByMessage } from "@/lib/mentionedArtifacts";
 import { plainLiveSummary } from "@/lib/imInboxModel";
 import {
   ChatArtifactCards,
-  ChatBusyLine,
   ChatMessage,
+  ChatSendingLine,
   ChatStoppedLine,
   ChatTimeBreak,
 } from "./PrecisionChatMessageParts.web";
@@ -328,6 +329,13 @@ export function isQuestionBlockResolved(
 export function hasOpenTranscriptQuestion(
   blocks: readonly ChatStreamBlock[],
 ): boolean {
+  return openTranscriptQuestion(blocks) !== null;
+}
+
+/** The transcript's message with that card. */
+export function openTranscriptQuestion(
+  blocks: readonly ChatStreamBlock[],
+): TerminalTranscriptMessage | null {
   for (let i = blocks.length - 1; i >= 0; i--) {
     const block = blocks[i];
     if (
@@ -335,10 +343,10 @@ export function hasOpenTranscriptQuestion(
       block.message.role === "tool" &&
       (block.message.questions?.length ?? 0) > 0
     ) {
-      return !isQuestionBlockResolved(blocks, i);
+      return isQuestionBlockResolved(blocks, i) ? null : block.message;
     }
   }
-  return false;
+  return null;
 }
 
 /**
@@ -414,8 +422,15 @@ interface ChatScrollAnchorProps {
   scrollRef: React.RefObject<HTMLDivElement | null>;
   /** The mounted turns: the position is kept whenever this changes. */
   rows: unknown;
+  /** Someone sits on the composer, which takes room from the messages. */
+  seated: boolean;
+  /** What is asked at the composer; it goes among the messages once settled. */
+  askedId: string | null;
   children: React.ReactNode;
 }
+
+/** Closer to the end than this, the latest message is what is being read. */
+const NEAR_LATEST_PX = 240;
 
 function earlierButtonLabel(
   hiddenCount: number,
@@ -432,11 +447,17 @@ function earlierButtonLabel(
   return isZh ? "加载更早的消息" : "Load earlier messages";
 }
 
-type ChatScrollSnapshot = { el: Element; top: number }[] | null;
+type ChatScrollSnapshot = {
+  /** Null when no row changed. */
+  rows: { el: Element; top: number }[] | null;
+  height: number;
+  nearLatest: boolean;
+} | null;
 
 /**
  * Keeps the turn being read where it is when turns above it mount or unmount
- * (earlier pages, history arriving after the first paint, the window moving).
+ * (earlier pages, history arriving after the first paint, the window moving), and
+ * the latest message in view when the composer takes more room for a seat or a question.
  * A class because only getSnapshotBeforeUpdate can measure right before the DOM
  * changes. This is the one place that corrects the position: the scroller has
  * `overflow-anchor: none` and WebKit has no scroll anchoring, so rows must have
@@ -448,7 +469,12 @@ class ChatScrollAnchor extends React.Component<ChatScrollAnchorProps> {
   getSnapshotBeforeUpdate(prev: ChatScrollAnchorProps): ChatScrollSnapshot {
     const scroller = this.props.scrollRef.current;
     const list = this.listRef.current;
-    if (prev.rows === this.props.rows || !scroller || !list) return null;
+    const { rows, seated, askedId } = this.props;
+    if (!scroller || !list) return null;
+    if (prev.rows === rows && prev.seated === seated && prev.askedId === askedId) return null;
+    const height = scroller.clientHeight;
+    const nearLatest = scroller.scrollHeight - scroller.scrollTop - height <= NEAR_LATEST_PX;
+    if (prev.rows === rows) return { rows: null, height, nearLatest };
     const viewTop = scroller.getBoundingClientRect().top;
     const inView: { el: Element; top: number }[] = [];
     for (const el of Array.from(list.children)) {
@@ -456,19 +482,26 @@ class ChatScrollAnchor extends React.Component<ChatScrollAnchorProps> {
       // Later rows are the fallback for a first row that React replaces
       if (rect.bottom > viewTop) inView.push({ el, top: rect.top });
     }
-    return inView;
+    return { rows: inView, height, nearLatest };
   }
 
   componentDidUpdate(
-    _prevProps: ChatScrollAnchorProps,
+    prev: ChatScrollAnchorProps,
     _prevState: unknown,
     snapshot: ChatScrollSnapshot,
   ) {
     const scroller = this.props.scrollRef.current;
-    const anchor = snapshot?.find(({ el }) => el.isConnected);
-    if (!scroller || !anchor) return;
-    const moved = anchor.el.getBoundingClientRect().top - anchor.top;
+    if (!scroller || !snapshot) return;
+    // Settled: the question they just had in front of them is back above the reply
+    if (snapshot.nearLatest && prev.askedId && prev.askedId !== this.props.askedId) {
+      scroller.scrollTop = scroller.scrollHeight;
+      return;
+    }
+    const anchor = snapshot.rows?.find(({ el }) => el.isConnected);
+    const moved = anchor ? anchor.el.getBoundingClientRect().top - anchor.top : 0;
     if (Math.abs(moved) >= 1) scroller.scrollTop += moved;
+    const taken = snapshot.height - scroller.clientHeight;
+    if (snapshot.nearLatest && taken > 0) scroller.scrollTop += taken;
   }
 
   render() {
@@ -1337,6 +1370,31 @@ const FallbackMessageRow = React.memo(function FallbackMessageRow({
 }, areFallbackMessageRowPropsEqual);
 
 // ── Component ──────────────────────────────────────────────────────────────
+
+/**
+ * Whether the turn that was watched here has just ended by itself. Not for a chat that was opened
+ * after it, and over as soon as the person goes on.
+ */
+function useJustFinished(chat: string, busy: boolean, over: boolean): boolean {
+  const [finishedIn, setFinishedIn] = useState<string | null>(null);
+  const busyInRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (busy) busyInRef.current = chat;
+    if (busy || over) {
+      setFinishedIn(null);
+      if (over) busyInRef.current = null;
+      return;
+    }
+    if (busyInRef.current !== chat) return;
+    // Between two steps it can look idle for a moment
+    const timer = window.setTimeout(() => {
+      busyInRef.current = null;
+      setFinishedIn(chat);
+    }, 1500);
+    return () => window.clearTimeout(timer);
+  }, [busy, chat, over]);
+  return finishedIn === chat && !busy && !over;
+}
 
 export interface PrecisionChatPaneProps {
   activeThread: LocalAgentTaskRecord | null;
@@ -2536,7 +2594,7 @@ export function PrecisionChatPane({
     const el = scrollRef.current;
     if (!el) return;
     const distFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
-    setShowJumpLatest(distFromBottom > 240);
+    setShowJumpLatest(distFromBottom > NEAR_LATEST_PX);
     if (
       el.scrollTop < AUTO_LOAD_EARLIER_SCROLL_TOP_PX &&
       (hiddenTurnCountRef.current > 0 || earlierMessagesRef.current === "ready") &&
@@ -2811,6 +2869,15 @@ export function PrecisionChatPane({
     [],
   );
 
+  /** The question the agent asked last, while it waits for an answer. */
+  const askedMessage = useMemo(() => {
+    const message = openTranscriptQuestion(blocks);
+    const answered = message?.questions?.every((_, index) =>
+      Boolean(answeredQuestions[`${message.id}:${index}`]),
+    );
+    return answered ? null : message;
+  }, [answeredQuestions, blocks]);
+
   const renderedMessages = useMemo(
     () =>
       isLoadingTranscript && blocks.length === 0 ? (
@@ -2848,6 +2915,8 @@ export function PrecisionChatPane({
           }
 
           const msg = block.message;
+          // It is asked at the composer until it is answered
+          if (msg.id === askedMessage?.id) return null;
           const hasQuestions =
             msg.role === "tool" && Boolean(msg.questions && msg.questions.length > 0);
           return (
@@ -2987,6 +3056,7 @@ export function PrecisionChatPane({
       activeThread?.title,
       answeredQuestions,
       answeredQuestionAt,
+      askedMessage,
       blockWindow.startIndex,
       blocks,
       canImproveTranscriptMessage,
@@ -3019,19 +3089,21 @@ export function PrecisionChatPane({
     ],
   );
 
-  const busyText = useMemo(() => {
-    const doing =
-      plainLiveSummary(agentActivity?.detail?.replace(/\s+/g, " ").trim() ?? "", isZh) ||
-      (agentActivity?.phase === "tooling"
-        ? isZh
-          ? "正在执行工具…"
-          : "Running tools…"
-        : isZh
-          ? "正在思考…"
-          : "Thinking…");
+  const working = useMemo(() => {
     const steps = extractLatestPlanSteps(transcriptMessages);
     const done = steps.filter((step) => step.status === "completed").length;
-    return steps.length > done ? `${done}/${steps.length} · ${doing}` : doing;
+    return {
+      text:
+        plainLiveSummary(agentActivity?.detail?.replace(/\s+/g, " ").trim() ?? "", isZh) ||
+        (agentActivity?.phase === "tooling"
+          ? isZh
+            ? "正在执行工具"
+            : "Running tools"
+          : isZh
+            ? "正在思考"
+            : "Thinking"),
+      steps: steps.length > done ? `${done}/${steps.length}` : null,
+    };
   }, [agentActivity?.detail, agentActivity?.phase, isZh, transcriptMessages]);
 
   const activeWaitingRequest = useMemo(
@@ -3042,14 +3114,52 @@ export function PrecisionChatPane({
   const approvalPreview = useMemo(
     () =>
       activeWaitingRequest?.kind === "approval"
-        ? resolveApprovalPromptPreview(
-            activeWaitingRequest,
-            transcriptMessages,
-            isZh,
-          )
+        ? resolveApprovalPromptPreview(activeWaitingRequest, transcriptMessages)
         : null,
-    [activeWaitingRequest, isZh, transcriptMessages],
+    [activeWaitingRequest, transcriptMessages],
   );
+
+  const seatAgent = agents?.find((agent) => agent.id === activeAgentId) ?? null;
+  const seatTool = activeThread ? resolveConversationAgent(activeThread) : "terminal";
+  const finished = useJustFinished(
+    threadKey,
+    Boolean(agentActivity?.busy && !agentActivity.sending && !agentActivity.waking),
+    Boolean(
+      agentActivity?.sending ||
+        agentActivity?.stopping ||
+        agentActivity?.interruptedAtMs ||
+        agentActivity?.sendError ||
+        composerValue,
+    ),
+  );
+  const seatState = useMemo((): ChatSeatState | null => {
+    if (askedMessage || activeWaitingRequest) {
+      const kind = askedMessage ? "question" : activeWaitingRequest?.kind;
+      return {
+        pose: "asking",
+        text:
+          kind === "question"
+            ? isZh
+              ? "问你一件事"
+              : "Has a question"
+            : kind === "approval"
+              ? isZh
+                ? "等你允许"
+                : "Needs your OK"
+              : isZh
+                ? "等你回复"
+                : "Waiting for you",
+      };
+    }
+    if (agentActivity?.busy && !agentActivity.sending) {
+      return {
+        pose: "working",
+        ...working,
+        startedAtMs: agentActivity.startedAtMs,
+      };
+    }
+    return finished ? { pose: "done", text: isZh ? "做完了" : "Done" } : null;
+  }, [activeWaitingRequest, agentActivity, askedMessage, finished, isZh, working]);
 
   const mcpDiagnostic = useMemo(
     () => detectMcpDisconnectError(transcriptMessages, agentActivity?.sendError),
@@ -3098,210 +3208,16 @@ export function PrecisionChatPane({
               key={threadKey}
               scrollRef={scrollRef}
               rows={blocks.length > 0 ? visibleBlocks : visibleFallbackMessages}
+              seated={seatState !== null}
+              askedId={askedMessage?.id ?? activeWaitingRequest?.id ?? null}
             >
               {renderedMessages}
             </ChatScrollAnchor>
 
-            {agentActivity?.busy ? (
-              agentActivity.sending ? (
-                <ChatBusyLine tone="sending" text={isZh ? "正在发送…" : "Sending…"} isZh={isZh} />
-              ) : agentActivity.stopping ? (
-                <ChatBusyLine tone="stopping" text={isZh ? "正在停止…" : "Stopping…"} isZh={isZh} />
-              ) : (
-                <ChatBusyLine text={busyText} startedAtMs={agentActivity.startedAtMs ?? undefined} isZh={isZh} />
-              )
-            ) : agentActivity?.interruptedAtMs ? (
+            {agentActivity?.sending ? (
+              <ChatSendingLine isZh={isZh} />
+            ) : !agentActivity?.busy && agentActivity?.interruptedAtMs ? (
               <ChatStoppedLine atMs={agentActivity.interruptedAtMs} isZh={isZh} />
-            ) : null}
-
-            {waitingRun && activeWaitingRequest ? (
-              activeWaitingRequest.kind === "approval" && approvalPreview ? (
-                <div
-                  className="flex flex-col gap-2"
-                  data-testid="chat-pending-approval"
-                >
-                  <PrecisionConfirmCard
-                    command={approvalPreview.command}
-                    title={
-                      approvalPreview.isFolderTrust
-                        ? isZh
-                          ? "需要信任工作目录"
-                          : "Trust workspace folder"
-                        : undefined
-                    }
-                    meta={
-                      [activeBotName || activeThread?.agentKind, displayRef]
-                        .filter(Boolean)
-                        .join(" · ") || undefined
-                    }
-                    detail={approvalPreview.detail}
-                    disabled={answeringRequestId === activeWaitingRequest.id}
-                    onApprove={() =>
-                      onAnswerRunRequest?.(waitingRun, { approve: true })
-                    }
-                    onDecline={() =>
-                      onAnswerRunRequest?.(waitingRun, { approve: false })
-                    }
-                    testId="chat-approval-card"
-                  />
-                  <div className="flex flex-wrap items-center justify-between gap-2 px-1">
-                    {answerRequestError ? (
-                      <span
-                        className="text-xs text-danger"
-                        role="alert"
-                        data-testid="chat-approval-error"
-                      >
-                        {answerRequestError}
-                      </span>
-                    ) : (
-                      <span className="text-xs text-foreground-muted">
-                        {answeringRequestId === activeWaitingRequest.id
-                          ? isZh
-                            ? "正在向终端发送确认…"
-                            : "Sending response to terminal…"
-                          : isZh
-                            ? "如需查看更多选项（如“同类命令不再询问”），可打开终端操作。"
-                            : "Open the terminal to inspect full output or pick additional options."}
-                      </span>
-                    )}
-                    {onOpenTerminal ? (
-                      <Button
-                        variant="ghost"
-                        size="xs"
-                        onClick={onOpenTerminal}
-                      >
-                        {isZh ? "打开终端" : "Open terminal"}
-                      </Button>
-                    ) : null}
-                  </div>
-                </div>
-              ) : activeWaitingRequest.kind === "question" ? (
-                (() => {
-                  const reqId = activeWaitingRequest.id;
-                  const busy = answeringRequestId === reqId;
-                  const chosenOptId = waitingChoiceByRequestId[reqId] ?? "";
-                  const hasOptions =
-                    Boolean(activeWaitingRequest.options) &&
-                    (activeWaitingRequest.options?.length ?? 0) > 0;
-                  return (
-                    <div
-                      className="flex flex-col gap-3 rounded-xl border border-border-outline bg-surface px-3.5 py-3 shadow-2xs"
-                      data-testid="chat-pending-question"
-                    >
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="inline-flex items-center gap-2 text-xs font-medium text-foreground">
-                          <StatusDot tone="wa" size="xs" />
-                          {isZh ? "需要你选择一个选项" : "Waiting for your choice"}
-                        </span>
-                        {onOpenTerminal ? (
-                          <Button
-                            variant="ghost"
-                            size="xs"
-                            onClick={onOpenTerminal}
-                          >
-                            {isZh ? "打开终端" : "Open terminal"}
-                          </Button>
-                        ) : null}
-                      </div>
-                      {activeWaitingRequest.prompt ? (
-                        <div className="break-words text-[13.5px] font-medium leading-snug text-foreground">
-                          {activeWaitingRequest.prompt}
-                        </div>
-                      ) : null}
-                      {hasOptions ? (
-                        <RadioGroup
-                          value={chosenOptId}
-                          disabled={busy}
-                          onValueChange={(val) => {
-                            if (busy || typeof val !== "string") return;
-                            setWaitingChoiceByRequestId((prev) => ({
-                              ...prev,
-                              [reqId]: val,
-                            }));
-                          }}
-                          className="flex min-w-0 flex-col gap-1.5"
-                        >
-                          {activeWaitingRequest.options!.map((opt) => {
-                            const checked = chosenOptId === opt.id;
-                            return (
-                              <label
-                                key={opt.id}
-                                className={cn(
-                                  "flex w-full min-w-0 items-start gap-2.5 rounded-lg border px-3 py-2 text-left transition-colors",
-                                  busy
-                                    ? "cursor-default opacity-80"
-                                    : "cursor-pointer hover:bg-surface-hover/50",
-                                  checked
-                                    ? "border-brand bg-card ring-1 ring-brand/20"
-                                    : "border-border-outline bg-background/60",
-                                )}
-                              >
-                                <Radio
-                                  value={opt.id}
-                                  disabled={busy}
-                                  className="mt-0.5 shrink-0"
-                                />
-                                <span className="min-w-0 flex-1 whitespace-normal break-words text-[13px] leading-snug text-foreground">
-                                  {opt.label}
-                                </span>
-                              </label>
-                            );
-                          })}
-                        </RadioGroup>
-                      ) : null}
-                      {hasOptions ? (
-                        <div className="flex justify-end pt-0.5">
-                          <Button
-                            variant="default"
-                            size="xs"
-                            disabled={busy || !chosenOptId}
-                            onClick={() => {
-                              if (!chosenOptId) return;
-                              onAnswerRunRequest?.(waitingRun, {
-                                option_id: chosenOptId,
-                              });
-                            }}
-                          >
-                            <Send size={11} />
-                            <span>{isZh ? "确认选择" : "Submit"}</span>
-                          </Button>
-                        </div>
-                      ) : null}
-                      {answerRequestError ? (
-                        <span className="text-xs text-danger" role="alert">
-                          {answerRequestError}
-                        </span>
-                      ) : null}
-                    </div>
-                  );
-                })()
-              ) : (
-                <div
-                  className="flex flex-col gap-2 rounded-xl border border-border-outline bg-background p-3.5"
-                  data-testid="chat-pending-input"
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="inline-flex items-center gap-2 text-xs font-medium text-foreground">
-                      <StatusDot tone="wa" size="xs" />
-                      {isZh ? "代理正在等待你的输入" : "Waiting for your input"}
-                    </span>
-                    {onOpenTerminal ? (
-                      <Button
-                        variant="outline"
-                        size="xs"
-                        onClick={onOpenTerminal}
-                      >
-                        {isZh ? "打开终端" : "Open terminal"}
-                      </Button>
-                    ) : null}
-                  </div>
-                  {activeWaitingRequest.prompt ? (
-                    <p className="text-[13px] leading-[1.5] text-foreground-secondary">
-                      {activeWaitingRequest.prompt}
-                    </p>
-                  ) : null}
-                </div>
-              )
             ) : null}
 
             {openBotAsks.length > 0 ? (
@@ -3448,6 +3364,41 @@ export function PrecisionChatPane({
         onSteerQueuedPrompt={onSteerQueuedPrompt}
         onRemoveQueuedPrompt={onRemoveQueuedPrompt}
         onInterrupt={onInterrupt}
+        renderSeat={(stop) =>
+          seatState ? (
+            <PrecisionChatSeat
+              agent={seatAgent}
+              tool={seatTool}
+              state={seatState}
+              action={stop}
+              isZh={isZh}
+            />
+          ) : null
+        }
+        ask={
+          askedMessage?.questions ? (
+            <PrecisionQuestionCard
+              key={askedMessage.id}
+              atComposer
+              messageId={askedMessage.id}
+              questions={askedMessage.questions}
+              answeredQuestions={answeredQuestions}
+              deliveryError={questionErrorByMsgId?.[askedMessage.id] ?? null}
+              onSubmitQuestions={onSubmitQuestions}
+            />
+          ) : waitingRun && activeWaitingRequest ? (
+            <PrecisionRunAsk
+              key={activeWaitingRequest.id}
+              request={activeWaitingRequest}
+              preview={approvalPreview}
+              busy={answeringRequestId === activeWaitingRequest.id}
+              error={answerRequestError}
+              onAnswer={(answer) => onAnswerRunRequest?.(waitingRun, answer)}
+              onOpenTerminal={onOpenTerminal}
+              isZh={isZh}
+            />
+          ) : null
+        }
         composerValue={composerValue}
         onComposerChange={onComposerChange}
         onSend={handleComposerSend}

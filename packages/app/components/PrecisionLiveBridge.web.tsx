@@ -86,6 +86,7 @@ import {
   saveThreadForkLink,
   stripRuntimeSuffix,
   useThreadForkLinks,
+  doneThreadIds,
 } from "@/lib/threadForks";
 import {
   buildMentionDispatchPrompt,
@@ -3420,12 +3421,10 @@ export function PrecisionLiveBridge({
       chatHeading({
         thread,
         agent: chatAgentOf(thread),
-        live: threadLiveActivityById.get(thread.id),
         displayRef: thread.cloudBinding?.cloudRef,
-        steps: extractLatestPlanSteps(transcriptsByThread[thread.id] ?? EMPTY_TRANSCRIPT_MESSAGES),
         isZh,
       }),
-    [chatAgentOf, isZh, threadLiveActivityById, transcriptsByThread],
+    [chatAgentOf, isZh],
   );
 
   /** What the chat's title menu and its 摘要 tab list, on every end. */
@@ -3443,6 +3442,7 @@ export function PrecisionLiveBridge({
     (thread: LocalAgentTaskRecord): ChatOverview => {
       const agent = chatAgentOf(thread);
       const origin = threadOrigins.get(thread.id) ?? null;
+      const parent = origin ? (records.find((r) => r.id === origin.parentId) ?? null) : null;
       const transcriptMessages = transcriptsByThread[thread.id] ?? EMPTY_TRANSCRIPT_MESSAGES;
       return {
         thread,
@@ -3456,9 +3456,11 @@ export function PrecisionLiveBridge({
               isZh,
             })
           : [],
+        doneIds: doneThreadIds(threadForks, thread.id),
         threads: records,
         origin,
-        parent: origin ? (records.find((r) => r.id === origin.parentId) ?? null) : null,
+        parent,
+        parentTitle: parent ? chatHeadingOf(parent).title : null,
         derived: derivedThreadTree(thread.id, records, threadOrigins),
         steps: extractLatestPlanSteps(transcriptMessages),
         transcriptMessages,
@@ -3480,6 +3482,7 @@ export function PrecisionLiveBridge({
     [
       agentMembers,
       chatAgentOf,
+      chatHeadingOf,
       creatingBotSessionId,
       effectiveMentionSpaceId,
       handleCreateBotSubSession,
@@ -3492,6 +3495,7 @@ export function PrecisionLiveBridge({
       relatedDraftsOf,
       setActiveThreadId,
       setThreadMainView,
+      threadForks,
       threadLiveActivityById,
       threadOrigins,
       transcriptsByThread,

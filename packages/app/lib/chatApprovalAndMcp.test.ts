@@ -6,6 +6,7 @@ import {
   isMcpDiagnosticResolved,
   mcpDiagnosticKey,
   mcpToolServer,
+  approvalQuestion,
   resolveApprovalPromptPreview,
 } from "./chatApprovalAndMcp";
 
@@ -33,56 +34,39 @@ function makeMsg(
 }
 
 describe("resolveApprovalPromptPreview", () => {
-  it("prefers explicit request.prompt when provided", () => {
-    const preview = resolveApprovalPromptPreview(
-      makeRequest({ prompt: "rm -rf /tmp/foo" }),
-      [],
-      true,
-    );
-    expect(preview.command).toBe("rm -rf /tmp/foo");
-    expect(preview.isFolderTrust).toBe(false);
+  const ask = (preview: ReturnType<typeof resolveApprovalPromptPreview>) =>
+    approvalQuestion(preview, true);
+
+  it("prefers what the request says", () => {
+    const shell = resolveApprovalPromptPreview(makeRequest({ prompt: "Bash: rm -rf /tmp/foo" }), []);
+    expect(shell).toEqual({ command: "rm -rf /tmp/foo", isShell: true, isFolderTrust: false });
+    expect(ask(shell)).toBe("要运行这条命令，可以吗？");
+    const edit = resolveApprovalPromptPreview(makeRequest({ prompt: "Edit: src/app.ts" }), []);
+    expect(edit).toMatchObject({ command: "Edit: src/app.ts", isShell: false });
+    expect(ask(edit)).toBe("要做这一步，可以吗？");
   });
 
-  it("extracts the latest tool call from the current turn when prompt is null", () => {
-    const messages: TerminalTranscriptMessage[] = [
+  it("takes this turn's last tool call when the request says nothing", () => {
+    const preview = resolveApprovalPromptPreview(makeRequest(), [
       makeMsg({ id: "u1", role: "user", text: "导出 PDF" }),
-      makeMsg({
-        id: "t1",
-        role: "tool",
-        tool_name: "exec_command",
-        text: "exec_command: node tmp/pdfs/odk/print.cjs",
-      }),
-    ];
-    const preview = resolveApprovalPromptPreview(
-      makeRequest(),
-      messages,
-      true,
-    );
-    expect(preview.command).toBe("exec_command: node tmp/pdfs/odk/print.cjs");
-    expect(preview.detail).toContain("确认");
+      makeMsg({ id: "t1", tool_name: "exec_command", text: "exec_command: node print.cjs" }),
+    ]);
+    expect(preview).toMatchObject({ command: "node print.cjs", isShell: true });
   });
 
-  it("does not leak tool calls from earlier turns before the latest user message", () => {
-    const messages: TerminalTranscriptMessage[] = [
-      makeMsg({ id: "t0", role: "tool", tool_name: "Bash", text: "ls -la" }),
+  it("does not take a tool call from before the person's last message", () => {
+    const preview = resolveApprovalPromptPreview(makeRequest(), [
+      makeMsg({ id: "t0", tool_name: "Bash", text: "ls -la" }),
       makeMsg({ id: "u1", role: "user", text: "next step" }),
-    ];
-    const preview = resolveApprovalPromptPreview(
-      makeRequest(),
-      messages,
-      false,
-    );
-    expect(preview.command).toContain("waiting for your approval");
+    ]);
+    expect(preview.command).toBe("");
+    expect(ask(preview)).toBe("有一步操作等你允许");
   });
 
-  it("formats folder_trust approvals distinctly", () => {
-    const preview = resolveApprovalPromptPreview(
-      makeRequest({ source: "folder_trust" }),
-      [],
-      true,
-    );
-    expect(preview.isFolderTrust).toBe(true);
-    expect(preview.command).toBe("Yes, I trust this folder");
+  it("asks about trusting a folder as that", () => {
+    const preview = resolveApprovalPromptPreview(makeRequest({ source: "folder_trust" }), []);
+    expect(preview).toEqual({ command: "", isShell: false, isFolderTrust: true });
+    expect(ask(preview)).toBe("要不要信任这个文件夹？");
   });
 });
 

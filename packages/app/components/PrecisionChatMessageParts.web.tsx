@@ -95,7 +95,8 @@ export function ChatMessage({
   );
 }
 
-function Elapsed({ startedAtMs, isZh }: { startedAtMs: number; isZh: boolean }) {
+/** How long it has been, counting. */
+export function Elapsed({ startedAtMs, isZh }: { startedAtMs: number; isZh: boolean }) {
   const [nowMs, setNowMs] = useState(() => Date.now());
   useEffect(() => {
     setNowMs(Date.now());
@@ -111,41 +112,12 @@ function Elapsed({ startedAtMs, isZh }: { startedAtMs: number; isZh: boolean }) 
 
 const LINE = "flex max-w-full min-w-0 items-center gap-2 py-0.5 text-[13px]";
 
-/** What the agent is doing right now, as the last line of the conversation. */
-export function ChatBusyLine({
-  text,
-  startedAtMs,
-  tone = "working",
-  isZh,
-}: {
-  text: string;
-  startedAtMs?: number;
-  /** `sending`: the person's own message is on its way, so it sits on their side. */
-  tone?: "working" | "sending" | "stopping";
-  isZh: boolean;
-}) {
+/** The person's own message on its way, as the last line on their side. */
+export function ChatSendingLine({ isZh }: { isZh: boolean }) {
   return (
-    <div
-      data-testid="coss-agent-thinking"
-      data-tone={tone}
-      className={cn(
-        LINE,
-        tone === "working" ? "text-info-foreground" : "text-foreground-muted",
-        tone === "sending" && "self-end",
-      )}
-    >
+    <div data-testid="chat-sending" className={cn(LINE, "self-end text-foreground-muted")}>
       <Spinner className="size-3.5 shrink-0" />
-      <span className="flex min-w-0 items-center gap-1">
-        <span className="min-w-0 truncate" title={text}>
-          {text}
-        </span>
-        {startedAtMs ? (
-          <>
-            <span aria-hidden="true">·</span>
-            <Elapsed startedAtMs={startedAtMs} isZh={isZh} />
-          </>
-        ) : null}
-      </span>
+      <span>{isZh ? "正在发送…" : "Sending…"}</span>
     </div>
   );
 }

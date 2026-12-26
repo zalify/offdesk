@@ -14,44 +14,58 @@ const thread = (title: string, more: Partial<LocalAgentTaskRecord> = {}): LocalA
   updatedAt: 1,
   ...more,
 });
-const agent = { name: "Acme Dev", role: "Frontend" };
+const agent = {
+  id: "dev",
+  name: "Acme Dev",
+  terminalId: "own",
+  sessionIds: ["own", "t1"],
+  sessionTaskRefs: {},
+};
 
 describe("chatHeading", () => {
-  it("names the chat, then the agent and its role", () => {
-    expect(chatHeading({ thread: thread("Fix the cart"), agent, isZh: false })).toEqual({
-      title: "Fix the cart",
-      agentName: "Acme Dev",
-      detail: "Frontend",
-    });
-  });
-
-  it("says the agent's name once", () => {
-    for (const title of ["Acme Dev", "agy --conversation 4 ~/p/acme", ""]) {
-      const heading = chatHeading({ thread: thread(title), agent, displayRef: "ACM-1", isZh: true });
-      expect(heading).toEqual({ title: "Acme Dev", agentName: null, detail: "Frontend" });
+  it("names a task, with its number and whose it is under it", () => {
+    for (const heading of [
+      chatHeading({ thread: thread("ACM-12 · Fix the cart"), agent, isZh: false }),
+      chatHeading({ thread: thread("Fix the cart"), agent, displayRef: "ACM-12", isZh: false }),
+      chatHeading({
+        thread: thread("Fix the cart"),
+        agent: { ...agent, sessionTaskRefs: { t1: "ACM-12" } },
+        isZh: false,
+      }),
+    ]) {
+      expect(heading).toEqual({
+        title: "Fix the cart",
+        isPrimary: false,
+        taskRef: "ACM-12",
+        agentName: "Acme Dev",
+        place: null,
+      });
     }
   });
 
-  it("puts what it is doing now, and how far the plan is, before the role", () => {
-    const live = { state: "working" as const, summary: "正在执行 pnpm test" };
-    const steps = [{ status: "completed" }, { status: "in_progress" }, { status: "pending" }];
-    const base = { thread: thread("购物车"), agent, live, isZh: true };
-    expect(chatHeading(base).detail).toBe("正在运行命令");
-    expect(chatHeading({ ...base, steps }).detail).toBe("1/3 · 正在运行命令");
-    expect(chatHeading({ ...base, steps: [{ status: "completed" }] }).detail).toBe("正在运行命令");
+  it("gives an agent's own chat the agent's name, whatever its terminal is called", () => {
+    for (const title of ["Acme Dev", "agy --conversation 4 ~/p/acme", "", "Main line"]) {
+      expect(chatHeading({ thread: thread(title, { id: "own" }), agent, isZh: true })).toEqual({
+        title: "Acme Dev",
+        isPrimary: true,
+        taskRef: null,
+        agentName: null,
+        place: null,
+      });
+    }
   });
 
   it("with no agent, says what runs there and in which folder", () => {
-    expect(chatHeading({ thread: thread("Fix the cart"), agent: null, isZh: false }).detail).toBe(
-      "Claude Code · acme",
-    );
-    expect(chatHeading({ thread: thread(""), agent: null, isZh: true }).title).toBe("新对话");
-  });
-
-  it("adds the task's ref unless the title starts with it", () => {
-    const title = (t: string) =>
-      chatHeading({ thread: thread(t), agent, displayRef: "ACM-12", isZh: false }).title;
-    expect(title("Fix the cart")).toBe("ACM-12 Fix the cart");
-    expect(title("ACM-12 Fix the cart")).toBe("ACM-12 Fix the cart");
+    const heading = (title: string, displayRef?: string) =>
+      chatHeading({ thread: thread(title), agent: null, displayRef, isZh: true });
+    expect(heading("Fix the cart")).toMatchObject({
+      title: "Fix the cart",
+      agentName: null,
+      place: "Claude Code · acme",
+    });
+    expect(heading("").title).toBe("新对话");
+    // The number is said once
+    expect(heading("ACM-12 Fix the cart", "ACM-12").taskRef).toBeNull();
+    expect(heading("Fix the cart", "ACM-12").taskRef).toBe("ACM-12");
   });
 });

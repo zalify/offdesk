@@ -4,14 +4,16 @@ import type { LocalAgentTaskRecord } from "@offdesk/shared";
 import type { ChatHeading } from "@/lib/chatHeading";
 import { cn } from "@/lib/cn";
 import { isImeComposingEvent } from "@/lib/imeGuard";
+import { threadProject } from "@/lib/imInboxModel";
 import {
   Input,
+  ListAvatar,
   MenuPopoverPopup,
   Popover,
   PopoverTrigger,
   UnstyledAction,
 } from "@/components/odk-ui";
-import { AgentAvatarBadge } from "./PrecisionAgentDialogs.web";
+import { AgentPortrait } from "./AgentPortrait.web";
 import { ConversationAgentLogo, resolveConversationAgent } from "./PrecisionAgentIcon.web";
 import { ChatTitleMenu, type ChatOverview } from "./PrecisionChatSummary.web";
 import type { PrecisionAgentMember } from "./PrecisionDesktopShell.web";
@@ -63,12 +65,18 @@ export function PrecisionChatTitle({
     if (save && next && next !== thread.title) onRename?.(next);
   };
 
+  const logo = <ConversationAgentLogo agent={resolveConversationAgent(thread)} size={16} />;
+  const project = threadProject(thread);
   const avatar = agent ? (
-    <AgentAvatarBadge agent={agent} size="sm" className="size-8" />
+    <ListAvatar size="sm">
+      <AgentPortrait agent={agent} />
+    </ListAvatar>
+  ) : project ? (
+    <ListAvatar size="sm" text={project} mark={logo} />
   ) : (
-    <span className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-muted">
-      <ConversationAgentLogo agent={resolveConversationAgent(thread)} size={16} />
-    </span>
+    <ListAvatar size="sm" plain>
+      {logo}
+    </ListAvatar>
   );
 
   if (draft !== null) {
@@ -96,6 +104,9 @@ export function PrecisionChatTitle({
     );
   }
 
+  const under = [heading.taskRef, heading.agentName, heading.place].filter(
+    (part): part is string => Boolean(part),
+  );
   const text = (
     <>
       {avatar}
@@ -119,13 +130,18 @@ export function PrecisionChatTitle({
             />
           ) : null}
         </span>
-        {heading.agentName || heading.detail ? (
+        {under.length > 0 ? (
           <span className="truncate text-xs leading-4 text-foreground-muted">
-            {heading.agentName ? (
-              <span data-testid="precision-header-agent-name">{heading.agentName}</span>
-            ) : null}
-            {heading.agentName && heading.detail ? " · " : null}
-            {heading.detail}
+            {under.map((part, index) => (
+              <React.Fragment key={part}>
+                {index > 0 ? " · " : null}
+                {part === heading.agentName ? (
+                  <span data-testid="precision-header-agent-name">{part}</span>
+                ) : (
+                  part
+                )}
+              </React.Fragment>
+            ))}
           </span>
         ) : null}
       </span>
@@ -167,7 +183,8 @@ export function PrecisionChatTitle({
           isZh={isZh}
           onClose={() => setOpen(false)}
           onRename={
-            onRename
+            // An agent's own chat has the agent's name, which is changed in its profile
+            onRename && !heading.isPrimary
               ? () => {
                   renamingRef.current = true;
                 }

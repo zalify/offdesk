@@ -49,6 +49,7 @@ import {
 } from "@/components/odk-ui";
 import { answerChoices, waitingRunsByTerminal } from "@/lib/agentRunRequests";
 import { answerRunRequest } from "@/lib/answerRunRequest";
+import { approvalQuestion, resolveApprovalPromptPreview } from "@/lib/chatApprovalAndMcp";
 import type { BotGroupSummary } from "@/lib/botGroupsApi";
 import { useHubSnapshotCache } from "@/lib/computerView";
 import { useI18n } from "@/lib/i18n";
@@ -639,7 +640,9 @@ function WaitingCard({
     const said = run?.request?.prompt?.trim();
     const approval = live?.asks === "approval";
     const choices = run && said ? choicesOf(run, isZh) : [];
-    return { row, asks: live?.asks ?? "other", choices, detail: approval ? said : undefined };
+    const step =
+      approval && said && run?.request ? resolveApprovalPromptPreview(run.request, []) : null;
+    return { row, asks: live?.asks ?? "other", choices, step };
   });
   const first = asks.find((ask) => ask.row.agent || ask.choices.length > 0);
   const others = asks.filter((ask) => ask !== first);
@@ -652,10 +655,8 @@ function WaitingCard({
         <ListAsk
           testId={`message-waiting-${first.row.id}`}
           who={`${whoOf(first.row)} ${isZh ? wants[first.asks] : wantsEn[first.asks]}`}
-          question={
-            first.detail ? (isZh ? "要做这一步，可以吗？" : "OK to do this?") : first.row.preview
-          }
-          detail={first.detail}
+          question={first.step ? approvalQuestion(first.step, isZh) : first.row.preview}
+          detail={first.step?.command || undefined}
           choices={first.choices}
           open={first.asks === "question" ? (isZh ? "去回答" : "Answer") : isZh ? "看看" : "Look"}
           onOpen={() => onOpen(first.row)}

@@ -11,6 +11,15 @@ import {
   ActionsGroup,
   ActionsItem,
   ActionsMenu,
+  ComposerActions,
+  ComposerAsk,
+  ComposerAskOption,
+  ComposerAskOptions,
+  ComposerCard,
+  ComposerDock,
+  ComposerSeat,
+  ComposerSendButton,
+  ComposerTextarea,
   ConfirmDeleteDialog,
   DetailBar,
   DetailBarAction,
@@ -114,6 +123,8 @@ function ExamplePage() {
   const [group, setGroup] = useState("本周");
   const [pins, setPins] = useState(["网站开发", "写作", "测试"]);
   const [unfolded, setUnfolded] = useState(false);
+  const [draft, setDraft] = useState("");
+  const [asking, setAsking] = useState(true);
   const pin = (name: string) => ({
     id: name,
     title: name,
@@ -334,6 +345,45 @@ function ExamplePage() {
             <DetailBody className="gap-3">
               <p className="m-0 text-sm leading-relaxed">返回、展开、按钮大小都由组件决定。</p>
             </DetailBody>
+            <ComposerDock>
+              <ComposerSeat
+                figure={
+                  <AgentFigure
+                    agent={{ name: "数据分析" }}
+                    pose={asking ? "asking" : "done"}
+                    className="rounded-t-xl rounded-b-none"
+                  />
+                }
+              >
+                <span className="font-semibold">{asking ? "问你一件事" : "做完了"}</span>
+              </ComposerSeat>
+              <ComposerCard>
+                {asking ? (
+                  <ComposerAsk title="退款要不要算进月报？">
+                    <ComposerAskOptions>
+                      <ComposerAskOption
+                        label="算进去"
+                        detail="和财务一致"
+                        onChoose={() => setAsking(false)}
+                      />
+                      <ComposerAskOption
+                        label="单独列"
+                        detail="渠道之间更好比"
+                        onChoose={() => setAsking(false)}
+                      />
+                    </ComposerAskOptions>
+                  </ComposerAsk>
+                ) : null}
+                <ComposerTextarea
+                  value={draft}
+                  onChange={(event) => setDraft(event.target.value)}
+                  placeholder="发消息…"
+                />
+                <ComposerActions className="justify-end">
+                  <ComposerSendButton isZh disabled={!draft} onClick={() => setDraft("")} />
+                </ComposerActions>
+              </ComposerCard>
+            </ComposerDock>
             <ConfirmDeleteDialog
               name={open.title}
               open={deleting}
