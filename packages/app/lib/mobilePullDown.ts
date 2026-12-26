@@ -1,5 +1,6 @@
 import type { LocalAgentTaskRecord } from "@offdesk/shared";
 import type { BotGroupSummary } from "@/lib/botGroupsApi";
+import { collectDormantPtyTerminalIds } from "@/lib/botRuntimeMode";
 import { hubPrefsStorage } from "@/lib/hubPrefs";
 import type { PrecisionAgentMember } from "@/components/PrecisionDesktopShell.web";
 
@@ -122,7 +123,11 @@ export function resolveRecentMobileItems({
 }): ResolvedRecentItem[] {
   const agentById = new Map(agents.map((a) => [a.id, a] as const));
   const agentByThreadId = new Map<string, PrecisionAgentMember>();
+  const dormantPtyIds = collectDormantPtyTerminalIds(agents);
   for (const agent of agents) {
+    if (agent.structuredSessionId) {
+      agentByThreadId.set(agent.structuredSessionId, agent);
+    }
     if (agent.terminalId) agentByThreadId.set(agent.terminalId, agent);
     for (const sid of agent.sessionIds ?? []) {
       if (sid && !agentByThreadId.has(sid)) agentByThreadId.set(sid, agent);
@@ -137,6 +142,7 @@ export function resolveRecentMobileItems({
   const pushAgent = (agent: PrecisionAgentMember) => {
     if (out.length >= max || seenAgentIds.has(agent.id)) return;
     seenAgentIds.add(agent.id);
+    if (agent.structuredSessionId) seenThreadIds.add(agent.structuredSessionId);
     if (agent.terminalId) seenThreadIds.add(agent.terminalId);
     out.push({
       key: `agent:${agent.id}`,
@@ -148,6 +154,11 @@ export function resolveRecentMobileItems({
 
   const pushThread = (thread: LocalAgentTaskRecord) => {
     if (out.length >= max || seenThreadIds.has(thread.id)) return;
+    if (dormantPtyIds.has(thread.id)) {
+      const owner = agentByThreadId.get(thread.id);
+      if (owner) pushAgent(owner);
+      return;
+    }
     const owner = agentByThreadId.get(thread.id);
     if (owner) {
       pushAgent(owner);
@@ -219,9 +230,13 @@ export function filterPullDownResults({
     })
     .slice(0, 8);
 
-  const ownedThreadIds = new Set<string>();
+  const ownedThreadIds = collectDormantPtyTerminalIds(agents);
+  for (const a of agents) {
+    if (a.structuredSessionId) ownedThreadIds.add(a.structuredSessionId);
+  }
   for (const a of matchedAgents) {
     if (a.terminalId) ownedThreadIds.add(a.terminalId);
+    if (a.structuredSessionId) ownedThreadIds.add(a.structuredSessionId);
   }
 
   const matchedThreads = threads

@@ -256,6 +256,7 @@ export function filterThreadsByUnifiedScope(
   const scopedAgents = filterAgentsByUnifiedScope(agents, scopeId, unifiedSpaces);
   const scopedTermIds = new Set<string>();
   for (const agent of scopedAgents) {
+    if (agent.structuredSessionId) scopedTermIds.add(agent.structuredSessionId);
     if (agent.terminalId) scopedTermIds.add(agent.terminalId);
     for (const sid of agent.sessionIds ?? []) {
       if (sid) scopedTermIds.add(sid);

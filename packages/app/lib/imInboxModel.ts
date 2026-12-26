@@ -1,6 +1,10 @@
 import type { LocalAgentTaskRecord, TerminalInfo } from "@offdesk/shared";
 import type { BotGroupSummary } from "@/lib/botGroupsApi";
 import { formatBotDueCountdown } from "@/lib/botDueStatus";
+import {
+  collectDormantPtyTerminalIds,
+  resolveBotActiveThreadId,
+} from "@/lib/botRuntimeMode";
 import { buildAgentByTerminalMap } from "@/lib/pinnedUnreadFocus";
 import type { ThreadLiveActivity } from "@/lib/threadLiveActivity";
 import {
@@ -162,12 +166,13 @@ function computeDueBadge(
 }
 
 export function resolvePrimaryThreadIdForAgent(
-  agent: Pick<PrecisionAgentMember, "id" | "terminalId" | "sessionIds">,
+  agent: Pick<
+    PrecisionAgentMember,
+    "id" | "terminalId" | "sessionIds" | "runtimeMode" | "structuredSessionId"
+  >,
 ): string {
-  const tid = agent.terminalId?.trim();
-  if (tid) return tid;
-  const firstSession = agent.sessionIds?.find((sid) => Boolean(sid?.trim()));
-  if (firstSession) return firstSession.trim();
+  const active = resolveBotActiveThreadId(agent);
+  if (active) return active;
   return agent.id;
 }
 
@@ -344,13 +349,14 @@ export function buildImInboxRows(params: {
   });
 
   const agentByTid = buildAgentByTerminalMap(agents);
+  const dormantPtyIds = collectDormantPtyTerminalIds(agents);
   const seenRowIds = new Set<string>();
   const entries: Array<{ row: ImInboxRow; pinIndex: number }> = [];
 
   // 1. Threads (Bot primary/sub-session threads + regular threads)
   for (const thread of threads) {
     const id = thread.id;
-    if (!id || seenRowIds.has(id)) continue;
+    if (!id || seenRowIds.has(id) || dormantPtyIds.has(id)) continue;
     seenRowIds.add(id);
 
     const agent = agentByTid.get(id) ?? null;
@@ -478,7 +484,7 @@ export function buildImInboxRows(params: {
 
   // 2. Agents whose primary terminal is hibernated / not present in `threads`
   for (const agent of agents) {
-    const primaryTid = agent.terminalId?.trim() || "";
+    const primaryTid = resolveBotActiveThreadId(agent);
     const rowId = primaryTid || agent.id;
     if (!rowId || seenRowIds.has(rowId)) continue;
     const hasSeenSession = Boolean(

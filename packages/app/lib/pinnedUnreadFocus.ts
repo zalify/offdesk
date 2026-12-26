@@ -1,4 +1,5 @@
 import type { LocalAgentTaskRecord } from "@offdesk/shared";
+import { resolveBotActiveThreadId } from "@/lib/botRuntimeMode";
 import type { ThreadLiveActivity } from "@/lib/threadLiveActivity";
 import type { PrecisionAgentMember } from "@/components/PrecisionDesktopShell.web";
 import { cleanConversationTitle } from "@/components/PrecisionAgentIcon.web";
@@ -29,6 +30,7 @@ export function buildAgentByTerminalMap(
 ): Map<string, PrecisionAgentMember> {
   const map = new Map<string, PrecisionAgentMember>();
   for (const agent of agents) {
+    if (agent.structuredSessionId) map.set(agent.structuredSessionId, agent);
     if (agent.terminalId) map.set(agent.terminalId, agent);
     for (const sid of agent.sessionIds ?? []) {
       if (sid) map.set(sid, agent);
@@ -38,9 +40,15 @@ export function buildAgentByTerminalMap(
 }
 
 export function isAgentPinned(
-  agent: Pick<PrecisionAgentMember, "terminalId" | "sessionIds">,
+  agent: Pick<
+    PrecisionAgentMember,
+    "terminalId" | "sessionIds" | "runtimeMode" | "structuredSessionId"
+  >,
   pinnedSet: ReadonlySet<string>,
 ): boolean {
+  if (agent.structuredSessionId && pinnedSet.has(agent.structuredSessionId)) {
+    return true;
+  }
   if (agent.terminalId && pinnedSet.has(agent.terminalId)) return true;
   if (agent.sessionIds?.some((sid) => pinnedSet.has(sid))) return true;
   return false;
@@ -120,6 +128,9 @@ export function filterAgentsForFocusMode(params: {
 
   const pinnedIndexFor = (agent: PrecisionAgentMember): number => {
     let best = Number.POSITIVE_INFINITY;
+    if (agent.structuredSessionId && pinOrder.has(agent.structuredSessionId)) {
+      best = Math.min(best, pinOrder.get(agent.structuredSessionId)!);
+    }
     if (agent.terminalId && pinOrder.has(agent.terminalId)) {
       best = Math.min(best, pinOrder.get(agent.terminalId)!);
     }
@@ -172,8 +183,12 @@ export function summarizeAttentionTargets(params: {
   let otherWaiting = 0;
   let otherUnread = 0;
   for (const a of agents) {
-    const tid = a.terminalId || a.sessionIds?.[0] || a.id;
-    if (countedIds.has(tid) || a.sessionIds?.some((sid) => pinnedIds.has(sid))) {
+    const tid = resolveBotActiveThreadId(a) || a.id;
+    if (
+      countedIds.has(tid) ||
+      (a.structuredSessionId && pinnedIds.has(a.structuredSessionId)) ||
+      a.sessionIds?.some((sid) => pinnedIds.has(sid))
+    ) {
       continue;
     }
     const isWait = a.status === "waiting" || (a.waitingCount ?? 0) > 0;

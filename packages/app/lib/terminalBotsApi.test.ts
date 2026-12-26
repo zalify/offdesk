@@ -14,6 +14,8 @@ import {
   sendToDispatcher,
   listMachineAgents,
   markBotSeen,
+  normalizeBotRuntimeMode,
+  normalizeBotStructuredSessionId,
   restartBot,
   restoreTerminalBot,
   sendToBot,
@@ -21,6 +23,7 @@ import {
   startAgentRun,
   startSideChat,
   switchBotRuntime,
+  switchBotRuntimeMode,
   upgradeBotHooks,
   wakeBot,
 } from "./terminalBotsApi";
@@ -143,6 +146,71 @@ describe("switchBotRuntime / upgradeBotHooks", () => {
     request.mockResolvedValueOnce({ bot: { id: "b/1", sleep_state: "waking" } });
     await expect(upgradeBotHooks("b/1")).resolves.toEqual({ id: "b/1", sleep_state: "waking" });
     expect(request).toHaveBeenLastCalledWith("POST", "/api/terminal-bots/b%2F1/upgrade-hooks");
+  });
+});
+
+describe("switchBotRuntimeMode and runtime_mode defensive defaults", () => {
+  it("defensively defaults missing/unknown runtime_mode to pty and blank structured_session_id to null", () => {
+    expect(normalizeBotRuntimeMode(undefined)).toBe("pty");
+    expect(normalizeBotRuntimeMode(null)).toBe("pty");
+    expect(normalizeBotRuntimeMode("")).toBe("pty");
+    expect(normalizeBotRuntimeMode("pty")).toBe("pty");
+    expect(normalizeBotRuntimeMode("legacy")).toBe("pty");
+    expect(normalizeBotRuntimeMode("structured")).toBe("structured");
+
+    expect(normalizeBotStructuredSessionId(undefined)).toBeNull();
+    expect(normalizeBotStructuredSessionId(null)).toBeNull();
+    expect(normalizeBotStructuredSessionId("   ")).toBeNull();
+    expect(normalizeBotStructuredSessionId("  sess-42  ")).toBe("sess-42");
+  });
+
+  it("posts to /api/terminal-bots/{id}/runtime-mode with only defined optional fields", async () => {
+    const structuredRes = {
+      bot: {
+        id: "b/1",
+        runtime_mode: "structured",
+        structured_session_id: "sess-99",
+      },
+      structured_session_id: "sess-99",
+      resumed_session_ref: "claude-abc",
+    };
+    request.mockResolvedValueOnce(structuredRes);
+    await expect(
+      switchBotRuntimeMode("b/1", {
+        mode: "structured",
+        carry_context: true,
+      }),
+    ).resolves.toEqual(structuredRes);
+    expect(request).toHaveBeenLastCalledWith(
+      "POST",
+      "/api/terminal-bots/b%2F1/runtime-mode",
+      {
+        mode: "structured",
+        carry_context: true,
+      },
+    );
+
+    const ptyRes = {
+      bot: {
+        id: "b1",
+        runtime_mode: "pty",
+        structured_session_id: null,
+        terminal_id: "term-1",
+      },
+      structured_session_id: null,
+    };
+    request.mockResolvedValueOnce(ptyRes);
+    await expect(
+      switchBotRuntimeMode("b1", { mode: "pty", force: true }),
+    ).resolves.toEqual(ptyRes);
+    expect(request).toHaveBeenLastCalledWith(
+      "POST",
+      "/api/terminal-bots/b1/runtime-mode",
+      {
+        mode: "pty",
+        force: true,
+      },
+    );
   });
 });
 

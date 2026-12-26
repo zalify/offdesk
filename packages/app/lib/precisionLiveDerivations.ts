@@ -11,7 +11,11 @@ import {
   type RelayFailoverOverride,
 } from "@/lib/precisionSessionHelpers";
 import type { RelayFailoverController } from "@/lib/relayFailover";
-import type { TerminalBot } from "@/lib/terminalBotsApi";
+import {
+  normalizeBotRuntimeMode,
+  normalizeBotStructuredSessionId,
+  type TerminalBot,
+} from "@/lib/terminalBotsApi";
 import { mergeAgentSessionLinks } from "@/lib/agentSessionsStore";
 import {
   findPersonalTaskList,
@@ -343,6 +347,7 @@ export function deriveAgentMembers(
   hubBots: readonly TerminalBot[],
   agentRuns?: BrowserStateSnapshot["agent_runs"],
   liveTerminals?: BrowserStateSnapshot["terminals"],
+  liveAgentSessions?: BrowserStateSnapshot["agent_sessions"],
 ): PrecisionAgentMember[] {
   const activeRunStatusByTerminal = new Map<string, string>();
   for (const run of agentRuns ?? []) {
@@ -363,15 +368,44 @@ export function deriveAgentMembers(
             .map((t) => t.id),
         )
       : null;
+  const agentSessionById = new Map<
+    string,
+    NonNullable<BrowserStateSnapshot["agent_sessions"]>[number]
+  >();
+  for (const session of liveAgentSessions ?? []) {
+    if (session.id) agentSessionById.set(session.id, session);
+  }
   return hubBots
     .filter((b) => !b.archived_at)
     .map((bot) => {
+      const runtimeMode = normalizeBotRuntimeMode(bot.runtime_mode);
+      const structuredSessionId = normalizeBotStructuredSessionId(
+        bot.structured_session_id,
+      );
+      const isStructured =
+        runtimeMode === "structured" && Boolean(structuredSessionId);
+      const dormantPtyId =
+        isStructured &&
+        bot.terminal_id &&
+        bot.terminal_id !== structuredSessionId
+          ? bot.terminal_id
+          : null;
+      const effectiveTerminalId = isStructured
+        ? structuredSessionId!
+        : bot.terminal_id;
       const mergedLinks = mergeAgentSessionLinks(
         bot.id,
         bot.terminal_id,
         bot.sessions,
-      );
-      const sessionIds = mergedLinks.map((l) => l.terminal_id);
+      ).filter((l) => !dormantPtyId || l.terminal_id !== dormantPtyId);
+      const sessionIds = isStructured
+        ? [
+            structuredSessionId!,
+            ...mergedLinks
+              .map((l) => l.terminal_id)
+              .filter((id) => id !== structuredSessionId),
+          ]
+        : mergedLinks.map((l) => l.terminal_id);
       const sessionTaskRefs: Record<string, string> = {};
       const sessionScopes: Record<string, { scopeKey: string; scopeLabel?: string | null }> = {};
       for (const link of mergedLinks) {
@@ -391,6 +425,27 @@ export function deriveAgentMembers(
       let anyWaiting = false;
       const sessionStatuses: Record<string, "working" | "waiting" | "idle"> = {};
       for (const tid of sessionIds) {
+        const boundSession = agentSessionById.get(tid);
+        if (boundSession) {
+          if (boundSession.status === "asked") {
+            runningCount += 1;
+            waitingCount += 1;
+            anyWaiting = true;
+            sessionStatuses[tid] = "waiting";
+            continue;
+          }
+          if (
+            boundSession.status === "working" ||
+            boundSession.status === "starting"
+          ) {
+            runningCount += 1;
+            anyWorking = true;
+            sessionStatuses[tid] = "working";
+            continue;
+          }
+          sessionStatuses[tid] = "idle";
+          continue;
+        }
         const rs = activeRunStatusByTerminal.get(tid);
         if (rs === "working" || rs === "starting") {
           runningCount += 1;
@@ -415,16 +470,26 @@ export function deriveAgentMembers(
         if (bot.run_status === "waiting") {
           waitingCount = 1;
           anyWaiting = true;
-          if (bot.terminal_id) sessionStatuses[bot.terminal_id] = "waiting";
+          if (effectiveTerminalId) sessionStatuses[effectiveTerminalId] = "waiting";
         } else {
           anyWorking = true;
-          if (bot.terminal_id) sessionStatuses[bot.terminal_id] = "working";
+          if (effectiveTerminalId) sessionStatuses[effectiveTerminalId] = "working";
         }
       }
       const sleepState = bot.sleep_state ?? "active";
-      const hasAnyLiveSession = liveTerminalIds
-        ? sessionIds.some((tid) => liveTerminalIds.has(tid))
-        : bot.reachable !== false;
+      const boundStructuredSession = structuredSessionId
+        ? agentSessionById.get(structuredSessionId)
+        : undefined;
+      const hasLiveStructuredSession =
+        isStructured &&
+        (boundStructuredSession
+          ? boundStructuredSession.status !== "disconnected"
+          : bot.machine_online !== false);
+      const hasAnyLiveSession =
+        hasLiveStructuredSession ||
+        (liveTerminalIds
+          ? sessionIds.some((tid) => liveTerminalIds.has(tid))
+          : bot.reachable !== false);
       const status: PrecisionAgentMember["status"] = anyWaiting
         ? "waiting"
         : anyWorking ||
@@ -438,12 +503,14 @@ export function deriveAgentMembers(
               ? "idle"
               : sleepState === "wake_failed"
                 ? "offline"
-                : bot.reachable !== false || hasAnyLiveSession
+                : hasLiveStructuredSession ||
+                    bot.reachable !== false ||
+                    hasAnyLiveSession
                   ? "idle"
                   : "offline";
       return {
         id: bot.id,
-        terminalId: bot.terminal_id,
+        terminalId: effectiveTerminalId,
         machineId: bot.machine_id,
         name: bot.name,
         handle: bot.handle,
@@ -477,6 +544,9 @@ export function deriveAgentMembers(
         waitingCount,
         embedSessionCount: bot.embed_session_count ?? 0,
         activeRoutineCount: bot.active_routine_count ?? 0,
+        runtimeMode,
+        structuredSessionId,
+        dormantPtyTerminalId: dormantPtyId,
         archivedAt: bot.archived_at ?? null,
       };
     });
@@ -520,6 +590,10 @@ export function deriveArchivedAgentMembers(
     waitingCount: 0,
     embedSessionCount: bot.embed_session_count ?? 0,
     activeRoutineCount: bot.active_routine_count ?? 0,
+    runtimeMode: normalizeBotRuntimeMode(bot.runtime_mode),
+    structuredSessionId: normalizeBotStructuredSessionId(
+      bot.structured_session_id,
+    ),
     archivedAt: bot.archived_at ?? null,
   }));
 }
@@ -607,6 +681,9 @@ function agentMemberEqual(
     a.waitingCount === b.waitingCount &&
     a.embedSessionCount === b.embedSessionCount &&
     a.activeRoutineCount === b.activeRoutineCount &&
+    a.runtimeMode === b.runtimeMode &&
+    a.structuredSessionId === b.structuredSessionId &&
+    a.dormantPtyTerminalId === b.dormantPtyTerminalId &&
     a.archivedAt === b.archivedAt &&
     stringArraysEqual(a.sessionIds, b.sessionIds) &&
     stringRecordsEqual(a.sessionTaskRefs, b.sessionTaskRefs) &&

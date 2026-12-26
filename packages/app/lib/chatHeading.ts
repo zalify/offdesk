@@ -29,7 +29,13 @@ export function chatHeading({
   thread: LocalAgentTaskRecord;
   agent: Pick<
     PrecisionAgentMember,
-    "id" | "name" | "terminalId" | "sessionIds" | "sessionTaskRefs"
+    | "id"
+    | "name"
+    | "terminalId"
+    | "sessionIds"
+    | "sessionTaskRefs"
+    | "runtimeMode"
+    | "structuredSessionId"
   > | null;
   /** The number of the task it was started from (`OFF-12`). */
   displayRef?: string | null;

@@ -63,6 +63,10 @@ import {
   type UnifiedSpace,
 } from "@/lib/unifiedSpaces";
 import {
+  resolveBotActiveThreadId,
+} from "@/lib/botRuntimeMode";
+import type { TerminalBotRuntimeMode } from "@/lib/terminalBotsApi";
+import {
   resolvePinnedThreadEntries,
   summarizeAttentionTargets,
 } from "@/lib/pinnedUnreadFocus";
@@ -191,6 +195,12 @@ export interface PrecisionAgentMember {
   embedSessionCount?: number;
   /** Number of active scheduled routines configured on this Bot. */
   activeRoutineCount?: number;
+  /** Execution channel: `"pty"` (default) or `"structured"` (native headless agent_session). */
+  runtimeMode?: TerminalBotRuntimeMode;
+  /** Bound native structured `agent_session` ID when `runtimeMode === "structured"`, else null. */
+  structuredSessionId?: string | null;
+  /** Distinct dormant PTY `terminal_id` suppressed from lists while running in `"structured"` mode. */
+  dormantPtyTerminalId?: string | null;
   /** Epoch ms when the Bot was archived; null/undefined while active. */
   archivedAt?: number | null;
 }
@@ -970,6 +980,7 @@ export function PrecisionDesktopShell({
   const agentByTerminalId = useMemo(() => {
     const direct = new Map<string, PrecisionAgentMember>();
     for (const a of agents) {
+      if (a.structuredSessionId) direct.set(a.structuredSessionId, a);
       if (a.terminalId) direct.set(a.terminalId, a);
       for (const sid of a.sessionIds ?? []) {
         if (sid) direct.set(sid, a);
@@ -1359,13 +1370,14 @@ export function PrecisionDesktopShell({
         setAgentViewMode("workspace");
       } else {
         setAgentViewMode("thread");
+        const fallbackTid = resolveBotActiveThreadId(agent);
         if (onSelectAgent) {
           onSelectAgent(agent);
-        } else if (controlledThreadId === undefined) {
+        } else if (controlledThreadId === undefined && fallbackTid) {
           setInternalState((prev) => ({
             ...prev,
             activeNav: "bots",
-            activeThreadId: agent.terminalId,
+            activeThreadId: fallbackTid,
           }));
         }
       }
@@ -1427,7 +1439,8 @@ export function PrecisionDesktopShell({
         handleSelectThread(matched);
         return;
       }
-      if (!agent.terminalId?.trim() && renderAgentWorkspace) {
+      const primaryTid = resolveBotActiveThreadId(agent);
+      if (!primaryTid && renderAgentWorkspace) {
         setAgentWorkspaceInitialTab("sessions");
         setAgentViewMode("workspace");
         if (controlledNav === undefined) {
@@ -1441,11 +1454,11 @@ export function PrecisionDesktopShell({
       setAgentViewMode("thread");
       if (onSelectAgent) {
         onSelectAgent(agent);
-      } else if (controlledThreadId === undefined && agent.terminalId) {
+      } else if (controlledThreadId === undefined && primaryTid) {
         setInternalState((prev) => ({
           ...prev,
           activeNav: "chat",
-          activeThreadId: agent.terminalId,
+          activeThreadId: primaryTid,
         }));
       }
       if (controlledNav !== "chat") {

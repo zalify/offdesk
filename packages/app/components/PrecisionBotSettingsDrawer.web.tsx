@@ -18,6 +18,7 @@ import {
   Plus,
   RotateCcw,
   Sparkles,
+  Terminal,
   Trash2,
   Zap,
 } from "lucide-react";
@@ -50,10 +51,14 @@ import {
   setSharedQueryData,
 } from "@/lib/queryClient";
 import {
+  normalizeBotRuntimeMode,
   patchTerminalBot,
   restartBot,
+  switchBotRuntimeMode,
   type RestartBotOptions,
+  type SwitchBotRuntimeModeResponse,
   type TerminalBot,
+  type TerminalBotRuntimeMode,
 } from "@/lib/terminalBotsApi";
 import { showNotice } from "@/lib/workspaceToast";
 import {
@@ -72,6 +77,7 @@ import {
   MenuItem,
   MenuPopup,
   MenuTrigger,
+  NoticeBanner,
   SegmentedControl,
   SegmentedControlItem,
   Select,
@@ -131,6 +137,15 @@ export interface PrecisionBotSettingsDrawerProps {
       force?: boolean;
     },
   ) => Promise<void> | void;
+  /** Switches the Bot's execution channel (`pty` <-> `structured`) and rebinds the active chat thread. */
+  onSwitchRuntimeMode?: (
+    agentId: string,
+    options: {
+      mode: TerminalBotRuntimeMode;
+      carryContext: boolean;
+      force?: boolean;
+    },
+  ) => Promise<SwitchBotRuntimeModeResponse | void> | void;
   /** Optional custom callback when clicking "Switch Engine" (falls back to built-in dialog when `onSwitchRuntime` is set). */
   onSwitchEngine?: () => void;
   /** Opens the Dossier panel focused on Soul, Memory v2, or Self-Learning. */
@@ -313,6 +328,123 @@ function DrawerRow({
   return inner;
 }
 
+export interface BotRuntimeModeSwitchDialogProps {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  agentName: string;
+  targetMode: TerminalBotRuntimeMode;
+  carryContext: boolean;
+  onCarryContextChange: (next: boolean) => void;
+  switching?: boolean;
+  error?: string | null;
+  isZh: boolean;
+  onConfirm: () => void;
+}
+
+/**
+ * Confirmation dialog for switching a Bot's execution channel between
+ * Terminal PTY (`pty`) and Native Structured (`structured`).
+ */
+export function BotRuntimeModeSwitchDialog({
+  open,
+  onOpenChange,
+  agentName,
+  targetMode,
+  carryContext,
+  onCarryContextChange,
+  switching = false,
+  error = null,
+  isZh,
+  onConfirm,
+}: BotRuntimeModeSwitchDialogProps) {
+  const toStructured = targetMode === "structured";
+  return (
+    <Dialog
+      open={open}
+      onOpenChange={(next) => {
+        if (!next && switching) return;
+        onOpenChange(next);
+      }}
+      maxWidth="sm"
+      data-testid="bot-drawer-switch-runtime-mode-dialog"
+    >
+      <DialogHeader>
+        <DialogTitle>
+          {toStructured
+            ? isZh
+              ? "切到原生结构化模式？"
+              : "Switch to Native Structured mode?"
+            : isZh
+              ? "切回终端 PTY 模式？"
+              : "Switch back to Terminal PTY mode?"}
+        </DialogTitle>
+        <DialogDescription>
+          {toStructured
+            ? isZh
+              ? `将优雅停止 ${agentName} 当前的终端运行通道，并在原生结构化通道（免终端、秒切模型）中无缝恢复对话。切换完全可逆，随时可切回终端 PTY。`
+              : `Gracefully stops ${agentName}'s current PTY terminal and seamlessly resumes the conversation in Native Structured mode (terminal-free, instant model switching). Fully reversible anytime.`
+            : isZh
+              ? `将优雅停止 ${agentName} 当前的原生结构化会话，并在目标电脑的 PTY 终端中无缝恢复对话。切换完全可逆，随时可再次切回原生结构化模式。`
+              : `Gracefully stops ${agentName}'s current Native Structured session and seamlessly resumes the conversation in a PTY terminal on the host machine. Fully reversible anytime.`}
+        </DialogDescription>
+      </DialogHeader>
+      <DialogBody>
+        <label className="flex cursor-pointer items-center gap-2 text-xs text-foreground-secondary">
+          <Checkbox
+            checked={carryContext}
+            disabled={switching}
+            data-testid="bot-drawer-runtime-mode-carry-context"
+            onCheckedChange={(checked) => onCarryContextChange(Boolean(checked))}
+          />
+          <span>
+            {isZh ? "携带当前对话上下文" : "Carry current conversation context"}
+          </span>
+        </label>
+        {error ? (
+          <NoticeBanner
+            tone="danger"
+            data-testid="bot-drawer-runtime-mode-error-banner"
+            title={error}
+          />
+        ) : null}
+      </DialogBody>
+      <DialogFooter>
+        <Button
+          variant="outline"
+          size="sm"
+          disabled={switching}
+          data-testid="bot-drawer-switch-runtime-mode-cancel"
+          onClick={() => onOpenChange(false)}
+        >
+          {isZh ? "取消" : "Cancel"}
+        </Button>
+        <Button
+          variant="primary"
+          size="sm"
+          disabled={switching}
+          data-testid="bot-drawer-switch-runtime-mode-confirm"
+          onClick={onConfirm}
+        >
+          {switching ? <Spinner className="size-3.5" /> : null}
+          <span>
+            {switching
+              ? isZh
+                ? "切换中…"
+                : "Switching…"
+              : toStructured
+                ? isZh
+                  ? "确认切到原生结构化模式"
+                  : "Switch to Native Structured"
+                : isZh
+                  ? "确认切回终端 PTY"
+                  : "Switch to Terminal PTY"}
+          </span>
+        </Button>
+      </DialogFooter>
+    </Dialog>
+  );
+}
+
 /**
  * Orca-inspired Right-Side Bot Quick-Settings Drawer.
  * Backed 100% by `@/components/odk-ui` (`Sheet`, `Switch`, `Dialog`, `Button`, etc.).
@@ -325,6 +457,7 @@ export function PrecisionBotSettingsDrawer({
   skillsSection,
   onOpenManageAgents,
   onSwitchRuntime,
+  onSwitchRuntimeMode,
   onSwitchEngine,
   onOpenDossier,
   onEditProfile,
@@ -347,6 +480,14 @@ export function PrecisionBotSettingsDrawer({
   const [targetEngine, setTargetEngine] = useState<BotRuntimeEngine>("claude");
   const [carryContext, setCarryContext] = useState(true);
   const [switchingEngine, setSwitchingEngine] = useState(false);
+
+  // Switch Runtime Mode (PTY <-> Native Structured) dialog state
+  const [switchRuntimeModeOpen, setSwitchRuntimeModeOpen] = useState(false);
+  const [targetRuntimeMode, setTargetRuntimeMode] =
+    useState<TerminalBotRuntimeMode>("structured");
+  const [runtimeModeCarryContext, setRuntimeModeCarryContext] = useState(true);
+  const [switchingRuntimeMode, setSwitchingRuntimeMode] = useState(false);
+  const [runtimeModeError, setRuntimeModeError] = useState<string | null>(null);
 
   // Add/Edit Routine dialog state
   const [routineDialogOpen, setRoutineDialogOpen] = useState(false);
@@ -651,6 +792,82 @@ export function PrecisionBotSettingsDrawer({
     }
   }, [agent, carryContext, isZh, onSwitchRuntime, switchingEngine, targetEngine]);
 
+  const handleOpenSwitchRuntimeMode = useCallback(() => {
+    if (!agent) return;
+    const currentMode = normalizeBotRuntimeMode(agent.runtimeMode);
+    setTargetRuntimeMode(currentMode === "structured" ? "pty" : "structured");
+    setRuntimeModeCarryContext(true);
+    setRuntimeModeError(null);
+    setSwitchRuntimeModeOpen(true);
+  }, [agent]);
+
+  const handleConfirmSwitchRuntimeMode = useCallback(async () => {
+    if (!agent || switchingRuntimeMode) return;
+    setSwitchingRuntimeMode(true);
+    setRuntimeModeError(null);
+    try {
+      const shouldForce = resolveRuntimeSwitchForce(agent.status, false);
+      if (onSwitchRuntimeMode) {
+        const res = await onSwitchRuntimeMode(agent.id, {
+          mode: targetRuntimeMode,
+          carryContext: runtimeModeCarryContext,
+          ...(shouldForce ? { force: true } : {}),
+        });
+        if (res?.bot) {
+          setSharedQueryData<TerminalBot[]>(
+            odkQueryKeys.hubBots(),
+            (prev) => prev.map((b) => (b.id === res.bot.id ? res.bot : b)),
+            [],
+          );
+          onBotPatched?.(res.bot);
+        }
+      } else {
+        const res = await switchBotRuntimeMode(agent.id, {
+          mode: targetRuntimeMode,
+          carry_context: runtimeModeCarryContext,
+          ...(shouldForce ? { force: true } : {}),
+        });
+        if (res?.bot) {
+          setSharedQueryData<TerminalBot[]>(
+            odkQueryKeys.hubBots(),
+            (prev) => prev.map((b) => (b.id === res.bot.id ? res.bot : b)),
+            [],
+          );
+          onBotPatched?.(res.bot);
+        }
+        showNotice(
+          isZh
+            ? targetRuntimeMode === "structured"
+              ? "已切到原生结构化模式（免终端）"
+              : "已切回终端 PTY 模式"
+            : targetRuntimeMode === "structured"
+              ? "Switched to Native Structured mode"
+              : "Switched back to Terminal PTY mode",
+        );
+      }
+      setSwitchRuntimeModeOpen(false);
+    } catch (err) {
+      const msg =
+        err instanceof Error
+          ? err.message
+          : isZh
+            ? "切换运行通道失败，请重试"
+            : "Failed to switch runtime mode";
+      setRuntimeModeError(msg);
+      showNotice(msg, { tone: "error" });
+    } finally {
+      setSwitchingRuntimeMode(false);
+    }
+  }, [
+    agent,
+    isZh,
+    onBotPatched,
+    onSwitchRuntimeMode,
+    runtimeModeCarryContext,
+    switchingRuntimeMode,
+    targetRuntimeMode,
+  ]);
+
   const handleRestartBot = useCallback(
     async (opts: { force: boolean; fresh: boolean }) => {
       if (!agent || restartingMode) return;
@@ -716,6 +933,8 @@ export function PrecisionBotSettingsDrawer({
   const statusBadge = resolveBotStatusBadge(agent, isZh);
   const notifPrefs = resolveBotNotificationPrefs(agent);
   const autoHibernateEnabled = !agent.keepAwake;
+  const currentRuntimeMode = normalizeBotRuntimeMode(agent.runtimeMode);
+  const isStructuredMode = currentRuntimeMode === "structured";
 
   const routineKindOptions: Record<RoutineKind, string> = {
     patrol: isZh ? "巡检 (patrol)" : "Patrol",
@@ -749,6 +968,17 @@ export function PrecisionBotSettingsDrawer({
                     <StatusDot tone={statusBadge.tone} size="xs" />
                     <span>{statusBadge.label}</span>
                   </Badge>
+                  {isStructuredMode ? (
+                    <Badge
+                      variant="outline"
+                      size="sm"
+                      data-testid="bot-drawer-header-runtime-badge"
+                      className="gap-1"
+                    >
+                      <Sparkles size={10} />
+                      <span>{isZh ? "原生结构化" : "Structured"}</span>
+                    </Badge>
+                  ) : null}
                 </div>
                 <SheetDescription className="flex items-center gap-2 text-xs text-foreground-muted">
                   {agent.handle ? (
@@ -818,6 +1048,71 @@ export function PrecisionBotSettingsDrawer({
                     ) : undefined
                   }
                 />
+                <div
+                  data-testid="bot-drawer-runtime-mode-row"
+                  className="flex flex-col gap-2 px-3 py-2.5"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex min-w-0 items-center gap-2.5">
+                      <span className="shrink-0 text-foreground-muted">
+                        {isStructuredMode ? (
+                          <Sparkles size={14} />
+                        ) : (
+                          <Terminal size={14} />
+                        )}
+                      </span>
+                      <span className="truncate text-[13px] font-medium leading-snug text-foreground">
+                        {isZh ? "运行通道" : "Runtime Mode"}
+                      </span>
+                    </div>
+                    <Badge
+                      variant={isStructuredMode ? "success" : "secondary"}
+                      size="sm"
+                      data-testid="bot-drawer-runtime-mode-badge"
+                      className="shrink-0"
+                    >
+                      {isStructuredMode
+                        ? isZh
+                          ? "原生结构化（免终端）"
+                          : "Native Structured (No PTY)"
+                        : isZh
+                          ? "终端 PTY"
+                          : "Terminal PTY"}
+                    </Badge>
+                  </div>
+                  <div className="flex flex-wrap items-center justify-between gap-2 pl-[24px]">
+                    <span className="min-w-0 flex-1 text-[11.5px] leading-snug text-foreground-muted">
+                      {isStructuredMode
+                        ? isZh
+                          ? "免终端直连，秒切模型，可随时切回终端"
+                          : "Terminal-free chat with instant model switching"
+                        : isZh
+                          ? "运行在传统 PTY 终端，可随时切为原生结构化"
+                          : "Runs in a PTY terminal; switch anytime"}
+                    </span>
+                    <Button
+                      variant="outline"
+                      size="xs"
+                      disabled={
+                        switchingRuntimeMode || agent.machineOnline === false
+                      }
+                      data-testid="bot-drawer-switch-runtime-mode"
+                      className="shrink-0 gap-1"
+                      onClick={handleOpenSwitchRuntimeMode}
+                    >
+                      <ArrowLeftRight size={11} />
+                      <span>
+                        {isStructuredMode
+                          ? isZh
+                            ? "切回终端 PTY"
+                            : "Switch to Terminal PTY"
+                          : isZh
+                            ? "切到原生结构化模式"
+                            : "Switch to Native Structured"}
+                      </span>
+                    </Button>
+                  </div>
+                </div>
                 <DrawerRow
                   icon={<Laptop size={14} />}
                   title={isZh ? "所属电脑" : "Machine"}
@@ -1501,6 +1796,23 @@ export function PrecisionBotSettingsDrawer({
           </DialogFooter>
         </Dialog>
       ) : null}
+
+      {/* Switch Runtime Mode (PTY <-> Native Structured) Dialog */}
+      <BotRuntimeModeSwitchDialog
+        open={switchRuntimeModeOpen}
+        onOpenChange={(next) => {
+          setSwitchRuntimeModeOpen(next);
+          if (!next) setRuntimeModeError(null);
+        }}
+        agentName={agent.name}
+        targetMode={targetRuntimeMode}
+        carryContext={runtimeModeCarryContext}
+        onCarryContextChange={setRuntimeModeCarryContext}
+        switching={switchingRuntimeMode}
+        error={runtimeModeError}
+        isZh={isZh}
+        onConfirm={() => void handleConfirmSwitchRuntimeMode()}
+      />
 
       {/* Fresh Restart (Clear Context) Confirmation Dialog */}
       <Dialog
