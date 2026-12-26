@@ -42,6 +42,15 @@ import {
   resolveMobileFormFactor,
 } from "@/lib/mobileFormFactor";
 import {
+  readStoredRecentEntries,
+  recordRecentMobileEntry,
+  type StoredRecentEntry,
+} from "@/lib/mobilePullDown";
+import {
+  PrecisionMobilePullDownArea,
+  PrecisionMobilePullDownTray,
+} from "./PrecisionMobilePullDownTray.web";
+import {
   useMobileBackHandler,
   useMobileBackNavigation,
   type MobileShellModalKind,
@@ -491,9 +500,19 @@ export function PrecisionMobileShell({
     [pinnedEntries, scopedAgents, regularThreads, threadLiveActivityById],
   );
 
+  const [pullDownTrayOpen, setPullDownTrayOpen] = useState(false);
+  const [recentMobileEntries, setRecentMobileEntries] = useState<StoredRecentEntry[]>(() =>
+    readStoredRecentEntries(),
+  );
+
   const handleSelectInboxThread = useCallback(
     (rec: LocalAgentTaskRecord) => {
       const owner = agentByTerminalId.get(rec.id) ?? null;
+      setRecentMobileEntries(
+        recordRecentMobileEntry(
+          owner ? { kind: "agent", id: owner.id } : { kind: "thread", id: rec.id },
+        ),
+      );
       setSelectedAgentId(owner ? owner.id : null);
       onSelectThread(rec);
       setManageAgentsOpen(false);
@@ -506,6 +525,7 @@ export function PrecisionMobileShell({
 
   const handleSelectInboxAgent = useCallback(
     (agent: PrecisionAgentMember) => {
+      setRecentMobileEntries(recordRecentMobileEntry({ kind: "agent", id: agent.id }));
       setSelectedAgentId(agent.id);
       const matched = resolveAgentPrimaryThread(agent, sortedThreads);
       if (matched) {
@@ -843,6 +863,7 @@ export function PrecisionMobileShell({
 
   const listSegment: "chat" | "bots" = activeNav === "bots" ? "bots" : "chat";
   const openAgentFromList = (agent: PrecisionAgentMember) => {
+    setRecentMobileEntries(recordRecentMobileEntry({ kind: "agent", id: agent.id }));
     setManageAgentsOpen(false);
     setSelectedAgentId(agent.id);
     const matched = resolveAgentPrimaryThread(agent, sortedThreads);
@@ -893,69 +914,74 @@ export function PrecisionMobileShell({
     });
   }
   const messageColumn = (welcome?: ReactNode) => (
-    <PrecisionMessageColumn
-      segment={listSegment}
-      onSegmentChange={handleSelectListSegment}
-      search={messageSearch}
-      create={createChoices}
-      welcome={welcome}
-      messages={{
-        threads: regularThreads,
-        agents: scopedAgents,
-        botGroups: scopedBotGroups,
-        pinnedThreadIds,
-        threadForks,
-        threadLiveActivityById,
-        activeThreadId: activeBotGroupId ? null : (activeThread?.id ?? null),
-        activeBotGroupId,
-        onSelectThread: handleSelectInboxThread,
-        onSelectAgent: handleSelectInboxAgent,
-        onSelectBotGroup: onSelectBotGroup ? handleSelectInboxBotGroup : undefined,
-        connection,
-        onOpenConnection: onRelayClick,
-        nowMs,
-        onTogglePinThread: togglePinThread,
-        onReorderPinnedThreads: reorderPinnedThreads,
-        onRenameThread,
-        onStartAgentThread: startAgentSession,
-        onBranchThread,
-        onOpenAgentProfile: canOpenProfile ? openAgentProfile : undefined,
-        onUnnestThread,
-        onForkThreadToBot,
-        onAdoptThread,
-        onHandoffThread,
-        onDeleteThread,
-      }}
-      agents={{
-        agents: scopedAgents,
-        archivedAgents,
-        threadLiveActivityById,
-        selectedAgentId: activeAgent?.id ?? null,
-        groupOrder: mobileBotGroupOrder,
-        onSelectAgent: openAgentFromList,
-        onNewAgent,
-        manage: {
-          active: manageAgentsOpen,
-          onOpen: () => {
-            setBotChatOpen(false);
-            setAgentWorkspaceOpen(false);
-            setPhoneInboxChatOpen(false);
-            setFoldableStageOpen(false);
-            setManageAgentsOpen(true);
+    <PrecisionMobilePullDownArea
+      enabled={!welcome && !pullDownTrayOpen}
+      onTrigger={() => setPullDownTrayOpen(true)}
+    >
+      <PrecisionMessageColumn
+        segment={listSegment}
+        onSegmentChange={handleSelectListSegment}
+        search={messageSearch}
+        create={createChoices}
+        welcome={welcome}
+        messages={{
+          threads: regularThreads,
+          agents: scopedAgents,
+          botGroups: scopedBotGroups,
+          pinnedThreadIds,
+          threadForks,
+          threadLiveActivityById,
+          activeThreadId: activeBotGroupId ? null : (activeThread?.id ?? null),
+          activeBotGroupId,
+          onSelectThread: handleSelectInboxThread,
+          onSelectAgent: handleSelectInboxAgent,
+          onSelectBotGroup: onSelectBotGroup ? handleSelectInboxBotGroup : undefined,
+          connection,
+          onOpenConnection: onRelayClick,
+          nowMs,
+          onTogglePinThread: togglePinThread,
+          onReorderPinnedThreads: reorderPinnedThreads,
+          onRenameThread,
+          onStartAgentThread: startAgentSession,
+          onBranchThread,
+          onOpenAgentProfile: canOpenProfile ? openAgentProfile : undefined,
+          onUnnestThread,
+          onForkThreadToBot,
+          onAdoptThread,
+          onHandoffThread,
+          onDeleteThread,
+        }}
+        agents={{
+          agents: scopedAgents,
+          archivedAgents,
+          threadLiveActivityById,
+          selectedAgentId: activeAgent?.id ?? null,
+          groupOrder: mobileBotGroupOrder,
+          onSelectAgent: openAgentFromList,
+          onNewAgent,
+          manage: {
+            active: manageAgentsOpen,
+            onOpen: () => {
+              setBotChatOpen(false);
+              setAgentWorkspaceOpen(false);
+              setPhoneInboxChatOpen(false);
+              setFoldableStageOpen(false);
+              setManageAgentsOpen(true);
+            },
           },
-        },
-        onStartAgentThread: startAgentSession,
-        onOpenAgentProfile: canOpenProfile ? openAgentProfile : undefined,
-        onSetAgentGroup,
-        onReorderGroups:
-          activeSpaceObj?.localSpaceId && onUpdateBotGroupOrder
-            ? (order) => onUpdateBotGroupOrder(activeSpaceObj.id, order)
-            : undefined,
-        onArchiveAgent,
-        onLoadArchivedAgents,
-        onRestoreAgent,
-      }}
-    />
+          onStartAgentThread: startAgentSession,
+          onOpenAgentProfile: canOpenProfile ? openAgentProfile : undefined,
+          onSetAgentGroup,
+          onReorderGroups:
+            activeSpaceObj?.localSpaceId && onUpdateBotGroupOrder
+              ? (order) => onUpdateBotGroupOrder(activeSpaceObj.id, order)
+              : undefined,
+          onArchiveAgent,
+          onLoadArchivedAgents,
+          onRestoreAgent,
+        }}
+      />
+    </PrecisionMobilePullDownArea>
   );
 
   const manageAgentsContent = (
@@ -1474,6 +1500,39 @@ export function PrecisionMobileShell({
       </Sheet>
 
       {pageOverlays}
+      <PrecisionMobilePullDownTray
+        open={pullDownTrayOpen}
+        onOpenChange={setPullDownTrayOpen}
+        agents={scopedAgents}
+        threads={regularThreads}
+        botGroups={scopedBotGroups}
+        recentEntries={recentMobileEntries}
+        unreadOnly={messageSearch.unreadOnly}
+        onSelectAgent={handleSelectInboxAgent}
+        onSelectThread={handleSelectInboxThread}
+        onSelectBotGroup={onSelectBotGroup ? handleSelectInboxBotGroup : undefined}
+        onNewChat={
+          onNewChat
+            ? () => {
+                onNewChat();
+                if (!isFoldable) setPhoneInboxChatOpen(true);
+              }
+            : undefined
+        }
+        onNewAgent={onNewAgent}
+        onManageAgents={() => {
+          setBotChatOpen(false);
+          setAgentWorkspaceOpen(false);
+          setPhoneInboxChatOpen(false);
+          setFoldableStageOpen(false);
+          setManageAgentsOpen(true);
+        }}
+        onToggleUnreadOnly={() => {
+          setActiveNav("chat");
+          messageSearch.setUnreadOnly(!messageSearch.unreadOnly);
+        }}
+        nativeSafeAreaHandled={nativeSafeAreaHandled}
+      />
       {exitHintToast}
     </div>
   );
