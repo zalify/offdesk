@@ -1,6 +1,6 @@
 ---
 name: offdesk
-description: Use the `offdesk` CLI when running inside an Offdesk terminal (`$OFFDESK_TERMINAL_ID` is set) or when the user asks to deliver interactive artifacts/wireframes, todos, notes/memos, or tables, open or drive the live agent browser, share local file download links, read encrypted vault secrets, report run progress, communicate with other terminals/agents, or orchestrate complex parallel Bot tasks with `swarm` in Antigravity (`agy`).
+description: Use the `offdesk` CLI when running inside an Offdesk terminal (`$OFFDESK_TERMINAL_ID` is set) or when the user asks to deliver interactive artifacts/wireframes, todos, notes/memos, or tables, open or drive the live agent browser, share local file download links, read encrypted vault secrets, report run progress, communicate with other terminals/agents, record recurring friction or improvement opportunities (`offdesk improve`), consult a heterogeneous Second Brain model (`offdesk consult`) on major architecture/tradeoff/stuck/high-risk decisions, or orchestrate complex parallel Bot tasks with `swarm` in Antigravity (`agy`).
 ---
 <!-- managed-by: offdesk-cli v{{VERSION}} -->
 

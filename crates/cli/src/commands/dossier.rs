@@ -162,6 +162,10 @@ struct Dossier {
     /// field sends none: every change then counts as someone else's).
     #[serde(default)]
     others_version: Option<i64>,
+    /// Built-in Hub dossier template revision; bumps when Offdesk adds new built-in
+    /// Bot capabilities so running sessions receive a minimal diff automatically.
+    #[serde(default)]
+    template_version: i64,
     text: String,
 }
 
@@ -254,6 +258,13 @@ pub struct Cache {
     /// The newest version this terminal's agent was shown.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub printed_version: Option<i64>,
+    /// The newest built-in Hub template version this terminal's agent was shown.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub template_version: i64,
+}
+
+fn is_zero(v: &i64) -> bool {
+    *v == 0
 }
 
 /// `$XDG_CACHE_HOME`, else `~/.cache`.
@@ -316,18 +327,25 @@ pub fn write_cache(path: &Path, cache: &Cache) -> std::io::Result<()> {
 /// - the whole dossier when there is no baseline to diff against (nothing printed in this
 ///   terminal yet) or the changes are most of it.
 fn decide(fetched: &Dossier, previous: Option<&Cache>, changed: bool) -> (Option<String>, Cache) {
-    let full = Cache { version: fetched.version, text: fetched.text.clone(), printed_version: Some(fetched.version) };
+    let full = Cache {
+        version: fetched.version,
+        text: fetched.text.clone(),
+        printed_version: Some(fetched.version),
+        template_version: fetched.template_version,
+    };
     if !changed {
         return (Some(fetched.text.clone()), full);
     }
     let printed = previous.and_then(|c| c.printed_version);
+    let prev_template = previous.map_or(0, |c| c.template_version);
+    let template_bumped = fetched.template_version > prev_template;
     if let (Some(p), Some(prev)) = (printed, previous) {
-        if fetched.version == p && prev.version == p {
+        if fetched.version == p && prev.version == p && !template_bumped {
             // Nothing new; keep the text current (open items change without a new version,
             // mostly by the Bot itself)
             return (None, full);
         }
-        if fetched.version <= p {
+        if fetched.version < p || (fetched.version == p && fetched.template_version < prev_template) {
             // A stale hub: never print, never lower the record
             return (None, prev.clone());
         }
@@ -340,7 +358,7 @@ fn decide(fetched: &Dossier, previous: Option<&Cache>, changed: bool) -> (Option
         return (Some(text), full);
     };
     let others = fetched.others_version.unwrap_or(fetched.version);
-    if others <= baseline.version {
+    if others <= baseline.version && !template_bumped {
         // Only the Bot's own writes since: absorb them silently
         return (None, full);
     }
@@ -349,6 +367,9 @@ fn decide(fetched: &Dossier, previous: Option<&Cache>, changed: bool) -> (Option
         Some(diff) if diff.chars().count() * 10 >= fetched.text.chars().count() * 7 => Some(format!(
             "档案有更新（v{}），以下是最新档案：\n\n{}",
             fetched.version, fetched.text
+        )),
+        Some(diff) if fetched.version == baseline.version => Some(format!(
+            "档案内置能力有更新，以下只列出有变化的段落（+ 新增，- 删除），其余和之前一样：\n\n{diff}"
         )),
         Some(diff) => Some(format!(
             "档案有更新（v{} → v{}），以下只列出有变化的段落（+ 新增，- 删除），其余和之前一样：\n\n{diff}",
@@ -588,7 +609,12 @@ async fn hook_run(client: Option<&HubClient>, changed: bool) {
         Fetch::NotBot => return,
         // The hub didn't answer: the last dossier it did
         Fetch::Failed => match &previous {
-            Some(cache) => Dossier { version: cache.version, others_version: None, text: cache.text.clone() },
+            Some(cache) => Dossier {
+                version: cache.version,
+                others_version: None,
+                template_version: cache.template_version,
+                text: cache.text.clone(),
+            },
             None => return,
         },
     };
@@ -1092,11 +1118,11 @@ mod tests {
     }
 
     fn dossier(version: i64, text: &str) -> Dossier {
-        Dossier { version, others_version: None, text: text.into() }
+        Dossier { version, others_version: None, template_version: 0, text: text.into() }
     }
 
     fn dossier_by(version: i64, others_version: i64, text: &str) -> Dossier {
-        Dossier { version, others_version: Some(others_version), text: text.into() }
+        Dossier { version, others_version: Some(others_version), template_version: 0, text: text.into() }
     }
 
     const V3: &str = "# 你是 Bot「a」（@a）\n\n## 用户的规矩\n1. 先跑测试\n2. 不直推 main\n\n## 你的笔记\n这是你自己的笔记。\n### deploy\n- 用 render\n\n## 用法\n- 很长的用法说明\n";
@@ -1117,7 +1143,7 @@ mod tests {
     fn the_session_start_hook_always_prints_and_records_the_version() {
         let (out, cache) = decide(&dossier(3, "text v3"), None, false);
         assert_eq!(out.as_deref(), Some("text v3"));
-        assert_eq!(cache, Cache { version: 3, text: "text v3".into(), printed_version: Some(3) });
+        assert_eq!(cache, Cache { version: 3, text: "text v3".into(), printed_version: Some(3), template_version: 0 });
         // Again (resume, compact): printed again, even with nothing new
         let (out, _) = decide(&dossier(3, "text v3"), Some(&cache), false);
         assert_eq!(out.as_deref(), Some("text v3"));
@@ -1125,13 +1151,13 @@ mod tests {
 
     #[test]
     fn the_changed_hook_prints_only_a_newer_version_once() {
-        let seen = Cache { version: 3, text: "old".into(), printed_version: Some(3) };
+        let seen = Cache { version: 3, text: "old".into(), printed_version: Some(3), template_version: 0 };
         let (out, cache) = decide(&dossier(3, "old"), Some(&seen), true);
         assert_eq!(out, None);
         assert_eq!(cache.printed_version, Some(3));
         let (out, cache) = decide(&dossier(4, "new"), Some(&seen), true);
         assert!(out.is_some());
-        assert_eq!(cache, Cache { version: 4, text: "new".into(), printed_version: Some(4) });
+        assert_eq!(cache, Cache { version: 4, text: "new".into(), printed_version: Some(4), template_version: 0 });
         let (out, _) = decide(&dossier(4, "new"), Some(&cache), true);
         assert_eq!(out, None);
         // An older answer (a stale hub) never prints and never lowers the record
@@ -1141,26 +1167,52 @@ mod tests {
     }
 
     #[test]
+    fn template_version_bump_prints_minimal_diff_even_when_bot_version_is_unchanged() {
+        let seen = Cache { version: 3, text: V3.into(), printed_version: Some(3), template_version: 0 };
+        let upgraded_text = V3.replace(
+            "- 很长的用法说明\n",
+            "- 很长的用法说明\n- 用 `offdesk improve` 记一句\n- 用 `offdesk consult` 邀请异构强模型\n",
+        );
+        let fetched = Dossier {
+            version: 3,
+            others_version: Some(3),
+            template_version: 1,
+            text: upgraded_text.clone(),
+        };
+        let (out, cache) = decide(&fetched, Some(&seen), true);
+        let msg = out.expect("template bump should emit minimal diff");
+        assert!(msg.contains("档案内置能力有更新"), "{msg}");
+        assert!(msg.contains("+ - 用 `offdesk improve`"), "{msg}");
+        assert!(msg.contains("+ - 用 `offdesk consult`"), "{msg}");
+        assert!(!msg.contains("先跑测试"), "unchanged sections omitted: {msg}");
+        assert_eq!(cache.template_version, 1);
+
+        // Next prompt at same version + template_version prints nothing
+        let (again, _) = decide(&fetched, Some(&cache), true);
+        assert_eq!(again, None);
+    }
+
+    #[test]
     fn the_first_change_check_without_a_baseline_prints_the_whole_dossier() {
         // Nothing printed yet in this terminal
         let (out, cache) = decide(&dossier_by(1, 1, V3), None, true);
         assert_eq!(out.unwrap(), format!("档案有更新（v1），以下是最新档案：\n\n{V3}"));
         assert_eq!(cache.printed_version, Some(1));
         // A cache from an older CLI whose text is newer than what was printed
-        let old = Cache { version: 5, text: "x".into(), printed_version: Some(4) };
+        let old = Cache { version: 5, text: "x".into(), printed_version: Some(4), template_version: 0 };
         let (out, _) = decide(&dossier_by(6, 6, V3), Some(&old), true);
         assert!(out.unwrap().contains("以下是最新档案"));
     }
 
     #[test]
     fn the_bots_own_writes_are_not_printed_again() {
-        let seen = Cache { version: 3, text: V3.into(), printed_version: Some(3) };
+        let seen = Cache { version: 3, text: V3.into(), printed_version: Some(3), template_version: 0 };
         // v4 and v5 are the Bot's own `memory add` / `rule propose`: others_version stays 3
         let own = V3.replace("- 用 render\n", "- 用 render\n- 先 build 再 deploy\n");
         let (out, cache) = decide(&dossier_by(5, 3, &own), Some(&seen), true);
         assert_eq!(out, None);
         // ...but absorbed, so a later change by someone else is diffed against it
-        assert_eq!(cache, Cache { version: 5, text: own.clone(), printed_version: Some(5) });
+        assert_eq!(cache, Cache { version: 5, text: own.clone(), printed_version: Some(5), template_version: 0 });
         let theirs = own.replace("2. 不直推 main\n", "2. 不直推 main\n3. 回复先给结论\n");
         let (out, _) = decide(&dossier_by(6, 6, &theirs), Some(&cache), true);
         assert_eq!(
@@ -1172,7 +1224,7 @@ mod tests {
 
     #[test]
     fn someone_elses_change_prints_only_the_changed_parts() {
-        let seen = Cache { version: 3, text: V3.into(), printed_version: Some(3) };
+        let seen = Cache { version: 3, text: V3.into(), printed_version: Some(3), template_version: 0 };
         // The owner removed rule 1 (rule 2 is renumbered, not changed) and edited a note
         let next = V3.replace("1. 先跑测试\n2. 不直推 main\n", "1. 不直推 main\n").replace("- 用 render", "- 用 fly.io");
         let (out, _) = decide(&dossier_by(4, 4, &next), Some(&seen), true);
@@ -1190,7 +1242,7 @@ mod tests {
 
     #[test]
     fn a_change_to_most_of_the_dossier_prints_it_whole() {
-        let seen = Cache { version: 3, text: "## a\n- 1\n".into(), printed_version: Some(3) };
+        let seen = Cache { version: 3, text: "## a\n- 1\n".into(), printed_version: Some(3), template_version: 0 };
         let (out, _) = decide(&dossier_by(4, 4, "## b\n- 2\n- 3\n"), Some(&seen), true);
         assert_eq!(out.unwrap(), "档案有更新（v4），以下是最新档案：\n\n## b\n- 2\n- 3\n");
     }
@@ -1214,7 +1266,7 @@ mod tests {
         let base = temp_dir("cache");
         let path = cache_path(&base, "11111111-1111-4111-8111-111111111111").unwrap();
         assert_eq!(read_cache(&path), None);
-        let cache = Cache { version: 7, text: "档案".into(), printed_version: Some(6) };
+        let cache = Cache { version: 7, text: "档案".into(), printed_version: Some(6), template_version: 0 };
         write_cache(&path, &cache).unwrap();
         assert_eq!(read_cache(&path), Some(cache.clone()));
         assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);

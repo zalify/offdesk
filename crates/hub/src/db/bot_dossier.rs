@@ -2401,6 +2401,12 @@ pub fn list_soul_proposals(conn: &Connection, user_id: &str, scope: SpaceScope<'
 
 // --- rendered dossier -----------------------------------------------------------------------------
 
+/// Built-in dossier template revision. Bump whenever Offdesk adds or changes
+/// built-in Bot capabilities in `render_dossier` (e.g. `offdesk improve` /
+/// `offdesk consult`) so already-running Bot sessions receive a minimal diff
+/// on their next turn without editing SOUL or rules.
+pub const DOSSIER_TEMPLATE_VERSION: i64 = 1;
+
 #[derive(Debug, Clone, Serialize, PartialEq)]
 pub struct Dossier {
     pub bot_id: String,
@@ -2408,6 +2414,9 @@ pub struct Dossier {
     /// The newest version made by someone other than the Bot itself. When it is not newer
     /// than what the Bot was last shown, every change since was the Bot's own.
     pub others_version: i64,
+    /// Built-in template version (monotonically bumped when Offdesk ships new built-in
+    /// Bot capabilities in the rendered dossier footer).
+    pub template_version: i64,
     pub text: String,
     /// The notes `text` has a line for, so the owner can see what this conversation is given.
     pub memory_ids: Vec<String>,
@@ -2957,7 +2966,14 @@ pub fn build_dossier_about(
     });
     let mut memory_ids: Vec<String> = scope_profiles.into_iter().map(|m| m.id).collect();
     memory_ids.extend(notes.map(|n| n.ids).unwrap_or_default());
-    Ok(Dossier { bot_id: bot.id.clone(), version, others_version, text, memory_ids })
+    Ok(Dossier {
+        bot_id: bot.id.clone(),
+        version,
+        others_version,
+        template_version: DOSSIER_TEMPLATE_VERSION,
+        text,
+        memory_ids,
+    })
 }
 
 /// Gather a Bot's data for its primary terminal and render it.

@@ -830,11 +830,11 @@ fn default_consult_allow_fallback() -> bool {
 }
 
 fn default_consult_max_per_task() -> u32 {
-    1
+    0
 }
 
 fn default_consult_daily_limit() -> u32 {
-    20
+    0
 }
 
 /// User-level (and optional per-Bot override) configuration for the built-in Second Brain.
