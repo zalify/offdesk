@@ -1,9 +1,12 @@
-import { FileText, Hash, Lightbulb, Loader2, Plus, Table2 } from "lucide-react";
+import type { ReactNode } from "react";
+import { FileText, Hash, Lightbulb, Loader2, MessageSquare, Plus, Presentation, Table2 } from "lucide-react";
 import { useI18n } from "@/lib/i18n";
 import { CREATABLE_OPEN_ARTIFACT_TYPES, type OpenArtifactType } from "@/lib/openArtifactsApi";
 import type { OutputItem, OutputsFilter } from "@/lib/outputsList";
 import {
   Button,
+  DetailBarAction,
+  ListAvatar,
   ListEmpty,
   ListHeaderAction,
   Menu,
@@ -12,6 +15,9 @@ import {
   MenuSeparator,
   MenuTrigger,
 } from "@/components/odk-ui";
+import { AgentPortrait } from "./AgentPortrait.web";
+import { ConversationAgentLogo, type ConversationAgentBrand } from "./PrecisionAgentIcon.web";
+import type { PrecisionAgentMember } from "./PrecisionDesktopShell.web";
 import { OpenArtifactTypeIcon } from "./OpenArtifactTypeIcon.web";
 
 export const OUTPUT_FILTERS: readonly { id: OutputsFilter; zh: string; en: string }[] = [
@@ -19,6 +25,7 @@ export const OUTPUT_FILTERS: readonly { id: OutputsFilter; zh: string; en: strin
   { id: "doc", zh: "文档", en: "Docs" },
   { id: "table", zh: "表格", en: "Tables" },
   { id: "canvas", zh: "画布", en: "Canvases" },
+  { id: "slides", zh: "幻灯片", en: "Slides" },
   { id: "memo", zh: "闪念", en: "Memos" },
 ];
 
@@ -30,11 +37,71 @@ export function OutputIcon({ icon }: { icon: OutputItem["icon"] }) {
       return <Lightbulb />;
     case "table":
       return <Table2 />;
+    case "slides":
+      return <Presentation />;
     case "canvas":
       return <Hash />;
     default:
       return <OpenArtifactTypeIcon type={icon} />;
   }
+}
+
+export interface OutputMaker {
+  name: string;
+  /** The Agent that made it; none for a chat without one. */
+  agent?: PrecisionAgentMember | null;
+  tool?: ConversationAgentBrand;
+  /** The conversation it came from, while it is still there. */
+  threadId?: string | null;
+}
+
+/** Who made it; what the person made has the icon of its kind. */
+export function OutputPicture({
+  icon,
+  maker,
+  size = "sm",
+}: {
+  icon: OutputItem["icon"];
+  maker: OutputMaker | null;
+  /** `xs` on a card. */
+  size?: "xs" | "sm";
+}) {
+  return (
+    <ListAvatar size={size} plain={!maker?.agent}>
+      {maker?.agent ? (
+        <AgentPortrait agent={maker.agent} mood="static" />
+      ) : maker?.tool ? (
+        <ConversationAgentLogo agent={maker.tool} size={16} />
+      ) : (
+        <OutputIcon icon={icon} />
+      )}
+    </ListAvatar>
+  );
+}
+
+/** Who made what is open, for its bar. */
+export interface OutputMade {
+  picture: ReactNode;
+  /** 写作 · 刚刚 */
+  meta: string;
+  /** To the conversation it came from. */
+  onOpenChat?: () => void;
+}
+
+/** Back to the conversation an output came from; nothing where that is gone. */
+export function OutputChatAction({ made }: { made: OutputMade | null | undefined }) {
+  const isZh = useI18n().locale === "zh-CN";
+  if (!made?.onOpenChat) return null;
+  return (
+    <DetailBarAction
+      label={isZh ? "去它出自的对话" : "Open the chat it came from"}
+      text={isZh ? "去对话" : "Open chat"}
+      data-testid="output-open-chat"
+      onClick={made.onOpenChat}
+    >
+      <MessageSquare />
+    </DetailBarAction>
+  );
 }
 
 /** + over the outputs: each kind is made at once, with no questions first. */

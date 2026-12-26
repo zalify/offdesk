@@ -72,6 +72,7 @@ A page is built from the named parts in `odk-ui/layout.tsx` and `odk-ui/actions.
 | `ListBody`, `ListSectionHeading` | The scrolling part, with those three in `top`; the line over a group, which folds it when it gets `onToggle` |
 | `ListSection` | A heading with its rows: folds, says what to do while `empty`, and keeps `unread` in sight while folded |
 | `ListRow` | One thing: `icon` or `picture`, `title`, `time`, `meta` (who and when, in a `metaTone`), `trailing` (a count, a state) |
+| `ListTiles`, `ListTile` | In place of rows, for things told apart by how they look: two or more in a row, each a 4:3 `cover` with an `xs` `picture`, `title` and `meta` under it |
 | `ListAvatar` | A row's `picture`, `sm`, `md` or `lg`: a portrait; `text` with the tool's `mark` on the corner for a chat without an Agent; `plain` for an icon. It moves while it works (a portrait types at its desk, an icon breathes), and nothing goes round it |
 | `ListState`, `ListCount` | A word on how it is doing; how many are new (`quiet` on the rows of the message list) |
 | `ActionsMenu` | What can be done with a row, written once: `onOpenActions` gives it a place, and it is a bottom sheet after a long press on touch, a menu after a right click or ⋯ on the desktop |
@@ -81,9 +82,9 @@ A page is built from the named parts in `odk-ui/layout.tsx` and `odk-ui/actions.
 | `ListLinks`, `ListLink` | A short, fixed set of places to go (the parts of a computer, its folders), each with how it is doing |
 | `ListNotice` | A banner at the top of the rows: the computer is away |
 | `ListEmpty` | In place of the rows: loading, nothing there yet, or what went wrong, and what to do |
-| `DetailBar` | The row over what is open. Back, expand and close come by themselves; the page gives the name (`DetailTitle`) or segments, `actions` and `menu` |
+| `DetailBar` | The row over what is open. Back, expand and close come by themselves; the page gives the name (`DetailTitle`) or segments, `actions` and `menu`. A `DetailBarAction` with `text` leads somewhere else: icon and word where there is room, the icon where not |
 | `DetailBarAction`, `DetailBarButton`, `DetailBarMenu` | An icon; a button with text (at most one is `primary`); ⋯, with Delete last |
-| `DetailTitle`, `DetailTitleField`, `DetailSaveState` | The name (pressing it renames), the name while writing, 保存中 / 已保存 |
+| `DetailTitle`, `DetailTitleField`, `DetailSaveState` | The name (pressing it renames; with `picture` and `meta` it also says who made it and when), the name while writing, 保存中 / 已保存 |
 | `DetailBody`, `DetailMessage` | A column to read or write in; one line for loading, errors or nothing picked |
 | `DetailProperties`, `DetailProperty` | Under the name, what is known about it (状态, 交给, 截止, 列表) on one plate: four in a row, two where it is narrow. Pressing one changes it, so it goes in a `MenuTrigger`'s `render` |
 | `DetailRows` | `ListRow`s as the content of a detail |

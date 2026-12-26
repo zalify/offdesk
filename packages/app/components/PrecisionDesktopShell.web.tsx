@@ -603,6 +603,8 @@ export interface PrecisionDesktopShellProps {
     mode: "doc" | "task";
     activeThread: LocalAgentTaskRecord | null;
     surface?: "stage" | "nav";
+    /** Given only by the nav page (产出); opens a thread in chat. */
+    onOpenThread?: (threadId: string) => void;
   }) => ReactNode;
   renderFiles?: (ctx: {
     activeThread: LocalAgentTaskRecord | null;
@@ -2277,6 +2279,7 @@ export function PrecisionDesktopShell({
                     mode: "doc",
                     activeThread,
                     surface: "nav",
+                    onOpenThread: handleOpenThreadById,
                   })
                 ) : (
                   <div className={SLOT_EMPTY_CLASS}>

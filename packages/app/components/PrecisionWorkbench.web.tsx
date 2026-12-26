@@ -53,6 +53,9 @@ import { isTauri, isTauriMobile } from "@/lib/platform";
 import { forgetSecureConnection } from "@/lib/secureTransport";
 import { getServerUrl } from "@/lib/serverUrl";
 import { managedUpdateLine } from "@/lib/managedUpdate";
+import { runtimeName } from "./PrecisionAgentIcon.web";
+import { chatToolOf } from "./PrecisionMessageList.web";
+import type { OutputMaker } from "./PrecisionOutputsParts.web";
 import { PrecisionSettingsView } from "./PrecisionSettingsView.web";
 import { PrecisionDesktopUpdateCard } from "./PrecisionDesktopUpdateCard.web";
 import { PrecisionUiUpdateCard } from "./PrecisionUiUpdateCard.web";
@@ -772,13 +775,23 @@ export function PrecisionWorkbench({
     }
   }, [focusedDocTarget?.docId, focusedDocTarget?.seq]);
 
-  const outputAgentName = (terminalId: string | null, botId: string | null): string | null =>
-    agents?.find(
+  const outputMakerOf = (terminalId: string | null, botId: string | null): OutputMaker | null => {
+    const agent = agents?.find(
       (a) =>
         (botId !== null && a.id === botId) ||
         (terminalId !== null &&
           (a.terminalId === terminalId || a.sessionIds?.includes(terminalId))),
-    )?.name ?? null;
+    );
+    const thread = terminalId ? threads?.find((item) => item.id === terminalId) : undefined;
+    if (!agent && !thread) return null;
+    const tool = agent ? undefined : chatToolOf(thread);
+    return {
+      agent,
+      tool,
+      name: agent?.name ?? runtimeName(tool ?? "terminal", locale === "zh-CN"),
+      threadId: thread?.id ?? null,
+    };
+  };
 
 
   const cloudMigrationAuth = useMemo(() => {
@@ -915,10 +928,12 @@ export function PrecisionWorkbench({
       mode,
       activeThread,
       surface,
+      onOpenThread,
     }: {
       mode: "doc" | "task";
       activeThread: LocalAgentTaskRecord | null;
       surface?: "stage" | "nav";
+      onOpenThread?: (threadId: string) => void;
     }) =>
       mode === "task" ? (
         <PrecisionWorkItemDetail
@@ -976,7 +991,8 @@ export function PrecisionWorkbench({
                   : "nav-doc"
               }
               surface={surface ?? "stage"}
-              agentNameOf={outputAgentName}
+              makerOf={outputMakerOf}
+              onOpenThread={onOpenThread}
               compact={formFactor === "phone"}
               initialDrafts={hubDrafts}
               // On the 产出 page nothing belongs to the chat that happens to be open elsewhere

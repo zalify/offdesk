@@ -861,6 +861,89 @@ export function FilterChips<Id extends string>({
   );
 }
 
+/** `ListTile`s in a `ListBody`, in place of rows: things told apart by how they look. */
+export function ListTiles({ children }: { children?: React.ReactNode }) {
+  const touch = usePageFrame().density === "touch";
+  return (
+    <div
+      className={cn(
+        "grid shrink-0 grid-cols-[repeat(auto-fill,minmax(min(128px,calc(50%-5px)),1fr))] items-start gap-2.5",
+        touch ? "px-4" : "px-3",
+      )}
+    >
+      {children}
+    </div>
+  );
+}
+
+/** One thing by its look: a cover, and under it who made it, its name and when. */
+export function ListTile({
+  testId,
+  cover,
+  picture,
+  title,
+  meta,
+  hint,
+  active = false,
+  onOpen,
+}: {
+  testId?: string;
+  /** Fills a plate of 4:3; decorative, the name says what it is. */
+  cover: React.ReactNode;
+  /** A `ListAvatar` of size `xs`. */
+  picture?: React.ReactNode;
+  title: string;
+  meta?: string;
+  /** On hover, and what a screen reader says: here the whole name. */
+  hint?: string;
+  /** It is the one shown beside the list; never marked where it opens over the list. */
+  active?: boolean;
+  onOpen: () => void;
+}) {
+  const { density, split } = usePageFrame();
+  const touch = density === "touch";
+  const on = split && active;
+  return (
+    <div role="listitem" data-testid={testId} data-active={on ? "" : undefined} className="min-w-0">
+      <UnstyledAction
+        title={hint}
+        aria-label={hint}
+        aria-current={on ? "true" : undefined}
+        onClick={onOpen}
+        className={cn(
+          "flex w-full min-w-0 flex-col rounded-[14px] border bg-card p-1 text-left shadow-xs/5 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+          on ? "border-foreground/60" : "border-border hover:border-foreground/30",
+        )}
+      >
+        <span
+          aria-hidden="true"
+          className="@container/cover relative block aspect-[4/3] w-full shrink-0 overflow-hidden rounded-[10px]"
+        >
+          {cover}
+        </span>
+        <span className={cn("flex w-full min-w-0 items-center gap-2 pt-2 pb-1.5", touch ? "px-1.5" : "px-1")}>
+          {picture}
+          <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+            <span
+              className={cn(
+                "truncate leading-tight font-medium text-foreground",
+                touch ? "text-sm" : "text-[13px]",
+              )}
+            >
+              {title}
+            </span>
+            {meta ? (
+              <span className="truncate text-xs leading-tight tabular-nums text-muted-foreground">
+                {meta}
+              </span>
+            ) : null}
+          </span>
+        </span>
+      </UnstyledAction>
+    </div>
+  );
+}
+
 /** The scrolling part of a list. */
 export function ListBody({
   ref,
@@ -1119,8 +1202,8 @@ export function ListSection({
 }
 
 const AVATAR_SIZE = {
-  touch: { sm: 36, md: 44, lg: 54 },
-  dense: { sm: 32, md: 36, lg: 44 },
+  touch: { xs: 26, sm: 36, md: 44, lg: 54 },
+  dense: { xs: 22, sm: 32, md: 36, lg: 44 },
 } as const;
 
 /** A folder's name short enough for a tile: "acme-shop" → "acme". */
@@ -1152,8 +1235,8 @@ export function ListAvatar({
   text?: string;
   /** With `text`: a small picture on the corner. */
   mark?: React.ReactNode;
-  /** `sm` in a card, `lg` in `ListPins`. */
-  size?: "sm" | "md" | "lg";
+  /** `xs` in a `ListTile`, `sm` in a card, `lg` in `ListPins`. */
+  size?: "xs" | "sm" | "md" | "lg";
   children?: React.ReactNode;
 }) {
   const { density } = usePageFrame();
@@ -1194,7 +1277,12 @@ export function ListAvatar({
       className={cn(
         "flex shrink-0 items-center justify-center overflow-hidden",
         plain && "bg-muted text-muted-foreground [&_svg]:stroke-[1.8]",
-        plain && (density === "touch" ? "[&_svg]:size-5" : "[&_svg]:size-[17px]"),
+        plain &&
+          (size === "xs"
+            ? "[&_svg]:size-3.5"
+            : density === "touch"
+              ? "[&_svg]:size-5"
+              : "[&_svg]:size-[17px]"),
       )}
     >
       {plain && working ? <span className="odk-avatar-icon-working">{children}</span> : children}
@@ -1754,7 +1842,17 @@ export function DetailTabs<Id extends string>({
 }
 
 /** A button in a `DetailBar`; pass the icon alone, its size comes with the screen. */
-export function DetailBarAction({ label, shortcut, className, ...props }: BarButtonProps) {
+export function DetailBarAction({
+  label,
+  shortcut,
+  text,
+  className,
+  children,
+  ...props
+}: BarButtonProps & {
+  /** Said beside the icon where the bar is wide enough: the way to somewhere else. */
+  text?: string;
+}) {
   const touch = useDetailFrame().density === "touch";
   return (
     <IconButton
@@ -1765,10 +1863,15 @@ export function DetailBarAction({ label, shortcut, className, ...props }: BarBut
       className={cn(
         "shrink-0 [&_svg]:stroke-[1.8]",
         touch ? "[&_svg]:size-[19px]" : "[&_svg]:size-4",
+        text &&
+          "@min-[560px]/detailbar:mr-1 @min-[560px]/detailbar:w-auto @min-[560px]/detailbar:gap-1.5 @min-[560px]/detailbar:border-input @min-[560px]/detailbar:bg-popover @min-[560px]/detailbar:px-2.5 @min-[560px]/detailbar:shadow-xs/5",
         className,
       )}
       {...props}
-    />
+    >
+      {children}
+      {text ? <span className="hidden @min-[560px]/detailbar:inline">{text}</span> : null}
+    </IconButton>
   );
 }
 
@@ -1828,10 +1931,16 @@ export function DetailBarMenu({
 /** The name of what is open; with `onRename`, pressing it changes it. */
 export function DetailTitle({
   value,
+  meta,
+  picture,
   onRename,
   testId,
 }: {
   value: string;
+  /** Under it: who made it and when. */
+  meta?: string;
+  /** Before both, who that is: a `ListAvatar` of size `sm`. */
+  picture?: React.ReactNode;
   onRename?: (next: string) => void;
   testId?: string;
 }) {
@@ -1872,15 +1981,31 @@ export function DetailTitle({
       />
     );
   }
+  const twoLines = (name: React.ReactNode) =>
+    meta || picture ? (
+      <div className="flex min-w-0 items-center gap-2 pl-1">
+        {picture}
+        <div className="flex min-w-0 flex-col items-start">
+          {name}
+          {meta ? (
+            <span className="max-w-full truncate px-1.5 text-xs leading-4 text-muted-foreground">
+              {meta}
+            </span>
+          ) : null}
+        </div>
+      </div>
+    ) : (
+      name
+    );
+  const line = meta ? "max-w-full leading-5" : "leading-8";
   if (!onRename) {
-    return (
-      <span data-testid={testId} className={cn(text, "px-1.5")}>
+    return twoLines(
+      <span data-testid={testId} title={meta ? value : undefined} className={cn(text, "px-1.5", meta && line)}>
         {value}
-      </span>
+      </span>,
     );
   }
-  return (
-    <UnstyledAction
+  return twoLines(    <UnstyledAction
       data-testid={testId}
       title={locale === "zh-CN" ? "点一下改名" : "Click to rename"}
       onClick={() => {
@@ -1889,11 +2014,12 @@ export function DetailTitle({
       }}
       className={cn(
         text,
-        "cursor-text rounded-md px-1.5 text-left leading-8 transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+        line,
+        "cursor-text rounded-md px-1.5 text-left transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
       )}
     >
       {value}
-    </UnstyledAction>
+    </UnstyledAction>,
   );
 }
 

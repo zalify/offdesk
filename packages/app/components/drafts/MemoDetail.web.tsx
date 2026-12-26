@@ -22,6 +22,7 @@ import {
   DetailBarButton,
   DetailBarMenu,
   DetailBody,
+  DetailTitle,
   Input,
   MenuItem,
   MenuSeparator,
@@ -30,11 +31,13 @@ import {
   useDetailFrame,
 } from "@/components/odk-ui";
 import { CompactMemoMarkdown } from "../DraftArtifactPreview.web";
+import { OutputChatAction, type OutputMade } from "../PrecisionOutputsParts.web";
 import { LazyShareButton } from "../draftdb/ShareControl.web";
 
 /** One memo, opened from the list: read it, change it, or make a doc or a task of it. */
 export function MemoDetail({
   memo: summary,
+  made = null,
   activeMachineId = null,
   onSave,
   onCopy,
@@ -47,6 +50,8 @@ export function MemoDetail({
   onSend,
 }: {
   memo: DraftInfo;
+  /** Who wrote it and when. */
+  made?: OutputMade | null;
   activeMachineId?: string | null;
   onSave: (draft: DraftInfo, patch: { title: string; content: string }) => Promise<void>;
   onCopy: (draft: DraftInfo) => void;
@@ -154,6 +159,7 @@ export function MemoDetail({
               >
                 <Pencil />
               </DetailBarAction>
+              <OutputChatAction made={made} />
               <LazyShareButton
                 targetId={memo.id}
                 compact={touch}
@@ -210,7 +216,15 @@ export function MemoDetail({
             </DetailBarMenu>
           )
         }
-      />
+      >
+        {made ? (
+          <DetailTitle
+            value={memo.title.trim() || (isZh ? "闪念" : "Memo")}
+            meta={made.meta}
+            picture={made.picture}
+          />
+        ) : null}
+      </DetailBar>
 
       <DetailBody className="gap-3">
         {error ? (

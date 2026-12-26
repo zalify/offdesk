@@ -13,7 +13,7 @@ import {
   Layers,
   Loader2,
   Maximize2,
-  MessageSquare,
+  MessageSquareText,
   Pencil,
   Plus,
   Share2,
@@ -75,6 +75,7 @@ import {
   buildOutputs,
   filterOutputs,
   outputKeyOf,
+  outputCardMeta,
   outputRowMeta,
   type OutputItem,
 } from "@/lib/outputsList";
@@ -87,10 +88,14 @@ import { ArtifactFrame } from "./ArtifactFrame.web";
 import { DraftArtifactPreview } from "./DraftArtifactPreview.web";
 import { ArtifactExportMenuItems, useArtifactExport } from "./ArtifactExportMenu.web";
 import { OpenArtifactStage } from "./OpenArtifactStage.web";
+import { OutputCover } from "./OutputCover.web";
 import {
   NewOutputMenu,
   OUTPUT_FILTERS,
-  OutputIcon,
+  OutputChatAction,
+  type OutputMade,
+  type OutputMaker,
+  OutputPicture,
   OutputsEmpty,
 } from "./PrecisionOutputsParts.web";
 import { TaskCommentDock, TaskPortrait } from "./PrecisionTaskDetailParts.web";
@@ -133,14 +138,13 @@ import {
   ListBody,
   ListDetailPage,
   ListHeader,
-  ListRow,
+  ListTile,
+  ListTiles,
   Menu,
   MenuItem,
   MenuPopup,
   MenuSeparator,
   MenuTrigger,
-  SegmentedControl,
-  SegmentedControlItem,
   Textarea,
   UnstyledAction,
   usePageFrame,
@@ -159,8 +163,10 @@ interface OpenOutput {
 export interface PrecisionDocsCanvasWorkspaceProps {
   /** `"nav"`: the 产出 page, everything made in one list. `"stage"`: a chat's side panel, docs only. */
   surface?: "nav" | "stage";
-  /** The agent behind a conversation or an agent's id, for "who made it". */
-  agentNameOf?: (terminalId: string | null, botId: string | null) => string | null;
+  /** Who made it, by the conversation or the agent it came from; null when neither is there. */
+  makerOf?: (terminalId: string | null, botId: string | null) => OutputMaker | null;
+  /** Opens the conversation something came from (only the 产出 page; in a chat it is this one). */
+  onOpenThread?: (threadId: string) => void;
   /** The side panel on a phone (`"stage"`). */
   compact?: boolean;
   /** Optional initial drafts hydrated from Hub bootstrap. */
@@ -362,7 +368,8 @@ function buildArtboardFromDoc(
 
 export function PrecisionDocsCanvasWorkspace({
   surface = "nav",
-  agentNameOf,
+  makerOf,
+  onOpenThread,
   compact: compactStage = false,
   initialDrafts,
   sourceTerminalId,
@@ -1435,6 +1442,33 @@ export function PrecisionDocsCanvasWorkspace({
   const barButton = compact ? "icon-lg" : "icon-sm";
   const barIcon = compact ? 19 : 16;
   const showCanvasTab = canvasArtboards.length > 0;
+  const madeOf = (item: OutputItem | undefined): OutputMade | null => {
+    if (!item) return null;
+    const maker = makerOf?.(item.terminalId, item.botId) ?? null;
+    const threadId = maker?.threadId;
+    return {
+      picture: <OutputPicture icon={item.icon} maker={maker} />,
+      meta: outputRowMeta(item, maker?.name ?? null, Date.now(), isZh),
+      onOpenChat: onOpenThread && threadId ? () => onOpenThread(threadId) : undefined,
+    };
+  };
+  const selectedMade = selectedDoc
+    ? madeOf(
+        buildOutputs({ docs: [selectedDoc], memos: [], tables: [], openArtifacts: [], isZh })[0],
+      )
+    : null;
+  const embedTable =
+    viewMode === "edit" && selectedLocalDraft && dbState.available === true ? (
+      <EmbedTableButton
+        databases={dbState.databases}
+        defaultProject={selectedLocalDraft.project_group || defaultProject || "~"}
+        defaultSpaceId={activeSpaceId}
+        compact={compact}
+        iconOnly
+        onEmbed={handleEmbedTableInDoc}
+        onDatabaseCreated={() => void dbState.refresh()}
+      />
+    ) : null;
   const editorPane = (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col bg-surface">
       <DetailBar
@@ -1454,26 +1488,39 @@ export function PrecisionDocsCanvasWorkspace({
             ) : savedAt ? (
               <DetailSaveState state="saved" />
             ) : null}
-            {viewMode === "edit" && selectedLocalDraft && dbState.available === true ? (
-              <EmbedTableButton
-                databases={dbState.databases}
-                defaultProject={selectedLocalDraft.project_group || defaultProject || "~"}
-                defaultSpaceId={activeSpaceId}
-                compact={compact}
-                iconOnly
-                onEmbed={handleEmbedTableInDoc}
-                onDatabaseCreated={() => void dbState.refresh()}
-              />
+            {compact ? null : embedTable}
+            {isCanvasFile ? null : (
+              <DetailBarAction
+                label={
+                  viewMode === "preview" ? (isZh ? "编辑" : "Edit") : isZh ? "看成稿" : "Read"
+                }
+                data-testid={viewMode === "preview" ? "doc-view-edit" : "doc-view-preview"}
+                onClick={() => setViewMode(viewMode === "preview" ? "edit" : "preview")}
+              >
+                {viewMode === "preview" ? <Pencil /> : <Eye />}
+              </DetailBarAction>
+            )}
+            {showCanvasTab && !isCanvasFile && viewMode !== "canvas" ? (
+              <DetailBarAction
+                label={isZh ? "看画布" : "Canvas"}
+                data-testid="doc-view-canvas"
+                onClick={() => setViewMode("canvas")}
+              >
+                <Layers />
+              </DetailBarAction>
             ) : null}
-            <DetailBarAction
-              label={isZh ? "评论" : "Comments"}
-              active={commentsOpen}
-              aria-pressed={commentsOpen}
-              data-testid="doc-comments"
-              onClick={() => setCommentsOpen((prev) => !prev)}
-            >
-              <MessageSquare />
-            </DetailBarAction>
+            {compact ? null : (
+              <DetailBarAction
+                label={isZh ? "评论" : "Comments"}
+                active={commentsOpen}
+                aria-pressed={commentsOpen}
+                data-testid="doc-comments"
+                onClick={() => setCommentsOpen((prev) => !prev)}
+              >
+                <MessageSquareText />
+              </DetailBarAction>
+            )}
+            <OutputChatAction made={selectedMade} />
             {selectedLocalDraft ? (
               <LazyShareButton
                 targetId={selectedLocalDraft.id}
@@ -1528,6 +1575,12 @@ export function PrecisionDocsCanvasWorkspace({
         menu={
           selectedDoc ? (
             <DetailBarMenu testId="doc-more" anchorRef={setMoreAnchor}>
+                {compact ? (
+                  <MenuItem onClick={() => setCommentsOpen(true)} data-testid="doc-comments">
+                    <MessageSquareText />
+                    <span>{isZh ? "评论" : "Comments"}</span>
+                  </MenuItem>
+                ) : null}
                 {onReferenceDocInChat ? (
                   <MenuItem onClick={() => onReferenceDocInChat(titleDraft || selectedDoc.title)}>
                     <AtSign />
@@ -1566,32 +1619,14 @@ export function PrecisionDocsCanvasWorkspace({
           ) : null
         }
       >
-        {!selectedDoc ? null : isCanvasFile ? (
-          <DetailTitle value={titleDraft || (isZh ? "未命名画布" : "Untitled canvas")} />
-        ) : (
-          <SegmentedControl size="sm" className="shrink-0">
-            {(
-              [
-                { id: "preview", icon: Eye, label: isZh ? "预览" : "Preview" },
-                { id: "edit", icon: Pencil, label: isZh ? "编辑" : "Edit" },
-                ...(showCanvasTab
-                  ? ([{ id: "canvas", icon: Layers, label: isZh ? "画布" : "Canvas" }] as const)
-                  : []),
-              ] as const
-            ).map(({ id, icon: Icon, label }) => (
-              <SegmentedControlItem
-                key={id}
-                aria-pressed={viewMode === id}
-                data-testid={`doc-view-${id}`}
-                onClick={() => setViewMode(id)}
-                className="gap-1.5 px-2.5 text-xs"
-              >
-                <Icon size={12} strokeWidth={1.8} className="hidden @min-[480px]/detailbar:block" />
-                <span>{label}</span>
-              </SegmentedControlItem>
-            ))}
-          </SegmentedControl>
-        )}
+        {selectedDoc ? (
+          <DetailTitle
+            testId="doc-title"
+            value={titleDraft || (isZh ? "未命名" : "Untitled")}
+            meta={selectedMade?.meta}
+            picture={selectedMade?.picture}
+          />
+        ) : null}
         {onPage ? null : (
           <DetailBarAction
             label={isZh ? "新建文档" : "New doc"}
@@ -1774,14 +1809,22 @@ export function PrecisionDocsCanvasWorkspace({
             onChange={setTitleDraft}
             placeholder={isZh ? "文档标题" : "Document title"}
           />
-          {selectedLocalDraft && tagsSupported ? (
-            <TagEditor
-              tags={selectedLocalDraft.tags ?? []}
-              inlineTags={selectedLocalDraft.inline_tags ?? []}
-              allPaths={allTagPaths}
-              compact={compact}
-              onChange={handleSelectedDocTagsChange}
-            />
+          {selectedLocalDraft && (tagsSupported || (compact && embedTable)) ? (
+            <div className="flex items-start gap-2">
+              <div className="min-w-0 flex-1">
+                {tagsSupported ? (
+                  <TagEditor
+                    tags={selectedLocalDraft.tags ?? []}
+                    inlineTags={selectedLocalDraft.inline_tags ?? []}
+                    allPaths={allTagPaths}
+                    compact={compact}
+                    onChange={handleSelectedDocTagsChange}
+                  />
+                ) : null}
+              </div>
+              {/* On a phone the bar has no room for it */}
+              {compact ? embedTable : null}
+            </div>
           ) : null}
           <Textarea
             value={contentDraft}
@@ -1959,6 +2002,9 @@ export function PrecisionDocsCanvasWorkspace({
         key={openOther.id}
         artifactId={openOther.id}
         isZh={isZh}
+        made={(artifact) =>
+          madeOf(buildOutputs({ docs: [], memos: [], tables: [], openArtifacts: [artifact], isZh })[0])
+        }
         onSendToAgent={
           onSendCanvasInstruction
             ? (text) => onSendCanvasInstruction(text, "Open Artifact")
@@ -1976,6 +2022,9 @@ export function PrecisionDocsCanvasWorkspace({
       <MemoDetail
         key={openMemo.id}
         memo={openMemo}
+        made={madeOf(
+          buildOutputs({ docs: [], memos: [openMemo], tables: [], openArtifacts: [], isZh })[0],
+        )}
         activeMachineId={activeMachineId}
         onSave={handleInlineEditNote}
         onCopy={handleCopyNote}
@@ -2085,22 +2134,31 @@ export function PrecisionDocsCanvasWorkspace({
                   onNewDoc={() => void handleCreateDoc()}
                 />
               ) : (
-                listed.map((item) => (
-                  <ListRow
-                    key={item.key}
-                    testId={`output-row-${item.key}`}
-                    icon={<OutputIcon icon={item.icon} />}
-                    title={item.title}
-                    meta={outputRowMeta(
-                      item,
-                      agentNameOf?.(item.terminalId, item.botId) ?? null,
-                      now,
-                      isZh,
-                    )}
-                    active={item.key === openKey}
-                    onOpen={() => openOutput(item)}
-                  />
-                ))
+                <ListTiles>
+                  {listed.map((item) => {
+                    const maker = makerOf?.(item.terminalId, item.botId) ?? null;
+                    return (
+                      <ListTile
+                        key={item.key}
+                        testId={`output-row-${item.key}`}
+                        cover={<OutputCover item={item} agent={maker?.agent} />}
+                        picture={<OutputPicture size="xs" icon={item.icon} maker={maker} />}
+                        title={
+                          // Its cover already reads what it says
+                          item.kind === "memo" && item.untitled
+                            ? isZh
+                              ? "闪念"
+                              : "Memo"
+                            : item.title
+                        }
+                        meta={outputCardMeta(item, now, isZh)}
+                        hint={`${item.title}\n${outputRowMeta(item, maker?.name ?? null, now, isZh)}`}
+                        active={item.key === openKey}
+                        onOpen={() => openOutput(item)}
+                      />
+                    );
+                  })}
+                </ListTiles>
               )}
             </ListBody>
           )}

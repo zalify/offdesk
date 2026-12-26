@@ -204,6 +204,8 @@ export interface PrecisionMobileShellProps {
     mode: "doc" | "task";
     activeThread: LocalAgentTaskRecord | null;
     surface?: "stage" | "nav";
+    /** Given only by the nav page (产出); opens a thread in chat. */
+    onOpenThread?: (threadId: string) => void;
   }) => ReactNode;
   renderFiles?: (ctx: {
     activeThread: LocalAgentTaskRecord | null;
@@ -1373,7 +1375,12 @@ export function PrecisionMobileShell({
                 },
               })
             : activeNav === "docs"
-              ? renderTaskDoc?.({ mode: "doc", activeThread, surface: "nav" })
+              ? renderTaskDoc?.({
+                    mode: "doc",
+                    activeThread,
+                    surface: "nav",
+                    onOpenThread: openThreadFromNav,
+                  })
               : activeNav === "files"
                 ? renderFiles?.({
                     activeThread,
@@ -1622,7 +1629,12 @@ export function PrecisionMobileShell({
                         },
                       })
                     : activeNav === "docs"
-                      ? renderTaskDoc?.({ mode: "doc", activeThread, surface: "nav" })
+                      ? renderTaskDoc?.({
+                    mode: "doc",
+                    activeThread,
+                    surface: "nav",
+                    onOpenThread: openThreadFromNav,
+                  })
                       : renderFiles?.({
                           activeThread,
                           surface: "stage",
