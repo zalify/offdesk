@@ -116,6 +116,8 @@ fn map_todo_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<TodoInfo> {
     let (tags, inline_tags) = draft_tags::merge(&draft_tags::parse_stored(&stored_tags), &combined);
     Ok(TodoInfo {
         id: row.get(0)?,
+        task_ref: row.get(26)?,
+        item_id: row.get(27)?,
         user_id: row.get(1)?,
         title,
         notes,
@@ -305,12 +307,16 @@ pub const SUMMARY_NOTES_MAX_CHARS: usize = 240;
 const TODO_SELECT: &str = "id, user_id, title, notes, status, priority, due_date, tags,
     project_group, space_id, draft_id, source_terminal_id, completed_at, created_at, updated_at,
     start_date, archived_at, cloud_id, cloud_ref, cloud_synced_at,
-    version, due_has_time, reminder_minutes, recurrence, agent_id, canceled_at";
+    version, due_has_time, reminder_minutes, recurrence, agent_id, canceled_at,
+    COALESCE(NULLIF(cloud_ref, ''), 'ODK-' || ref_seq),
+    (SELECT i.id FROM bot_work_items i WHERE i.todo_id = todos.id)";
 
 const TODO_SELECT_SUMMARY: &str = "id, user_id, title, substr(notes, 1, 240), status, priority, due_date, tags,
     project_group, space_id, draft_id, source_terminal_id, completed_at, created_at, updated_at,
     start_date, archived_at, cloud_id, cloud_ref, cloud_synced_at,
-    version, due_has_time, reminder_minutes, recurrence, agent_id, canceled_at";
+    version, due_has_time, reminder_minutes, recurrence, agent_id, canceled_at,
+    COALESCE(NULLIF(cloud_ref, ''), 'ODK-' || ref_seq),
+    (SELECT i.id FROM bot_work_items i WHERE i.todo_id = todos.id)";
 
 pub fn get_todo(
     conn: &Connection,
@@ -394,8 +400,8 @@ pub fn create_todo(
         "INSERT INTO todos (
             id, user_id, title, notes, status, priority, due_date, tags,
             project_group, space_id, draft_id, source_terminal_id,
-            completed_at, created_at, updated_at
-         ) VALUES (?1, ?2, ?3, ?4, 'open', ?5, ?6, ?7, ?8, ?9, ?10, ?11, NULL, ?12, ?13)",
+            completed_at, created_at, updated_at, ref_seq
+         ) VALUES (?1, ?2, ?3, ?4, 'open', ?5, ?6, ?7, ?8, ?9, ?10, ?11, NULL, ?12, ?13, ?14)",
         params![
             id,
             user_id,
@@ -410,6 +416,7 @@ pub fn create_todo(
             source_terminal_id,
             now,
             now,
+            super::local_task_refs::take_seq(conn)?,
         ],
     )?;
     let out = get_todo(conn, user_id, &id)?.ok_or(rusqlite::Error::QueryReturnedNoRows)?;
@@ -582,6 +589,9 @@ pub fn update_todo(
         ],
     )?;
     let out = get_todo(conn, user_id, todo_id)?;
+    if let Some(todo) = out.as_ref().filter(|t| t.cloud_id != existing.cloud_id || t.cloud_ref != existing.cloud_ref) {
+        super::todo_items::bind_to_cloud(conn, todo)?;
+    }
     tx.commit()?;
     Ok(out)
 }

@@ -26,6 +26,7 @@ import {
   ApiError,
   createSpace,
   createTodo,
+  handTodo,
   deleteSpace,
   deleteTodo,
   getDeviceId,
@@ -74,6 +75,7 @@ import {
   type TerminalBotRuntimeMode,
   type WorkItem,
 } from "@/lib/terminalBotsApi";
+import { changeBotTask } from "@/lib/botTasks";
 import { resolveBotActiveThreadId } from "@/lib/botRuntimeMode";
 import {
   getComposerEngineSpec,
@@ -1231,6 +1233,19 @@ export function PrecisionLiveBridge({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [hubConnected]);
 
+  const onTasksPage = useOdkUiStore((s) => s.activeNav === "tasks");
+  const workItemsQuery = useQuery<WorkItem[], Error>(
+    {
+      queryKey: odkQueryKeys.hubWorkItems(),
+      queryFn: ({ signal }) => listWorkItems({ includeClosed: true }, signal),
+      enabled: Boolean(hubConnected),
+      staleTime: 15_000,
+      // The Hub doesn't say when a Bot's task changes
+      refetchInterval: onTasksPage ? 15_000 : false,
+    },
+    odkQueryClient,
+  );
+  const workItems = Array.isArray(workItemsQuery.data) ? workItemsQuery.data : EMPTY_WORK_ITEMS;
   const { mergedLists, mergedTasks } = useMemo(
     () =>
       deriveMergedListsAndTasks({
@@ -1240,6 +1255,8 @@ export function PrecisionLiveBridge({
         linkedLists: hubSpaces.flatMap((s) =>
           s.cloud_list_id && s.cloud_key ? [{ id: s.cloud_list_id, key: s.cloud_key }] : [],
         ),
+        workItems,
+        bots: hubBots,
         recordsCount: records.length,
         primaryMachineName: primaryMachine?.name,
         isZh,
@@ -1247,11 +1264,13 @@ export function PrecisionLiveBridge({
     [
       cloudWorkspace.lists,
       cloudWorkspace.tasks,
+      hubBots,
       hubSpaces,
       hubTodos,
       isZh,
       primaryMachine?.name,
       records.length,
+      workItems,
     ],
   );
 
@@ -2217,6 +2236,18 @@ export function PrecisionLiveBridge({
       const existingLocalRecord =
         records.find((r) => r.id === taskId) ?? null;
 
+      // 0. One that only a Bot has
+      const botItem = existingTodo ? null : (workItems.find((item) => item.id === taskId) ?? null);
+      if (botItem) {
+        try {
+          await changeBotTask(botItem, patch, isZh);
+        } finally {
+          await odkQueryClient.invalidateQueries({ queryKey: odkQueryKeys.hubWorkItems() });
+          void odkQueryClient.invalidateQueries({ queryKey: odkQueryKeys.hubWorkItem(taskId) });
+        }
+        return;
+      }
+
       // 1. Live local agent session task (ODK-* from taskRefStore)
       if (!existingTodo && existingLocalRecord) {
         if (patch.status !== undefined) {
@@ -2315,7 +2346,7 @@ export function PrecisionLiveBridge({
       }
       await syncFromRealHub();
     },
-    [cloudWorkspace, hubTodos, records, syncFromRealHub, taskRefStore],
+    [cloudWorkspace, hubTodos, isZh, records, syncFromRealHub, taskRefStore, workItems],
   );
 
   const handleCloudMigrated = useCallback(() => {
@@ -4011,16 +4042,6 @@ export function PrecisionLiveBridge({
     },
     [chatAgentOf, records, setActiveThreadId],
   );
-  const workItemsQuery = useQuery<WorkItem[], Error>(
-    {
-      queryKey: odkQueryKeys.hubWorkItems(),
-      queryFn: ({ signal }) => listWorkItems({ includeClosed: true }, signal),
-      enabled: Boolean(hubConnected),
-      staleTime: 15_000,
-    },
-    odkQueryClient,
-  );
-  const workItems = Array.isArray(workItemsQuery.data) ? workItemsQuery.data : EMPTY_WORK_ITEMS;
   // What an agent has open changes while it works: look again when a chat opens
   useEffect(() => {
     if (!activeThreadId) return;
@@ -5139,6 +5160,8 @@ export function PrecisionLiveBridge({
         comment: options?.comment,
         isZh,
       });
+      // It's that Bot's from here on; an older Hub learns it from the run
+      if (todo) await handTodo(todo.id, agent.id).catch(() => null);
       try {
         const record = await handleStartAgentSession(agent, {
           title: `${task.ref} ${task.title}`,

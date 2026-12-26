@@ -127,6 +127,10 @@ export interface TodoAttachmentData extends TodoAttachmentInfo {
 
 export interface TodoInfo {
   id: string
+  /** `ODK-12`, its own for good. Absent from older Hubs. */
+  ref?: string | null
+  /** What the Bot that took it on keeps about it. */
+  item_id?: string | null
   user_id: string
   title: string
   notes: string

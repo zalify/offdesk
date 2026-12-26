@@ -1,7 +1,7 @@
 //! Terminal Bots, the work-item ledger and asking the owner.
 //!
 //! A terminal Bot is an existing terminal the owner adopted as a long-lived worker. The
-//! agent inside it keeps its commitments as ledger items (`offdesk item ...`) and asks
+//! agent inside it keeps its commitments as ledger items (`offdesk task`, once `offdesk item`) and asks
 //! the owner for decisions with `offdesk ask`. Every request sends `X-Offdesk-Terminal-Id`
 //! from `$OFFDESK_TERMINAL_ID`, which is how the hub tells that Bot apart from the owner.
 
@@ -16,6 +16,7 @@ use serde_json::{json, Value};
 
 use crate::client::HubClient;
 use crate::commands::spaces::resolve_space;
+use crate::commands::task;
 use crate::resolve::short_id;
 use crate::CliError;
 
@@ -32,7 +33,7 @@ const ITEM_STATUSES: &[&str] = &[
 
 // --- clap definitions -------------------------------------------------------------------
 
-/// `offdesk item ...`: the ledger of this Bot's commitments.
+/// `offdesk item ...`: a Bot's part of `offdesk task` under its old name, which runs this too.
 #[derive(Subcommand)]
 pub enum ItemAction {
     /// Add a commitment to your ledger and print `<ref> <title>`. In a conversation started on a
@@ -49,6 +50,9 @@ pub enum ItemAction {
         /// Initial status
         #[arg(long, default_value = "planned", value_parser = ["planned", "working"])]
         status: String,
+        /// Add it even though a task like it is open already
+        #[arg(long)]
+        new: bool,
         /// Machine-readable JSON on stdout
         #[arg(long)]
         json: bool,
@@ -228,25 +232,28 @@ struct ByTerminal {
 }
 
 #[derive(Debug, Clone, Deserialize)]
-struct WorkItem {
+pub struct WorkItem {
     #[serde(default)]
-    id: String,
+    pub id: String,
     /// Its task on Offdesk Cloud
     #[serde(default)]
     cloud_task_id: Option<String>,
+    /// The person's to-do it is
+    #[serde(default)]
+    pub todo_id: Option<String>,
     number: i64,
     /// Missing from a Hub before OFF-216
     #[serde(default, rename = "ref")]
     task_ref: Option<String>,
-    bot_id: String,
-    title: String,
+    pub bot_id: String,
+    pub title: String,
     #[serde(default)]
-    body: String,
+    pub body: String,
     #[serde(default)]
     done_means: String,
-    status: String,
+    pub status: String,
     #[serde(default)]
-    waiting_on: String,
+    pub waiting_on: String,
     #[serde(default)]
     close_note: String,
     #[serde(default)]
@@ -259,17 +266,22 @@ struct WorkItem {
     requested_by_handle: Option<String>,
 }
 
+/// A task's link for a chat reply. It goes by the id: the number in front is only for reading,
+/// and changes when the task moves to another list.
+pub fn task_link(name: &str, title: &str, id: &str) -> String {
+    let title = title.replace('[', "(").replace(']', ")");
+    format!("[{name} {}](odk://task/{id})", title.trim())
+}
+
 impl WorkItem {
-    fn name(&self) -> String {
+    pub fn name(&self) -> String {
         self.task_ref.clone().unwrap_or_else(|| format!("#{}", self.number))
     }
 
-    /// The link to it for a chat reply. It goes by the id: the number in front is only for
-    /// reading, and changes when the task moves to another list.
-    fn link(&self) -> String {
-        let id = self.cloud_task_id.as_deref().filter(|id| !id.is_empty()).unwrap_or(&self.id);
-        let title = self.title.replace('[', "(").replace(']', ")");
-        format!("[{} {}](odk://task/{id})", self.name(), title.trim())
+    pub fn link(&self) -> String {
+        let ids = [self.cloud_task_id.as_deref(), self.todo_id.as_deref()];
+        let id = ids.into_iter().flatten().find(|id| !id.is_empty()).unwrap_or(&self.id);
+        task_link(&self.name(), &self.title, id)
     }
 }
 
@@ -377,14 +389,14 @@ fn ago(now_ms: i64, at_ms: i64) -> String {
     }
 }
 
-fn now_ms() -> i64 {
+pub fn now_ms() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis() as i64)
         .unwrap_or(0)
 }
 
-fn query_string(pairs: &[(&str, String)]) -> String {
+pub fn query_string(pairs: &[(&str, String)]) -> String {
     if pairs.is_empty() {
         return String::new();
     }
@@ -467,7 +479,7 @@ fn payload_summary(payload: &Value) -> String {
     }
 }
 
-fn item_line(item: &WorkItem, bots: &HashMap<String, String>, now: i64) -> String {
+pub fn item_line(item: &WorkItem, bots: &HashMap<String, String>, now: i64) -> String {
     let bot = bots
         .get(&item.bot_id)
         .map(|h| format!("@{h}"))
@@ -1691,7 +1703,7 @@ pub async fn model(client: &HubClient, args: BotModelArgs) -> Result<(), CliErro
 
 // --- ledger -----------------------------------------------------------------------------
 
-async fn bot_names(client: &HubClient) -> HashMap<String, String> {
+pub async fn bot_names(client: &HubClient) -> HashMap<String, String> {
     match list_bots_raw(client, None).await {
         Ok(raw) => raw
             .into_iter()
@@ -1706,8 +1718,11 @@ pub async fn run_item(client: &HubClient, action: ItemAction) -> Result<(), CliE
     let terminal = terminal_id_from_env();
     let terminal = terminal.as_deref();
     match action {
-        ItemAction::Add { title, body, done_means, status, json } => {
-            need_terminal("`offdesk item add`")?;
+        ItemAction::Add { title, body, done_means, status, new, json } => {
+            need_terminal("a Bot's own task")?;
+            if !new {
+                task::check_new(client, &title).await?;
+            }
             let mut payload = json!({ "title": title, "status": status });
             if let Some(body) = body {
                 payload["body"] = json!(body);
@@ -1726,30 +1741,17 @@ pub async fn run_item(client: &HubClient, action: ItemAction) -> Result<(), CliE
             Ok(())
         }
         ItemAction::Set { number, status, waiting_on, note } => {
-            let mut payload = json!({ "status": status });
-            if let Some(w) = waiting_on {
-                payload["waiting_on"] = json!(w);
-            }
-            if let Some(n) = note {
-                payload["note"] = json!(n);
-            }
-            patch_item(client, &number, payload, terminal).await
+            let changed = task::set(client, &number, &status, waiting_on.as_deref(), note.as_deref()).await?;
+            task::print(&[changed], false)
         }
         ItemAction::Done { number, note } => {
-            patch_item(client, &number, json!({ "status": "done", "note": note }), terminal).await
+            task::print(&[task::set(client, &number, "done", None, Some(&note)).await?], false)
         }
         ItemAction::Cancel { number, reason } => {
-            patch_item(client, &number, json!({ "status": "canceled", "note": reason }), terminal).await
+            task::print(&[task::set(client, &number, "canceled", None, Some(&reason)).await?], false)
         }
         ItemAction::Comment { number, text, body_file } => {
-            let n = parse_item_key(&number)?;
-            let text = text_input(text, body_file)?;
-            let path = format!("/work-items/{n}/comments");
-            let _: Value = client
-                .call_bot(Method::POST, &path, Some(&json!({ "text": text })), terminal)
-                .await?;
-            super::out_line(&format!("Commented on {n}"));
-            Ok(())
+            task::comment(client, &number, &text_input(text, body_file)?).await
         }
         ItemAction::List { requested, all, status, space, bot, json } => {
             let mut pairs: Vec<(&str, String)> = Vec::new();
@@ -1767,7 +1769,7 @@ pub async fn run_item(client: &HubClient, action: ItemAction) -> Result<(), CliE
             }
             // Default scope: inside a Bot terminal, this Bot's own items
             if requested {
-                need_terminal("`offdesk item list --requested`")?;
+                need_terminal("--requested")?;
                 pairs.push(("requested_by", "me".into()));
             } else if let Some(query) = bot {
                 let target = target_bot(client, Some(&query)).await?;
@@ -1798,18 +1800,21 @@ pub async fn run_item(client: &HubClient, action: ItemAction) -> Result<(), CliE
         }
         ItemAction::Review { number, pr, diff_file, diff, note } => {
             let payload = review_payload(pr, diff_file, diff, note)?;
-            review_action(client, &number, "review", payload, terminal).await
+            task::print(&[task::hand(client, &number, "review", payload).await?], false)
         }
         ItemAction::Accept { number, note } => {
-            review_action(client, &number, "accept", json!({ "note": note }), terminal).await
+            task::print(&[task::hand(client, &number, "accept", json!({ "note": note })).await?], false)
         }
         ItemAction::Reject { number, note } => {
-            review_action(client, &number, "reject", json!({ "note": note }), terminal).await
+            task::print(&[task::hand(client, &number, "reject", json!({ "note": note })).await?], false)
         }
         ItemAction::Show { number, json } => {
-            let n = parse_item_key(&number)?;
+            let id = match task::find(client, &number).await? {
+                task::Found::Item(item) => item.id,
+                task::Found::Todo(todo) => return super::todo::show(client, &todo, json).await,
+            };
             let raw: Value = client
-                .call_bot(Method::GET, &format!("/work-items/{n}"), None, None)
+                .call_bot(Method::GET, &format!("/work-items/{id}"), None, None)
                 .await?;
             if json {
                 super::out_line(&super::json_pretty(&raw)?);
@@ -1837,6 +1842,9 @@ pub async fn run_item(client: &HubClient, action: ItemAction) -> Result<(), CliE
                     super::out_line(&format!("{label}: {value}"));
                 }
             }
+            if let Some(todo_id) = &item.todo_id {
+                super::todo::show_more(client, todo_id).await;
+            }
             super::out_line("Events:");
             for event in &detail.events {
                 let actor = match (event.actor_kind.as_str(), event.actor_ref.as_deref()) {
@@ -1860,7 +1868,7 @@ pub async fn run_item(client: &HubClient, action: ItemAction) -> Result<(), CliE
     }
 }
 
-/// The body of `item review`: exactly one of a PR link or a diff (file, or stdin for `-`).
+/// The body of `task review`: a note, a PR link or a diff (file, or stdin for `-`).
 pub fn review_payload(
     pr: Option<String>,
     diff_file: Option<String>,
@@ -1875,7 +1883,9 @@ pub fn review_payload(
         (None, None, Some(_)) => {
             return Err(CliError::Usage("--diff takes `-` (stdin); use --diff-file for a file".into()))
         }
-        _ => return Err(CliError::Usage("give one of --pr <url>, --diff-file <file> or --diff -".into())),
+        // What came out of it can be words alone; for code the Hub wants a PR or a diff
+        (None, None, None) if note.is_some() => {}
+        _ => return Err(CliError::Usage("give --note \"...\", --pr <url>, --diff-file <file> or --diff -".into())),
     }
     if let Some(note) = note {
         payload["note"] = json!(note);
@@ -1885,42 +1895,6 @@ pub fn review_payload(
 
 fn read_text_file(path: &str) -> Result<String, CliError> {
     std::fs::read_to_string(path).map_err(|e| CliError::Usage(format!("can't read {path}: {e}")))
-}
-
-/// POST `/work-items/{n}/{review|accept|reject}` and print the item's new state.
-async fn review_action(
-    client: &HubClient,
-    number: &str,
-    action: &str,
-    payload: Value,
-    terminal: Option<&str>,
-) -> Result<(), CliError> {
-    let n = parse_item_key(number)?;
-    let item: WorkItem = client
-        .call_bot(Method::POST, &format!("/work-items/{n}/{action}"), Some(&payload), terminal)
-        .await?;
-    super::out_line(&format!("{} {} -> {}", item.name(), item.title, item.status));
-    super::out_line(&format!("Link: {}", item.link()));
-    Ok(())
-}
-
-async fn patch_item(
-    client: &HubClient,
-    number: &str,
-    payload: Value,
-    terminal: Option<&str>,
-) -> Result<(), CliError> {
-    let n = parse_item_key(number)?;
-    let item: WorkItem = client
-        .call_bot(Method::PATCH, &format!("/work-items/{n}"), Some(&payload), terminal)
-        .await?;
-    let mut line = format!("{} {} -> {}", item.name(), item.title, item.status);
-    if !item.waiting_on.is_empty() {
-        line.push_str(&format!(" (waiting on: {})", item.waiting_on));
-    }
-    super::out_line(&line);
-    super::out_line(&format!("Link: {}", item.link()));
-    Ok(())
 }
 
 // --- ask --------------------------------------------------------------------------------
@@ -1935,14 +1909,17 @@ pub fn ask_payload(args: &AskArgs) -> Result<Value, CliError> {
         payload["recommended"] = json!(rec);
     }
     if let Some(item) = &args.item {
-        payload["item"] = json!(parse_item_key(item)?);
+        payload["item"] = json!(parse_item_key(item).unwrap_or_else(|_| item.clone()));
     }
     Ok(payload)
 }
 
 pub async fn ask(client: &HubClient, args: AskArgs) -> Result<(), CliError> {
     let terminal = need_terminal("`offdesk ask`")?;
-    let payload = ask_payload(&args)?;
+    let mut payload = ask_payload(&args)?;
+    if let Some(item) = &args.item {
+        payload["item"] = json!(task::item_id(client, item).await?);
+    }
     let raw: Value = client
         .call_bot(Method::POST, "/bot-asks", Some(&payload), Some(&terminal))
         .await?;

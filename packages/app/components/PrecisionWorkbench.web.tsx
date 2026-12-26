@@ -1189,6 +1189,12 @@ export function PrecisionWorkbench({
             onAssignTaskToBot={onAssignTaskToBot}
             onMoveToCloud={onMoveToCloud}
             onOpenChat={(task) => {
+              // The Bot that has it: that's the chat it is done in
+              const onIt = task.itemId ? agents?.find((a) => a.id === task.agentId) : undefined;
+              if (onIt?.terminalId) {
+                onOpenThread(onIt.terminalId);
+                return;
+              }
               onOpenTaskChat?.(task);
               onOpenThread(task.id);
             }}

@@ -765,7 +765,7 @@ fn patrol_prompt(conn: &Connection, bot: &TerminalBotRow, routine: &RoutineRow) 
     let dossier = build_dossier_about(conn, bot, Some(&bot.terminal_id), &about)?;
     Ok(format!(
         "{}\n\n定时巡查「{}」：\n{}\n\n这是一次无人值守的只读巡查：只读文件、不改任何东西。\
-         需要人决定的事用 `offdesk ask` 提问，值得登记的事项用 `offdesk item` 记录；\
+         需要人决定的事用 `offdesk ask` 提问，值得登记的事项用 `offdesk task` 记录；\
          后台巡查/整理任务中不要调用 offdesk consult。\
          最后的回答保持简短（几句话，说明查了什么、发现了什么）。",
         dossier.text, routine.name, routine.prompt
@@ -1506,7 +1506,7 @@ mod tests {
         assert_eq!((job.machine_id.as_str(), job.terminal_id.as_str(), job.cwd.as_str()), ("m1", "t1", "/tmp"));
         assert!(job.prompt.contains("定时巡查「patrol routine」：\ncheck the build"), "{}", job.prompt);
         assert!(job.prompt.contains("Probe"), "the dossier comes first: {}", job.prompt);
-        assert!(job.prompt.contains("offdesk ask") && job.prompt.contains("offdesk item"));
+        assert!(job.prompt.contains("offdesk ask") && job.prompt.contains("offdesk task"));
         let all = runs(&conn, &r.id);
         assert_eq!((all[0].status.as_str(), all[0].result.clone(), all[0].finished_at), ("running", None, None));
         assert_eq!(find_routine(&conn, "u1", &r.id).unwrap().unwrap().last_result.as_deref(), Some("running"));

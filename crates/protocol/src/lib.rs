@@ -495,6 +495,12 @@ pub struct ItemCommentInfo {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct TodoInfo {
     pub id: String,
+    /// What people call it: its Cloud task's number, or `ODK-<n>`.
+    #[serde(default, rename = "ref", skip_serializing_if = "Option::is_none")]
+    pub task_ref: Option<String>,
+    /// The Bot that took it on, by the Bot's item (`bot_work_items`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub item_id: Option<String>,
     pub user_id: String,
     pub title: String,
     pub notes: String,
@@ -979,7 +985,7 @@ pub const ROUTINE_RUN_CAPABILITY: &str = "routine-run-v1";
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum RoutineMode {
-    /// Read the project and report through `offdesk ask` / `offdesk item`.
+    /// Read the project and report through `offdesk ask` / `offdesk task`.
     Patrol,
     /// No tools: answer from the prompt alone.
     Tidy,
@@ -5707,6 +5713,8 @@ mod tests {
         use super::{BrowserEvent, TodoInfo};
         let todo = TodoInfo {
             id: "td1".into(),
+            task_ref: Some("ODK-1".into()),
+            item_id: None,
             user_id: "u1".into(),
             title: "Ship todos #work/v1".into(),
             notes: "Keep it clean".into(),

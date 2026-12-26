@@ -36,6 +36,7 @@ use crate::db::terminal_bots::{
 use crate::db::bot_item_cloud::{self, FirstOn};
 use crate::db::hot_cache;
 use crate::db::now_ms;
+use crate::db::todo_items;
 use crate::AppState;
 
 pub(super) type ApiErr = (StatusCode, Json<serde_json::Value>);
@@ -1613,7 +1614,15 @@ async fn bot_by_terminal(
 
 #[derive(Deserialize)]
 struct CreateItemBody {
+    /// Not needed with `todo_id`: the to-do has one.
+    #[serde(default)]
     title: String,
+    /// Take this to-do of the person's on, instead of making something new.
+    #[serde(default)]
+    todo_id: Option<String>,
+    /// The Bot wrote that to-do down itself just now, so it may close it itself.
+    #[serde(default)]
+    own: bool,
     #[serde(default)]
     body: String,
     #[serde(default)]
@@ -1685,12 +1694,29 @@ async fn create_item(
     headers: HeaderMap,
     Json(body): Json<CreateItemBody>,
 ) -> Result<(StatusCode, Json<WorkItemView>), ApiErr> {
-    let user_id = auth_user.user_id;
+    let user_id = auth_user.user_id.clone();
     let view = db_blocking(&state, move |conn| {
         let actor = actor_from_headers(conn, &user_id, &headers)?;
         // One piece of work is one task: the first thing a Bot takes on in a conversation
         // started on a task is that task (OFF-216)
-        let terminal = header_str(&headers, TERMINAL_ID_HEADER);
+        let terminal = header_str(&headers, TERMINAL_ID_HEADER).filter(|_| matches!(actor, Actor::Bot(_)));
+        let todo_id = match (&body.todo_id, terminal) {
+            (Some(id), _) => Some(id.clone()),
+            (None, Some(terminal)) => todo_items::first_in(conn, &user_id, terminal).map_err(db_err)?,
+            _ => None,
+        };
+        if let Some(todo_id) = todo_id {
+            let how = todo_items::Take {
+                bot_id: body.bot_id.as_deref(),
+                status: body.status.as_deref(),
+                done_means: &body.done_means,
+                own: body.own,
+                terminal,
+            };
+            let item = todo_items::take(conn, &user_id, &actor, &todo_id, &how).map_err(bot_err)?;
+            link_terminal_to_item(conn, &actor, &headers, &item);
+            return bot_work_items::view_item(conn, item, now_ms(), DEFAULT_STALE_DAYS).map_err(db_err);
+        }
         let first = match (&actor, terminal) {
             (Actor::Bot(bot), Some(terminal)) => {
                 bot_item_cloud::first_on_task(conn, &user_id, bot, terminal).map_err(db_err)?
@@ -1714,19 +1740,30 @@ async fn create_item(
             },
             &ItemExtra {
                 kind: body.kind.as_deref(),
-                requested_by: None,
+                ..Default::default()
             },
         )
         .map_err(bot_err)?;
         if let (FirstOn::Is(on), Some(terminal)) = (first, terminal) {
-            bot_item_cloud::bind(conn, &item.id, &on, terminal).map_err(db_err)?;
+            bot_item_cloud::bind(conn, &item.id, &on, Some(terminal)).map_err(db_err)?;
             item = bot_work_items::find_item(conn, &user_id, &item.id).map_err(db_err)?.unwrap_or(item);
         }
         link_terminal_to_item(conn, &actor, &headers, &item);
         bot_work_items::view_item(conn, item, now_ms(), DEFAULT_STALE_DAYS).map_err(db_err)
     })
     .await?;
+    show_todo(&state, &auth_user.user_id, &view.item).await;
     Ok((StatusCode::CREATED, Json(view)))
+}
+
+/// Tells the person's apps about the to-do an item is on, which just changed with it.
+pub(crate) async fn show_todo(state: &AppState, user_id: &str, item: &bot_work_items::WorkItemRow) {
+    let Some(todo_id) = item.todo_id.clone() else { return };
+    let owner = user_id.to_string();
+    let todo = db_blocking(state, move |conn| crate::db::todos::get_todo(conn, &owner, &todo_id).map_err(db_err)).await;
+    if let Ok(Some(todo)) = todo {
+        state.manager.publish_todo_updated(user_id, todo);
+    }
 }
 
 async fn list_items(
@@ -1804,6 +1841,14 @@ async fn get_item(
     Ok(Json(detail))
 }
 
+/// Waking a Bot takes a while; the answer doesn't wait for it.
+fn wake(state: &AppState, user_id: &str, bot: Option<String>) {
+    if let Some(bot_id) = bot {
+        let (state, user_id) = (state.clone(), user_id.to_string());
+        tokio::spawn(async move { super::bot_messages::kick_delivery(&state, &user_id, &bot_id).await });
+    }
+}
+
 async fn patch_item(
     State(state): State<AppState>,
     auth_user: AuthUser,
@@ -1811,9 +1856,10 @@ async fn patch_item(
     Path(key): Path<String>,
     Json(body): Json<PatchItemBody>,
 ) -> Result<Json<WorkItemView>, ApiErr> {
-    let user_id = auth_user.user_id;
-    let view = db_blocking(&state, move |conn| {
+    let user_id = auth_user.user_id.clone();
+    let (view, told) = db_blocking(&state, move |conn| {
         let actor = actor_from_headers(conn, &user_id, &headers)?;
+        let before = bot_work_items::find_item(conn, &user_id, &key).map_err(db_err)?;
         let item = bot_work_items::update_item(
             conn,
             &user_id,
@@ -1830,9 +1876,16 @@ async fn patch_item(
         )
         .map_err(bot_err)?;
         link_terminal_to_item(conn, &actor, &headers, &item);
-        bot_work_items::view_item(conn, item, now_ms(), DEFAULT_STALE_DAYS).map_err(db_err)
+        let told = match before {
+            Some(before) => todo_items::tell_moved(conn, &user_id, &actor, &before.status, &item).map_err(bot_err)?,
+            None => None,
+        };
+        let view = bot_work_items::view_item(conn, item, now_ms(), DEFAULT_STALE_DAYS).map_err(db_err)?;
+        Ok((view, told))
     })
     .await?;
+    wake(&state, &auth_user.user_id, told);
+    show_todo(&state, &auth_user.user_id, &view.item).await;
     Ok(Json(view))
 }
 
@@ -1843,17 +1896,20 @@ async fn comment_item(
     Path(key): Path<String>,
     Json(body): Json<CommentBody>,
 ) -> Result<(StatusCode, Json<WorkItemEvent>), ApiErr> {
-    let user_id = auth_user.user_id;
-    let event = db_blocking(&state, move |conn| {
+    let user_id = auth_user.user_id.clone();
+    let (event, told) = db_blocking(&state, move |conn| {
         let actor = actor_from_headers(conn, &user_id, &headers)?;
         let event = bot_work_items::add_comment(conn, &user_id, &actor, &key, &body.text)
             .map_err(bot_err)?;
+        let mut told = None;
         if let Ok(Some(item)) = bot_work_items::find_item(conn, &user_id, &event.item_id) {
             link_terminal_to_item(conn, &actor, &headers, &item);
+            told = todo_items::tell_said(conn, &user_id, &actor, &item, &body.text).map_err(bot_err)?;
         }
-        Ok(event)
+        Ok((event, told))
     })
     .await?;
+    wake(&state, &auth_user.user_id, told);
     Ok((StatusCode::CREATED, Json(event)))
 }
 
@@ -1901,6 +1957,7 @@ async fn review_item(
     if let Some(requester) = item.requested_by_bot_id.as_deref() {
         super::bot_messages::kick_delivery(&state, &auth_user.user_id, requester).await;
     }
+    show_todo(&state, &auth_user.user_id, &item).await;
     let view = db_blocking(&state, move |conn| {
         bot_work_items::view_item(conn, item, now_ms(), DEFAULT_STALE_DAYS).map_err(db_err)
     })
@@ -1922,6 +1979,7 @@ async fn accept_item(
     })
     .await?;
     super::bot_messages::kick_delivery(&state, &auth_user.user_id, &item.bot_id).await;
+    show_todo(&state, &auth_user.user_id, &item).await;
     let view = db_blocking(&state, move |conn| {
         bot_work_items::view_item(conn, item, now_ms(), DEFAULT_STALE_DAYS).map_err(db_err)
     })
@@ -1943,6 +2001,7 @@ async fn reject_item(
     })
     .await?;
     super::bot_messages::kick_delivery(&state, &auth_user.user_id, &item.bot_id).await;
+    show_todo(&state, &auth_user.user_id, &item).await;
     let view = db_blocking(&state, move |conn| {
         bot_work_items::view_item(conn, item, now_ms(), DEFAULT_STALE_DAYS).map_err(db_err)
     })

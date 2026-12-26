@@ -4,7 +4,7 @@
 //! task's id (`task_id`, `on_id`) next to the number.
 //!
 //! Triggers do it, so no code that writes a number can forget to: the id comes from the Bots'
-//! own items, else from `task_refs`, what Cloud said a number means (`learn`). Numbers neither
+//! own items and the person's to-dos, else from `task_refs`, what Cloud said a number means (`learn`). Numbers neither
 //! knows are asked about over the bridge (`unresolved`, bridge/task_refs.rs). Nothing is ever
 //! guessed: a number that names no task, or two, keeps its row as it was, without an id.
 //!
@@ -69,6 +69,8 @@ impl Place {
                 (SELECT COALESCE(c.task_id, CASE WHEN c.on_ref IS NULL THEN i.id END)
                    FROM bot_work_items i LEFT JOIN bot_item_cloud c ON c.item_id = i.id
                   WHERE {number} = 'ODK-' || i.ref_seq AND i.user_id = {user} LIMIT 1),
+                (SELECT COALESCE(d.cloud_id, d.id) FROM todos d
+                  WHERE {number} = 'ODK-' || d.ref_seq AND d.user_id = {user} LIMIT 1),
                 (SELECT t.task_id FROM task_refs t WHERE t.ref = {number} AND t.user_id = {user}))"
         )
     }
@@ -401,7 +403,7 @@ mod tests {
         let id = item(&conn, &bot, "cart");
         let task = of_terminal(&conn, "t2").unwrap().unwrap();
         assert_eq!(first_on_task(&conn, "u1", &bot.id, "t2").unwrap(), FirstOn::Is(task.clone()));
-        bind(&conn, &id, &task, "t2").unwrap();
+        bind(&conn, &id, &task, Some("t2")).unwrap();
         assert_eq!(find_item_by_id(&conn, "u1", "task-7").unwrap().unwrap().id, id);
         learn(&conn, "u1", "NEW-7", "task-7", 2).unwrap();
         run(&conn, "r2", "m1", "t3", Some("NEW-7"));

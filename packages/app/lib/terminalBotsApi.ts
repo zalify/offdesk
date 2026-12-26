@@ -184,6 +184,8 @@ export interface WorkItem {
   /** Its task on Offdesk Cloud, once it has one. */
   cloud_ref?: string | null;
   cloud_task_id?: string | null;
+  /** The person's to-do it is, when it is one. */
+  todo_id?: string | null;
 }
 
 export const workItemRef = (item: Pick<WorkItem, "ref" | "number">) => item.ref ?? `#${item.number}`;
@@ -593,7 +595,13 @@ export function getWorkItem(id: string, signal?: AbortSignal): Promise<WorkItemD
 
 export function patchWorkItem(
   id: string,
-  patch: { status?: WorkItemStatus; waiting_on?: string; note?: string },
+  patch: {
+    title?: string;
+    body?: string;
+    status?: WorkItemStatus;
+    waiting_on?: string;
+    note?: string;
+  },
 ): Promise<WorkItem> {
   return orchRequest<WorkItem>("PATCH", `/api/work-items/${encodeURIComponent(id)}`, patch);
 }

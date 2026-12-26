@@ -283,7 +283,7 @@ impl HubClient {
             let body = response.text().await.unwrap_or_default();
             if error_message(&body).is_none() {
                 return Err(CliError::Protocol(
-                    "this hub does not support `offdesk todo` yet — update the hub".to_string(),
+                    "this hub does not support `offdesk task` yet — update the hub".to_string(),
                 ));
             }
             return Err(CliError::Protocol(error_message(&body).unwrap_or(body)));
@@ -390,7 +390,7 @@ impl HubClient {
             let body = response.text().await.unwrap_or_default();
             if error_message(&body).is_none() {
                 return Err(CliError::Protocol(
-                    "this hub does not support `offdesk todo` yet — update the hub".to_string(),
+                    "this hub does not support `offdesk task` yet — update the hub".to_string(),
                 ));
             }
             return Err(CliError::Protocol(error_message(&body).unwrap_or(body)));

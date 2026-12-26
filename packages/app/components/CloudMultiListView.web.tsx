@@ -17,6 +17,13 @@ import {
   useTaskAiRewriteMap,
 } from "@/lib/taskAiEnrich";
 import { odkQueryClient, odkQueryKeys } from "@/lib/queryClient";
+import { progressOfItem, type ProgressRow } from "@/lib/botTasks";
+import {
+  commentWorkItem,
+  getWorkItem,
+  rejectWorkItem,
+  type WorkItemDetail,
+} from "@/lib/terminalBotsApi";
 import {
   AlertTriangle,
   Ban,
@@ -884,7 +891,7 @@ export interface CloudMultiListViewProps {
 }
 
 /** A task comment as shown: a local one (Hub) or a Cloud one, which can carry attachments. */
-type TaskCommentRow = ItemCommentInfo & { attachments?: CloudAttachmentItem[] };
+type TaskCommentRow = ProgressRow & { attachments?: CloudAttachmentItem[] };
 
 export function CloudMultiListView({
   lists = MOCK_CLOUD_TASK_LISTS,
@@ -1154,6 +1161,28 @@ export function CloudMultiListView({
 
   const selectedTaskKey = selectedTask?.id ?? null;
   const cloudBaseUrl = cloudWorkspace?.baseUrl ?? "";
+  // One that only a Bot has keeps everything in its log
+  const onlyOnBot = Boolean(selectedTask?.itemId) && selectedTask?.itemId === selectedTask?.id;
+  // A Bot's log on the Hub is part of the task's progress
+  const selectedItemId = selectedTask?.itemId ?? null;
+  const botLogQuery = useQuery<WorkItemDetail, Error>(
+    {
+      queryKey: odkQueryKeys.hubWorkItem(selectedItemId ?? ""),
+      queryFn: ({ signal }) => getWorkItem(selectedItemId ?? "", signal),
+      enabled: Boolean(selectedItemId),
+      refetchInterval: 15_000,
+      retry: false,
+    },
+    odkQueryClient,
+  );
+  const botLog = selectedItemId ? (botLogQuery.data ?? null) : null;
+  const shownComments = useMemo<TaskCommentRow[]>(() => {
+    if (!botLog) return taskComments;
+    const at = (row: TaskCommentRow) =>
+      row.created_at < 10_000_000_000 ? row.created_at * 1000 : row.created_at;
+    return [...taskComments, ...progressOfItem(botLog.events, isZh)].sort((a, b) => at(a) - at(b));
+  }, [botLog, isZh, taskComments]);
+
   const isSelectedTaskCloud = Boolean(
     selectedTask &&
       !selectedHubTodo &&
@@ -1196,7 +1225,7 @@ export function CloudMultiListView({
 
   // Hydrate task comments (Cloud API when connected & cloud task; local Hub SQLite otherwise)
   useEffect(() => {
-    if (!selectedTaskKey) {
+    if (!selectedTaskKey || onlyOnBot) {
       setTaskComments([]);
       return;
     }
@@ -1234,7 +1263,7 @@ export function CloudMultiListView({
     return () => {
       cancelled = true;
     };
-  }, [selectedTaskKey, isSelectedTaskCloud, cloudBaseUrl]);
+  }, [selectedTaskKey, isSelectedTaskCloud, onlyOnBot, cloudBaseUrl]);
 
   // Hydrate Cloud task attachments & followers (keyed by task ID + connection, never on every poll)
   useEffect(() => {
@@ -1449,6 +1478,23 @@ export function CloudMultiListView({
     }
   };
 
+  /** A comment on a Bot's task reaches it; one to it on work in review sends that back. */
+  const tellBotOnTask = async (task: CloudTaskItem, itemId: string, text: string) => {
+    const bot = (agents ?? []).find((a) => a.id === task.agentId);
+    const mention = bot ? `@${resolveAgentHandle(bot)}` : null;
+    const toBot = Boolean(mention) && (text === mention || text.startsWith(`${mention} `));
+    if (toBot && task.status === "in-review") {
+      const note = text.slice(mention?.length ?? 0).trim();
+      await rejectWorkItem(itemId, note || (isZh ? "请再改一改" : "Please revise"));
+    } else {
+      await commentWorkItem(itemId, text);
+    }
+    await Promise.all([
+      odkQueryClient.invalidateQueries({ queryKey: odkQueryKeys.hubWorkItem(itemId) }),
+      odkQueryClient.invalidateQueries({ queryKey: odkQueryKeys.hubWorkItems() }),
+    ]);
+  };
+
   const handleSubmitTaskComment = async (task: CloudTaskItem) => {
     const trimmed = commentDraft.trim();
     const localTodo = hubTodoById.get(task.id) ?? null;
@@ -1460,6 +1506,20 @@ export function CloudMultiListView({
     if ((!trimmed && staged.length === 0) || commentBusy) return;
     setCommentBusy(true);
     commentFiles.setProblem(null);
+    if (task.itemId) {
+      try {
+        await tellBotOnTask(task, task.itemId, trimmed);
+        setCommentDraft(task.id, "");
+        setCommentMentionError(null);
+      } catch (err) {
+        setCommentMentionError(
+          isZh ? `没能发出评论：${hubErrorMessage(err)}` : `Couldn't post the comment: ${hubErrorMessage(err)}`,
+        );
+      } finally {
+        setCommentBusy(false);
+      }
+      return;
+    }
     let handedTo: CloudBot[] = [];
     try {
       if (isCloudTask && cloudWorkspace) {
@@ -1759,7 +1819,8 @@ export function CloudMultiListView({
       .map((name) => name?.trim().toLowerCase())
       .filter(Boolean);
     const agent =
-      linkedAgent ??
+      (task.agentId && (agents ?? []).find((a) => a.id === task.agentId)) ||
+      linkedAgent ||
       (agents ?? []).find(
         (a) =>
           names.includes(a.name.trim().toLowerCase()) ||
@@ -1806,7 +1867,9 @@ export function CloudMultiListView({
     const isEditDirty =
       canEdit &&
       (editTitle.trim() !== baselineTitle || editNotes !== baselineNotes);
+    const botOnly = Boolean(task.itemId) && !localTodo;
     const matchedAgent =
+      (agents ?? []).find((a) => a.id === task.agentId) ??
       (agents ?? []).find(
         (a) =>
           (task.agentName &&
@@ -1814,9 +1877,10 @@ export function CloudMultiListView({
           (localTodo?.source_terminal_id &&
             a.terminalId === localTodo.source_terminal_id),
       ) ?? null;
-    // Who it was last handed to. A local task's ODK-n is only its place in the list, so
-    // chats linked by ref count for Cloud tasks alone.
-    const lastLinked = promotable
+    // Who it was last handed to. An older Hub's to-do has no number of its own, only its place
+    // in the list: chats linked by that could be about another one.
+    const numbered = !promotable || Boolean(localTodo?.ref) || botOnly;
+    const lastLinked = !numbered
       ? null
       : (linkedConversationsByTaskRef.get(task.ref) ?? [])
           .filter((link) => link.agent)
@@ -1826,6 +1890,7 @@ export function CloudMultiListView({
             null,
           );
     const assignedAgent =
+      (task.agentId ? matchedAgent : null) ??
       (agents ?? []).find((a) => a.id === assignedAgentIds[task.id]) ??
       matchedAgent ??
       lastLinked?.agent ??
@@ -1864,7 +1929,7 @@ export function CloudMultiListView({
       });
     }
     const person = personOnTask(task);
-    const linkedChats = linkedConversationsByTaskRef.get(task.ref) ?? [];
+    const linkedChats = numbered ? (linkedConversationsByTaskRef.get(task.ref) ?? []) : [];
     const due = formatTaskDueDateLabel(editDueDate || null, { isZh, isDone: isTaskEnded(task.status) });
     const startLabel = formatTaskDueDateLabel(editStartDate || null, { isZh, isDone: true })?.label;
     const repeatValue = normalizeRecurrenceSelectValue(editRecurrence);
@@ -1883,7 +1948,11 @@ export function CloudMultiListView({
       }
     };
     const commentAgents = withCloudBots(
-      onAssignTaskToBot ? (agents ?? []) : [],
+      task.itemId
+        ? (agents ?? []).filter((a) => a.id === task.agentId)
+        : onAssignTaskToBot
+          ? (agents ?? [])
+          : [],
       !localTodo && !promotable ? cloudBots : [],
     );
     const reviewing = canEdit && waitsForMyReview(task.status, person);
@@ -2055,7 +2124,7 @@ export function CloudMultiListView({
                       : null
                   }
                   onAssign={
-                    onUpdateLocalTask
+                    onUpdateLocalTask && !botOnly
                       ? (assigneeId) => void onUpdateLocalTask(task.id, { assigneeId })
                       : undefined
                   }
@@ -2068,41 +2137,43 @@ export function CloudMultiListView({
                   agentName={task.agentName ?? (person?.isAgent ? person.name : null)}
                   assigningAgentId={assigning?.taskId === task.id ? assigning.agentId : null}
                   onHandToAgent={
-                    onAssignTaskToBot
+                    onAssignTaskToBot && !botOnly
                       ? (agent) => void handleAssignToAgent(task, agent)
                       : undefined
                   }
                 />
-                <TaskDatesProperty
-                  isZh={isZh}
-                  disabled={!canEdit}
-                  start={editStartDate || null}
-                  end={editDueDate || null}
-                  label={
-                    due?.label ??
-                    (startLabel ? (isZh ? `${startLabel}开始` : `Starts ${startLabel}`) : null)
-                  }
-                  overdue={due?.tone === "overdue"}
-                  repeatLabel={
-                    repeatValue === "none" ? null : formatRecurrenceLabel(editRecurrence, isZh)
-                  }
-                  repeatValue={repeatValue}
-                  repeatItems={recurrenceSelectItems(editRecurrence, isZh)}
-                  onRepeatChange={(value) => {
-                    const next = value === "none" ? "" : value;
-                    setEditRecurrence(next);
-                    void onUpdateLocalTask?.(task.id, { recurrence: next || null });
-                  }}
-                  onChange={({ start, end }) => {
-                    setEditStartDate(start ?? "");
-                    setEditDueDate(end ?? "");
-                    // Picking one end can move the other; write only what changed
-                    void onUpdateLocalTask?.(task.id, {
-                      ...(start !== (editStartDate || null) ? { startDate: start } : {}),
-                      ...(end !== (editDueDate || null) ? { dueDate: end } : {}),
-                    });
-                  }}
-                />
+                {botOnly ? null : (
+                  <TaskDatesProperty
+                    isZh={isZh}
+                    disabled={!canEdit}
+                    start={editStartDate || null}
+                    end={editDueDate || null}
+                    label={
+                      due?.label ??
+                      (startLabel ? (isZh ? `${startLabel}开始` : `Starts ${startLabel}`) : null)
+                    }
+                    overdue={due?.tone === "overdue"}
+                    repeatLabel={
+                      repeatValue === "none" ? null : formatRecurrenceLabel(editRecurrence, isZh)
+                    }
+                    repeatValue={repeatValue}
+                    repeatItems={recurrenceSelectItems(editRecurrence, isZh)}
+                    onRepeatChange={(value) => {
+                      const next = value === "none" ? "" : value;
+                      setEditRecurrence(next);
+                      void onUpdateLocalTask?.(task.id, { recurrence: next || null });
+                    }}
+                    onChange={({ start, end }) => {
+                      setEditStartDate(start ?? "");
+                      setEditDueDate(end ?? "");
+                      // Picking one end can move the other; write only what changed
+                      void onUpdateLocalTask?.(task.id, {
+                        ...(start !== (editStartDate || null) ? { startDate: start } : {}),
+                        ...(end !== (editDueDate || null) ? { dueDate: end } : {}),
+                      });
+                    }}
+                  />
+                )}
                 <TaskListProperty
                   isZh={isZh}
                   name={
@@ -2127,7 +2198,7 @@ export function CloudMultiListView({
                       : undefined
                   }
                   moveToCloud={
-                    promotable && cloudTeamLists.length > 0
+                    promotable && !botOnly && cloudTeamLists.length > 0
                       ? {
                           testId: `move-to-cloud-${task.ref}`,
                           targets: cloudTeamLists.map((list) => ({ value: list.id, label: list.name })),
@@ -2138,7 +2209,7 @@ export function CloudMultiListView({
                 />
               </DetailProperties>
               <div className="flex flex-wrap items-center gap-2 empty:hidden">
-                {canEdit || editTags.length > 0 ? (
+                {(canEdit && !botOnly) || editTags.length > 0 ? (
                   <TaskTagsChip
                     key={task.id}
                     isZh={isZh}
@@ -2428,6 +2499,17 @@ export function CloudMultiListView({
               </UnstyledAction>
             ) : null}
 
+            {botLog?.done_means ? (
+              <TaskSection title={isZh ? "验收标准" : "Done means"}>
+                <CloudMarkdownWithCanvases
+                  markdown={botLog.done_means}
+                  cloudWorkspace={cloudWorkspace}
+                  isZh={isZh}
+                  className="coss-task-prose"
+                />
+              </TaskSection>
+            ) : null}
+
             {taskAttachments.length > 0 || uploadingAttachment || attachmentProblem ? (
               <TaskSection
                 title={isZh ? "附件" : "Attachments"}
@@ -2587,11 +2669,11 @@ export function CloudMultiListView({
               </TaskSection>
             ) : null}
 
-            {taskComments.length > 0 || commentMentionError || commentMentionNotice ? (
+            {shownComments.length > 0 || commentMentionError || commentMentionNotice ? (
               <TaskSection title={isZh ? "进展" : "Progress"} data-task-comments>
-                {taskComments.length > 0 ? (
+                {shownComments.length > 0 ? (
                   <div className="flex flex-col gap-2.5">
-                    {taskComments.map((c) => {
+                    {shownComments.map((c) => {
                       const author = c.author_name || (isZh ? "我" : "Me");
                       const timeLabel = formatCommentTime(c.created_at, isZh);
                       const isBotAuthor = c.via === "bot" || c.via === "agent";
@@ -2625,19 +2707,21 @@ export function CloudMultiListView({
                                   </span>
                                 ) : null}
                               </div>
-                              <UnstyledAction
-                                onClick={() =>
-                                  confirmDelete({
-                                    title: isZh ? "删除这条评论？" : "Delete this comment?",
-                                    onDelete: () => void handleDeleteTaskComment(task, c.id),
-                                  })
-                                }
-                                aria-label={isZh ? "删除评论" : "Delete comment"}
-                                title={isZh ? "删除评论" : "Delete comment"}
-                                className="shrink-0 rounded p-1 text-foreground-muted transition-opacity hover:bg-danger/10 hover:text-danger focus-visible:opacity-100 group-hover:opacity-100 pointer-coarse:opacity-60 pointer-fine:opacity-0"
-                              >
-                                <Trash2 size={12} />
-                              </UnstyledAction>
+                              {c.logged ? null : (
+                                <UnstyledAction
+                                  onClick={() =>
+                                    confirmDelete({
+                                      title: isZh ? "删除这条评论？" : "Delete this comment?",
+                                      onDelete: () => void handleDeleteTaskComment(task, c.id),
+                                    })
+                                  }
+                                  aria-label={isZh ? "删除评论" : "Delete comment"}
+                                  title={isZh ? "删除评论" : "Delete comment"}
+                                  className="shrink-0 rounded p-1 text-foreground-muted transition-opacity hover:bg-danger/10 hover:text-danger focus-visible:opacity-100 group-hover:opacity-100 pointer-coarse:opacity-60 pointer-fine:opacity-0"
+                                >
+                                  <Trash2 size={12} />
+                                </UnstyledAction>
+                              )}
                             </div>
                             <div className="mt-0.5">
                               {c.body ? (

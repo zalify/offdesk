@@ -360,6 +360,47 @@ async fn get_todo(
     Ok(Json(todo))
 }
 
+/// Takes a change to a to-do over to the item of the Bot that has it. The Bot to wake.
+fn tell_item(conn: &rusqlite::Connection, user_id: &str, before: Option<&TodoInfo>, after: &TodoInfo) -> Option<String> {
+    db::todo_items::follow(conn, user_id, &db::terminal_bots::Actor::Owner, before?, after).unwrap_or_else(|error| {
+        tracing::warn!("could not update the item on todo {}: {error}", after.id);
+        None
+    })
+}
+
+/// Waking a Bot takes a while; the answer doesn't wait for it.
+fn wake(state: &AppState, bot: Option<(String, String)>) {
+    if let Some((user_id, bot_id)) = bot {
+        let state = state.clone();
+        tokio::spawn(async move { super::bot_messages::kick_delivery(&state, &user_id, &bot_id).await });
+    }
+}
+
+#[derive(Deserialize)]
+struct HandTodoRequest {
+    bot_id: String,
+}
+
+/// The person gives a to-do to one of their Bots.
+async fn hand_todo(
+    State(state): State<AppState>,
+    auth_user: AuthUser,
+    Path(todo_id): Path<String>,
+    Json(req): Json<HandTodoRequest>,
+) -> Result<Json<TodoInfo>, ApiErr> {
+    let user_id = auth_user.user_id.clone();
+    let (todo, stopped) = db_blocking(&state, move |conn| {
+        let stopped = db::todo_items::hand_to(conn, &user_id, &todo_id, &req.bot_id)
+            .map_err(super::terminal_bots::bot_err)?;
+        let todo = db::todos::get_todo(conn, &user_id, &todo_id).map_err(db_err)?.ok_or_else(not_found)?;
+        Ok((todo, stopped))
+    })
+    .await?;
+    state.manager.publish_todo_updated(&auth_user.user_id, todo.clone());
+    wake(&state, stopped.map(|bot| (auth_user.user_id, bot)));
+    Ok(Json(todo))
+}
+
 async fn update_todo(
     State(state): State<AppState>,
     auth_user: AuthUser,
@@ -367,12 +408,13 @@ async fn update_todo(
     Json(req): Json<UpdateTodoRequest>,
 ) -> Result<Json<TodoInfo>, ApiErr> {
     let user_id = auth_user.user_id.clone();
-    let updated = db_blocking(&state, move |conn| {
+    let (updated, bot) = db_blocking(&state, move |conn| {
         let owner_id =
             db::space_members::resolve_space_scoped_item_owner(conn, &user_id, "todos", &todo_id)
                 .map_err(db_err)?
                 .ok_or_else(not_found)?;
-        db::todos::update_todo(
+        let before = db::todos::get_todo(conn, &owner_id, &todo_id).map_err(db_err)?;
+        let after = db::todos::update_todo(
             conn,
             &owner_id,
             &todo_id,
@@ -401,9 +443,12 @@ async fn update_todo(
             TodoWriteError::BadRequest(msg) => bad_req(msg),
             TodoWriteError::Db(err) => db_err(err),
         })?
-        .ok_or_else(not_found)
+        .ok_or_else(not_found)?;
+        let bot = tell_item(conn, &owner_id, before.as_ref(), &after);
+        Ok((after, bot.map(|bot| (owner_id, bot))))
     })
     .await?;
+    wake(&state, bot);
     state
         .manager
         .publish_todo_updated(&auth_user.user_id, updated.clone());
@@ -416,12 +461,16 @@ async fn complete_todo(
     Path(todo_id): Path<String>,
 ) -> Result<Json<TodoInfo>, ApiErr> {
     let user_id = auth_user.user_id.clone();
-    let updated = db_blocking(&state, move |conn| {
-        db::todos::complete_todo(conn, &user_id, &todo_id)
+    let (updated, bot) = db_blocking(&state, move |conn| {
+        let before = db::todos::get_todo(conn, &user_id, &todo_id).map_err(db_err)?;
+        let after = db::todos::complete_todo(conn, &user_id, &todo_id)
             .map_err(db_err)?
-            .ok_or_else(not_found)
+            .ok_or_else(not_found)?;
+        let bot = tell_item(conn, &user_id, before.as_ref(), &after);
+        Ok((after, bot.map(|bot| (user_id, bot))))
     })
     .await?;
+    wake(&state, bot);
     state
         .manager
         .publish_todo_updated(&auth_user.user_id, updated.clone());
@@ -434,12 +483,16 @@ async fn reopen_todo(
     Path(todo_id): Path<String>,
 ) -> Result<Json<TodoInfo>, ApiErr> {
     let user_id = auth_user.user_id.clone();
-    let updated = db_blocking(&state, move |conn| {
-        db::todos::reopen_todo(conn, &user_id, &todo_id)
+    let (updated, bot) = db_blocking(&state, move |conn| {
+        let before = db::todos::get_todo(conn, &user_id, &todo_id).map_err(db_err)?;
+        let after = db::todos::reopen_todo(conn, &user_id, &todo_id)
             .map_err(db_err)?
-            .ok_or_else(not_found)
+            .ok_or_else(not_found)?;
+        let bot = tell_item(conn, &user_id, before.as_ref(), &after);
+        Ok((after, bot.map(|bot| (user_id, bot))))
     })
     .await?;
+    wake(&state, bot);
     state
         .manager
         .publish_todo_updated(&auth_user.user_id, updated.clone());
@@ -453,10 +506,16 @@ async fn delete_todo(
 ) -> Result<StatusCode, ApiErr> {
     let user_id = auth_user.user_id.clone();
     let tid = todo_id.clone();
-    let deleted = db_blocking(&state, move |conn| {
-        db::todos::delete_todo(conn, &user_id, &tid).map_err(db_err)
+    let (deleted, bot) = db_blocking(&state, move |conn| {
+        let bot = db::todo_items::let_go(conn, &user_id, &tid).unwrap_or_else(|error| {
+            tracing::warn!("could not stop the Bot on deleted todo {tid}: {error}");
+            None
+        });
+        let deleted = db::todos::delete_todo(conn, &user_id, &tid).map_err(db_err)?;
+        Ok((deleted, bot.map(|bot| (user_id, bot))))
     })
     .await?;
+    wake(&state, bot);
     if !deleted {
         return Err(not_found());
     }
@@ -1136,6 +1195,7 @@ pub fn router() -> Router<AppState> {
         )
         .route("/api/todos/{todo_id}/complete", post(complete_todo))
         .route("/api/todos/{todo_id}/reopen", post(reopen_todo))
+        .route("/api/todos/{todo_id}/hand", post(hand_todo))
         .route(
             "/api/todos/{todo_id}/comments",
             get(list_todo_comments).post(add_todo_comment),

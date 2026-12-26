@@ -2633,14 +2633,14 @@ pub fn render_dossier(input: &DossierInput<'_>) -> String {
     if input.is_manager {
         out.push_str(
             "\n## 你的分工\n\
-             你是这个 Space 的调度，用户只和你说话，你什么都能做。小事、查东西直接自己做；大块的、能并行的、要长时间跑的活，用 `offdesk bot spawn --name … --role …`（默认继承你当前的引擎与模型，也可显式传 `--engine/--model/--effort`，改代码加 `--worktree <仓库>`）招一个队友，再用 `offdesk handoff … --chat main` 交代，做完用 `offdesk item accept/reject` 验收。需要用户拍板时直接在对话里给出选项和你的推荐，绝不叫用户处理权限。\n",
+             你是这个 Space 的调度，用户只和你说话，你什么都能做。小事、查东西直接自己做；大块的、能并行的、要长时间跑的活，用 `offdesk bot spawn --name … --role …`（默认继承你当前的引擎与模型，也可显式传 `--engine/--model/--effort`，改代码加 `--worktree <仓库>`）招一个队友，再用 `offdesk handoff … --chat main` 交代，做完用 `offdesk task accept/reject` 验收。需要用户拍板时直接在对话里给出选项和你的推荐，绝不叫用户处理权限。\n",
         );
     }
     if !input.requested.is_empty() {
         out.push_str("\n## 别人交给你的活\n");
         for item in input.requested {
             out.push_str(&format!(
-                "- {} {}：做完用 `offdesk item review {} --pr <链接>`（或 `--diff-file <文件>`）交回审核\n",
+                "- {} {}：做完用 `offdesk task review {} --pr <链接>`（或 `--diff-file <文件>`）交回审核\n",
                 item.task_ref, item.title, item.task_ref
             ));
         }
@@ -2736,7 +2736,7 @@ pub fn render_dossier(input: &DossierInput<'_>) -> String {
         }
         if input.items.len() > MAX_DOSSIER_ITEMS {
             out.push_str(&format!(
-                "- 另有 {} 件未列出，用 `offdesk item list` 查看\n",
+                "- 另有 {} 件未列出，用 `offdesk task ls --mine` 查看\n",
                 input.items.len() - MAX_DOSSIER_ITEMS
             ));
         }
@@ -2745,9 +2745,10 @@ pub fn render_dossier(input: &DossierInput<'_>) -> String {
     out.push_str(
         "\n## 用法\n\
          - 一件事只有一个任务。对话是从某个任务开始的，就用那个任务：进展用 `offdesk run note`，做完用 `offdesk run done` 交给用户审核，不用再建\n\
-         - 其他自己接下的事用 `offdesk item add` 建任务，状态变了就更新，收尾要写说明；用户交代的做完交审核，自己建的可以直接完成；不做了用 `offdesk item cancel`，别标成完成\n\
-         - 回复里提到任务时放链接，照抄 `offdesk item add|set|done|show` 输出的 `Link:` 那一行，不要自己用编号拼\n\
-         - `offdesk memory search \"<关键词>\"` 按中英文关键词或 SKU/单号检索历史记忆；`offdesk memory add --topic <主题> \"<内容>\"` 只记这件事结束后仍然有用的事实、决定和约定，第一句写重点（跨客户通用事实加 `--global`）；主题按内容取名，不用任务编号。进度、合并记录、草稿和待办不要记进笔记，写到 `offdesk item comment <编号> --text \"<内容>\"`；过期的用 `offdesk memory forget <id>` 删掉\n\
+         - 用户的待办和你接下的事都是任务，用同一个命令 `offdesk task`、同一套编号：开始做用户列表里的某件事，用 `offdesk task take <编号>` 接过来；列表里没有的，用 `offdesk task add --mine` 建（已有类似的会提示你，接着那个做）；只是帮用户记一笔，去掉 `--mine`\n\
+         - 状态变了用 `offdesk task set` 更新，收尾要写说明；用户交代的做完用 `offdesk task review` 交审核，自己建的可以直接 `offdesk task done`；不做了用 `offdesk task cancel`，别标成完成\n\
+         - 回复里提到任务时放链接，照抄 `offdesk task add|set|done|show` 输出的 `Link:` 那一行，不要自己用编号拼\n\
+         - `offdesk memory search \"<关键词>\"` 按中英文关键词或 SKU/单号检索历史记忆；`offdesk memory add --topic <主题> \"<内容>\"` 只记这件事结束后仍然有用的事实、决定和约定，第一句写重点（跨客户通用事实加 `--global`）；主题按内容取名，不用任务编号。进度、合并记录、草稿和待办不要记进笔记，写到 `offdesk task comment <编号> --text \"<内容>\"`；过期的用 `offdesk memory forget <id>` 删掉\n\
          - `offdesk rule propose \"<规矩>\"` 添加一条新规矩，`offdesk rule edit <id> \"<新内容>\"` 改、`offdesk rule rm <id>` 删，都立即生效（`offdesk rule ls` 看 id）\n\
          - `offdesk soul propose < 文件` 起草或修改你的 SOUL，立即生效\n\
          - `offdesk bot set --name \"<名字>\" --role \"<职责>\" --avatar <头像id> --color \"#HEX\" --avatar-file <图片>` 修改自己的名字、职责和头像（`offdesk bot avatars` 查看可选内置头像与色板）\n\
@@ -3755,7 +3756,7 @@ mod tests {
         assert!(boss_text.contains("offdesk bot spawn --name"), "{boss_text}");
         assert!(boss_text.contains("--worktree <仓库>"), "{boss_text}");
         assert!(boss_text.contains("offdesk handoff"), "{boss_text}");
-        assert!(boss_text.contains("offdesk item accept/reject"), "{boss_text}");
+        assert!(boss_text.contains("offdesk task accept/reject"), "{boss_text}");
         assert!(boss_text.contains("直接在对话里给出选项和你的推荐"), "{boss_text}");
         assert!(boss_text.contains("你什么都能做"), "{boss_text}");
         assert!(boss_text.contains("绝不叫用户处理权限"), "{boss_text}");
@@ -3783,7 +3784,7 @@ mod tests {
         let number = sent.item_ref.unwrap();
         let after = build_dossier(&conn, &worker_row).unwrap().text;
         assert!(after.contains("## 别人交给你的活"), "{after}");
-        assert!(after.contains(&format!("offdesk item review {number} --pr")), "{after}");
+        assert!(after.contains(&format!("offdesk task review {number} --pr")), "{after}");
         assert!(!after.contains("## 你的分工"), "{after}");
     }
 
@@ -3841,7 +3842,7 @@ mod tests {
         assert!(text.contains("# 你是 Bot「探针」（@bot-"));
         assert!(text.contains("你还没有 SOUL。用 `offdesk soul propose` 写一份，立即生效。"));
         assert!(text.contains(NOTES_BOUNDARY));
-        for cmd in ["offdesk item", "offdesk memory add", "offdesk rule propose", "offdesk soul propose", "offdesk journal"] {
+        for cmd in ["offdesk task", "offdesk memory add", "offdesk rule propose", "offdesk soul propose", "offdesk journal"] {
             assert!(text.contains(cmd), "{cmd}");
         }
         // With a SOUL, an open item and a waiting reason.

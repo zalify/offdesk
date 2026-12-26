@@ -5,6 +5,7 @@ import type {
   LocalAgentTaskRecord,
 } from "@offdesk/shared";
 import type { DraftInfo, TodoInfo } from "@/lib/api";
+import { onlyBotTasks } from "@/lib/botTasks";
 import {
   mapTodoStatusToCloud,
   resolveRelayStatus,
@@ -15,6 +16,7 @@ import {
   normalizeBotRuntimeMode,
   normalizeBotStructuredSessionId,
   type TerminalBot,
+  type WorkItem,
 } from "@/lib/terminalBotsApi";
 import { mergeAgentSessionLinks } from "@/lib/agentSessionsStore";
 import {
@@ -201,6 +203,10 @@ export function deriveMergedListsAndTasks(params: {
   cloudTasks: readonly CloudTaskItem[];
   /** The Cloud lists the Hub's Spaces are linked to, known while Cloud can't be reached. */
   linkedLists?: readonly Pick<CloudTaskList, "id" | "key">[];
+  /** What the Bots here are on, and the Bots. */
+  workItems?: readonly WorkItem[];
+  bots?: readonly Pick<TerminalBot, "id" | "name">[];
+  now?: number;
   recordsCount: number;
   primaryMachineName?: string;
   isZh: boolean;
@@ -210,6 +216,9 @@ export function deriveMergedListsAndTasks(params: {
     cloudLists,
     cloudTasks,
     linkedLists = [],
+    workItems = [],
+    bots = [],
+    now = Date.now(),
     recordsCount,
     primaryMachineName,
     isZh,
@@ -228,7 +237,16 @@ export function deriveMergedListsAndTasks(params: {
   const unifiedPersonalKey = cloudPersonalList?.key ?? "ODK";
   const personalListId = cloudPersonalList?.id ?? LOCAL_PERSONAL_LIST_ID;
 
-  const hubTaskItems: CloudTaskItem[] = hubTodos
+  const botNames = new Map(bots.map((bot) => [bot.id, bot.name]));
+  const itemById = new Map(workItems.map((item) => [item.id, item]));
+
+  const onBot = (itemId: string | null | undefined): Partial<CloudTaskItem> => {
+    const item = itemId ? itemById.get(itemId) : undefined;
+    if (!item) return itemId ? { itemId } : {};
+    return { itemId: item.id, agentId: item.bot_id, agentName: botNames.get(item.bot_id) };
+  };
+
+  const todoTasks: CloudTaskItem[] = hubTodos
     .filter(
       (todo) =>
         !(todo.cloud_id && cloudIdSet.has(todo.cloud_id)) &&
@@ -241,7 +259,8 @@ export function deriveMergedListsAndTasks(params: {
       const cloudList = isDefaultGroup ? undefined : cloudListOfGroup(rawGroup);
       return {
         id: todo.id,
-        ref: todo.cloud_ref || `ODK-${idx + 1}`,
+        // An older Hub has none for it: its place in the list, then
+        ref: todo.cloud_ref || todo.ref || `ODK-${idx + 1}`,
         listKey: isDefaultGroup
           ? unifiedPersonalKey
           : (cloudList?.key ?? rawGroup.toUpperCase().slice(0, 6)),
@@ -255,8 +274,21 @@ export function deriveMergedListsAndTasks(params: {
         status: mapTodoStatusToCloud(todo.status),
         isLocalOnly: !todo.cloud_id,
         machineName: primaryMachineName,
+        ...onBot(todo.item_id),
       };
     });
+  const hubTaskItems = [
+    ...todoTasks,
+    ...onlyBotTasks({
+      items: workItems,
+      shown: new Set([...cloudIdSet, ...cloudRefSet, ...todoTasks.map((task) => task.ref)]),
+      cloudLoaded: cloudTasks.length > 0,
+      botNames,
+      listKey: unifiedPersonalKey,
+      listId: personalListId,
+      now,
+    }),
+  ];
 
   const hubGroupLists = new Map<string, CloudTaskList>();
   const localOpenCount = (listId: string) =>

@@ -56,6 +56,8 @@ pub mod spaces;
 pub mod task_ids;
 pub mod terminal_bots;
 pub mod terminal_sessions;
+pub mod todo_items;
+pub mod write_tx;
 pub mod todos;
 pub mod tokens;
 pub mod types;
@@ -89,6 +91,7 @@ pub fn create_pool(path: &str) -> Result<DbPool, Box<dyn std::error::Error>> {
 
 pub fn init_db(conn: &Connection) -> rusqlite::Result<()> {
     task_ids::drop_triggers(conn)?;
+    todo_items::drop_triggers(conn)?;
     crate::composer::init(conn)?;
     crate::secure::store::init(conn)?;
     crate::db::open_artifacts::init(conn)?;
@@ -972,6 +975,7 @@ pub fn init_db(conn: &Connection) -> rusqlite::Result<()> {
     prompt_queue::init_schema(conn)?;
     space_coordinator::init_schema(conn)?;
     embed_sessions::init_schema(conn)?;
+    todo_items::init_schema(conn)?;
     // After the tables whose numbers it gives ids
     task_ids::init_schema(conn)?;
 

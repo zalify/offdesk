@@ -30,6 +30,7 @@ pub mod send;
 pub mod side_chat;
 pub mod share;
 pub mod spaces;
+pub mod task;
 pub mod terminal_bots;
 pub mod todo;
 pub mod tokens;

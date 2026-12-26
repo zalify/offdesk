@@ -16,6 +16,14 @@ use crate::CliError;
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TodoInfo {
     pub id: String,
+    /// Missing from a Hub before ODK-288
+    #[serde(default, rename = "ref", skip_serializing_if = "Option::is_none")]
+    pub task_ref: Option<String>,
+    /// The item of the Bot that took it on
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub item_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cloud_id: Option<String>,
     #[serde(default)]
     pub user_id: String,
     pub title: String,
@@ -44,6 +52,17 @@ pub struct TodoInfo {
     pub canceled_at: Option<i64>,
     pub created_at: i64,
     pub updated_at: i64,
+}
+
+impl TodoInfo {
+    pub fn name(&self) -> String {
+        self.task_ref.clone().unwrap_or_else(|| short_id(&self.id).to_string())
+    }
+
+    /// The link to it for a chat reply (see `WorkItem::link`).
+    pub fn link(&self) -> String {
+        super::terminal_bots::task_link(&self.name(), &self.title, self.cloud_id.as_deref().unwrap_or(&self.id))
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -227,6 +246,12 @@ pub struct AddOptions {
     pub draft: Option<String>,
     pub raw: bool,
     pub json: bool,
+    /// The Bot this runs in does it itself.
+    pub mine: bool,
+    pub done_means: Option<String>,
+    pub status: Option<String>,
+    /// Don't look for a task like it first.
+    pub new: bool,
 }
 
 pub struct ListOptions {
@@ -272,7 +297,7 @@ fn local_today_days() -> i64 {
 }
 
 /// Client-local `YYYY-MM-DD` date string.
-fn local_today_str() -> String {
+pub fn local_today_str() -> String {
     format_iso_date(local_today_days())
 }
 
@@ -431,7 +456,7 @@ pub fn parse_quick_add(raw: &str, today_days: i64) -> ParsedQuickAdd {
     }
 }
 
-/// Split `offdesk todo defer <ID...> [WHEN]` args. If there are at least 2 args
+/// Split `offdesk task defer <ID...> [WHEN]` args. If there are at least 2 args
 /// and the last arg parses as a due spec (including `none`), it is `[WHEN]`;
 /// otherwise all args are IDs and `[WHEN]` defaults to tomorrow (`tmr`).
 pub fn split_defer_args(
@@ -512,14 +537,14 @@ fn relative_time(ms: i64, now_ms: i64) -> String {
 }
 
 /// Format one scannable todo line:
-/// `[ ] a1b2c3d4  [P1] Title  [Today]  #tag` (`[x]` done, `[-]` canceled)
+/// `[ ] ODK-12  [P1] Title  [Today]  #tag` (`[x]` done, `[-]` canceled)
 pub fn format_todo_row(todo: &TodoInfo, today: &str, tomorrow: &str) -> String {
     let (check, ended) = match todo.status.as_str() {
         "done" => ("[x]", true),
         "canceled" => ("[-]", true),
         _ => ("[ ]", false),
     };
-    let mut parts = vec![format!("{check} {}", short_id(&todo.id))];
+    let mut parts = vec![format!("{check} {}", todo.name())];
     if let Some(p) = priority_label(todo.priority) {
         parts.push(format!("[{p}]"));
     }
@@ -546,6 +571,7 @@ pub fn format_todo_detail(
     now_ms: i64,
 ) -> String {
     let mut lines = vec![
+        format!("task: {}", todo.name()),
         format!("id: {}", todo.id),
         format!("status: {}", todo.status),
         format!("title: {}", todo.title),
@@ -592,48 +618,53 @@ pub fn format_todo_detail(
 // Resolution helpers
 // ---------------------------------------------------------------------------
 
-async fn resolve_todo(client: &HubClient, query: &str) -> Result<TodoInfo, CliError> {
-    let all = client
-        .list_todos(&ListTodosQuery {
-            view: Some("all".into()),
-            today: Some(local_today_str()),
-            ..Default::default()
-        })
-        .await?;
-    match resolve_prefix(query, &all, |t| t.id.as_str()) {
-        Ok(t) => Ok(t.clone()),
-        Err(CliError::Usage(msg)) if msg.starts_with("no id matching") => {
-            client
-                .get_todo(query)
-                .await
-                .map_err(|_| CliError::Usage(format!("no todo matching '{query}'")))
+/// A to-do by its number, its id (or its task's on Cloud, or the link), or the start of its id.
+fn pick_todo<'a>(query: &str, all: &'a [TodoInfo]) -> Result<&'a TodoInfo, CliError> {
+    let query = query.trim().trim_start_matches("odk://task/");
+    if let Some(number) = super::task::ref_of(query) {
+        if let Some(found) = all.iter().find(|t| t.task_ref.as_deref() == Some(number.as_str())) {
+            return Ok(found);
         }
-        Err(e) => Err(e),
     }
+    let by_other_id = |t: &&TodoInfo| t.cloud_id.as_deref() == Some(query) || t.item_id.as_deref() == Some(query);
+    if let Some(found) = all.iter().find(by_other_id) {
+        return Ok(found);
+    }
+    resolve_prefix(query, all, |t| t.id.as_str()).map_err(|error| match error {
+        CliError::Usage(msg) if msg.starts_with("no id matching") => CliError::Usage(format!("no task matching '{query}'")),
+        other => other,
+    })
+}
+
+async fn all_todos(client: &HubClient) -> Result<Vec<TodoInfo>, CliError> {
+    client
+        .list_todos(&ListTodosQuery { view: Some("all".into()), today: Some(local_today_str()), ..Default::default() })
+        .await
+}
+
+pub async fn resolve_todo(client: &HubClient, query: &str) -> Result<TodoInfo, CliError> {
+    pick_todo(query, &all_todos(client).await?).cloned()
 }
 
 async fn resolve_many_todos(client: &HubClient, queries: &[String]) -> Result<Vec<TodoInfo>, CliError> {
-    let all = client
-        .list_todos(&ListTodosQuery {
-            view: Some("all".into()),
-            today: Some(local_today_str()),
-            ..Default::default()
-        })
-        .await?;
-    let mut out = Vec::with_capacity(queries.len());
-    let mut seen = Vec::new();
+    let all = all_todos(client).await?;
+    let mut out: Vec<TodoInfo> = Vec::with_capacity(queries.len());
     for q in queries {
-        let found = match resolve_prefix(q, &all, |t| t.id.as_str()) {
-            Ok(t) => t.clone(),
-            Err(CliError::Usage(msg)) if msg.starts_with("no id matching") => client
-                .get_todo(q)
-                .await
-                .map_err(|_| CliError::Usage(format!("no todo matching '{q}'")))?,
-            Err(e) => return Err(e),
+        let found = match pick_todo(q, &all) {
+            Ok(todo) => todo,
+            Err(error) => {
+                // A Bot's own task has none of what these commands change
+                if let Ok(super::task::Found::Item(item)) = super::task::find(client, q).await {
+                    return Err(CliError::Usage(format!(
+                        "{} is a Bot's own task: it has no due date, and it's canceled rather than deleted",
+                        item.name()
+                    )));
+                }
+                return Err(error);
+            }
         };
-        if !seen.contains(&found.id) {
-            seen.push(found.id.clone());
-            out.push(found);
+        if !out.iter().any(|t| t.id == found.id) {
+            out.push(found.clone());
         }
     }
     Ok(out)
@@ -652,7 +683,7 @@ fn emit_batch_json<T: Serialize>(items: &[T]) -> Result<(), CliError> {
 // Commands
 // ---------------------------------------------------------------------------
 
-/// Bare `offdesk todo`: Today view + compact counts summary.
+/// Bare `offdesk task`: Today view + compact counts summary.
 pub async fn overview(
     client: &HubClient,
     space: Option<String>,
@@ -713,7 +744,7 @@ pub async fn add(client: &HubClient, opts: AddOptions) -> Result<(), CliError> {
         buf.trim().to_string()
     } else {
         return Err(CliError::Usage(
-            "missing todo text (e.g. `offdesk todo add \"Ship v1 @today !1 #work\"`)".to_string(),
+            "missing title (e.g. `offdesk task add \"Ship v1 @today !1 #work\"`)".to_string(),
         ));
     };
 
@@ -728,7 +759,7 @@ pub async fn add(client: &HubClient, opts: AddOptions) -> Result<(), CliError> {
     };
 
     if parsed.title.trim().is_empty() {
-        return Err(CliError::Usage("todo title must not be empty".to_string()));
+        return Err(CliError::Usage("the title must not be empty".to_string()));
     }
 
     let due_date = match opts.due.as_deref() {
@@ -743,6 +774,29 @@ pub async fn add(client: &HubClient, opts: AddOptions) -> Result<(), CliError> {
     } else {
         opts.note
     };
+
+    if !opts.new {
+        super::task::check_new(client, &parsed.title).await?;
+    }
+    let mine = opts.mine || opts.done_means.is_some() || opts.status.is_some();
+    // What only the person's list keeps (a date, a priority, …) makes it a to-do the Bot has
+    let listed = due_date.is_some()
+        || priority.is_some()
+        || !tags.is_empty()
+        || opts.space.is_some()
+        || opts.project.is_some()
+        || opts.draft.is_some();
+    if mine && !listed {
+        let action = super::terminal_bots::ItemAction::Add {
+            title: parsed.title,
+            body: notes,
+            done_means: opts.done_means,
+            status: opts.status.unwrap_or_else(|| "planned".into()),
+            new: true,
+            json: opts.json,
+        };
+        return super::terminal_bots::run_item(client, action).await;
+    }
 
     let space_id = match opts.space.as_deref() {
         Some(q) => Some(resolve_space_id(client, q).await?),
@@ -777,12 +831,17 @@ pub async fn add(client: &HubClient, opts: AddOptions) -> Result<(), CliError> {
         })
         .await?;
 
+    if mine {
+        let status = opts.status.as_deref().unwrap_or("planned");
+        super::task::take(client, &todo.id, true, opts.done_means.as_deref(), status).await?;
+    }
     if opts.json {
         out_line(&json_pretty(&todo)?);
     } else {
         let today = format_iso_date(today_days);
         let tomorrow = format_iso_date(today_days + 1);
         out_line(&format!("added {}", format_todo_row(&todo, &today, &tomorrow)));
+        out_line(&format!("Link: {}", todo.link()));
     }
     Ok(())
 }
@@ -796,6 +855,10 @@ pub async fn list(client: &HubClient, opts: ListOptions) -> Result<(), CliError>
         None => None,
     };
     let tags = clean_tags(&opts.tags);
+    let plain = tags.is_empty()
+        && opts.priority.is_none()
+        && matches!(opts.view, TodoView::Open | TodoView::Done | TodoView::Canceled | TodoView::All);
+    let wanted = super::task::Wanted { space_id: space_id.clone(), query: opts.query.clone(), limit: opts.limit };
 
     let todos = client
         .list_todos(&ListTodosQuery {
@@ -810,24 +873,40 @@ pub async fn list(client: &HubClient, opts: ListOptions) -> Result<(), CliError>
         })
         .await?;
 
+    // What Bots took on is on the list too. It has no date or priority, so it isn't in views
+    // that go by those.
+    let items = if plain { super::task::items(client, opts.view, &wanted).await? } else { Vec::new() };
+
     if opts.json {
-        out_line(&json_pretty(&todos)?);
+        let mut all: Vec<serde_json::Value> = Vec::with_capacity(todos.len() + items.len());
+        for t in &todos {
+            all.push(serde_json::to_value(t).map_err(|e| CliError::Protocol(e.to_string()))?);
+        }
+        all.extend(items.into_iter().filter(|(item, _)| item.todo_id.is_none()).map(|(_, raw)| raw));
+        out_line(&json_pretty(&all)?);
         return Ok(());
     }
-    if todos.is_empty() {
-        out_line("no todos");
-        return Ok(());
-    }
-    for t in &todos {
-        out_line(&format_todo_row(t, &today, &tomorrow));
-    }
-    Ok(())
+    super::task::print_list(client, &todos, &items, |t| format_todo_row(t, &today, &tomorrow)).await
 }
 
-pub async fn show(client: &HubClient, id_or_prefix: &str, json: bool) -> Result<(), CliError> {
-    let todo = resolve_todo(client, id_or_prefix).await?;
+/// What only a to-do says, under the Bot's task it is: when it's due, its tags, …
+pub async fn show_more(client: &HubClient, todo_id: &str) {
+    let Ok(todo) = client.get_todo(todo_id).await else { return };
+    for (label, value) in [
+        ("Due", todo.due_date.clone()),
+        ("Priority", priority_label(todo.priority).map(str::to_string)),
+        ("Tags", (!todo.tags.is_empty()).then(|| format_tags(&todo.tags))),
+        ("Note", todo.draft_id.clone()),
+    ] {
+        if let Some(value) = value {
+            out_line(&format!("{label}: {value}"));
+        }
+    }
+}
+
+pub async fn show(client: &HubClient, todo: &TodoInfo, json: bool) -> Result<(), CliError> {
     if json {
-        out_line(&json_pretty(&todo)?);
+        out_line(&json_pretty(todo)?);
         return Ok(());
     }
     let space_names: HashMap<String, String> = load_space_names(client).await;
@@ -836,38 +915,13 @@ pub async fn show(client: &HubClient, id_or_prefix: &str, json: bool) -> Result<
         .as_deref()
         .and_then(|id| space_names.get(id))
         .map(String::as_str);
-    out_line(&format_todo_detail(&todo, space_name, now_ms()));
-    Ok(())
-}
-
-pub async fn set_done(
-    client: &HubClient,
-    ids: &[String],
-    done: bool,
-    json: bool,
-) -> Result<(), CliError> {
-    let targets = resolve_many_todos(client, ids).await?;
-    let mut updated = Vec::with_capacity(targets.len());
-    for t in targets {
-        let res = if done {
-            client.complete_todo(&t.id).await?
-        } else {
-            client.reopen_todo(&t.id).await?
-        };
-        updated.push(res);
-    }
-    if json {
-        return emit_batch_json(&updated);
-    }
-    let verb = if done { "completed" } else { "reopened" };
-    for t in &updated {
-        out_line(&format!("{verb} {} \"{}\"", short_id(&t.id), t.title));
-    }
+    out_line(&format_todo_detail(todo, space_name, now_ms()));
+    out_line(&format!("Link: {}", todo.link()));
     Ok(())
 }
 
 /// A hub from before todos could be canceled answers "invalid status 'canceled' (expected …)".
-fn explain_cancel_error(error: CliError) -> CliError {
+pub fn explain_cancel_error(error: CliError) -> CliError {
     match error {
         CliError::Protocol(message) if message.contains("invalid status 'canceled'") => {
             CliError::Protocol("this hub can't cancel todos yet — update the hub".to_string())
@@ -876,31 +930,18 @@ fn explain_cancel_error(error: CliError) -> CliError {
     }
 }
 
-pub async fn cancel(client: &HubClient, ids: &[String], json: bool) -> Result<(), CliError> {
-    let targets = resolve_many_todos(client, ids).await?;
-    let mut updated = Vec::with_capacity(targets.len());
-    for t in targets {
-        let patch = PatchTodoPayload {
-            status: Some("canceled"),
-            ..Default::default()
-        };
-        updated.push(client.patch_todo(&t.id, &patch).await.map_err(explain_cancel_error)?);
-    }
-    if json {
-        return emit_batch_json(&updated);
-    }
-    for t in &updated {
-        out_line(&format!("canceled {} \"{}\"", short_id(&t.id), t.title));
-    }
-    Ok(())
-}
-
 pub async fn edit(
     client: &HubClient,
     id_or_prefix: &str,
     opts: EditOptions,
 ) -> Result<(), CliError> {
-    let todo = resolve_todo(client, id_or_prefix).await?;
+    let todo = match super::task::find(client, id_or_prefix).await? {
+        super::task::Found::Todo(todo) => *todo,
+        super::task::Found::Item(item) => match &item.todo_id {
+            Some(todo_id) => client.get_todo(todo_id).await?,
+            None => return super::task::edit(client, &item, opts).await,
+        },
+    };
     let today_days = local_today_days();
     let add_tags = clean_tags(&opts.add_tags);
     let rm_tags = clean_tags(&opts.rm_tags);
@@ -1047,7 +1088,7 @@ pub async fn defer(client: &HubClient, args: &[String], json: bool) -> Result<()
     }
     let label = target_due.as_deref().unwrap_or("inbox (no due date)");
     for t in &updated {
-        out_line(&format!("deferred {} \"{}\" -> {label}", short_id(&t.id), t.title));
+        out_line(&format!("deferred {} \"{}\" -> {label}", t.name(), t.title));
     }
     Ok(())
 }
@@ -1060,6 +1101,7 @@ pub async fn rm(client: &HubClient, ids: &[String], json: bool) -> Result<(), Cl
         removed.push(serde_json::json!({
             "deleted": true,
             "id": t.id,
+            "ref": t.task_ref,
             "title": t.title,
         }));
     }
@@ -1067,9 +1109,9 @@ pub async fn rm(client: &HubClient, ids: &[String], json: bool) -> Result<(), Cl
         return emit_batch_json(&removed);
     }
     for item in &removed {
-        let id = item.get("id").and_then(|v| v.as_str()).unwrap_or("");
+        let id = item["ref"].as_str().or(item["id"].as_str()).unwrap_or("");
         let title = item.get("title").and_then(|v| v.as_str()).unwrap_or("");
-        out_line(&format!("deleted {} \"{title}\"", short_id(id)));
+        out_line(&format!("deleted {id} \"{title}\""));
     }
     Ok(())
 }
@@ -1149,6 +1191,9 @@ mod tests {
     fn sample_todo() -> TodoInfo {
         TodoInfo {
             id: "a1b2c3d4-1111-2222-3333-444444444444".into(),
+            task_ref: None,
+            item_id: None,
+            cloud_id: None,
             user_id: "u1".into(),
             title: "Ship Todo v1".into(),
             notes: "Keep it simple.".into(),

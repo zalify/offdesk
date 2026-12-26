@@ -10,6 +10,7 @@ mod milestones;
 mod mcp;
 mod resolve;
 
+use commands::terminal_bots::{run_item, ItemAction};
 use clap::{ArgGroup, Parser, Subcommand};
 
 /// Error type for the whole CLI. Every variant maps to an exit code:
@@ -872,6 +873,18 @@ impl From<TodoViewArg> for commands::todo::TodoView {
     }
 }
 
+impl TodoViewArg {
+    /// The same view of the Bots' part of the list: `(with closed ones, only this status)`.
+    fn for_items(self) -> (bool, Option<String>) {
+        match self {
+            TodoViewArg::Done => (true, Some("done".into())),
+            TodoViewArg::Canceled => (true, Some("canceled".into())),
+            TodoViewArg::All => (true, None),
+            _ => (false, None),
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
 enum TodoPriorityArg {
     P1,
@@ -891,12 +904,18 @@ impl TodoPriorityArg {
     }
 }
 
+/// How far along a task is: a Bot's words for it, or the task page's.
+const TASK_STATUSES: &[&str] = &[
+    "planned", "working", "waiting", "needs_you", "review", "done", "canceled", "open", "not-started", "in-progress",
+    "in-review",
+];
+
 #[derive(Subcommand)]
 enum TodoAction {
-    /// Add a todo (supports inline `#tag/subtag`, `@today`/`@tmr`/`@+3d`/`@fri`/`@YYYY-MM-DD`, `!1`..`!3`)
+    /// Add a task to the person's list, or with `--mine` one you do yourself (supports inline `#tag/subtag`, `@today`/`@tmr`/`@+3d`/`@fri`/`@YYYY-MM-DD`, `!1`..`!3`)
     #[command(visible_alias = "new")]
     Add {
-        /// Todo title/text (inline `@date` and `!1`..`!3` are parsed unless `--raw`)
+        /// Title (inline `@date` and `!1`..`!3` are parsed unless `--raw`)
         text: Vec<String>,
         /// Due date: `today`, `tmr`, `+Nd`, `+Nw`, `mon`..`sun`, or `YYYY-MM-DD`
         #[arg(long)]
@@ -916,8 +935,8 @@ enum TodoAction {
         /// Optional project group (defaults to `~`)
         #[arg(short, long)]
         project: Option<String>,
-        /// Markdown notes for this todo
-        #[arg(long, conflicts_with = "file")]
+        /// Details, in markdown
+        #[arg(long, visible_alias = "body", conflicts_with = "file")]
         note: Option<String>,
         /// Read markdown notes from a file (`-` for stdin)
         #[arg(short, long)]
@@ -928,11 +947,93 @@ enum TodoAction {
         /// Disable inline `@date` and `!1`..`!3` quick-add parsing
         #[arg(long)]
         raw: bool,
+        /// You (the Bot in this conversation) do it. In a conversation started on a task, the first
+        /// one is that task: nothing new is made
+        #[arg(long)]
+        mine: bool,
+        /// What "done" means (one line); only for your own
+        #[arg(long)]
+        done_means: Option<String>,
+        /// Where you are with it; only for your own
+        #[arg(long, value_parser = ["planned", "working"])]
+        status: Option<String>,
+        /// Add it even though a task like it is open already
+        #[arg(long)]
+        new: bool,
         /// Machine-readable JSON on stdout
         #[arg(long)]
         json: bool,
     },
-    /// Show todos due today (including overdue)
+    /// Take a task of the person's on: you (the Bot in this conversation) do it from now on
+    Take {
+        /// The task's number (`ODK-12`), link or id
+        id: String,
+        /// What "done" means (one line)
+        #[arg(long)]
+        done_means: Option<String>,
+        /// Machine-readable JSON on stdout
+        #[arg(long)]
+        json: bool,
+    },
+    /// Say how a task is going (`waiting` needs --waiting-on)
+    Set {
+        /// The task's number (`ODK-12`), link or id
+        id: String,
+        /// New status
+        #[arg(long, value_parser = TASK_STATUSES.to_vec())]
+        status: String,
+        /// What you are waiting for (required for `--status waiting`)
+        #[arg(long)]
+        waiting_on: Option<String>,
+        /// Short note recorded with the change
+        #[arg(long)]
+        note: Option<String>,
+    },
+    /// Write a comment on a task: progress, a link, what came out of it
+    Comment {
+        /// The task's number (`ODK-12`), link or id
+        id: String,
+        /// Comment text (`-` reads stdin)
+        #[arg(long)]
+        text: Option<String>,
+        /// Read the comment from a file (`-` reads stdin)
+        #[arg(long)]
+        body_file: Option<String>,
+    },
+    /// Hand a finished task over for review with a PR, a diff or a note
+    Review {
+        /// The task's number (`ODK-12`), link or id
+        id: String,
+        /// Pull request URL
+        #[arg(long, conflicts_with_all = ["diff_file", "diff"])]
+        pr: Option<String>,
+        /// Read the diff from this file
+        #[arg(long, conflicts_with = "diff")]
+        diff_file: Option<String>,
+        /// `-` reads the diff from stdin (e.g. `git diff | offdesk task review ODK-12 --diff -`)
+        #[arg(long)]
+        diff: Option<String>,
+        /// What was done and what to look at
+        #[arg(long)]
+        note: Option<String>,
+    },
+    /// Accept a task you handed off (or as the owner): it becomes done
+    Accept {
+        /// The task's number (`ODK-12`), link or id
+        id: String,
+        /// Why it is accepted
+        #[arg(long)]
+        note: String,
+    },
+    /// Send a task back to its Bot to rework: it becomes working again
+    Reject {
+        /// The task's number (`ODK-12`), link or id
+        id: String,
+        /// What is missing
+        #[arg(long)]
+        note: String,
+    },
+    /// Show tasks due today (including overdue)
     Today {
         /// Filter by Space (name, id, or unique prefix)
         #[arg(short, long)]
@@ -944,7 +1045,7 @@ enum TodoAction {
         #[arg(long)]
         json: bool,
     },
-    /// Show unscheduled open todos (Inbox)
+    /// Show unscheduled open tasks (Inbox)
     Inbox {
         /// Filter by Space (name, id, or unique prefix)
         #[arg(short, long)]
@@ -956,7 +1057,7 @@ enum TodoAction {
         #[arg(long)]
         json: bool,
     },
-    /// Show open todos scheduled after today (Upcoming)
+    /// Show open tasks scheduled after today (Upcoming)
     Upcoming {
         /// Filter by Space (name, id, or unique prefix)
         #[arg(short, long)]
@@ -968,12 +1069,21 @@ enum TodoAction {
         #[arg(long)]
         json: bool,
     },
-    /// List todos with flexible filtering
+    /// List open tasks: yours first when you're a Bot, then the person's, then other Bots'
     #[command(visible_alias = "list")]
     Ls {
         /// Smart view: inbox, today, upcoming, open (default), done, or all
         #[arg(long, value_enum, default_value_t = TodoViewArg::Open)]
         view: TodoViewArg,
+        /// Only yours (the Bot in this conversation)
+        #[arg(long, conflicts_with_all = ["bot", "requested"])]
+        mine: bool,
+        /// Only this Bot's (handle or id)
+        #[arg(long, conflicts_with = "requested")]
+        bot: Option<String>,
+        /// Only what you handed to other Bots
+        #[arg(long)]
+        requested: bool,
         /// Filter by Space (name, id, or unique prefix)
         #[arg(short, long)]
         space: Option<String>,
@@ -986,55 +1096,61 @@ enum TodoAction {
         /// Search query across title, notes, and tags
         #[arg(short = 'q', long = "query")]
         query: Option<String>,
-        /// Max todos to show
+        /// Max tasks to show
         #[arg(short = 'n', long, default_value_t = 50)]
         limit: usize,
         /// Machine-readable JSON on stdout
         #[arg(long)]
         json: bool,
     },
-    /// Show one todo with full metadata, notes, and linked draft/terminal
+    /// Show one task: its details, and its log when a Bot has it
     #[command(visible_aliases = ["get", "read"])]
     Show {
-        /// Todo id or unique prefix
+        /// The task's number (`ODK-12`), link or id
         id: String,
         /// Machine-readable JSON on stdout
         #[arg(long)]
         json: bool,
     },
-    /// Mark one or more todos as completed
+    /// Mark tasks as done. What the person gave you is theirs to accept: use `review`
     #[command(visible_aliases = ["check", "complete"])]
     Done {
-        /// Todo ids or unique prefixes
+        /// The tasks' numbers (`ODK-12`), links or ids
         #[arg(required = true)]
         ids: Vec<String>,
+        /// What was delivered (needed for a Bot's task)
+        #[arg(long)]
+        note: Option<String>,
         /// Machine-readable JSON on stdout
         #[arg(long)]
         json: bool,
     },
-    /// Cancel one or more todos: they won't be done after all
+    /// Cancel tasks: they won't be done after all
     Cancel {
-        /// Todo ids or unique prefixes
+        /// The tasks' numbers (`ODK-12`), links or ids
         #[arg(required = true)]
         ids: Vec<String>,
+        /// Why (needed for a Bot's task)
+        #[arg(long, visible_alias = "note")]
+        reason: Option<String>,
         /// Machine-readable JSON on stdout
         #[arg(long)]
         json: bool,
     },
-    /// Reopen one or more completed or canceled todos
+    /// Reopen one or more done or canceled tasks
     #[command(visible_alias = "reopen")]
     Undone {
-        /// Todo ids or unique prefixes
+        /// The tasks' numbers (`ODK-12`), links or ids
         #[arg(required = true)]
         ids: Vec<String>,
         /// Machine-readable JSON on stdout
         #[arg(long)]
         json: bool,
     },
-    /// Edit a todo (opens $EDITOR when invoked with no flags on a TTY)
+    /// Edit a task (opens $EDITOR when invoked with no flags on a TTY)
     #[command(visible_alias = "update")]
     Edit {
-        /// Todo id or unique prefix
+        /// The task's number (`ODK-12`), link or id
         id: String,
         /// New title
         #[arg(short = 't', long)]
@@ -1073,27 +1189,27 @@ enum TodoAction {
         #[arg(long)]
         json: bool,
     },
-    /// Reschedule one or more todos (defaults to `tmr`; pass `none` to clear due date)
+    /// Reschedule one or more tasks (defaults to `tmr`; pass `none` to clear due date)
     #[command(visible_alias = "snooze")]
     Defer {
-        /// Todo id(s) followed by optional WHEN (`today`, `tmr`, `+Nd`, `+Nw`, `mon`..`sun`, `YYYY-MM-DD`, `none`)
+        /// Task number(s) followed by optional WHEN (`today`, `tmr`, `+Nd`, `+Nw`, `mon`..`sun`, `YYYY-MM-DD`, `none`)
         #[arg(required = true, value_name = "ID... [WHEN]")]
         args: Vec<String>,
         /// Machine-readable JSON on stdout
         #[arg(long)]
         json: bool,
     },
-    /// Permanently delete one or more todos
+    /// Permanently delete one or more tasks
     #[command(visible_alias = "delete")]
     Rm {
-        /// Todo ids or unique prefixes
+        /// The tasks' numbers (`ODK-12`), links or ids
         #[arg(required = true)]
         ids: Vec<String>,
         /// Machine-readable JSON on stdout
         #[arg(long)]
         json: bool,
     },
-    /// Promote an existing note/draft/memo into a linked Todo
+    /// Promote an existing note/draft/memo into a linked task
     #[command(name = "from-note", visible_aliases = ["from-draft", "promote"])]
     FromDraft {
         /// Note/draft id or unique prefix
@@ -1712,14 +1828,15 @@ enum Commands {
         #[command(subcommand)]
         action: commands::bot_groups::GroupAction,
     },
-    /// Your ledger as a Bot: track commitments (`add`, `set`, `done`, `cancel`, `comment`, `list`, `show`)
+    /// The old name of a Bot's part of `offdesk task`; it still works
+    #[command(hide = true)]
     Item {
         #[command(subcommand)]
         action: commands::terminal_bots::ItemAction,
     },
     /// Ask the owner a question with options and return immediately; the answer is typed into this terminal
     Ask(commands::terminal_bots::AskArgs),
-    /// Hand work to another Bot, in any Space: it takes the responsibility and hands it back with `item review`
+    /// Hand work to another Bot, in any Space: it takes the responsibility and hands it back with `task review`
     Handoff(commands::delegation::HandoffArgs),
     /// Ask another Bot (in any Space) a question and keep the responsibility; it answers with `offdesk reply`
     Question(commands::delegation::QuestionArgs),
@@ -1821,15 +1938,15 @@ enum Commands {
         #[command(subcommand)]
         action: DraftAction,
     },
-    /// Personal & agent-linked tasks/todos (`add`, `today`, `inbox`, `done`, `defer`, `ls`)
-    #[command(visible_alias = "task", alias = "tasks")]
+    /// Every task: the person's to-dos and what Bots took on (`add`, `ls`, `take`, `set`, `review`, `done`, `comment`, `edit`)
+    #[command(name = "task", visible_alias = "todo", alias = "tasks")]
     Todo {
         #[command(subcommand)]
         action: Option<TodoAction>,
-        /// Filter by Space (when running bare `offdesk todo`)
+        /// Filter by Space (when running bare `offdesk task`)
         #[arg(short, long)]
         space: Option<String>,
-        /// Machine-readable JSON on stdout (when running bare `offdesk todo`)
+        /// Machine-readable JSON on stdout (when running bare `offdesk task`)
         #[arg(long)]
         json: bool,
     },
@@ -3954,6 +4071,10 @@ async fn run(cli: Cli) -> Result<(), CliError> {
                 file,
                 draft,
                 raw,
+                mine,
+                done_means,
+                status,
+                new,
                 json,
             }) => {
                 commands::todo::add(
@@ -3971,9 +4092,31 @@ async fn run(cli: Cli) -> Result<(), CliError> {
                         draft,
                         raw,
                         json,
+                        mine,
+                        done_means,
+                        status,
+                        new,
                     },
                 )
                 .await
+            }
+            Some(TodoAction::Take { id, done_means, json }) => {
+                commands::task::take_on(&hub_client, &id, done_means, json).await
+            }
+            Some(TodoAction::Set { id, status, waiting_on, note }) => {
+                run_item(&hub_client, ItemAction::Set { number: id, status, waiting_on, note }).await
+            }
+            Some(TodoAction::Comment { id, text, body_file }) => {
+                run_item(&hub_client, ItemAction::Comment { number: id, text, body_file }).await
+            }
+            Some(TodoAction::Review { id, pr, diff_file, diff, note }) => {
+                run_item(&hub_client, ItemAction::Review { number: id, pr, diff_file, diff, note }).await
+            }
+            Some(TodoAction::Accept { id, note }) => {
+                run_item(&hub_client, ItemAction::Accept { number: id, note }).await
+            }
+            Some(TodoAction::Reject { id, note }) => {
+                run_item(&hub_client, ItemAction::Reject { number: id, note }).await
             }
             Some(TodoAction::Today { space, tags, json }) => {
                 commands::todo::list(
@@ -4020,6 +4163,15 @@ async fn run(cli: Cli) -> Result<(), CliError> {
                 )
                 .await
             }
+            Some(TodoAction::Ls { view, mine: true, space, json, .. }) => {
+                let (all, status) = view.for_items();
+                commands::task::need_bot(&hub_client).await?;
+                run_item(&hub_client, ItemAction::List { requested: false, all, status, space, bot: None, json }).await
+            }
+            Some(TodoAction::Ls { view, bot, requested, space, json, .. }) if requested || bot.is_some() => {
+                let (all, status) = view.for_items();
+                run_item(&hub_client, ItemAction::List { requested, all, status, space, bot, json }).await
+            }
             Some(TodoAction::Ls {
                 view,
                 space,
@@ -4028,6 +4180,7 @@ async fn run(cli: Cli) -> Result<(), CliError> {
                 query,
                 limit,
                 json,
+                ..
             }) => {
                 commands::todo::list(
                     &hub_client,
@@ -4044,16 +4197,16 @@ async fn run(cli: Cli) -> Result<(), CliError> {
                 .await
             }
             Some(TodoAction::Show { id, json }) => {
-                commands::todo::show(&hub_client, &id, json).await
+                run_item(&hub_client, ItemAction::Show { number: id, json }).await
             }
-            Some(TodoAction::Done { ids, json }) => {
-                commands::todo::set_done(&hub_client, &ids, true, json).await
+            Some(TodoAction::Done { ids, note, json }) => {
+                commands::task::set_all(&hub_client, &ids, "done", note.as_deref(), json).await
             }
-            Some(TodoAction::Cancel { ids, json }) => {
-                commands::todo::cancel(&hub_client, &ids, json).await
+            Some(TodoAction::Cancel { ids, reason, json }) => {
+                commands::task::set_all(&hub_client, &ids, "canceled", reason.as_deref(), json).await
             }
             Some(TodoAction::Undone { ids, json }) => {
-                commands::todo::set_done(&hub_client, &ids, false, json).await
+                commands::task::set_all(&hub_client, &ids, "open", None, json).await
             }
             Some(TodoAction::Edit {
                 id,
@@ -5343,7 +5496,7 @@ mod tests {
 
     #[test]
     fn todo_bare_and_all_subcommands_parse() {
-        // Bare `offdesk todo`
+        // Bare `offdesk task`
         assert!(matches!(
             parse(&["todo"]).unwrap().command,
             Commands::Todo { action: None, space: None, json: false }
@@ -5416,6 +5569,9 @@ mod tests {
                 Commands::Todo {
                     action: Some(TodoAction::Ls {
                         view: TodoViewArg::Done,
+                        mine: false,
+                        bot: None,
+                        requested: false,
                         ref space,
                         ref tags,
                         priority: Some(TodoPriorityArg::P2),
@@ -5443,7 +5599,7 @@ mod tests {
         for alias in ["done", "check", "complete"] {
             assert!(matches!(
                 parse(&["todo", alias, "a1", "b2", "--json"]).unwrap().command,
-                Commands::Todo { action: Some(TodoAction::Done { ref ids, json: true }), .. }
+                Commands::Todo { action: Some(TodoAction::Done { ref ids, note: None, json: true }), .. }
                     if ids == &vec!["a1", "b2"]
             ));
         }
@@ -5487,7 +5643,7 @@ mod tests {
 
         assert!(matches!(
             parse(&["todo", "cancel", "a1", "b2", "--json"]).unwrap().command,
-            Commands::Todo { action: Some(TodoAction::Cancel { ref ids, json: true }), .. }
+            Commands::Todo { action: Some(TodoAction::Cancel { ref ids, reason: None, json: true }), .. }
                 if ids == &vec!["a1", "b2"]
         ));
         assert!(parse(&["todo", "cancel"]).is_err());

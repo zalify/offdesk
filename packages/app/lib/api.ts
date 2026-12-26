@@ -359,6 +359,10 @@ export interface ItemCommentInfo {
 
 export interface TodoInfo {
   id: string;
+  /** `ODK-12`, its own for good. Absent from older Hubs. */
+  ref?: string | null;
+  /** What the Bot that took it on keeps about it. */
+  item_id?: string | null;
   user_id: string;
   title: string;
   notes: string;
@@ -495,6 +499,10 @@ export const patchTodo = (
 
 export const completeTodo = (todoId: string) =>
   request<TodoInfo>("POST", `/api/todos/${encodeURIComponent(todoId)}/complete`);
+
+/** Gives a to-do to a Bot; one that was on it is told to stop. */
+export const handTodo = (todoId: string, botId: string) =>
+  request<TodoInfo>("POST", `/api/todos/${encodeURIComponent(todoId)}/hand`, { bot_id: botId });
 
 export const reopenTodo = (todoId: string) =>
   request<TodoInfo>("POST", `/api/todos/${encodeURIComponent(todoId)}/reopen`);

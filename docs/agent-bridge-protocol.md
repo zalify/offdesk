@@ -202,7 +202,7 @@ before it kept them, or that an app or a person gave), it asks its Offdesk Cloud
 
 ## Work items
 
-A Bot keeps its work as items (`offdesk item`, #51), each called `ODK-<n>` on the hub. Once
+A Bot keeps its work as items (`offdesk task`, #51), each called `ODK-<n>` on the hub. Once
 the hub is connected they are tasks of the person's own list on its Offdesk Cloud, with the
 item's id as theirs and that list's next number, which the hub shows from then on (`ref` in
 the answer); `ODK-<n>` still finds them on both. Teams don't see them. Items go only to the hub's Offdesk Cloud
@@ -212,6 +212,8 @@ could be sent stay on the hub.
 
 One piece of work is one task: the first item a Bot adds in a conversation started on a Cloud
 task (`external_ref`) has `on` and `on_id`, that task's ref and id, and becomes that task instead of a new one.
+So does one a Bot took from the person's to-dos (`offdesk task take`): it waits until the to-do is
+a task on Cloud, then is sent as that task.
 
 - The hub sends `{ "type": "items", "items": [...] }`, one message at a time: each item has
   `id`, `number` (of its `ODK-<n>`), `list_number` (true: the hub shows the number the task has

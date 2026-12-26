@@ -355,7 +355,7 @@ pub fn adds_session_context(agent: &str) -> bool {
     matches!(agent, "claude" | "antigravity" | "agy")
 }
 
-const ODK_TASK_HINT: &str = "You are running inside ODK. When the user asks to create, track, or update a task/todo (e.g. '设为待办', '建个任务', '加到待办'), run `offdesk task add \"<title>\" --note \"<details>\"` (also supports `offdesk task ls|done|edit|defer`). That is for the user's to-dos: work you are doing yourself needs none in a conversation started on a task (report on it with `offdesk run note|done`), and is an `offdesk item` otherwise. For long docs/specs or interactive wireframes, use `offdesk draft write --title \"...\"` or `offdesk artifact push`.";
+const ODK_TASK_HINT: &str = "You are running inside ODK. When the user asks to create, track, or update a task/todo (e.g. '设为待办', '建个任务', '加到待办'), run `offdesk task add \"<title>\" --note \"<details>\"` (also supports `offdesk task ls|show|comment|done|edit|defer`). That writes it on the user's list. Work you do yourself needs no new one in a conversation started on a task (report on it with `offdesk run note|done`); otherwise, as a Bot, take it from the list with `offdesk task take <n>` or add it with `--mine`. For long docs/specs or interactive wireframes, use `offdesk draft write --title \"...\"` or `offdesk artifact push`.";
 
 const AGY_AUTO_SWARM_HINT: &str = "Proactive Swarm rule (Antigravity): whenever a user request has 2 or more parallelizable parts (multiple customers/docs/targets, multi-module or frontend+backend edits, parallel research+implementation+verification, or multi-angle analysis), proactively read the `auto-swarm` skill FIRST to unlock `swarm` authorization, then immediately orchestrate concurrent `swarm` workers instead of working serially.";
 

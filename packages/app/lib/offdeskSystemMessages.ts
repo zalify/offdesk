@@ -124,7 +124,7 @@ const HANDOFF_RE =
   /^(@[A-Za-z0-9._-]+|用户|主人)\s*移交给你(?:\s+([A-Za-z]+-\d+|#\d+))?\s*[：:]\s*([\s\S]+)$/;
 
 const HANDOFF_TAIL_RE =
-  /[。.]?\s*这是(?:队友发来的消息，按你的规矩判断|用户发来的消息)[；;]\s*做完用\s+offdesk\s+item\s+review(?:\s+\S+)?\s+交回[。.]?$/;
+  /[。.]?\s*这是(?:队友发来的消息，按你的规矩判断|用户发来的消息)[；;]\s*做完用\s+offdesk\s+(?:item|task)\s+review(?:\s+\S+)?\s+交回[。.]?$/;
 
 const HANDOFF_DONE_MEANS_RE = /[（(]验收标准[：:]\s*([\s\S]+?)[）)]$/;
 
@@ -135,18 +135,24 @@ const REVIEW_SUBMITTED_RE =
   /^(@[A-Za-z0-9._-]+|用户)\s*交回\s+([A-Za-z]+-\d+|#\d+)\s*待审核\s*[：:]\s*([\s\S]+)$/;
 
 const REVIEW_TAIL_RE =
-  /[。.]?\s*对照验收标准检查后用\s+offdesk\s+item\s+accept[\s\S]*$/;
+  /[。.]?\s*对照验收标准检查后用\s+offdesk\s+(?:item|task)\s+accept[\s\S]*$/;
 
 const REVIEW_REJECTED_RE =
   /^([A-Za-z]+-\d+|#\d+)\s*被退回，需要修改\s*[：:]\s*([\s\S]+)$/;
 
 const REVIEW_REJECTED_TAIL_RE =
-  /[。.]?\s*改完用\s+offdesk\s+item\s+review[\s\S]*$/;
+  /[。.]?\s*改完用\s+offdesk\s+(?:item|task)\s+review[\s\S]*$/;
 
 const REVIEW_ACCEPTED_RE = /^([A-Za-z]+-\d+|#\d+)\s*已通过审核[。.]?$/;
 
 const TASK_MENTION_RE =
   /^用户在任务\s+([A-Za-z]+-\d+|#\d+)\s*的评论里\s*@\s*了你\s*[：:]\s*([\s\S]+)$/;
+
+/** The person wrote on a task the Bot has. */
+const TASK_SAID_RE = /^用户在\s+([A-Za-z]+-\d+)\s+里评论\s*[：:]\s*([\s\S]+)$/;
+/** The person moved a task the Bot has, gave it to another or deleted it. */
+const TASK_MOVED_RE =
+  /^用户(?:在任务里把|把|删除了)\s+([A-Za-z]+-\d+)\s*[，,]?\s*(\S[\s\S]*)$/;
 
 function splitBatchLines(rest: string): string[] {
   const trimmed = rest.trim();
@@ -335,6 +341,30 @@ function parseSingleOffdeskRest(
       from: "用户",
       itemRef: taskMention[1].trim(),
       body: taskMention[2].trim(),
+      rawText,
+    };
+  }
+
+  const said = TASK_SAID_RE.exec(rest);
+  if (said) {
+    return {
+      kind: "notice",
+      title: "任务评论",
+      from: "用户",
+      itemRef: said[1].trim(),
+      body: said[2].trim(),
+      rawText,
+    };
+  }
+
+  const moved = TASK_MOVED_RE.exec(rest);
+  if (moved) {
+    return {
+      kind: "notice",
+      title: "任务更新",
+      from: "用户",
+      itemRef: moved[1].trim(),
+      body: moved[2].trim(),
       rawText,
     };
   }

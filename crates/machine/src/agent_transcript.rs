@@ -1837,6 +1837,7 @@ fn strip_delegation_tail(text: &str) -> &str {
         "。这是队友的消息",
         "。这是用户的提问",
         "做完用 offdesk item review",
+        "做完用 offdesk task review",
         "用 offdesk reply ",
     ] {
         if let Some(idx) = out.find(marker) {
