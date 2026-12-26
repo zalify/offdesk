@@ -234,6 +234,19 @@ pub fn set_model(conn: &Connection, id: &str, model_id: &str) -> rusqlite::Resul
     Ok(())
 }
 
+/// Clear the stored native/ACP conversation session reference so the next start
+/// begins a clean conversation (used by `restart` with `fresh: true`).
+pub fn clear_acp_session_id(conn: &Connection, id: &str) -> rusqlite::Result<()> {
+    let now = now_ms();
+    conn.execute(
+        "UPDATE agent_sessions
+         SET acp_session_id = NULL, updated_at = ?1
+         WHERE id = ?2",
+        params![now, id],
+    )?;
+    Ok(())
+}
+
 /// A machine-assigned event seq is only ever interesting if it advances the
 /// stored watermark (a resumed session restarts its seq at 1).
 pub fn bump_last_event_seq(conn: &Connection, id: &str, seq: u64) -> rusqlite::Result<()> {

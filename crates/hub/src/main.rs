@@ -636,6 +636,9 @@ async fn run(args: Args) -> Option<shutdown::Stopped> {
     // Agent run events for the person's webhooks; also delivers what waited across a restart
     state
         .manager
+        .set_vault_key(db::vault::derive_vault_key(&state.jwt_secret));
+    state
+        .manager
         .set_webhook_sink(webhooks::spawn(state.db.clone()));
     // Bridges the person paired: the hub keeps each connected
     bridge::start(state.clone());

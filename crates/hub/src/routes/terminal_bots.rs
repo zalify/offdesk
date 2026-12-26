@@ -1483,7 +1483,7 @@ async fn switch_bot_model(
                 err_resp(StatusCode::INTERNAL_SERVER_ERROR, m)
             }
         })?;
-    if outcome.cross_engine && outcome.status == "applied" {
+    if outcome.status == "applied" {
         hot_cache::invalidate_terminal_bots(&state, &auth_user.user_id);
     }
     Ok(Json(SwitchBotModelResponse {
@@ -1497,6 +1497,82 @@ async fn switch_bot_model(
         cross_engine: outcome.cross_engine,
         carried_messages: outcome.carried_messages,
         message: outcome.message,
+    }))
+}
+
+#[derive(Deserialize)]
+struct SetRuntimeModeBody {
+    mode: String,
+    #[serde(default = "default_true")]
+    carry_context: bool,
+    #[serde(default)]
+    force: bool,
+}
+
+#[derive(Serialize)]
+struct SetRuntimeModeResponse {
+    bot: TerminalBotView,
+    structured_session_id: Option<String>,
+    resumed_session_ref: Option<String>,
+}
+
+/// Owner-only bidirectional runtime mode switch (`POST /api/terminal-bots/{id}/runtime-mode`):
+/// switches a Terminal Bot between legacy `"pty"` and native Wave 2 `"structured"` drivers
+/// while preserving `terminal_id`, identity, dossier, and conversation context.
+async fn set_bot_runtime_mode(
+    State(state): State<AppState>,
+    auth_user: AuthUser,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(body): Json<SetRuntimeModeBody>,
+) -> Result<Json<SetRuntimeModeResponse>, ApiErr> {
+    let user_id = auth_user.user_id.clone();
+    db_blocking(&state, move |conn| {
+        check_owner(conn, &user_id, &headers, "仅限用户本人切换 Bot 运行模式")
+    })
+    .await?;
+    let vault_key = crate::db::vault::derive_vault_key(&state.jwt_secret);
+    let outcome = state
+        .manager
+        .switch_bot_runtime_mode(
+            &auth_user.user_id,
+            &id,
+            crate::machine_manager::SwitchRuntimeModeRequest {
+                mode: body.mode,
+                carry_context: body.carry_context,
+                force: body.force,
+            },
+            Some(vault_key),
+        )
+        .await
+        .map_err(|e| match e {
+            crate::machine_manager::StructuredModeError::BadRequest(m) => {
+                err_resp(StatusCode::BAD_REQUEST, m)
+            }
+            crate::machine_manager::StructuredModeError::NotFound(m) => {
+                err_resp(StatusCode::NOT_FOUND, m)
+            }
+            crate::machine_manager::StructuredModeError::Conflict(m) => {
+                err_resp(StatusCode::CONFLICT, m)
+            }
+            crate::machine_manager::StructuredModeError::Internal(m) => {
+                err_resp(StatusCode::INTERNAL_SERVER_ERROR, m)
+            }
+        })?;
+    hot_cache::invalidate_terminal_bots(&state, &auth_user.user_id);
+    let user_id = auth_user.user_id.clone();
+    let bot = db_blocking(&state, move |conn| {
+        terminal_bots::get_bot(conn, &user_id, &id)
+            .map_err(db_err)?
+            .filter(|b| b.archived_at.is_none())
+            .ok_or_else(|| err_resp(StatusCode::NOT_FOUND, "Bot not found"))
+    })
+    .await?;
+    let view = view_one(&state, &auth_user.user_id, bot).await?;
+    Ok(Json(SetRuntimeModeResponse {
+        bot: view,
+        structured_session_id: outcome.structured_session_id,
+        resumed_session_ref: outcome.resumed_session_ref,
     }))
 }
 
@@ -1920,6 +1996,7 @@ pub fn router() -> Router<AppState> {
         .route("/api/terminal-bots/{id}/restart", post(restart_bot))
         .route("/api/terminal-bots/{id}/upgrade-hooks", post(upgrade_bot_hooks))
         .route("/api/terminal-bots/{id}/switch-runtime", post(switch_bot_runtime))
+        .route("/api/terminal-bots/{id}/runtime-mode", post(set_bot_runtime_mode))
         .route("/api/terminal-bots/{id}/model", get(get_bot_model).post(switch_bot_model))
         .route("/api/work-items", post(create_item).get(list_items))
         .route("/api/work-items/{id}", get(get_item).patch(patch_item))
@@ -4984,5 +5061,529 @@ mod tests {
         assert_eq!(strip(&[], Some(RunAgent::Claude)), vec!["claude"]);
         assert_eq!(strip(&[], Some(RunAgent::Codex)), vec!["codex"]);
         assert_eq!(strip(&[], Some(RunAgent::Antigravity)), vec!["agy"]);
+    }
+
+    #[tokio::test]
+    async fn runtime_mode_endpoint_auth_validation_and_bidirectional_pty_structured_switch() {
+        use offdesk_protocol::{
+            AgentKind, AgentSessionStatus, HubToMachine, MachineInfo, MachineToHub, RunAgent,
+            TerminalInfo, TERMINAL_HIBERNATE_CAPABILITY,
+        };
+
+        let state = test_state();
+        let (_conn_id, mut rx) = state
+            .manager
+            .register_machine_with_capabilities(
+                MachineInfo {
+                    id: "m-a".into(),
+                    name: "Machine A".into(),
+                    os: "linux".into(),
+                    home_dir: "/home/dev".into(),
+                    production: false,
+                },
+                Some("user-a".into()),
+                vec![TERMINAL_HIBERNATE_CAPABILITY.into()],
+            )
+            .await;
+        state
+            .manager
+            .handle_machine_message(
+                "m-a",
+                MachineToHub::ExistingTerminals {
+                    terminals: vec![TerminalInfo {
+                        id: "t1".into(),
+                        machine_id: "m-a".into(),
+                        title: "claude".into(),
+                        cwd: "/workspace/app".into(),
+                        title_source: Default::default(),
+                        workspace_group_id: None,
+                        cols: 120,
+                        rows: 36,
+                        attention: None,
+                        reachable: true,
+                        opened_by: None,
+                        last_activity_ms: None,
+                        last_message_ms: None,
+                        last_said: None,
+                        custom_title: None,
+                    }],
+                },
+            )
+            .await;
+
+        let (st, created) = call(
+            &state,
+            Method::POST,
+            "/api/terminal-bots",
+            None,
+            Some(json!({ "terminal_id": "t1", "name": "Geo" })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::CREATED);
+        let bot_id = created["id"].as_str().unwrap().to_string();
+        assert_eq!(created["runtime_mode"], "pty");
+        assert!(created["structured_session_id"].is_null());
+
+        // 1. Owner-only guard: Bot terminal header is forbidden (403).
+        let (st, _) = call(
+            &state,
+            Method::POST,
+            &format!("/api/terminal-bots/{bot_id}/runtime-mode"),
+            Some("t1"),
+            Some(json!({ "mode": "structured" })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::FORBIDDEN);
+
+        // 2. Invalid mode is 400.
+        let (st, _) = call(
+            &state,
+            Method::POST,
+            &format!("/api/terminal-bots/{bot_id}/runtime-mode"),
+            None,
+            Some(json!({ "mode": "invalid" })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::BAD_REQUEST);
+
+        // 3. Unknown engine is 400.
+        let (st, _) = call(
+            &state,
+            Method::POST,
+            &format!("/api/terminal-bots/{bot_id}/runtime-mode"),
+            None,
+            Some(json!({ "mode": "structured" })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::BAD_REQUEST);
+
+        // Set engine = claude on the Bot.
+        {
+            let conn = state.db.get().unwrap();
+            conn.execute(
+                "UPDATE terminal_bots SET engine = 'claude' WHERE id = ?1",
+                rusqlite::params![&bot_id],
+            )
+            .unwrap();
+        }
+
+        // 4. PTY -> Structured (carry_context: true):
+        //    Expects HibernateTerminal -> responds TerminalHibernated -> expects AgentSessionStart
+        //    with resume_acp_session_id = Some("claude-conv-42") AND env_vars["OFFDESK_TERMINAL_ID"] = "t1".
+        let mgr = state.manager.clone();
+        let responder = tokio::spawn(async move {
+            let Some(HubToMachine::HibernateTerminal {
+                request_id,
+                terminal_id,
+                ..
+            }) = rx.recv().await
+            else {
+                panic!("expected HibernateTerminal");
+            };
+            assert_eq!(terminal_id, "t1");
+            mgr.handle_machine_message(
+                "m-a",
+                MachineToHub::TerminalHibernated {
+                    request_id,
+                    terminal_id: "t1".into(),
+                    resume_argv: vec!["claude".into(), "--resume".into(), "claude-conv-42".into()],
+                    agent: Some(RunAgent::Claude),
+                    session_id: Some("claude-conv-42".into()),
+                    cwd: "/workspace/app".into(),
+                    cols: 120,
+                    rows: 36,
+                    freed_bytes: 64_000,
+                },
+            )
+            .await;
+            let start_cmd = rx.recv().await.expect("expected AgentSessionStart");
+            (start_cmd, rx)
+        });
+
+        let (st, resp) = call(
+            &state,
+            Method::POST,
+            &format!("/api/terminal-bots/{bot_id}/runtime-mode"),
+            None,
+            Some(json!({ "mode": "structured", "carry_context": true })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK, "{resp}");
+        let (start_cmd, mut rx) = responder.await.unwrap();
+
+        let structured_sid = resp["structured_session_id"]
+            .as_str()
+            .expect("structured_session_id")
+            .to_string();
+        assert_eq!(resp["resumed_session_ref"], "claude-conv-42");
+        assert_eq!(resp["bot"]["runtime_mode"], "structured");
+        assert_eq!(resp["bot"]["structured_session_id"], structured_sid);
+        assert_eq!(resp["bot"]["sleep_state"], "active");
+        assert_eq!(resp["bot"]["terminal_id"], "t1");
+
+        match start_cmd {
+            HubToMachine::AgentSessionStart {
+                session_id,
+                agent_kind,
+                cwd,
+                auto_run,
+                resume_acp_session_id,
+                env_vars,
+                ..
+            } => {
+                assert_eq!(session_id, structured_sid);
+                assert_eq!(agent_kind, AgentKind::Claude);
+                assert_eq!(cwd, "/workspace/app");
+                assert!(auto_run);
+                assert_eq!(resume_acp_session_id.as_deref(), Some("claude-conv-42"));
+                assert_eq!(
+                    env_vars.get("OFFDESK_TERMINAL_ID").map(String::as_str),
+                    Some("t1")
+                );
+            }
+            other => panic!("expected AgentSessionStart, got {other:?}"),
+        }
+
+        // 5. Idempotent Structured -> Structured when session went dormant (`disconnected`):
+        //    auto-resumes with OFFDESK_TERMINAL_ID and returns same structured_session_id.
+        {
+            let conn = state.db.get().unwrap();
+            crate::db::agent_sessions::set_status(
+                &conn,
+                &structured_sid,
+                AgentSessionStatus::Disconnected,
+            )
+            .unwrap();
+        }
+        let (st, idem) = call(
+            &state,
+            Method::POST,
+            &format!("/api/terminal-bots/{bot_id}/runtime-mode"),
+            None,
+            Some(json!({ "mode": "structured" })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK, "{idem}");
+        assert_eq!(idem["structured_session_id"], structured_sid);
+        match rx.recv().await.unwrap() {
+            HubToMachine::AgentSessionStart {
+                session_id,
+                env_vars,
+                resume_acp_session_id,
+                ..
+            } => {
+                assert_eq!(session_id, structured_sid);
+                assert_eq!(resume_acp_session_id.as_deref(), Some("claude-conv-42"));
+                assert_eq!(
+                    env_vars.get("OFFDESK_TERMINAL_ID").map(String::as_str),
+                    Some("t1")
+                );
+            }
+            other => panic!("expected AgentSessionStart on idempotent resume, got {other:?}"),
+        }
+
+        // 6. Structured -> PTY (carry_context: true):
+        //    Updates bound session's acp_session_id = "claude-conv-99", marks Idle, switches to pty.
+        //    Expects AgentSessionKill followed by WakeTerminal with `--resume claude-conv-99`.
+        {
+            let conn = state.db.get().unwrap();
+            crate::db::agent_sessions::apply_update(
+                &conn,
+                &structured_sid,
+                Some(AgentSessionStatus::Idle),
+                None,
+                Some("claude-conv-99"),
+                None,
+                Some("claude-opus-4-6"),
+            )
+            .unwrap();
+        }
+        let (st, pty_resp) = call(
+            &state,
+            Method::POST,
+            &format!("/api/terminal-bots/{bot_id}/runtime-mode"),
+            None,
+            Some(json!({ "mode": "pty", "carry_context": true })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK, "{pty_resp}");
+        assert!(pty_resp["structured_session_id"].is_null());
+        assert_eq!(pty_resp["resumed_session_ref"], "claude-conv-99");
+        assert_eq!(pty_resp["bot"]["runtime_mode"], "pty");
+        assert!(pty_resp["bot"]["structured_session_id"].is_null());
+        assert_eq!(pty_resp["bot"]["agent_session_ref"], "claude-conv-99");
+
+        match rx.recv().await.unwrap() {
+            HubToMachine::AgentSessionKill { session_id } => {
+                assert_eq!(session_id, structured_sid);
+            }
+            other => panic!("expected AgentSessionKill, got {other:?}"),
+        }
+        match rx.recv().await.unwrap() {
+            HubToMachine::WakeTerminal {
+                terminal_id,
+                resume_argv,
+                agent,
+                ..
+            } => {
+                assert_eq!(terminal_id, "t1");
+                assert_eq!(agent, Some(RunAgent::Claude));
+                assert_eq!(
+                    resume_argv,
+                    vec!["claude", "--resume", "claude-conv-99"]
+                );
+            }
+            other => panic!("expected WakeTerminal, got {other:?}"),
+        }
+
+        // 7. Idempotent PTY -> PTY returns 200 no-op without sending machine messages.
+        let (st, noop) = call(
+            &state,
+            Method::POST,
+            &format!("/api/terminal-bots/{bot_id}/runtime-mode"),
+            None,
+            Some(json!({ "mode": "pty" })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK, "{noop}");
+        assert!(rx.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn structured_bot_model_switch_cross_engine_and_restart() {
+        use offdesk_protocol::{
+            AgentEvent, AgentKind, AgentSessionStatus, HubToMachine, MachineInfo,
+            TERMINAL_HIBERNATE_CAPABILITY,
+        };
+
+        let state = test_state();
+        let (_conn_id, mut rx) = state
+            .manager
+            .register_machine_with_capabilities(
+                MachineInfo {
+                    id: "m-a".into(),
+                    name: "Machine A".into(),
+                    os: "linux".into(),
+                    home_dir: "/home/dev".into(),
+                    production: false,
+                },
+                Some("user-a".into()),
+                vec![TERMINAL_HIBERNATE_CAPABILITY.into()],
+            )
+            .await;
+
+        let (st, created) = call(
+            &state,
+            Method::POST,
+            "/api/terminal-bots",
+            None,
+            Some(json!({ "terminal_id": "t1", "name": "Alpha" })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::CREATED);
+        let bot_id = created["id"].as_str().unwrap().to_string();
+
+        // Put Bot directly into structured Claude mode with an Idle agent_session.
+        let old_sid = "sess-struct-alpha";
+        {
+            let conn = state.db.get().unwrap();
+            crate::db::agent_sessions::insert_session(
+                &conn,
+                old_sid,
+                "user-a",
+                "m-a",
+                AgentKind::Claude,
+                "/work/alpha",
+                "Alpha",
+                AgentSessionStatus::Idle,
+                true,
+                None,
+                Some("claude-sonnet-4-6"),
+            )
+            .unwrap();
+            crate::db::agent_sessions::apply_update(
+                &conn,
+                old_sid,
+                None,
+                None,
+                Some("claude-conv-old"),
+                None,
+                Some("claude-sonnet-4-6"),
+            )
+            .unwrap();
+            crate::db::terminal_bots::set_structured_runtime(&conn, &bot_id, "claude", old_sid, false)
+                .unwrap();
+            // Record conversation turns for later cross-engine handoff.
+            let u = serde_json::to_string(&AgentEvent::UserMessage {
+                text: "Ship Wave 3 hub migration".into(),
+            })
+            .unwrap();
+            let a = serde_json::to_string(&AgentEvent::AgentMessageChunk {
+                text: "Done with DB migration, testing endpoints now.".into(),
+            })
+            .unwrap();
+            let e = serde_json::to_string(&AgentEvent::TurnEnded {
+                stop_reason: "end_turn".into(),
+            })
+            .unwrap();
+            crate::db::agent_sessions::insert_event(&conn, old_sid, 1, &u).unwrap();
+            crate::db::agent_sessions::insert_event(&conn, old_sid, 2, &a).unwrap();
+            crate::db::agent_sessions::insert_event(&conn, old_sid, 3, &e).unwrap();
+            crate::db::agent_sessions::bump_last_event_seq(&conn, old_sid, 3).unwrap();
+        }
+
+        // 1. Same-engine model + effort switch on structured Bot -> zero-restart AgentSessionSetModel.
+        let (st, model_resp) = call(
+            &state,
+            Method::POST,
+            &format!("/api/terminal-bots/{bot_id}/model"),
+            None,
+            Some(json!({ "model": "claude-opus-4-6", "effort": "high" })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK, "{model_resp}");
+        assert_eq!(model_resp["status"], "applied");
+        assert_eq!(model_resp["cross_engine"], false);
+        assert_eq!(model_resp["model"], "claude-opus-4-6::high");
+
+        match rx.recv().await.unwrap() {
+            HubToMachine::AgentSessionSetModel {
+                session_id,
+                model_id,
+            } => {
+                assert_eq!(session_id, old_sid);
+                assert_eq!(model_id, "claude-opus-4-6::high");
+            }
+            other => panic!("expected AgentSessionSetModel, got {other:?}"),
+        }
+
+        // GET /model reflects updated persisted model.
+        let (st, info) = call(
+            &state,
+            Method::GET,
+            &format!("/api/terminal-bots/{bot_id}/model"),
+            None,
+            None,
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK, "{info}");
+        assert_eq!(info["engine"], "claude");
+        assert_eq!(info["model"], "claude-opus-4-6::high");
+
+        // 2. Restart (fresh: false) -> AgentSessionKill then AgentSessionStart with resume_acp_session_id + OFFDESK_TERMINAL_ID.
+        let (st, _) = call(
+            &state,
+            Method::POST,
+            &format!("/api/terminal-bots/{bot_id}/restart"),
+            None,
+            Some(json!({ "fresh": false })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        assert!(matches!(
+            rx.recv().await.unwrap(),
+            HubToMachine::AgentSessionKill { session_id } if session_id == old_sid
+        ));
+        match rx.recv().await.unwrap() {
+            HubToMachine::AgentSessionStart {
+                session_id,
+                resume_acp_session_id,
+                model_id,
+                env_vars,
+                ..
+            } => {
+                assert_eq!(session_id, old_sid);
+                assert_eq!(resume_acp_session_id.as_deref(), Some("claude-conv-old"));
+                assert_eq!(model_id.as_deref(), Some("claude-opus-4-6::high"));
+                assert_eq!(
+                    env_vars.get("OFFDESK_TERMINAL_ID").map(String::as_str),
+                    Some("t1")
+                );
+            }
+            other => panic!("expected AgentSessionStart on restart, got {other:?}"),
+        }
+
+        // 3. Restart (fresh: true) -> clears acp_session_id and respawns cleanly with OFFDESK_TERMINAL_ID.
+        let (st, _) = call(
+            &state,
+            Method::POST,
+            &format!("/api/terminal-bots/{bot_id}/restart"),
+            None,
+            Some(json!({ "fresh": true })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        assert!(matches!(
+            rx.recv().await.unwrap(),
+            HubToMachine::AgentSessionKill { session_id } if session_id == old_sid
+        ));
+        match rx.recv().await.unwrap() {
+            HubToMachine::AgentSessionStart {
+                session_id,
+                resume_acp_session_id,
+                env_vars,
+                ..
+            } => {
+                assert_eq!(session_id, old_sid);
+                assert_eq!(resume_acp_session_id, None);
+                assert_eq!(
+                    env_vars.get("OFFDESK_TERMINAL_ID").map(String::as_str),
+                    Some("t1")
+                );
+            }
+            other => panic!("expected AgentSessionStart on fresh restart, got {other:?}"),
+        }
+
+        // 4. Cross-engine switch (Claude -> Codex) on structured Bot:
+        //    kills old session, starts new Codex session with OFFDESK_TERMINAL_ID, sends handoff prompt.
+        let (st, sw) = call(
+            &state,
+            Method::POST,
+            &format!("/api/terminal-bots/{bot_id}/switch-runtime"),
+            None,
+            Some(json!({ "agent": "codex", "carry_context": true })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK, "{sw}");
+        assert_eq!(sw["carried_messages"], 2);
+        assert_eq!(sw["bot"]["engine"], "codex");
+        assert_eq!(sw["bot"]["runtime_mode"], "structured");
+        let new_sid = sw["bot"]["structured_session_id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        assert_ne!(new_sid, old_sid);
+
+        assert!(matches!(
+            rx.recv().await.unwrap(),
+            HubToMachine::AgentSessionKill { session_id } if session_id == old_sid
+        ));
+        match rx.recv().await.unwrap() {
+            HubToMachine::AgentSessionStart {
+                session_id,
+                agent_kind,
+                env_vars,
+                resume_acp_session_id,
+                ..
+            } => {
+                assert_eq!(session_id, new_sid);
+                assert_eq!(agent_kind, AgentKind::Codex);
+                assert_eq!(resume_acp_session_id, None);
+                assert_eq!(
+                    env_vars.get("OFFDESK_TERMINAL_ID").map(String::as_str),
+                    Some("t1")
+                );
+            }
+            other => panic!("expected AgentSessionStart for codex, got {other:?}"),
+        }
+        match rx.recv().await.unwrap() {
+            HubToMachine::AgentSessionPrompt {
+                session_id, text, ..
+            } => {
+                assert_eq!(session_id, new_sid);
+                assert!(text.contains("Ship Wave 3 hub migration"), "{text}");
+            }
+            other => panic!("expected AgentSessionPrompt with handoff, got {other:?}"),
+        }
     }
 }

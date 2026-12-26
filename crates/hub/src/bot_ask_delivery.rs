@@ -271,6 +271,55 @@ impl MachineManager {
 
     /// Try to type one answered or skipped ask. True if it was sent.
     pub async fn attempt_bot_ask_delivery(&self, ask: &BotAskRow) -> bool {
+        // Wave 3: When target Bot is in structured mode, deliver via its bound structured
+        // `agent_session` (auto-resuming with `OFFDESK_TERMINAL_ID` if dormant) instead of PTY.
+        let structured_target = self.db.get().ok().and_then(|conn| {
+            let bot = terminal_bots::get_bot(&conn, &ask.user_id, &ask.bot_id)
+                .ok()
+                .flatten()?;
+            if bot.runtime_mode == "structured" {
+                bot.structured_session_id
+                    .filter(|s| !s.trim().is_empty())
+                    .map(|sid| (bot.machine_id, sid))
+            } else {
+                None
+            }
+        });
+        if let Some((machine_id, structured_sid)) = structured_target {
+            let online = self.user_can_access_machine(&ask.user_id, &machine_id).await;
+            if !online {
+                if let Ok(conn) = self.db.get() {
+                    let _ = bot_asks::set_delivery_status(&conn, &ask.id, "pending");
+                }
+                return false;
+            }
+            if !self.reserve_delivery_slot(&structured_sid) {
+                return false;
+            }
+            let claimed = self
+                .db
+                .get()
+                .ok()
+                .and_then(|conn| bot_asks::claim_delivery(&conn, &ask.id).ok())
+                .unwrap_or(false);
+            if !claimed {
+                return false;
+            }
+            let sent = self
+                .deliver_to_structured_session(
+                    &ask.user_id,
+                    &structured_sid,
+                    delivery_line(ask),
+                    None,
+                )
+                .await
+                .is_ok();
+            if let Ok(conn) = self.db.get() {
+                let _ = bot_asks::finish_delivery(&conn, &ask.id, sent);
+            }
+            return sent;
+        }
+
         let (ctx, machine_id) = self.delivery_context(&ask.user_id, &ask.terminal_id).await;
         if ctx.sleep_state == BotSleepState::Hibernated {
             let status = match self.ensure_terminal_awake(&ask.terminal_id).await {
@@ -338,6 +387,51 @@ impl MachineManager {
     /// Same guards as an ask answer (`decide_delivery`), same atomic claim.
     /// IMPORTANT: Dossier notices NEVER wake a hibernated Bot!
     pub async fn attempt_dossier_notice_delivery(&self, notice: &bot_dossier::NoticeRow) -> bool {
+        let structured_target = self.db.get().ok().and_then(|conn| {
+            let bot = terminal_bots::get_bot(&conn, &notice.user_id, &notice.bot_id)
+                .ok()
+                .flatten()?;
+            if bot.runtime_mode != "structured" {
+                return None;
+            }
+            let sid = bot.structured_session_id.filter(|s| !s.trim().is_empty())?;
+            let is_live = crate::db::agent_sessions::find_session(&conn, &sid)
+                .ok()
+                .flatten()
+                .is_some_and(|s| !crate::machine_manager::is_structured_session_inactive(&s.status));
+            Some((bot.machine_id, sid, is_live))
+        });
+        if let Some((machine_id, structured_sid, is_live)) = structured_target {
+            // Never wake a dormant structured Bot for a dossier notice; its dossier will
+            // be injected automatically via `system_prompt_extra` on next resume.
+            if !is_live || !self.user_can_access_machine(&notice.user_id, &machine_id).await {
+                if let Ok(conn) = self.db.get() {
+                    let _ = bot_dossier::set_notice_status(&conn, &notice.id, "pending");
+                }
+                return false;
+            }
+            if !self.reserve_delivery_slot(&structured_sid) {
+                return false;
+            }
+            let claimed = self
+                .db
+                .get()
+                .ok()
+                .is_some_and(|conn| bot_dossier::claim_notice(&conn, &notice.id));
+            if !claimed {
+                return false;
+            }
+            let line = sanitize_prompt_body(&bot_dossier::notice_text(&notice.bot_name, notice.version));
+            let sent = self
+                .deliver_to_structured_session(&notice.user_id, &structured_sid, line, None)
+                .await
+                .is_ok();
+            if let Ok(conn) = self.db.get() {
+                let _ = bot_dossier::finish_notice(&conn, &notice.id, sent);
+            }
+            return sent;
+        }
+
         let (ctx, machine_id) = self.delivery_context(&notice.user_id, &notice.terminal_id).await;
         let Ok(conn) = self.db.get() else { return false };
         if ctx.sleep_state == BotSleepState::Hibernated {
@@ -601,6 +695,70 @@ impl MachineManager {
         msgs: &[bot_messages::MessageRow],
     ) -> usize {
         let Some(lead) = msgs.first() else { return 0 };
+
+        // Wave 3: When target Bot runs in `"structured"` mode (and this batch targets the
+        // Bot's primary conversation rather than an isolated PTY sub-session), deliver
+        // through the bound structured `agent_session` instead of PTY `type_line`/`type_body`.
+        let structured_target = self.db.get().ok().and_then(|conn| {
+            let bot = terminal_bots::get_bot(&conn, &lead.user_id, &lead.to_bot_id)
+                .ok()
+                .flatten()?;
+            if bot.runtime_mode != "structured" {
+                return None;
+            }
+            let sid = bot.structured_session_id.filter(|s| !s.trim().is_empty())?;
+            let targets_isolated_pty = lead.kind == "group_turn"
+                && lead.chat.is_some()
+                && !bot.terminal_id.is_empty()
+                && lead.to_terminal_id != bot.terminal_id;
+            if targets_isolated_pty {
+                return None;
+            }
+            Some((bot.machine_id, sid))
+        });
+        if let Some((machine_id, structured_sid)) = structured_target {
+            let online = self.user_can_access_machine(&lead.user_id, &machine_id).await;
+            if !online {
+                if let Ok(conn) = self.db.get() {
+                    for m in msgs {
+                        let _ = bot_messages::set_message_status(&conn, &m.id, "pending");
+                    }
+                }
+                return 0;
+            }
+            if !self.reserve_delivery_slot(&structured_sid) {
+                return 0;
+            }
+            let claimed: Vec<&bot_messages::MessageRow> = {
+                let Ok(conn) = self.db.get() else { return 0 };
+                let mut claimed = Vec::with_capacity(msgs.len());
+                for m in msgs {
+                    if bot_messages::claim_message(&conn, &m.id) {
+                        claimed.push(m);
+                    }
+                }
+                claimed
+            };
+            if claimed.is_empty() {
+                return 0;
+            }
+            let payload = if claimed.len() == 1 {
+                bot_messages::delivery_text(claimed[0])
+            } else {
+                format_coalesced_messages(&claimed)
+            };
+            let sent = self
+                .deliver_to_structured_session(&lead.user_id, &structured_sid, payload, None)
+                .await
+                .is_ok();
+            if let Ok(conn) = self.db.get() {
+                for m in &claimed {
+                    let _ = bot_messages::finish_message(&conn, &m.id, sent);
+                }
+            }
+            return if sent { claimed.len() } else { 0 };
+        }
+
         let Some((target_terminal_id, mut ctx, machine_id)) =
             self.resolve_bot_message_target(lead).await
         else {
@@ -1942,6 +2100,127 @@ mod tests {
             other => panic!("expected AgentKey::Paste for context_handoff, got {other:?}"),
         }
         assert_eq!(sent[1], AgentKey::Enter);
+        let _ = bot_id;
+    }
+
+    #[tokio::test]
+    async fn structured_bot_delivery_routes_messages_and_asks_with_auto_resume_and_env_vars() {
+        let mut f = fixture(Some(RunAgent::Claude), false).await;
+        let structured_sid = "sess-struct-delivery";
+
+        let (bot_id, msg_id) = {
+            let conn = f.manager.db.get().unwrap();
+            let probe = crate::db::terminal_bots::find_bot_for_terminal(&conn, "u1", "t1")
+                .unwrap()
+                .unwrap();
+            crate::db::agent_sessions::insert_session(
+                &conn,
+                structured_sid,
+                "u1",
+                "m1",
+                offdesk_protocol::AgentKind::Claude,
+                "/work/repo",
+                "Probe",
+                offdesk_protocol::AgentSessionStatus::Disconnected,
+                true,
+                None,
+                Some("claude-opus-4-6"),
+            )
+            .unwrap();
+            crate::db::agent_sessions::apply_update(
+                &conn,
+                structured_sid,
+                None,
+                None,
+                Some("claude-conv-42"),
+                None,
+                None,
+            )
+            .unwrap();
+            crate::db::terminal_bots::set_structured_runtime(
+                &conn,
+                &probe.id,
+                "claude",
+                structured_sid,
+                false,
+            )
+            .unwrap();
+
+            let msg_id = bot_messages::queue_line_notice_id(
+                &conn,
+                "u1",
+                &probe.id,
+                "用户：请汇报进度",
+            )
+            .unwrap()
+            .unwrap();
+            (probe.id, msg_id)
+        };
+
+        // 1. Deliver due Bot messages -> auto-resumes dormant structured session with
+        //    OFFDESK_TERMINAL_ID = "t1", persists UserMessage event, sends AgentSessionPrompt.
+        assert_eq!(f.manager.deliver_due_bot_messages().await, 1);
+        assert_eq!(msg_status(&f, &msg_id), "delivered");
+
+        match f.rx.try_recv().expect("AgentSessionStart") {
+            HubToMachine::AgentSessionStart {
+                session_id,
+                resume_acp_session_id,
+                env_vars,
+                ..
+            } => {
+                assert_eq!(session_id, structured_sid);
+                assert_eq!(resume_acp_session_id.as_deref(), Some("claude-conv-42"));
+                assert_eq!(
+                    env_vars.get("OFFDESK_TERMINAL_ID").map(String::as_str),
+                    Some("t1")
+                );
+            }
+            other => panic!("expected AgentSessionStart, got {other:?}"),
+        }
+        match f.rx.try_recv().expect("AgentSessionPrompt for message") {
+            HubToMachine::AgentSessionPrompt {
+                session_id, text, ..
+            } => {
+                assert_eq!(session_id, structured_sid);
+                assert!(text.contains("请汇报进度"), "{text}");
+            }
+            other => panic!("expected AgentSessionPrompt, got {other:?}"),
+        }
+
+        // Verify UserMessage event was persisted in SQLite.
+        {
+            let conn = f.manager.db.get().unwrap();
+            let evs = crate::db::agent_sessions::events_page(&conn, structured_sid, 0, 10).unwrap();
+            assert_eq!(evs.len(), 1);
+            assert!(evs[0].1.contains("\"user_message\"") && evs[0].1.contains("请汇报进度"));
+        }
+
+        // 2. Deliver due Bot ask answer (from `fixture` `f.ask_id`, clear delivery slot first) ->
+        //    session is already Starting/live so NO second AgentSessionStart, only AgentSessionPrompt.
+        f.manager.clear_delivery_slot(structured_sid);
+        assert_eq!(f.manager.deliver_due_bot_asks().await, 1);
+        {
+            let conn = f.manager.db.get().unwrap();
+            let status: String = conn
+                .query_row(
+                    "SELECT delivery_status FROM bot_asks WHERE id = ?1",
+                    rusqlite::params![&f.ask_id],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(status, "delivered");
+        }
+        match f.rx.try_recv().expect("AgentSessionPrompt for ask") {
+            HubToMachine::AgentSessionPrompt {
+                session_id, text, ..
+            } => {
+                assert_eq!(session_id, structured_sid);
+                assert!(!text.is_empty(), "{text}");
+            }
+            other => panic!("expected AgentSessionPrompt for ask, got {other:?}"),
+        }
+        assert!(f.rx.try_recv().is_err(), "never sends SendAgentKeys for structured Bot");
         let _ = bot_id;
     }
 }

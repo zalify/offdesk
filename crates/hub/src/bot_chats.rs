@@ -133,6 +133,39 @@ async fn open(state: &AppState, msg: &MessageRow) {
         });
         (bot, cwd, group_label)
     };
+    if bot.runtime_mode == "structured" {
+        if let Some(ref structured_sid) = bot.structured_session_id {
+            let online = state
+                .manager
+                .user_can_access_machine(&bot.user_id, &bot.machine_id)
+                .await;
+            {
+                let Ok(conn) = state.db.get() else { return };
+                if !online {
+                    let _ = bot_messages::set_message_status(&conn, &msg.id, "pending");
+                    return;
+                }
+                if !bot_messages::claim_message(&conn, &msg.id) {
+                    return;
+                }
+            }
+            let vault_key = crate::db::vault::derive_vault_key(&state.jwt_secret);
+            let sent = state
+                .manager
+                .deliver_to_structured_session(
+                    &bot.user_id,
+                    structured_sid,
+                    bot_messages::opening_text(msg),
+                    Some(vault_key),
+                )
+                .await
+                .is_ok();
+            if let Ok(conn) = state.db.get() {
+                let _ = bot_messages::finish_message(&conn, &msg.id, sent);
+            }
+            return;
+        }
+    }
     let ready = state.manager.user_can_access_machine(&bot.user_id, &bot.machine_id).await
         && state.manager.machine_supports(&bot.machine_id, AGENT_START_CAPABILITY).await;
     {

@@ -434,57 +434,23 @@ async fn dispatch_session_resume(
         ));
     }
     let vault_key = crate::db::vault::derive_vault_key(&state.jwt_secret);
-    let project_group = title_from_cwd(&row.cwd);
-    let handle = crate::bot_routing::effective_bot_handle(row);
-    let base_prompt_extra = crate::db::bot_items::build_bot_system_prompt_extra(
-        row.soul_md.as_deref(),
-        row.memory_md.as_deref(),
-        &row.cwd,
-        if row.handle.is_some() || row.persistent {
-            Some(handle.as_str())
-        } else {
-            None
-        },
-    );
     let uid = user_id.to_string();
-    let is_coordinator = row.is_coordinator;
-    let space_id = row.space_id.clone();
+    let row_for_db = row.clone();
     let (env_vars, system_prompt_extra) = db_blocking(state, move |conn| {
-        let env_vars =
-            crate::db::vault::resolve_env_for_project(conn, &vault_key, &uid, &project_group);
-        let mut system_prompt_extra = base_prompt_extra;
-        if is_coordinator {
-            if let Some(ref sid) = space_id {
-                if let Ok(entries) =
-                    crate::db::space_coordinator::list_space_bot_directory(conn, &uid, sid)
-                {
-                    let space_name = crate::db::spaces::get_space(conn, &uid, sid)
-                        .ok()
-                        .flatten()
-                        .map(|s| s.name)
-                        .unwrap_or_else(|| sid.clone());
-                    let dir_block = crate::db::space_coordinator::format_space_directory_block(
-                        &space_name,
-                        &entries,
-                    );
-                    let live_ctx = crate::db::space_coordinator::build_space_live_context_block(
-                        conn,
-                        &uid,
-                        sid,
-                        &space_name,
-                    );
-                    let mut combined = dir_block;
-                    if !live_ctx.is_empty() {
-                        combined.push_str("\n\n");
-                        combined.push_str(&live_ctx);
-                    }
-                    system_prompt_extra = Some(match system_prompt_extra {
-                        Some(existing) => format!("{existing}\n\n{combined}"),
-                        None => combined,
-                    });
-                }
-            }
-        }
+        let env_vars = crate::machine_manager::build_structured_session_env_vars(
+            conn,
+            &uid,
+            &row_for_db.cwd,
+            &row_for_db.id,
+            Some(vault_key),
+            None,
+        );
+        let system_prompt_extra = crate::machine_manager::build_structured_session_system_prompt(
+            conn,
+            &uid,
+            &row_for_db,
+            None,
+        );
         Ok((env_vars, system_prompt_extra))
     })
     .await?;
@@ -2096,5 +2062,104 @@ mod tests {
             assert_eq!(body["machine_id"], "machine-a");
             assert_eq!(body["agent_kind"], *kind);
         }
+    }
+
+    #[tokio::test]
+    async fn prompt_auto_resume_injects_offdesk_terminal_id_for_linked_terminal_bot() {
+        let (state, mut cmd_rx) = state_with_machine().await;
+
+        let (status, created) = request(
+            &state,
+            Method::POST,
+            "/api/machines/machine-a/agent-sessions",
+            Some(json!({
+                "agent_kind": "claude",
+                "cwd": "/work/repo",
+                "device_id": "device-a"
+            })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let session_id = created["id"].as_str().unwrap().to_string();
+        let _ = cmd_rx.recv().await.unwrap();
+
+        // Bind this structured session to a Terminal Bot with terminal_id = "term-bot-7"
+        // and mark the session disconnected so POST /prompt triggers auto-resume.
+        {
+            let conn = state.db.get().unwrap();
+            crate::db::terminal_sessions::insert(
+                &conn,
+                "term-bot-7",
+                "machine-a",
+                "bot",
+                "/work/repo",
+                120,
+                36,
+            )
+            .unwrap();
+            let bot = crate::db::terminal_bots::adopt_terminal(
+                &conn,
+                "user-a",
+                &crate::db::terminal_bots::AdoptRequest {
+                    terminal_id: "term-bot-7",
+                    name: "BotSeven",
+                    role: None,
+                    handle: Some("bot-seven"),
+                    space_id: None,
+                    is_manager: false,
+                },
+            )
+            .unwrap();
+            crate::db::terminal_bots::update_bot_runtime_mode(
+                &conn,
+                &bot.id,
+                "structured",
+                Some(&session_id),
+            )
+            .unwrap();
+            crate::db::agent_sessions::apply_update(
+                &conn,
+                &session_id,
+                Some(offdesk_protocol::AgentSessionStatus::Disconnected),
+                None,
+                Some("claude-conv-7"),
+                None,
+                None,
+            )
+            .unwrap();
+        }
+
+        let (status, _) = request(
+            &state,
+            Method::POST,
+            &format!("/api/agent-sessions/{session_id}/prompt"),
+            Some(json!({
+                "text": "check status",
+                "device_id": "device-a"
+            })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::NO_CONTENT);
+
+        match cmd_rx.recv().await.unwrap() {
+            HubToMachine::AgentSessionStart {
+                session_id: sid,
+                env_vars,
+                resume_acp_session_id,
+                ..
+            } => {
+                assert_eq!(sid, session_id);
+                assert_eq!(resume_acp_session_id.as_deref(), Some("claude-conv-7"));
+                assert_eq!(
+                    env_vars.get("OFFDESK_TERMINAL_ID").map(String::as_str),
+                    Some("term-bot-7")
+                );
+            }
+            other => panic!("expected AgentSessionStart with OFFDESK_TERMINAL_ID, got {other:?}"),
+        }
+        assert!(matches!(
+            cmd_rx.recv().await.unwrap(),
+            HubToMachine::AgentSessionPrompt { text, .. } if text == "check status"
+        ));
     }
 }
