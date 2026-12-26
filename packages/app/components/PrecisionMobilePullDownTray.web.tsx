@@ -189,13 +189,39 @@ export interface PrecisionMobilePullDownTrayProps {
   onSelectThread: (thread: LocalAgentTaskRecord) => void;
   onSelectBotGroup?: (group: BotGroupSummary) => void;
   onNewChat?: () => void;
+  onNewBotGroup?: () => void;
   onNewAgent?: () => void;
   onManageAgents?: () => void;
   onToggleUnreadOnly?: () => void;
   nativeSafeAreaHandled?: boolean;
 }
 
-export function PrecisionMobilePullDownTray({
+export function PrecisionMobilePullDownTray(
+  props: PrecisionMobilePullDownTrayProps,
+) {
+  const { open, onOpenChange, nativeSafeAreaHandled = false } = props;
+
+  useMobileBackHandler(open, () => onOpenChange(false));
+
+  return (
+    <Sheet open={open} onOpenChange={onOpenChange}>
+      <SheetPopup
+        side="top"
+        showCloseButton={false}
+        initialFocus={false}
+        data-testid="precision-mobile-pulldown-tray"
+        className={cn(
+          "max-h-[82dvh] w-full overflow-hidden rounded-b-2xl border-b border-border-outline bg-surface p-0 shadow-xl",
+          !nativeSafeAreaHandled && "pt-[env(safe-area-inset-top)]",
+        )}
+      >
+        <PrecisionMobilePullDownTrayContent {...props} />
+      </SheetPopup>
+    </Sheet>
+  );
+}
+
+export function PrecisionMobilePullDownTrayContent({
   open,
   onOpenChange,
   agents,
@@ -207,16 +233,14 @@ export function PrecisionMobilePullDownTray({
   onSelectThread,
   onSelectBotGroup,
   onNewChat,
+  onNewBotGroup,
   onNewAgent,
   onManageAgents,
   onToggleUnreadOnly,
-  nativeSafeAreaHandled = false,
 }: PrecisionMobilePullDownTrayProps) {
   const { locale } = useI18n();
   const isZh = locale === "zh-CN";
   const [query, setQuery] = useState("");
-
-  useMobileBackHandler(open, () => onOpenChange(false));
 
   useEffect(() => {
     if (!open) setQuery("");
@@ -255,17 +279,6 @@ export function PrecisionMobilePullDownTray({
   };
 
   return (
-    <Sheet open={open} onOpenChange={onOpenChange}>
-      <SheetPopup
-        side="top"
-        showCloseButton={false}
-        initialFocus={false}
-        data-testid="precision-mobile-pulldown-tray"
-        className={cn(
-          "max-h-[82dvh] w-full overflow-hidden rounded-b-2xl border-b border-border-outline bg-surface p-0 shadow-xl",
-          !nativeSafeAreaHandled && "pt-[env(safe-area-inset-top)]",
-        )}
-      >
         <div className="flex max-h-[82dvh] flex-col">
           {/* Search bar header */}
           <div className="flex shrink-0 items-center gap-2 border-b border-border px-3.5 py-3">
@@ -406,6 +419,7 @@ export function PrecisionMobilePullDownTray({
                         {searchResults.groups.map((group) => (
                           <UnstyledAction
                             key={group.id}
+                            data-testid={`pulldown-search-group-${group.id}`}
                             onClick={() => closeAnd(() => onSelectBotGroup(group))}
                             className="flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2 text-left transition-colors hover:bg-surface-hover active:bg-surface-hover"
                           >
@@ -415,6 +429,13 @@ export function PrecisionMobilePullDownTray({
                             <div className="min-w-0 flex-1">
                               <div className="truncate text-sm font-medium text-foreground">
                                 {group.name}
+                              </div>
+                              <div className="truncate text-xs text-foreground-muted">
+                                {group.topic?.trim()
+                                  ? group.topic.trim()
+                                  : isZh
+                                    ? `${group.members.length} 位成员`
+                                    : `${group.members.length} members`}
                               </div>
                             </div>
                           </UnstyledAction>
@@ -505,6 +526,15 @@ export function PrecisionMobilePullDownTray({
                         <span>{isZh ? "新建对话" : "New chat"}</span>
                       </ActionChip>
                     ) : null}
+                    {onNewBotGroup ? (
+                      <ActionChip
+                        data-testid="pulldown-action-new-group"
+                        onClick={() => closeAnd(onNewBotGroup)}
+                      >
+                        <Users size={14} />
+                        <span>{isZh ? "新建群聊" : "New group"}</span>
+                      </ActionChip>
+                    ) : null}
                     {onNewAgent ? (
                       <ActionChip
                         data-testid="pulldown-action-new-agent"
@@ -555,7 +585,5 @@ export function PrecisionMobilePullDownTray({
             />
           </div>
         </div>
-      </SheetPopup>
-    </Sheet>
   );
 }

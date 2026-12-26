@@ -17,8 +17,10 @@ import {
 } from "@/lib/cloudClient";
 import {
   ORG_OVERVIEW_SCOPE_ID,
+  filterAgentsByUnifiedScope,
   type UnifiedSpace,
 } from "@/lib/unifiedSpaces";
+import { listBotGroups, type BotGroupSummary } from "@/lib/botGroupsApi";
 import { CloudMigrationBanner } from "./CloudMigrationBanner.web";
 import type { LocalTaskRefStore } from "@/lib/localTaskRefs";
 import type { ThreadLiveActivity } from "@/lib/threadLiveActivity";
@@ -76,6 +78,7 @@ import { useTaskListSelection } from "@/lib/useTaskListSelection";
 import { findPersonalTaskList } from "@/lib/personalTaskList";
 
 import { PrecisionDesktopShell } from "./PrecisionDesktopShell.web";
+import { CreateBotGroupDialog } from "./PrecisionBotGroupChat.web";
 import { PrecisionAgentEditDialog } from "./PrecisionAgentDialogs.web";
 import { ExportedFileDialog } from "./ExportedFileDialog.web";
 import { PrecisionFeedbackDialog } from "./PrecisionFeedback.web";
@@ -424,6 +427,8 @@ export interface PrecisionWorkbenchProps {
   onSendCanvasInstruction?: (instruction: string, artboardLabel: string) => void;
   /** Optional callback to start an Agent session in a specific directory. */
   onStartAgentInFolder?: (machineId: string, folderPath: string) => void;
+  /** Opens a thread in the Stacked Peek Chat Drawer without leaving the current view. */
+  onPeekThread?: (threadId: string, fallbackAgentId?: string) => void;
 }
 
 const TERMINAL_DARK_KEY = "offdesk:terminal-always-dark";
@@ -543,6 +548,7 @@ export function PrecisionWorkbench({
   onReferenceFileInChat,
   onSendCanvasInstruction,
   onStartAgentInFolder,
+  onPeekThread,
 }: PrecisionWorkbenchProps) {
   const { width, height } = useViewportSize();
   const formFactor = resolveMobileFormFactor(width, height);
@@ -561,6 +567,51 @@ export function PrecisionWorkbench({
     odkQueryClient,
   );
   const stageWorkItems = stageWorkItemsQuery.data;
+
+  const activeGroupSpaceId = useMemo(() => {
+    if (activeSpaceId === ORG_OVERVIEW_SCOPE_ID) return null;
+    const found = unifiedSpaces.find((sp) => sp.id === activeSpaceId);
+    return found?.localSpaceId ?? null;
+  }, [activeSpaceId, unifiedSpaces]);
+
+  const botGroupsQuery = useQuery<BotGroupSummary[], Error>(
+    {
+      queryKey: odkQueryKeys.hubBotGroups(activeGroupSpaceId),
+      queryFn: ({ signal }) => listBotGroups(activeGroupSpaceId, signal),
+      enabled: Boolean(hubConnected),
+      staleTime: 10_000,
+      retry: false,
+    },
+    odkQueryClient,
+  );
+  const botGroups: readonly BotGroupSummary[] = Array.isArray(
+    botGroupsQuery.data,
+  )
+    ? botGroupsQuery.data
+    : [];
+
+  const scopedGroupAgents = useMemo(
+    () =>
+      filterAgentsByUnifiedScope(agents ?? [], activeSpaceId, unifiedSpaces),
+    [activeSpaceId, agents, unifiedSpaces],
+  );
+
+  const [selectedBotGroupId, setSelectedBotGroupId] = useState<string | null>(
+    null,
+  );
+  const [createBotGroupOpen, setCreateBotGroupOpen] = useState(false);
+
+  const handleSelectBotGroup = useCallback((group: BotGroupSummary) => {
+    setSelectedBotGroupId(group.id);
+  }, []);
+
+  const handleClearBotGroup = useCallback(() => {
+    setSelectedBotGroupId(null);
+  }, []);
+
+  const handleOpenCreateBotGroup = useCallback(() => {
+    setCreateBotGroupOpen(true);
+  }, []);
 
   const getStageTabCounts = useCallback(
     ({
@@ -1539,6 +1590,20 @@ export function PrecisionWorkbench({
     />
   );
 
+  const createBotGroupDialog = (
+    <CreateBotGroupDialog
+      open={createBotGroupOpen}
+      onOpenChange={setCreateBotGroupOpen}
+      agents={scopedGroupAgents.length > 0 ? scopedGroupAgents : (agents ?? [])}
+      spaceId={activeGroupSpaceId}
+      onCreated={(created) => {
+        setSelectedBotGroupId(created.id);
+        navFocusSeqRef.current += 1;
+        setFocusNavRequest({ nav: "chat", seq: navFocusSeqRef.current });
+      }}
+    />
+  );
+
   if (formFactor === "phone" || formFactor === "foldable") {
     return (
       <Suspense fallback={LAZY_PANE_FALLBACK}>
@@ -1556,6 +1621,12 @@ export function PrecisionWorkbench({
           agents={agents}
           hubLoading={hubLoading}
           spaces={spaces}
+          botGroups={botGroups}
+          activeBotGroupId={selectedBotGroupId}
+          onSelectBotGroup={handleSelectBotGroup}
+          onClearBotGroup={handleClearBotGroup}
+          onCreateBotGroup={handleOpenCreateBotGroup}
+          onPeekThread={onPeekThread}
           threadLiveActivityById={threadLiveActivityById}
           threadForks={threadForks}
           unifiedSpaces={unifiedSpaces}
@@ -1594,6 +1665,7 @@ export function PrecisionWorkbench({
           {...sharedSlots}
         />
         {dossierEditDialog}
+        {createBotGroupDialog}
         {feedbackDialog}
         <ExportedFileDialog isZh={isZh} />
       </Suspense>
@@ -1607,7 +1679,10 @@ export function PrecisionWorkbench({
         threads={threads}
         paletteTasks={cloudTasks}
         activeThreadId={activeThreadId}
-        onSelectThread={onSelectThread}
+        onSelectThread={(record) => {
+          setSelectedBotGroupId(null);
+          onSelectThread?.(record);
+        }}
         onDeleteThread={onDeleteThread}
         onRenameThread={onRenameThread}
         onNewChat={onNewChat}
@@ -1620,6 +1695,12 @@ export function PrecisionWorkbench({
         threadLiveActivityById={threadLiveActivityById}
         threadForks={threadForks}
         spaces={spaces}
+        botGroups={botGroups}
+        activeBotGroupId={selectedBotGroupId}
+        onSelectBotGroup={handleSelectBotGroup}
+        onClearBotGroup={handleClearBotGroup}
+        onCreateBotGroup={handleOpenCreateBotGroup}
+        onPeekThread={onPeekThread}
         unifiedSpaces={unifiedSpaces}
         orgName={orgName}
         orgLayer={orgLayer}
@@ -1661,6 +1742,7 @@ export function PrecisionWorkbench({
         {...sharedSlots}
       />
       {dossierEditDialog}
+      {createBotGroupDialog}
       {feedbackDialog}
       <ExportedFileDialog isZh={isZh} />
     </>

@@ -4370,6 +4370,22 @@ export function PrecisionLiveBridge({
         onReferenceFileInChat={handleReferenceFileInChat}
         onSendCanvasInstruction={handleSendCanvasInstruction}
         onStartAgentInFolder={handleStartAgentInFolder}
+        onPeekThread={(threadId, fallbackAgentId) => {
+          if (records.some((r) => r.id === threadId)) {
+            openStackedChat(threadId);
+            return;
+          }
+          if (fallbackAgentId) {
+            const agent = agentMembers.find((a) => a.id === fallbackAgentId);
+            const fallbackTid =
+              agent?.terminalId || agent?.sessionIds?.[0] || null;
+            if (fallbackTid && records.some((r) => r.id === fallbackTid)) {
+              openStackedChat(fallbackTid);
+              return;
+            }
+          }
+          openStackedChat(threadId);
+        }}
       />
 
       <PrecisionConnectionDialog

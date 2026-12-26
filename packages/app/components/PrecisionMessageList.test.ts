@@ -278,4 +278,22 @@ describe("PrecisionMessageList", () => {
       "查看全部",
     );
   });
+
+  it("renders Group Chat V2 rooms with active selection state", () => {
+    const v2Group = makeGroup({
+      id: "grp-v2",
+      name: "架构评审群",
+      reply_mode: "mentions",
+      topic: "评审 Group Chat V2 接口",
+      isolate_sessions: true,
+      thread_count: 2,
+    });
+    const html = render({
+      botGroups: [groupRoom, v2Group],
+      activeBotGroupId: "grp-v2",
+    });
+    at(html, "message-row-group:grp-release");
+    at(html, "message-row-group:grp-v2");
+    expect(html).toContain("架构评审群");
+  });
 });

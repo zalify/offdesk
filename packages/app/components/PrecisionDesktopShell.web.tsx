@@ -484,6 +484,14 @@ export interface PrecisionDesktopShellProps {
   threadForks?: ThreadForkMap;
   /** Hub Spaces for isolating agents by project (e.g. ODK, Zalify). */
   spaces?: readonly SpaceInfo[];
+  /** Shared Bot Group rooms (when lifted to PrecisionWorkbench to avoid double-fetching). */
+  botGroups?: readonly BotGroupSummary[];
+  /** Controlled active Bot Group room id. */
+  activeBotGroupId?: string | null;
+  onSelectBotGroup?: (group: BotGroupSummary) => void;
+  onClearBotGroup?: () => void;
+  onCreateBotGroup?: () => void;
+  onPeekThread?: (threadId: string, fallbackAgentId?: string) => void;
   /** Unified local + Offdesk Cloud spaces (Org → Spaces). */
   unifiedSpaces?: readonly UnifiedSpace[];
   /** Top-level Org display name (e.g. "Zalify" from Better Auth Org or custom HQ name). */
@@ -645,6 +653,12 @@ export function PrecisionDesktopShell({
   threadLiveActivityById,
   threadForks,
   spaces = [],
+  botGroups: providedBotGroups,
+  activeBotGroupId: controlledBotGroupId,
+  onSelectBotGroup,
+  onClearBotGroup,
+  onCreateBotGroup,
+  onPeekThread,
   unifiedSpaces = [],
   orgName,
   orgLogo,
@@ -825,10 +839,28 @@ export function PrecisionDesktopShell({
   const [agentViewMode, setAgentViewMode] = useState<
     "office" | "workspace" | "thread" | "group"
   >("office");
-  const [selectedBotGroupId, setSelectedBotGroupId] = useState<string | null>(
+  const [internalBotGroupId, setInternalBotGroupId] = useState<string | null>(
     null,
   );
-  const [createBotGroupOpen, setCreateBotGroupOpen] = useState(false);
+  const [internalCreateBotGroupOpen, setInternalCreateBotGroupOpen] =
+    useState(false);
+  const selectedBotGroupId =
+    controlledBotGroupId !== undefined
+      ? controlledBotGroupId
+      : internalBotGroupId;
+  const clearBotGroup = useCallback(() => {
+    if (controlledBotGroupId === undefined) {
+      setInternalBotGroupId(null);
+    }
+    onClearBotGroup?.();
+  }, [controlledBotGroupId, onClearBotGroup]);
+  const openCreateBotGroup = useCallback(() => {
+    if (onCreateBotGroup) {
+      onCreateBotGroup();
+    } else {
+      setInternalCreateBotGroupOpen(true);
+    }
+  }, [onCreateBotGroup]);
   const [internalSpaceId, setInternalSpaceId] = useState<string>(
     ORG_OVERVIEW_SCOPE_ID,
   );
@@ -962,17 +994,20 @@ export function PrecisionDesktopShell({
     {
       queryKey: odkQueryKeys.hubBotGroups(activeGroupSpaceId),
       queryFn: ({ signal }) => listBotGroups(activeGroupSpaceId, signal),
-      enabled: activeNav === "bots" || activeNav === "chat",
+      enabled:
+        providedBotGroups === undefined &&
+        (activeNav === "bots" || activeNav === "chat"),
       staleTime: 10_000,
       retry: false,
     },
     odkQueryClient,
   );
-  const botGroups: readonly BotGroupSummary[] = Array.isArray(
-    botGroupsQuery.data,
-  )
-    ? botGroupsQuery.data
-    : [];
+  const botGroups: readonly BotGroupSummary[] =
+    providedBotGroups !== undefined
+      ? providedBotGroups
+      : Array.isArray(botGroupsQuery.data)
+        ? botGroupsQuery.data
+        : [];
 
   const regularThreads = useMemo(
     () =>
@@ -1076,11 +1111,11 @@ export function PrecisionDesktopShell({
       useOdkUiStore.getState().setActiveNav(nav);
       onSelectNav?.(nav);
       if (nav === "bots") {
-        setSelectedBotGroupId(null);
+        clearBotGroup();
         setAgentViewMode("office");
       }
     },
-    [controlledNav, onSelectNav],
+    [clearBotGroup, controlledNav, onSelectNav],
   );
 
   useEffect(() => {
@@ -1209,7 +1244,7 @@ export function PrecisionDesktopShell({
 
   const handleSelectThread = useCallback(
     (record: LocalAgentTaskRecord) => {
-      setSelectedBotGroupId(null);
+      clearBotGroup();
       setAgentViewMode("thread");
       const owner = agentByTerminalId.get(record.id);
       if (owner) {
@@ -1233,6 +1268,7 @@ export function PrecisionDesktopShell({
     },
     [
       agentByTerminalId,
+      clearBotGroup,
       commandGridFocusedSlot,
       commandGridMode,
       controlledNav,
@@ -1359,7 +1395,7 @@ export function PrecisionDesktopShell({
 
   const handleFeishuSelectAgent = useCallback(
     (agent: PrecisionAgentMember) => {
-      setSelectedBotGroupId(null);
+      clearBotGroup();
       setSelectedAgentId(agent.id);
       const matched = resolveAgentPrimaryThread(agent, sortedThreads);
       if (matched) {
@@ -1393,6 +1429,7 @@ export function PrecisionDesktopShell({
       }
     },
     [
+      clearBotGroup,
       controlledNav,
       controlledThreadId,
       handleSelectThread,
@@ -1406,17 +1443,20 @@ export function PrecisionDesktopShell({
 
   const handleFeishuSelectAgentThread = useCallback(
     (agent: PrecisionAgentMember, record: LocalAgentTaskRecord) => {
-      setSelectedBotGroupId(null);
+      clearBotGroup();
       setAgentViewMode("thread");
       setSelectedAgentId(agent.id);
       handleSelectThread(record);
     },
-    [handleSelectThread, setSelectedAgentId],
+    [clearBotGroup, handleSelectThread, setSelectedAgentId],
   );
 
   const handleFeishuSelectBotGroup = useCallback(
     (group: BotGroupSummary) => {
-      setSelectedBotGroupId(group.id);
+      if (controlledBotGroupId === undefined) {
+        setInternalBotGroupId(group.id);
+      }
+      onSelectBotGroup?.(group);
       setAgentViewMode("group");
       if (controlledNav === undefined) {
         setInternalState((prev) => selectPrecisionNav(prev, "chat"));
@@ -1425,7 +1465,7 @@ export function PrecisionDesktopShell({
         onSelectNav?.("chat");
       }
     },
-    [controlledNav, onSelectNav],
+    [controlledBotGroupId, controlledNav, onSelectBotGroup, onSelectNav],
   );
 
   const handleFeishuHoverRow = useCallback(
@@ -1527,7 +1567,11 @@ export function PrecisionDesktopShell({
         if (created) handleSelectThread(created);
       }
     : undefined;
-  const openBotGroupId = agentViewMode === "group" ? selectedBotGroupId : null;
+  const openBotGroupId =
+    selectedBotGroupId &&
+    (agentViewMode === "group" || controlledBotGroupId !== undefined)
+      ? selectedBotGroupId
+      : null;
   const showingChatFromList = activeNav === "chat" && !openBotGroupId;
   const activeSpace = unifiedSpaces.find((space) =>
     [space.id, space.localSpaceId, space.cloudListId].includes(activeOfficeSpaceId),
@@ -1548,7 +1592,7 @@ export function PrecisionDesktopShell({
       id: "group",
       icon: <Users />,
       label: isZh ? "新建群聊" : "New group chat",
-      onSelect: () => setCreateBotGroupOpen(true),
+      onSelect: openCreateBotGroup,
     },
     ...(onNewAgent
       ? [
@@ -1607,7 +1651,7 @@ export function PrecisionDesktopShell({
       !workspaceAgent ||
       (Boolean(renderAgentWorkspace) && workspaceAgentThreads.length === 0));
   const showsGroupChat =
-    activeNav === "chat" && agentViewMode === "group" && Boolean(selectedBotGroupId);
+    activeNav === "chat" && Boolean(openBotGroupId);
   const showStackBar =
     splitMode &&
     Boolean(renderChat) &&
@@ -1819,14 +1863,13 @@ export function PrecisionDesktopShell({
             </div>
           </div>
         ) : null}
-        {(activeNav === "bots" || activeNav === "chat") &&
-        agentViewMode === "group" &&
-        selectedBotGroupId ? (
+        {(activeNav === "bots" || activeNav === "chat") && openBotGroupId ? (
           <PrecisionBotGroupChat
-            groupId={selectedBotGroupId}
+            groupId={openBotGroupId}
             agents={agents}
+            onPeekThread={onPeekThread}
             onGroupDeleted={() => {
-              setSelectedBotGroupId(null);
+              clearBotGroup();
               setAgentViewMode("thread");
             }}
           />
@@ -2250,21 +2293,24 @@ export function PrecisionDesktopShell({
         onSelectNav={handleSelectNav}
       />
 
-      <CreateBotGroupDialog
-        open={createBotGroupOpen}
-        onOpenChange={setCreateBotGroupOpen}
-        agents={scopedAgents.length > 0 ? scopedAgents : agents}
-        spaceId={activeGroupSpaceId}
-        onCreated={(created) => {
-          setSelectedBotGroupId(created.id);
-          setAgentViewMode("group");
-          const targetNav = "chat";
-          if (controlledNav === undefined) {
-            setInternalState((prev) => selectPrecisionNav(prev, targetNav));
-          }
-          onSelectNav?.(targetNav);
-        }}
-      />
+      {onCreateBotGroup === undefined ? (
+        <CreateBotGroupDialog
+          open={internalCreateBotGroupOpen}
+          onOpenChange={setInternalCreateBotGroupOpen}
+          agents={scopedAgents.length > 0 ? scopedAgents : agents}
+          spaceId={activeGroupSpaceId}
+          onCreated={(created) => {
+            setInternalBotGroupId(created.id);
+            onSelectBotGroup?.(created);
+            setAgentViewMode("group");
+            const targetNav = "chat";
+            if (controlledNav === undefined) {
+              setInternalState((prev) => selectPrecisionNav(prev, targetNav));
+            }
+            onSelectNav?.(targetNav);
+          }}
+        />
+      ) : null}
     </div>
   );
 }
