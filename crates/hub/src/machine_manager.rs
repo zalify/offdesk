@@ -4729,6 +4729,9 @@ impl MachineManager {
                                 session: crate::db::agent_sessions::row_to_info(&row),
                             },
                         );
+                        if status == Some(offdesk_protocol::AgentSessionStatus::Idle) {
+                            crate::bot_ask_delivery::wake_delivery();
+                        }
                     }
                     Ok(None) => {} // deleted or unknown session: ignore
                     Err(e) => {

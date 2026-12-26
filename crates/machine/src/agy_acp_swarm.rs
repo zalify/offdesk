@@ -376,6 +376,8 @@ pub struct AgyBackgroundTaskTracker {
     offset: u64,
     active_tasks: HashSet<String>,
     active_crons: HashSet<String>,
+    active_timers: HashSet<String>,
+    active_subagents: HashSet<String>,
 }
 
 impl AgyBackgroundTaskTracker {
@@ -397,21 +399,30 @@ impl AgyBackgroundTaskTracker {
             offset,
             active_tasks: HashSet::new(),
             active_crons: HashSet::new(),
+            active_timers: HashSet::new(),
+            active_subagents: HashSet::new(),
         }
+    }
+
+    fn has_active_items(&self) -> bool {
+        !self.active_tasks.is_empty()
+            || !self.active_crons.is_empty()
+            || !self.active_timers.is_empty()
+            || !self.active_subagents.is_empty()
     }
 
     /// Consume any new complete JSONL lines appended since the last check and
     /// return true if this `agy acp` process still owns at least one active
-    /// background task or recurring `schedule` cron/timer.
+    /// background task, subagent, one-shot timer, or recurring `schedule` cron.
     pub fn refresh_and_has_active_work(&mut self) -> bool {
         let Some(path) = self.transcript_path.as_ref() else {
             return false;
         };
         let Ok(meta) = std::fs::metadata(path) else {
-            return !self.active_tasks.is_empty() || !self.active_crons.is_empty();
+            return self.has_active_items();
         };
         if !meta.is_file() {
-            return !self.active_tasks.is_empty() || !self.active_crons.is_empty();
+            return self.has_active_items();
         }
         let len = meta.len();
         if len < self.offset {
@@ -419,6 +430,8 @@ impl AgyBackgroundTaskTracker {
             self.offset = 0;
             self.active_tasks.clear();
             self.active_crons.clear();
+            self.active_timers.clear();
+            self.active_subagents.clear();
         }
         if len > self.offset {
             if let Ok(mut file) = std::fs::File::open(path) {
@@ -437,7 +450,7 @@ impl AgyBackgroundTaskTracker {
                 }
             }
         }
-        !self.active_tasks.is_empty() || !self.active_crons.is_empty()
+        self.has_active_items()
     }
 
     fn process_line(&mut self, line: &str) {
@@ -452,24 +465,52 @@ impl AgyBackgroundTaskTracker {
             return;
         };
 
+        // 0. Server-restart reset notice from `agy` clears everything tracked so far.
+        if content.contains("All your subagents and background tasks have been stopped") {
+            self.active_tasks.clear();
+            self.active_crons.clear();
+            self.active_timers.clear();
+            self.active_subagents.clear();
+            return;
+        }
+
         // 1. Background task / schedule started by this process.
         if let Some(task_id) = extract_started_task_id(content) {
-            self.active_tasks.insert(task_id.to_string());
             if content.contains("Task Description: Cron:") {
                 self.active_crons.insert(task_id.to_string());
+            } else if content.contains("Task Description: Timer:") {
+                self.active_timers.insert(task_id.to_string());
+            } else {
+                self.active_tasks.insert(task_id.to_string());
             }
         }
 
-        // 2. Task or schedule explicitly cancelled (`manage_task(kill)`).
+        // 2. Background subagent launched via `invoke_subagent`.
+        if let Some(conv_id) = extract_started_subagent_id(content) {
+            self.active_subagents.insert(conv_id.to_string());
+        }
+
+        // 3. Task or schedule explicitly cancelled (`manage_task(kill)`).
         if let Some(task_id) = extract_cancelled_task_id(content) {
             self.active_tasks.remove(task_id);
             self.active_crons.remove(task_id);
+            self.active_timers.remove(task_id);
         }
 
-        // 3. Background task finished (one-shot command, timer, or max-iterations cron).
+        // 4. Background task finished (one-shot command or max-iterations cron).
         if let Some(task_id) = extract_finished_task_id(content) {
             self.active_tasks.remove(task_id);
             self.active_crons.remove(task_id);
+            self.active_timers.remove(task_id);
+        }
+
+        // 5. System wakeup message (`sender=<id>`):
+        //    - One-shot `Timer:` fires once and is done -> remove from `active_timers`.
+        //    - Background subagent sends its completion/reply message -> remove from `active_subagents`.
+        //    - Recurring `Cron:` stays in `active_crons` across ticks until cancelled/finished!
+        if let Some(sender_id) = extract_system_message_sender(content) {
+            self.active_timers.remove(sender_id);
+            self.active_subagents.remove(sender_id);
         }
     }
 }
@@ -479,6 +520,26 @@ fn extract_started_task_id(content: &str) -> Option<&str> {
     let rest = content.split_once(marker)?.1.trim_start();
     let id = rest.split_whitespace().next()?;
     (!id.is_empty()).then_some(id)
+}
+
+fn extract_started_subagent_id(content: &str) -> Option<&str> {
+    if !content.contains("Created the following subagent:") {
+        return None;
+    }
+    let marker = "\"conversationId\"";
+    let rest = content.split_once(marker)?.1;
+    let after_colon = rest.split_once(':')?.1.trim_start();
+    let after_quote = after_colon.strip_prefix('"')?;
+    let id = after_quote.split_once('"')?.0.trim();
+    (!id.is_empty()).then_some(id)
+}
+
+fn extract_system_message_sender(content: &str) -> Option<&str> {
+    let marker = "[Message]";
+    let rest = content.split_once(marker)?.1;
+    let after_sender = rest.split_once("sender=")?.1;
+    let sender = after_sender.split_whitespace().next()?;
+    (!sender.is_empty()).then_some(sender)
 }
 
 fn extract_cancelled_task_id(content: &str) -> Option<&str> {
@@ -844,6 +905,74 @@ mod tests {
             .unwrap();
         }
         assert!(!tracker.refresh_and_has_active_work());
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn background_task_tracker_handles_one_shot_timers_and_subagents() {
+        let root = std::env::temp_dir().join(format!("offdesk-bg-timer-{}", uuid::Uuid::new_v4()));
+        let brain = root.join("brain");
+        let transcript = brain
+            .join("conv-ts-1")
+            .join(".system_generated")
+            .join("logs")
+            .join("transcript.jsonl");
+        std::fs::create_dir_all(transcript.parent().unwrap()).unwrap();
+        std::fs::write(&transcript, "").unwrap();
+
+        let mut tracker = AgyBackgroundTaskTracker::new_at_eof("conv-ts-1", Some(&brain));
+        assert!(!tracker.refresh_and_has_active_work());
+
+        let append = |line: serde_json::Value| {
+            use std::io::Write;
+            let mut f = std::fs::OpenOptions::new()
+                .append(true)
+                .open(&transcript)
+                .unwrap();
+            writeln!(f, "{line}").unwrap();
+        };
+
+        // 1. One-shot Timer: blocks idle-release while pending, then clears on firing.
+        append(json!({
+            "step_index": 1,
+            "type": "GENERIC",
+            "status": "RUNNING",
+            "content": "Tool is running as a background task with task id: conv-ts-1/task-timer-1\nTask Description: Timer: 30m, Prompt: check deploy"
+        }));
+        assert!(tracker.refresh_and_has_active_work());
+
+        append(json!({
+            "step_index": 2,
+            "type": "SYSTEM_MESSAGE",
+            "status": "DONE",
+            "content": "[Message] timestamp=2026-12-26T17:00:00Z sender=conv-ts-1/task-timer-1 priority=MESSAGE_PRIORITY_HIGH content=check deploy"
+        }));
+        assert!(
+            !tracker.refresh_and_has_active_work(),
+            "one-shot Timer must clear once its firing message arrives"
+        );
+
+        // 2. Long-running background subagent (`invoke_subagent`): blocks idle-release
+        //    until its completion message arrives from sender=<conversationId>.
+        append(json!({
+            "step_index": 3,
+            "type": "GENERIC",
+            "status": "DONE",
+            "content": "Created the following subagent:\n{\n  \"conversationId\":  \"sub-conv-999\",\n  \"logAbsoluteUri\": \"file:///tmp/sub.log\"\n}"
+        }));
+        assert!(tracker.refresh_and_has_active_work());
+
+        append(json!({
+            "step_index": 4,
+            "type": "SYSTEM_MESSAGE",
+            "status": "DONE",
+            "content": "[Message] timestamp=2026-12-26T17:20:00Z sender=sub-conv-999 priority=MESSAGE_PRIORITY_HIGH content=subagent done"
+        }));
+        assert!(
+            !tracker.refresh_and_has_active_work(),
+            "subagent must clear once its completion message arrives"
+        );
 
         let _ = std::fs::remove_dir_all(&root);
     }
