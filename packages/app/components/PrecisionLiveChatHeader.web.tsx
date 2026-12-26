@@ -293,8 +293,8 @@ export function PrecisionLiveChatHeader({
           <DetailBar
             actions={
               <>
-                {heading?.isPrimary && overview ? (
-                  <ChatTasksMenu overview={overview} isZh={isZh} />
+                {heading && overview ? (
+                  <ChatTasksMenu overview={overview} isOwn={heading.isPrimary} isZh={isZh} />
                 ) : null}
                 {activeThread && mainView && mainView !== "terminal-only" && onSelectMainView ? (
                   <SegmentedControl

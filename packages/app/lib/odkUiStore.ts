@@ -124,6 +124,8 @@ export interface FocusedFileTarget {
 export interface FocusedTaskTarget {
   taskId: string;
   listKey?: string;
+  /** The conversation it was opened from: the way back leads there. */
+  fromThreadId?: string;
   seq: number;
 }
 
@@ -307,7 +309,7 @@ export interface OdkUiState {
   holdFoldableArtifactSplit: () => () => void;
   setCustomOrgName: (name: string | null) => void;
   setFocusedFileTarget: (target: FocusedFileTarget | null) => void;
-  focusTask: (taskId: string, listKey?: string) => void;
+  focusTask: (taskId: string, listKey?: string, fromThreadId?: string) => void;
   clearFocusedTask: () => void;
   focusDoc: (docId: string, listKey?: string) => void;
   clearFocusedDoc: () => void;
@@ -625,11 +627,12 @@ export const useOdkUiStore = create<OdkUiState>((set, get) => ({
 
   setFocusedFileTarget: (target) => set({ focusedFileTarget: target }),
 
-  focusTask: (taskId, listKey) =>
+  focusTask: (taskId, listKey, fromThreadId) =>
     set((state) => ({
       focusedTaskTarget: {
         taskId,
         listKey,
+        fromThreadId,
         seq: (state.focusedTaskTarget?.seq ?? 0) + 1,
       },
     })),

@@ -347,7 +347,7 @@ describe("the messages page in PrecisionMobileShell", () => {
     expect(foldableHtml).toContain("发版作战群");
   });
 
-  it("exposes a 新建群聊 quick action chip in PrecisionMobilePullDownTray", () => {
+  it("exposes a 新建群聊 quick action in PrecisionMobilePullDownTray", () => {
     const html = renderToStaticMarkup(
       createElement(I18nProvider, {
         initialPreference: "zh-CN",
@@ -370,6 +370,8 @@ describe("the messages page in PrecisionMobileShell", () => {
     );
 
     expect(html).toContain('data-testid="pulldown-action-new-group"');
+    // Buttons as anywhere else, not chips
+    expect(html).not.toContain('data-slot="odk-action-chip"');
     expect(html).toContain("新建群聊");
   });
 });

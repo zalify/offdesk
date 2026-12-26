@@ -346,6 +346,7 @@ export interface PrecisionWorkbenchProps {
   focusedTaskTarget?: {
     taskId: string;
     listKey?: string;
+    fromThreadId?: string;
     seq: number;
   } | null;
   /** Cloud or Hub doc to immediately focus in the Docs & Canvas workspace (desktop & mobile). */
@@ -1176,6 +1177,7 @@ export function PrecisionWorkbench({
             onNewTask={onNewTask}
             focusedTaskId={focusedTask?.taskId ?? null}
             focusedTaskSeq={focusedTask?.seq ?? 0}
+            focusedTaskFromThreadId={focusedTask?.fromThreadId ?? null}
             onRetryTaskAiEnrich={onRetryTaskAiEnrich}
             onUpdateLocalTask={onUpdateLocalTask}
             conversationThreads={threads}

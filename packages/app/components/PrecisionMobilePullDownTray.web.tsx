@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
+  Bot,
   ChevronDown,
   ListFilter,
   MessageSquarePlus,
@@ -10,10 +11,11 @@ import {
 } from "lucide-react";
 import type { LocalAgentTaskRecord } from "@offdesk/shared";
 import {
-  ActionChip,
-  Badge,
+  Button,
   IconButton,
-  Input,
+  InputGroup,
+  InputGroupAddon,
+  InputGroupInput,
   Sheet,
   SheetPopup,
   UnstyledAction,
@@ -282,12 +284,12 @@ export function PrecisionMobilePullDownTrayContent({
         <div className="flex max-h-[82dvh] flex-col">
           {/* Search bar header */}
           <div className="flex shrink-0 items-center gap-2 border-b border-border px-3.5 py-3">
-            <div className="relative flex min-w-0 flex-1 items-center">
-              <Search
-                size={15}
-                className="pointer-events-none absolute left-2.5 z-10 text-foreground-muted"
-              />
-              <Input
+            <InputGroup className="min-w-0 flex-1">
+              <InputGroupAddon align="inline-start" className="text-muted-foreground">
+                <Search />
+              </InputGroupAddon>
+              <InputGroupInput
+                type="search"
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
                 placeholder={
@@ -295,21 +297,20 @@ export function PrecisionMobilePullDownTrayContent({
                 }
                 aria-label={isZh ? "搜索智能体与对话" : "Search agents and chats"}
                 data-testid="mobile-pulldown-search"
-                className="pl-8 pr-8"
               />
               {hasQuery ? (
-                <div className="absolute right-1 z-10">
+                <InputGroupAddon align="inline-end">
                   <IconButton
                     size="icon-xs"
                     variant="ghost"
                     aria-label={isZh ? "清空搜索" : "Clear search"}
                     onClick={() => setQuery("")}
                   >
-                    <X size={13} />
+                    <X />
                   </IconButton>
-                </div>
+                </InputGroupAddon>
               ) : null}
-            </div>
+            </InputGroup>
             <IconButton
               size="icon-sm"
               variant="ghost"
@@ -450,14 +451,9 @@ export function PrecisionMobilePullDownTrayContent({
                 {/* Recently Used Grid (WeChat-style 4-column quick tiles) */}
                 {recentItems.length > 0 ? (
                   <section className="flex flex-col gap-2.5">
-                    <div className="flex items-center justify-between">
-                      <span className="text-xs font-medium text-foreground-muted">
-                        {isZh ? "最近使用" : "Recently used"}
-                      </span>
-                      <Badge variant="outline" className="text-[10px]">
-                        {recentItems.length}
-                      </Badge>
-                    </div>
+                    <span className="text-xs font-medium text-foreground-muted">
+                      {isZh ? "最近使用" : "Recently used"}
+                    </span>
                     <div className="grid grid-cols-4 gap-x-2 gap-y-3">
                       {recentItems.map((item) => {
                         const label =
@@ -518,47 +514,52 @@ export function PrecisionMobilePullDownTrayContent({
                   </span>
                   <div className="flex flex-wrap gap-2">
                     {onNewChat ? (
-                      <ActionChip
+                      <Button
+                        variant="outline"
                         data-testid="pulldown-action-new-chat"
                         onClick={() => closeAnd(onNewChat)}
                       >
-                        <MessageSquarePlus size={14} />
+                        <MessageSquarePlus />
                         <span>{isZh ? "新建对话" : "New chat"}</span>
-                      </ActionChip>
+                      </Button>
                     ) : null}
                     {onNewBotGroup ? (
-                      <ActionChip
+                      <Button
+                        variant="outline"
                         data-testid="pulldown-action-new-group"
                         onClick={() => closeAnd(onNewBotGroup)}
                       >
-                        <Users size={14} />
+                        <Users />
                         <span>{isZh ? "新建群聊" : "New group"}</span>
-                      </ActionChip>
+                      </Button>
                     ) : null}
                     {onNewAgent ? (
-                      <ActionChip
+                      <Button
+                        variant="outline"
                         data-testid="pulldown-action-new-agent"
                         onClick={() => closeAnd(onNewAgent)}
                       >
-                        <Sparkles size={14} />
+                        <Sparkles />
                         <span>{isZh ? "新建智能体" : "New agent"}</span>
-                      </ActionChip>
+                      </Button>
                     ) : null}
                     {onManageAgents ? (
-                      <ActionChip
+                      <Button
+                        variant="outline"
                         data-testid="pulldown-action-manage-agents"
                         onClick={() => closeAnd(onManageAgents)}
                       >
-                        <Users size={14} />
+                        <Bot />
                         <span>{isZh ? "管理智能体" : "Manage agents"}</span>
-                      </ActionChip>
+                      </Button>
                     ) : null}
                     {onToggleUnreadOnly ? (
-                      <ActionChip
+                      <Button
+                        variant="outline"
                         data-testid="pulldown-action-unread"
                         onClick={() => closeAnd(onToggleUnreadOnly)}
                       >
-                        <ListFilter size={14} />
+                        <ListFilter />
                         <span>
                           {unreadOnly
                             ? isZh
@@ -568,7 +569,7 @@ export function PrecisionMobilePullDownTrayContent({
                               ? "只看未读"
                               : "Unread only"}
                         </span>
-                      </ActionChip>
+                      </Button>
                     ) : null}
                   </div>
                 </section>

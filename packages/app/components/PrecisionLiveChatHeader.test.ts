@@ -107,7 +107,33 @@ describe("PrecisionLiveChatHeader (OFF-221, ODK-272)", () => {
     },
   );
 
-  it("lists an agent's tasks on its own chat only, without the finished ones", () => {
+  it("has a button with its number to the task a chat is about, and says it once", () => {
+    const heading = chatHeading({
+      thread: { ...thread, title: "Fix the cart" },
+      agent,
+      displayRef: "ACM-12",
+      isZh: true,
+    });
+    const overview = {
+      thread,
+      agent,
+      chats: [],
+      threads: [],
+      tasks: [{ ref: "ACM-12", title: "Fix the cart", taskId: "c-12", status: null }],
+      onOpenTask: () => {},
+    } as unknown as PrecisionLiveChatHeaderProps["overview"];
+    for (const props of [desktop, phone]) {
+      const html = renderHeader({ ...props, heading, overview });
+      expect(html).toContain('data-testid="precision-chat-task"');
+      expect(html).toContain('aria-label="打开任务 ACM-12"');
+      expect(html.replace(/<[^>]*>/g, " ").match(/ACM-12/g)).toHaveLength(1);
+      expect(
+        renderHeader({ ...props, heading, overview: { ...overview!, tasks: [] } }),
+      ).not.toContain('data-testid="precision-chat-task"');
+    }
+  });
+
+  it("lists an agent's tasks and other chats on its own chat only, without the finished ones", () => {
     const threads = ["term-221", "t-a", "t-b", "t-done"].map((id) => ({ ...thread, id }));
     const chats = threads.map(({ id }) => ({
       terminalId: id,
@@ -120,12 +146,22 @@ describe("PrecisionLiveChatHeader (OFF-221, ODK-272)", () => {
       chats,
       threads,
       doneIds: new Set(["t-done"]),
+      tasks: [],
     } as unknown as PrecisionLiveChatHeaderProps["overview"];
     const own = chatHeading({ thread: { ...thread, title: "claude" }, agent, isZh: true });
     expect(own.isPrimary).toBe(true);
     const html = renderHeader({ ...desktop, heading: own, overview });
     expect(html).toContain('data-testid="precision-chat-tasks"');
-    expect(html).toContain("2 个任务");
+    expect(html).toContain("2 个对话");
+    const tasks = ["ACM-1", "ACM-2", "ACM-3"].map((ref) => ({
+      ref,
+      title: ref,
+      taskId: null,
+      status: "working" as const,
+    }));
+    expect(renderHeader({ ...desktop, heading: own, overview: { ...overview!, tasks } })).toContain(
+      "3 个任务",
+    );
     expect(
       renderHeader({ ...desktop, heading: { ...own, isPrimary: false }, overview }),
     ).not.toContain('data-testid="precision-chat-tasks"');

@@ -3553,7 +3553,7 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
     await page.goto(`${baseUrl}/?token=layout-guard`, { waitUntil: "domcontentloaded" });
     await page.locator('[data-testid="precision-nav-chat"]').click();
     const tasksPage = page.getByTestId("cloud-multi-list-view");
-    const dialog = page.getByTestId("precision-new-task-dialog");
+    const dialog = page.getByTestId("precision-new-task");
     const notice = page.getByTestId("offdesk-notice");
 
     // Enter twice creates one task
@@ -3585,6 +3585,79 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
     await expect(dialog.getByTestId("precision-new-task-title")).toHaveValue("");
     await context.close();
   });
+
+  for (const [device, viewport] of [
+    ["phone", { width: 360, height: 740 }],
+    ["foldable", { width: 820, height: 900 }],
+    ["desktop", { width: 1280, height: 860 }],
+  ] as const) {
+    test(`A chat leads to its task and back, and a new task is a page of its own on touch: ${device}`, async ({ browser }) => {
+      const touch = device !== "desktop";
+      const context = await browser.newContext({ viewport, locale: "zh-CN", hasTouch: touch });
+      const page = await context.newPage();
+      await setupApiMocks(page);
+      await setupCloudMocks(page);
+      const agents = buildMockFixture().bots.map((bot) =>
+        bot.id === "bot-1" ? { ...bot, sessions: [{ terminal_id: "term-1", task_ref: "OFF-2" }] } : bot,
+      );
+      for (const path of ["bots", "terminal-bots", "agent-sessions"]) {
+        await page.route(`**/api/${path}`, (route) => route.fulfill({ json: agents }));
+      }
+      await page.goto(`${baseUrl}/?token=layout-guard`, { waitUntil: "domcontentloaded" });
+      const audit = async (step: string) => {
+        await page.waitForTimeout(500);
+        if (process.env.LAYOUT_SHOTS) {
+          await page.screenshot({ path: path.join(process.env.LAYOUT_SHOTS, `chat-task-${device}-${step}.png`) });
+        }
+        expect(await auditLayout(page, `${device}/chat-task-${step}`)).toEqual([]);
+      };
+
+      // From the chat to its task
+      await page.getByTestId("message-row-term-1").click({ position: { x: 90, y: 20 } });
+      const toTask = page.getByTestId("precision-chat-task");
+      await expect(toTask).toHaveText("OFF-2");
+      await audit("chat");
+      await toTask.click();
+      const task = page.locator("[data-task-detail]");
+      await expect(task).toContainText("Offdesk 任务 2");
+      await audit("task");
+      // The way back leads to the chat, not to the list
+      await task.getByTestId("detail-back").click();
+      await expect(toTask).toBeVisible();
+      await expect(task).toBeHidden();
+      if (device === "phone") await page.getByTestId("detail-back").click();
+
+      await page.getByTestId("precision-nav-tasks").click();
+      await expect(task).toBeHidden();
+      await page.getByTestId("tasks-new").click();
+      const form = page.getByTestId("precision-new-task");
+      const name = form.getByTestId("precision-new-task-title");
+      await expect(name).toBeFocused();
+      await audit("new");
+      const box = (await form.boundingBox())!;
+      if (!touch) {
+        expect(box.width).toBeLessThan(viewport.width / 2);
+        await context.close();
+        return;
+      }
+      expect(box).toEqual({ x: 0, y: 0, ...viewport });
+      // Leaving it by the way back keeps what was typed
+      await expect(form.getByTestId("precision-new-task-submit")).toBeDisabled();
+      await name.fill("整理发布清单");
+      await form.getByTestId("precision-new-task-notes").fill("按平台分");
+      await form.getByTestId("detail-back").click();
+      await expect(form).toBeHidden();
+      await page.getByTestId("tasks-new").click();
+      await expect(name).toHaveValue("整理发布清单");
+      await expect(form.getByTestId("precision-new-task-notes")).toHaveValue("按平台分");
+      await form.getByTestId("precision-new-task-submit").click();
+      await expect(form).toBeHidden();
+      await expect(page.getByTestId("offdesk-notice")).toContainText("已创建");
+      await page.getByTestId("tasks-new").click();
+      await expect(name).toHaveValue("");
+      await context.close();
+    });
+  }
 
   test("Assigning an Agent to a local task stays on it and puts it in progress (OFF-224)", async ({ browser }) => {
     const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, locale: "zh-CN" });
@@ -3668,11 +3741,11 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
         await expect(detail.getByTestId("detail-expand")).toHaveCount(0);
       }
 
-      // It stands over the list, and there only; approved, it can be taken back
-      const waiting = page.getByTestId("task-waiting-OFF-1");
+      // Waiting for review it is a row like any other, once, and nothing stands over the list
+      const waiting = page.getByTestId("task-row-OFF-1").getByText("等你审核");
       if (name !== "phone") {
+        await expect(page.getByTestId("task-row-OFF-1")).toHaveCount(1);
         await expect(waiting).toBeVisible();
-        await expect(page.getByTestId("task-row-OFF-1")).toHaveCount(0);
       }
       await approve.click();
       await expect(detail.getByTestId("task-detail-status-menu")).toContainText("已完成");
@@ -3697,12 +3770,11 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
         await expect(list).toBeVisible();
       }
 
-      // From the list it is one press
+      // Its state can be set from the list too
       await page.getByTestId("task-row-OFF-1").getByRole("button", { name: "状态：进行中" }).click();
       await page.getByRole("menuitem", { name: "待审核" }).click();
-      await waiting.getByRole("button", { name: "通过" }).click();
-      await expect(waiting).toHaveCount(0);
-      expect(patches.at(-1)).toEqual({ id: "task-OFF-1", status: "done" });
+      await expect(waiting).toBeVisible();
+      expect(patches.at(-1)).toEqual({ id: "task-OFF-1", status: "in-review" });
       await context.close();
     });
   }
@@ -3855,7 +3927,7 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
     // A new task with a video and a document: named after the first file, both uploaded onto it
     uploads.length = 0;
     await page.getByRole("button", { name: "新建任务", exact: true }).click();
-    const dialog = page.getByTestId("precision-new-task-dialog");
+    const dialog = page.getByTestId("precision-new-task");
     await dialog.getByTestId("precision-new-task-file-input").setInputFiles([video, docx, tooBig]);
     await expect(dialog.locator('[data-testid="task-file-chip"]')).toHaveCount(2);
     await expect(dialog.getByTestId("task-staged-files-problem")).toContainText("archive.zip");

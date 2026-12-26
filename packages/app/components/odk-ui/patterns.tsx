@@ -187,7 +187,7 @@ export const ActionChip = React.forwardRef<HTMLButtonElement, ActionChipProps>(
       type={type}
       data-slot="odk-action-chip"
       className={cn(
-        "inline-flex cursor-pointer items-center gap-1.5 rounded-full border font-sans text-xs font-medium outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-background disabled:pointer-events-none disabled:opacity-50",
+        "inline-flex cursor-pointer items-center gap-1.5 rounded-full border px-2.5 py-1 font-sans text-xs font-medium outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-background disabled:pointer-events-none disabled:opacity-50",
         tone === "brand" &&
           "border-brand bg-card text-foreground ring-1 ring-brand/20 shadow-2xs hover:bg-surface-hover/40",
         tone === "danger" &&

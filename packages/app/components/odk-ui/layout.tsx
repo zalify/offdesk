@@ -33,24 +33,32 @@ import {
 } from "@/lib/listPaneResize";
 import { useMobileBackHandler } from "@/lib/mobileBackNavigation";
 import { useDialogOpenInit } from "@/lib/useDialogOpenInit";
+import { useFormFactor } from "@/lib/useIsPhone";
 import { useLongPress } from "@/lib/useLongPress";
-import { nativePadsSafeArea } from "@/lib/usePhoneKeyboardOpen";
+import { nativePadsSafeArea, usePhoneKeyboardOpen } from "@/lib/usePhoneKeyboardOpen";
 import {
   Button,
   IconButton,
   Input,
   SearchInput,
+  Textarea,
   type ButtonProps,
 } from "./controls";
 import {
   Dialog,
   DialogBody,
+  DialogDescription,
   DialogFooter,
   DialogHeader,
   DialogTitle,
   Menu,
   MenuPopup,
   MenuTrigger,
+  Select,
+  SelectItem,
+  SelectPopup,
+  SelectTrigger,
+  SelectValue,
   Sheet,
   SheetPopup,
   Tabs,
@@ -192,7 +200,7 @@ export function DetailStep({
 // ── Pages ───────────────────────────────────────────────────────────────────
 
 /**
- * What was picked in a list (a task, a doc) over the whole phone screen, like a chat. It
+ * What was picked in a list (a task, a doc) over the whole screen, like a chat. It
  * follows the visible part of the screen, so what is at its foot sits right on the keyboard
  * and the bar stays at the top.
  */
@@ -238,6 +246,381 @@ export function PhonePage({
       </SheetPopup>
     </Sheet>
   );
+}
+
+/**
+ * Something new to fill in (a task): a page of its own on the phone and the foldable, with the
+ * way back and the button that makes it in the bar and the tools at the foot, right on the
+ * keyboard; a dialog on the desktop. Fill it with `FormName`, `FormText`, `FormTool` and
+ * `FormChoice`, which look right in both.
+ */
+export function FormPage({
+  open,
+  title,
+  description,
+  submitLabel,
+  submitShort,
+  submitIcon,
+  canSubmit,
+  onSubmit,
+  onClose,
+  onCancel,
+  failure,
+  hint,
+  tools,
+  choice,
+  files,
+  onFiles,
+  children,
+  testId,
+}: {
+  open: boolean;
+  title: string;
+  /** Under the title of the dialog. */
+  description?: string;
+  /** 创建任务 */
+  submitLabel: string;
+  /** In the page's bar, under its title: 创建. */
+  submitShort: string;
+  submitIcon?: React.ReactNode;
+  canSubmit: boolean;
+  onSubmit: () => void;
+  /** Left with the way back, Escape or a press beside it. */
+  onClose: () => void;
+  /** Given up with 取消, which only the dialog has. */
+  onCancel: () => void;
+  /** Why it couldn't be made the last time. */
+  failure?: string | null;
+  /** Its keys, in the dialog's foot. */
+  hint?: React.ReactNode;
+  /** `FormTool`s. */
+  tools?: React.ReactNode;
+  /** A `FormChoice`: where it goes. */
+  choice?: React.ReactNode;
+  /** What was added to it. */
+  files?: React.ReactNode;
+  /** Files pasted or dropped anywhere on it. */
+  onFiles?: (data: DataTransfer) => boolean;
+  children?: React.ReactNode;
+  /** The form; `<testId>-submit` is its button. */
+  testId: string;
+}) {
+  const { locale } = useI18n();
+  const isZh = locale === "zh-CN";
+  const touch = useFormFactor() !== "desktop";
+  const keyboardOpen = usePhoneKeyboardOpen(touch && open);
+  const padded = nativePadsSafeArea();
+  const [dragging, setDragging] = React.useState(false);
+  const takesFiles = onFiles
+    ? {
+        onPaste: (e: React.ClipboardEvent) => {
+          if (onFiles(e.clipboardData)) e.preventDefault();
+        },
+        onDragOver: (e: React.DragEvent) => {
+          e.preventDefault();
+          setDragging(true);
+        },
+        onDragLeave: () => setDragging(false),
+        onDrop: (e: React.DragEvent) => {
+          e.preventDefault();
+          setDragging(false);
+          onFiles(e.dataTransfer);
+        },
+      }
+    : null;
+  const failed = failure ? <NoticeBanner tone="danger" title={failure} /> : null;
+
+  if (touch) {
+    return (
+      <PhonePage open={open} onClose={onClose} title={title}>
+        <DetailPane density="touch" onBack={onClose}>
+          <div data-testid={testId} className="flex h-full min-h-0 flex-col" {...takesFiles}>
+            <DetailBar
+              actions={
+                <DetailBarButton
+                  primary
+                  disabled={!canSubmit}
+                  data-testid={`${testId}-submit`}
+                  onClick={onSubmit}
+                >
+                  {submitShort}
+                </DetailBarButton>
+              }
+            >
+              <DetailTitle value={title} />
+            </DetailBar>
+            <DetailBody className="gap-3">
+              {failed}
+              {children}
+              {files}
+            </DetailBody>
+            {tools || choice ? (
+              <div
+                data-testid={`${testId}-tools`}
+                className={cn(
+                  "shrink-0 border-t border-border bg-surface px-3 py-2",
+                  !padded && !keyboardOpen && "pb-[max(8px,env(safe-area-inset-bottom))]",
+                )}
+              >
+                <div className="mx-auto flex w-full max-w-[756px] items-center gap-1">
+                  {tools}
+                  {choice ? <div className="ml-auto flex min-w-0 justify-end">{choice}</div> : null}
+                </div>
+              </div>
+            ) : null}
+          </div>
+        </DetailPane>
+      </PhonePage>
+    );
+  }
+
+  return (
+    <Dialog
+      open={open}
+      onOpenChange={(next) => {
+        if (!next) onClose();
+      }}
+      data-testid={testId}
+      maxWidth="sm"
+    >
+      <DialogHeader>
+        <DialogTitle>{title}</DialogTitle>
+        {description ? <DialogDescription>{description}</DialogDescription> : null}
+      </DialogHeader>
+      <DialogBody
+        className={cn(
+          "flex flex-col gap-3 transition-colors",
+          dragging && "rounded-xl bg-brand/5 ring-1 ring-brand/40",
+        )}
+        {...takesFiles}
+      >
+        <DetailPane density="dense">
+          {children}
+          {choice}
+          {tools ? (
+            <div className="flex flex-wrap items-center justify-between gap-2">{tools}</div>
+          ) : null}
+          {files}
+          {failed}
+        </DetailPane>
+      </DialogBody>
+      <DialogFooter className="items-center sm:justify-between">
+        <span className="hidden items-center gap-1 text-[11px] text-foreground-muted sm:inline-flex">
+          {hint}
+        </span>
+        <div className="flex items-center gap-2">
+          <Button type="button" variant="ghost" size="sm" onClick={onCancel}>
+            {isZh ? "取消" : "Cancel"}
+          </Button>
+          <Button
+            type="button"
+            variant="default"
+            size="sm"
+            disabled={!canSubmit}
+            data-testid={`${testId}-submit`}
+            onClick={onSubmit}
+          >
+            {submitIcon}
+            {submitLabel}
+          </Button>
+        </div>
+      </DialogFooter>
+    </Dialog>
+  );
+}
+
+function FormLabel({ label, children }: { label: string; children: React.ReactNode }) {
+  return (
+    <div className="flex flex-col gap-1.5">
+      <span aria-hidden="true" className="text-xs font-medium text-foreground-secondary">
+        {label}
+      </span>
+      {children}
+    </div>
+  );
+}
+
+/** What a `FormPage` is about, in one line; Enter makes it. */
+export function FormName({
+  label,
+  value,
+  onChange,
+  placeholder,
+  short,
+  onEnter,
+  inputRef,
+  autoFocus,
+  testId,
+}: {
+  label: string;
+  value: string;
+  onChange: (next: string) => void;
+  /** In the dialog, under its label. */
+  placeholder: string;
+  /** On the page, where nothing stands over it: 任务标题. */
+  short: string;
+  onEnter: () => void;
+  inputRef?: React.Ref<HTMLInputElement>;
+  autoFocus?: boolean;
+  testId?: string;
+}) {
+  const touch = useDetailFrame().density === "touch";
+  const field = (
+    <Input
+      ref={inputRef}
+      autoFocus={autoFocus}
+      unstyled={touch}
+      size={touch ? undefined : "sm"}
+      value={value}
+      onChange={(e) => onChange(e.target.value)}
+      onKeyDown={(e) => {
+        if (isImeComposingEvent(e) || e.key !== "Enter" || e.shiftKey) return;
+        e.preventDefault();
+        onEnter();
+      }}
+      placeholder={touch ? short : placeholder}
+      aria-label={label}
+      data-testid={testId}
+      className={
+        touch
+          ? "block w-full shrink-0 [&_input]:h-9 [&_input]:w-full [&_input]:bg-transparent [&_input]:p-0 [&_input]:text-xl [&_input]:leading-9 [&_input]:font-semibold [&_input]:text-foreground [&_input]:outline-none [&_input]:placeholder:text-muted-foreground/70"
+          : undefined
+      }
+    />
+  );
+  return touch ? field : <FormLabel label={label}>{field}</FormLabel>;
+}
+
+/** What else there is to say about it, as long as it needs; ⌘Enter makes it. */
+export function FormText({
+  label,
+  value,
+  onChange,
+  placeholder,
+  short,
+  onEnter,
+  testId,
+}: {
+  label: string;
+  value: string;
+  onChange: (next: string) => void;
+  placeholder: string;
+  /** On the page: 补充说明（可选）. */
+  short: string;
+  onEnter: () => void;
+  testId?: string;
+}) {
+  const touch = useDetailFrame().density === "touch";
+  const field = (
+    <Textarea
+      unstyled={touch}
+      size={touch ? undefined : "sm"}
+      rows={3}
+      value={value}
+      onChange={(e) => onChange(e.target.value)}
+      onKeyDown={(e) => {
+        if (isImeComposingEvent(e) || e.key !== "Enter" || !(e.metaKey || e.ctrlKey)) return;
+        e.preventDefault();
+        onEnter();
+      }}
+      placeholder={touch ? short : placeholder}
+      aria-label={label}
+      data-testid={testId}
+      className={
+        touch
+          ? "flex w-full flex-1 [&_textarea]:w-full [&_textarea]:resize-none [&_textarea]:bg-transparent [&_textarea]:p-0 [&_textarea]:font-sans [&_textarea]:text-base [&_textarea]:leading-[1.6] [&_textarea]:text-foreground [&_textarea]:outline-none [&_textarea]:placeholder:text-muted-foreground/70"
+          : undefined
+      }
+    />
+  );
+  return touch ? field : <FormLabel label={label}>{field}</FormLabel>;
+}
+
+/** Something to add to a `FormPage` or have done with it; with `active` it is on or off. */
+export function FormTool({
+  icon,
+  label,
+  short,
+  active,
+  disabled,
+  onClick,
+  testId,
+}: {
+  icon: React.ReactNode;
+  label: string;
+  /** At the page's foot, where it stands beside the others: 附件. */
+  short: string;
+  active?: boolean;
+  disabled?: boolean;
+  onClick: () => void;
+  testId?: string;
+}) {
+  const touch = useDetailFrame().density === "touch";
+  return (
+    <Button
+      type="button"
+      variant={touch ? "ghost" : "outline"}
+      size={touch ? "default" : "xs"}
+      disabled={disabled}
+      aria-label={label}
+      aria-pressed={active}
+      data-testid={testId}
+      onClick={onClick}
+      className={cn(
+        "shrink-0",
+        touch ? "h-10 gap-1.5 px-2.5 text-sm sm:h-10 [&_svg]:size-[18px]" : "gap-1.5 [&_svg]:size-3",
+        active
+          ? "border-brand/40 bg-brand/10 text-brand hover:bg-brand/15"
+          : touch && "text-foreground-secondary",
+      )}
+    >
+      {icon}
+      {touch ? short : label}
+    </Button>
+  );
+}
+
+/** Where what a `FormPage` makes goes: one of `options`. */
+export function FormChoice({
+  label,
+  value,
+  options,
+  onChange,
+  testId,
+}: {
+  label: string;
+  value: string;
+  options: readonly { value: string; label: string; short: string }[];
+  onChange: (next: string) => void;
+  testId?: string;
+}) {
+  const touch = useDetailFrame().density === "touch";
+  const picked = options.find((option) => option.value === value);
+  const field = (
+    <Select
+      value={value}
+      onValueChange={(next) => {
+        if (typeof next === "string" && next) onChange(next);
+      }}
+    >
+      <SelectTrigger
+        size={touch ? undefined : "sm"}
+        aria-label={label}
+        data-testid={testId}
+        className={touch ? "h-10 w-auto min-w-0 max-w-[200px] sm:h-10" : "w-full"}
+      >
+        <SelectValue>{(touch ? picked?.short : picked?.label) ?? value}</SelectValue>
+      </SelectTrigger>
+      <SelectPopup>
+        {options.map((option) => (
+          <SelectItem key={option.value} value={option.value}>
+            {option.label}
+          </SelectItem>
+        ))}
+      </SelectPopup>
+    </Select>
+  );
+  return touch ? field : <FormLabel label={label}>{field}</FormLabel>;
 }
 
 /** Whether the list is out of sight, so that it leaves the back button alone. */
@@ -512,6 +895,7 @@ export function ListDetailPage({
   placeholder,
   onCloseDetail,
   alwaysBack = false,
+  backLabel,
 }: {
   /** The page's name, for screen readers. */
   label: string;
@@ -525,6 +909,8 @@ export function ListDetailPage({
   onCloseDetail: () => void;
   /** The detail was opened from another one: it also needs a way back beside the list. */
   alwaysBack?: boolean;
+  /** Where that way back leads: 返回对话. */
+  backLabel?: string;
 }) {
   const { density, split } = usePageFrame();
   const [expanded, setExpanded] = React.useState(false);
@@ -535,6 +921,7 @@ export function ListDetailPage({
     density,
     panel: false,
     onBack: showBack ? onCloseDetail : undefined,
+    backLabel,
     expanded,
     onToggleExpanded: split ? () => setExpanded((prev) => !prev) : undefined,
   };

@@ -6,6 +6,7 @@ import React, {
   useState,
   useSyncExternalStore,
 } from "react";
+import { useQuery } from "@tanstack/react-query";
 import type { NewChatStart } from "./PrecisionNewChatPage.web";
 import type { NewAgentPayload } from "./PrecisionNewAgentDialog.web";
 import { hydrateHubPrefs, setHubPrefsWriter } from "@/lib/hubPrefs";
@@ -62,10 +63,12 @@ import {
   switchBotRuntimeMode,
   switchTerminalRuntime,
   reloadTerminal,
+  listWorkItems,
   type RestartBotOptions,
   type SwitchBotRuntimeModeResponse,
   type TerminalBot,
   type TerminalBotRuntimeMode,
+  type WorkItem,
 } from "@/lib/terminalBotsApi";
 import { resolveBotActiveThreadId } from "@/lib/botRuntimeMode";
 import {
@@ -114,7 +117,7 @@ import {
 } from "@/lib/composerAgentMention";
 import { isTaskEnded, type TaskCancelScope } from "@/lib/taskStatus";
 import { createTaskWithNotice } from "@/lib/taskCreateNotice";
-import { showNotice, type NoticeAction } from "@/lib/workspaceToast";
+import { dismissNotice, showNotice, type NoticeAction } from "@/lib/workspaceToast";
 import { isTaskImageFile, taskUploadErrorMessage } from "@/lib/taskAttachments";
 import { CheckCircle2, Globe } from "lucide-react";
 import {
@@ -207,6 +210,7 @@ import {
   pushLocalDraftEditsToCloud,
 } from "@/lib/cloudMigration";
 import { chatHeading } from "@/lib/chatHeading";
+import { chatTasks, type ChatTask } from "@/lib/chatTasks";
 import { cn } from "@/lib/cn";
 import { extractLatestPlanSteps } from "@/lib/planSteps";
 import {
@@ -403,6 +407,7 @@ export interface PrecisionLiveBridgeProps {
 
 /** Beside its list, with nothing over or under it. */
 const DESKTOP_CHAT_PLACE: DetailPlace = { density: "dense" };
+const EMPTY_WORK_ITEMS: readonly WorkItem[] = [];
 const EMPTY_TRANSCRIPT_MESSAGES: readonly never[] = [];
 const EMPTY_FALLBACK_MESSAGES: readonly never[] = [];
 const EMPTY_RUNS: readonly never[] = [];
@@ -3773,6 +3778,60 @@ export function PrecisionLiveBridge({
     },
     [chatAgentOf, records, setActiveThreadId],
   );
+  const workItemsQuery = useQuery<WorkItem[], Error>(
+    {
+      queryKey: odkQueryKeys.hubWorkItems(),
+      queryFn: ({ signal }) => listWorkItems({ includeClosed: true }, signal),
+      enabled: Boolean(hubConnected),
+      staleTime: 15_000,
+    },
+    odkQueryClient,
+  );
+  const workItems = Array.isArray(workItemsQuery.data) ? workItemsQuery.data : EMPTY_WORK_ITEMS;
+  // What an agent has open changes while it works: look again when a chat opens
+  useEffect(() => {
+    if (!activeThreadId) return;
+    void odkQueryClient.refetchQueries({
+      queryKey: odkQueryKeys.hubWorkItems(),
+      type: "active",
+      stale: true,
+    });
+  }, [activeThreadId]);
+  const taskListKeys = useMemo(
+    () => cloudLists.filter((list) => list.id !== "local-odk").map((list) => list.key),
+    [cloudLists],
+  );
+  /** From a chat to its task, whose way back leads to the chat again. */
+  const openChatTask = useCallback(
+    async (task: ChatTask, threadId: string) => {
+      const loaded = cloudTasks.find(
+        (t) => t.id === task.taskId || t.ref.toUpperCase() === task.ref,
+      );
+      if (loaded) {
+        focusTask(loaded.id, loaded.listKey, threadId);
+        return;
+      }
+      // Its list hasn't been opened yet
+      const noticeId = "open-chat-task";
+      showNotice(isZh ? `正在打开 ${task.ref}` : `Opening ${task.ref}`, {
+        id: noticeId,
+        progress: true,
+      });
+      const found = await cloudWorkspace.resolveCloudRef?.(task.ref).catch(() => null);
+      if (found?.kind === "task") {
+        dismissNotice(noticeId);
+        focusTask(found.task.id, found.task.listKey, threadId);
+        return;
+      }
+      showNotice(
+        isZh
+          ? `没能打开任务 ${task.ref}，可能已删除，或你不在它的空间里`
+          : `Couldn't open ${task.ref}. It may be deleted, or in a space you're not in`,
+        { id: noticeId, tone: "error" },
+      );
+    },
+    [cloudTasks, cloudWorkspace, focusTask, isZh],
+  );
   const chatOverviewOf = useCallback(
     (thread: LocalAgentTaskRecord): ChatOverview => {
       const agent = chatAgentOf(thread);
@@ -3805,6 +3864,15 @@ export function PrecisionLiveBridge({
         agents: agentMembers,
         spaceId: agent?.spaceId ?? effectiveMentionSpaceId,
         creatingChat: Boolean(agent) && creatingBotSessionId === agent?.id,
+        tasks: chatTasks({
+          thread,
+          agent,
+          isOwn: chatHeadingOf(thread).isPrimary,
+          items: workItems,
+          tasks: cloudTasks,
+          listKeys: taskListKeys,
+        }),
+        onOpenTask: (task) => void openChatTask(task, thread.id),
         onOpenChat: openChatById,
         onNewChat: agent ? () => void handleCreateBotSubSession(agent) : undefined,
         onArtifact: (request) => {
@@ -3818,6 +3886,7 @@ export function PrecisionLiveBridge({
       agentMembers,
       chatAgentOf,
       chatHeadingOf,
+      cloudTasks,
       creatingBotSessionId,
       effectiveMentionSpaceId,
       handleCreateBotSubSession,
@@ -3826,14 +3895,17 @@ export function PrecisionLiveBridge({
       isZh,
       mainShowsTerminal,
       messagesByThread,
+      openChatTask,
       records,
       relatedDraftsOf,
       setActiveThreadId,
       setThreadMainView,
+      taskListKeys,
       threadForks,
       threadLiveActivityById,
       threadOrigins,
       transcriptsByThread,
+      workItems,
     ],
   );
 

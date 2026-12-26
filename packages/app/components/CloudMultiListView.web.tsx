@@ -63,6 +63,7 @@ import type {
 } from "@/lib/cloudClient";
 import { MOCK_CLOUD_TASK_LISTS, MOCK_CLOUD_TASKS } from "@/lib/cloudMockData";
 import { cn } from "@/lib/cn";
+import { useOdkUiStore } from "@/lib/odkUiStore";
 import { useI18n } from "@/lib/i18n";
 import { taskRowMeta, waitsForMyReview, type TaskRowPerson } from "@/lib/taskRowMeta";
 import type { PrecisionAgentMember } from "./PrecisionDesktopShell.web";
@@ -71,7 +72,6 @@ import {
   TaskStatusIcon,
   type TaskListChoice,
 } from "./PrecisionTaskListParts.web";
-import { AgentFigure } from "./AgentFigure.web";
 import { AgentPortrait } from "./AgentPortrait.web";
 import { CloudMarkdownWithCanvases } from "./CloudCanvasEmbed.web";
 import {
@@ -142,10 +142,6 @@ import {
   Textarea,
   UnstyledAction,
   DetailProperties,
-  ListAsk,
-  ListAskRow,
-  ListAsks,
-  ListAsksMore,
   ListAvatar,
   ListBody,
   ListDetailPage,
@@ -834,6 +830,8 @@ export interface CloudMultiListViewProps {
   /** Optional externally requested task ID to focus in the detail pane/sheet. */
   focusedTaskId?: string | null;
   focusedTaskSeq?: number;
+  /** The conversation that task was opened from. */
+  focusedTaskFromThreadId?: string | null;
   /** Retry or trigger local PM AI enrichment on an existing task. */
   onRetryTaskAiEnrich?: (task: CloudTaskItem) => Promise<void> | void;
   /** Called when the user updates a local Hub or Cloud task. */
@@ -892,6 +890,7 @@ export function CloudMultiListView({
   onNewTask,
   focusedTaskId,
   focusedTaskSeq,
+  focusedTaskFromThreadId,
   onRetryTaskAiEnrich,
   onUpdateLocalTask,
   conversationThreads,
@@ -915,9 +914,9 @@ export function CloudMultiListView({
   };
   const [localQuery, setLocalQuery] = useState("");
   const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
+  const [cameFrom, setCameFrom] = useState<{ taskId: string; threadId: string } | null>(null);
   // The task has the list's room too (a foldable)
   const [groupBy, setGroupBy] = useState<TaskGroupByMode>("due_date");
-  const [allReviewsOpen, setAllReviewsOpen] = useState(false);
   const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>({
     done: true,
     canceled: true,
@@ -993,6 +992,11 @@ export function CloudMultiListView({
   useEffect(() => {
     if (!focusedTaskId || !focusedTaskSeq) return;
     setSelectedTaskId(focusedTaskId);
+    setCameFrom(
+      focusedTaskFromThreadId
+        ? { taskId: focusedTaskId, threadId: focusedTaskFromThreadId }
+        : null,
+    );
   }, [focusedTaskId, focusedTaskSeq]);
 
   const activeCloudListObj = useMemo(
@@ -1672,10 +1676,10 @@ export function CloudMultiListView({
     }
   };
 
-  // Pressed in the list or in the task, it is the same press; done again after more work, another
+  // Done again after more work, it is another press
   const approveKeyOf = (task: CloudTaskItem) => `task-approve:${task.id}:${task.updatedAt ?? ""}`;
 
-  /** 通过: done at once; the notice offers the way back, since the card moves on. */
+  /** 通过: done at once; the notice offers the way back. */
   const approveTask = async (task: CloudTaskItem) => {
     if (!(await saveTaskStatus(task, "done"))) throw new Error("not saved");
     // 还要改, then 通过 after all: who it would have gone to is no comment
@@ -2708,20 +2712,12 @@ export function CloudMultiListView({
   };
 
   const searching = Boolean(effectiveQuery.trim());
-  // What waits for me stands over the list, once; a search shows them all alike
-  const reviews =
-    searching || !onUpdateLocalTask
-      ? []
-      : visibleTasks
-          .filter((item) => waitsForMyReview(item.status, personOnTask(item)))
-          .sort((a, b) => (b.updatedAt ?? "").localeCompare(a.updatedAt ?? ""));
-  const listed = reviews.length > 0 ? visibleTasks.filter((item) => !reviews.includes(item)) : visibleTasks;
   const groups = (
     groupBy === "due_date"
               ? ALL_DUE_DATE_BUCKETS.map((bucket) => ({
                   key: bucket,
                   label: dueDateBucketLabel(bucket, isZh),
-                  items: listed.filter(
+                  items: visibleTasks.filter(
                     (item) =>
                       classifyTaskDueDateBucket(
                         item,
@@ -2732,7 +2728,7 @@ export function CloudMultiListView({
               : TASK_STATUSES.map((statusKey) => ({
                   key: statusKey,
                   label: taskStatusLabel(statusKey, isZh),
-                  items: listed.filter((item) => item.status === statusKey),
+                  items: visibleTasks.filter((item) => item.status === statusKey),
                 }))
   ).filter((group) => group.items.length > 0);
 
@@ -2780,84 +2776,23 @@ export function CloudMultiListView({
     );
   };
 
-  const openTask = (task: CloudTaskItem) => {
-    setSelectedTaskId(task.id);
-    onSelectTask?.(task);
+  // Opened from a conversation, a task's way back leads there, until another one is picked
+  const fromThreadId =
+    selectedTask && cameFrom?.taskId === selectedTask.id && onOpenConversationThread
+      ? cameFrom.threadId
+      : null;
+  const closeTask = () => {
+    setSelectedTaskId(null);
+    if (!fromThreadId) return;
+    setCameFrom(null);
+    useOdkUiStore.getState().clearFocusedTask();
+    onOpenConversationThread?.(fromThreadId);
   };
 
-  const renderReviews = () => {
-    const [first, ...others] = reviews;
-    if (!first) return null;
-    const shown = allReviewsOpen ? others : others.slice(0, 2);
-    const by = personOnTask(first);
-    const look = isZh ? "看看" : "Look";
-    return (
-      <ListAsks testId="tasks-waiting" label={isZh ? "等你审核" : "Waiting for your review"}>
-        <ListAsk
-          testId={`task-waiting-${first.ref}`}
-          who={
-            by?.isAgent
-              ? isZh
-                ? `${by.name} 做完了`
-                : `${by.name} is done`
-              : isZh
-                ? "做完了，等你审核"
-                : "Done, waiting for your review"
-          }
-          question={first.title}
-          choices={[
-            {
-              key: approveKeyOf(first),
-              label: isZh ? "通过" : "Approve",
-              onChoose: () => approveTask(first),
-              repeats: true,
-            },
-          ]}
-          open={look}
-          openToo
-          onOpen={() => openTask(first)}
-          failure={isZh ? "没有保存，打开任务再试" : "Not saved. Open the task to try again"}
-          figure={
-            by?.isAgent ? (
-              <AgentFigure
-                agent={(agents ?? []).find((a) => a.name === by.name) ?? { name: by.name }}
-                pose="done"
-              />
-            ) : null
-          }
-        />
-        {shown.map((task) => {
-          const person = personOnTask(task);
-          return (
-            <ListAskRow
-              key={task.id}
-              testId={`task-waiting-${task.ref}`}
-              picture={
-                person?.isAgent ? (
-                  personPicture(task, person)
-                ) : (
-                  <ListAvatar size="sm" plain>
-                    <TaskStatusIcon status={task.status} />
-                  </ListAvatar>
-                )
-              }
-              title={task.title}
-              meta={person?.isAgent ? `${task.ref} · ${person.name}` : task.ref}
-              open={look}
-              onOpen={() => openTask(task)}
-            />
-          );
-        })}
-        {others.length > 2 ? (
-          <ListAsksMore
-            testId="tasks-waiting-more"
-            count={others.length - 2}
-            open={allReviewsOpen}
-            onToggle={() => setAllReviewsOpen((open) => !open)}
-          />
-        ) : null}
-      </ListAsks>
-    );
+  const openTask = (task: CloudTaskItem) => {
+    setCameFrom(null);
+    setSelectedTaskId(task.id);
+    onSelectTask?.(task);
   };
 
   const renderRow = (task: CloudTaskItem, groupLabel: string) => {
@@ -2906,6 +2841,9 @@ export function CloudMultiListView({
                 {due.label}
               </span>
             ) : null}
+            {waitsForMyReview(task.status, person) && statusLabel !== groupLabel
+              ? ` · ${taskRowMeta(task.status, person, isZh)}`
+              : null}
           </>
         }
         trailing={
@@ -2935,7 +2873,9 @@ export function CloudMultiListView({
         label={t("nav.tasks")}
         testId="cloud-multi-list-view"
         placeholder={isZh ? "选一个任务，在这里看详情" : "Pick a task to see it here"}
-        onCloseDetail={() => setSelectedTaskId(null)}
+        onCloseDetail={closeTask}
+        alwaysBack={Boolean(fromThreadId)}
+        backLabel={fromThreadId ? (isZh ? "返回对话" : "Back to the chat") : undefined}
         detail={selectedTask ? renderTaskDetail(selectedTask) : null}
         list={
           <>
@@ -2978,8 +2918,8 @@ export function CloudMultiListView({
                 </ListHeaderAction>
               ) : null}
             </ListHeader>
-            <ListBody testId="tasks-list" top={renderReviews()}>
-              {groups.length === 0 && reviews.length === 0 ? emptyList : null}
+            <ListBody testId="tasks-list">
+              {groups.length === 0 ? emptyList : null}
               {groups.map((group) => {
                 // Only the ended ones fold: there is nothing left to do in them
                 const foldable = group.key === "done" || group.key === "canceled";

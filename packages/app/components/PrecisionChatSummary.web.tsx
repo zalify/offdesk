@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from "react";
 import {
   Check,
+  CheckSquare,
   ChevronDown,
   ChevronRight,
   CornerLeftUp,
@@ -21,6 +22,7 @@ import {
   filterChatArtifacts,
   type ChatArtifactItem,
 } from "@/lib/chatArtifacts";
+import { chatTaskStatusWord, type ChatTask } from "@/lib/chatTasks";
 import { cn } from "@/lib/cn";
 import { formatInboxTime, splitTaskRef } from "@/lib/imInboxModel";
 import type { ChatArtifactRequest } from "@/lib/odkUiStore";
@@ -42,8 +44,11 @@ import { deriveThreadRecap } from "@/lib/threadTitleAndRecap";
 import { useChatArtifacts } from "@/lib/useChatArtifacts";
 import {
   Button,
+  DetailBarButton,
   IconButton,
   Menu,
+  MenuGroup,
+  MenuGroupLabel,
   MenuItem,
   MenuPopup,
   MenuSeparator,
@@ -81,6 +86,9 @@ export interface ChatOverview {
   agents: readonly PrecisionAgentMember[];
   spaceId: string | null;
   creatingChat: boolean;
+  /** The tasks it leads to: the one it was started from, or what an agent has open. */
+  tasks: readonly ChatTask[];
+  onOpenTask: (task: ChatTask) => void;
   onOpenChat: (threadId: string) => void;
   onNewChat?: () => void;
   onArtifact: (request: Omit<ChatArtifactRequest, "threadId">) => void;
@@ -311,12 +319,21 @@ function stepProgress(steps: readonly TerminalPlanStep[]): string | null {
 }
 
 /**
- * On an agent's own chat: what else it is on, each in a chat of its own. Nothing without any; the
- * finished ones are in the title's menu.
+ * In the chat's bar, the way to the task it is about, by its number. An agent's own chat has a
+ * menu instead: what the agent has open, and its other chats that aren't over.
  */
-export function ChatTasksMenu({ overview, isZh }: { overview: ChatOverview; isZh: boolean }) {
-  const { chats, threads, doneIds, thread } = overview;
-  const tasks = useMemo(() => {
+export function ChatTasksMenu({
+  overview,
+  isOwn,
+  isZh,
+}: {
+  overview: ChatOverview;
+  isOwn: boolean;
+  isZh: boolean;
+}) {
+  const { chats, threads, doneIds, thread, tasks, onOpenTask } = overview;
+  const others = useMemo(() => {
+    if (!isOwn) return [];
     const byId = new Map(threads.map((t) => [t.id, t]));
     return orderAgentChats(
       chats.filter(
@@ -332,42 +349,79 @@ export function ChatTasksMenu({ overview, isZh }: { overview: ChatOverview; isZh
       title: splitTaskRef(chat.label).title,
       at: byId.get(chat.terminalId)?.updatedAt ?? 0,
     }));
-  }, [chats, doneIds, thread.id, threads]);
-  if (tasks.length === 0) return null;
-  const count = isZh
-    ? `${tasks.length} 个任务`
-    : `${tasks.length} ${tasks.length === 1 ? "task" : "tasks"}`;
+  }, [chats, doneIds, isOwn, thread.id, threads]);
+  if (tasks.length === 0 && others.length === 0) return null;
+
+  const only = tasks.length === 1 && others.length === 0 ? tasks[0] : null;
+  if (only) {
+    return (
+      <DetailBarButton
+        data-testid="precision-chat-task"
+        aria-label={isZh ? `打开任务 ${only.ref}` : `Open task ${only.ref}`}
+        title={only.title ?? undefined}
+        onClick={() => onOpenTask(only)}
+      >
+        <CheckSquare aria-hidden="true" />
+        {only.ref}
+      </DetailBarButton>
+    );
+  }
+  const counted = tasks.length || others.length;
+  const label = isZh
+    ? `${counted} 个${tasks.length > 0 ? "任务" : "对话"}`
+    : `${counted} ${tasks.length > 0 ? "task" : "chat"}${counted === 1 ? "" : "s"}`;
   return (
     <Menu>
-      <MenuTrigger
-        render={
-          <Button variant="outline" size="sm" data-testid="precision-chat-tasks" className="mr-1" />
-        }
-      >
-        {count}
+      <MenuTrigger render={<DetailBarButton data-testid="precision-chat-tasks" />}>
+        {label}
         <ChevronDown aria-hidden="true" />
       </MenuTrigger>
-      <MenuPopup align="end" className="max-h-[min(420px,60dvh)] w-[260px] max-w-[calc(100vw-1rem)]">
-        {tasks.map((task) => (
-          <MenuItem
-            key={task.terminalId}
-            data-testid={`precision-chat-task-${task.terminalId}`}
-            onClick={() => overview.onOpenChat(task.terminalId)}
-          >
-            <span className="min-w-0 flex-1 truncate font-medium">{task.title}</span>
-            <span className="shrink-0 text-xs text-muted-foreground">
-              {task.tone === "run"
-                ? isZh
-                  ? "进行中"
-                  : "Working"
-                : task.tone === "wa"
-                  ? isZh
-                    ? "等你"
-                    : "Needs you"
-                  : formatInboxTime(task.at, Date.now(), isZh)}
-            </span>
-          </MenuItem>
-        ))}
+      <MenuPopup align="end" className="max-h-[min(420px,60dvh)] w-[300px] max-w-[calc(100vw-1rem)]">
+        {tasks.length > 0 ? (
+          <MenuGroup>
+            {others.length > 0 ? <MenuGroupLabel>{isZh ? "任务" : "Tasks"}</MenuGroupLabel> : null}
+            {tasks.map((task) => (
+              <MenuItem
+                key={task.ref}
+                data-testid={`precision-chat-task-${task.ref}`}
+                onClick={() => onOpenTask(task)}
+              >
+                <CheckSquare aria-hidden="true" />
+                <span className="min-w-0 flex-1 truncate font-medium">{task.title ?? task.ref}</span>
+                <span className="shrink-0 text-xs text-muted-foreground">
+                  {task.status ? chatTaskStatusWord(task.status, isZh) : task.title ? task.ref : null}
+                </span>
+              </MenuItem>
+            ))}
+          </MenuGroup>
+        ) : null}
+        {tasks.length > 0 && others.length > 0 ? <MenuSeparator /> : null}
+        {others.length > 0 ? (
+          <MenuGroup>
+            {tasks.length > 0 ? <MenuGroupLabel>{isZh ? "对话" : "Chats"}</MenuGroupLabel> : null}
+            {others.map((chat) => (
+              <MenuItem
+                key={chat.terminalId}
+                data-testid={`precision-chat-other-${chat.terminalId}`}
+                onClick={() => overview.onOpenChat(chat.terminalId)}
+              >
+                <MessageSquare aria-hidden="true" />
+                <span className="min-w-0 flex-1 truncate font-medium">{chat.title}</span>
+                <span className="shrink-0 text-xs text-muted-foreground">
+                  {chat.tone === "run"
+                    ? isZh
+                      ? "进行中"
+                      : "Working"
+                    : chat.tone === "wa"
+                      ? isZh
+                        ? "等你"
+                        : "Needs you"
+                      : formatInboxTime(chat.at, Date.now(), isZh)}
+                </span>
+              </MenuItem>
+            ))}
+          </MenuGroup>
+        ) : null}
       </MenuPopup>
     </Menu>
   );
