@@ -9,14 +9,14 @@ pub fn supports_command(command: Option<&str>) -> bool {
         || command.is_some_and(crate::agent_detect::is_native_claude)
 }
 
-/// A menu line without its highlight marker ("❯ No, exit" → "No, exit").
+/// A menu line without its highlight marker ("❯ No, exit" / "> Yes, I trust this folder" → text).
 fn option_text(line: &str) -> &str {
-    line.trim().trim_start_matches(['❯', '›']).trim_start()
+    line.trim().trim_start_matches(['❯', '›', '>']).trim_start()
 }
 
 fn highlighted(line: &str) -> bool {
     let line = line.trim();
-    line.starts_with('❯') || line.starts_with('›')
+    line.starts_with('❯') || line.starts_with('›') || line.starts_with('>')
 }
 
 /// Claude Code's prompt before it works in a folder it hasn't opened: its two
@@ -31,6 +31,52 @@ fn folder_trust(lines: &[&str]) -> bool {
     let no = lines.iter().position(|line| option_text(line) == "No, exit");
     let options_highlighted = [yes, no].iter().flatten().any(|&i| highlighted(lines[i]));
     footer && yes.zip(no).is_some_and(|(y, n)| y.abs_diff(n) == 1) && options_highlighted
+}
+
+/// Antigravity (`agy`) first-time workspace trust dialog:
+///   Accessing workspace: /path/to/dir
+///   Do you trust the contents of this project?
+///   > Yes, I trust this folder
+///     No, exit
+/// May appear with or without a keyboard footer line; must sit at the bottom of
+/// the screen so scrollback from an already-answered prompt never retriggers.
+fn agy_folder_trust(lines: &[&str]) -> bool {
+    let yes = lines
+        .iter()
+        .rposition(|line| option_text(line) == offdesk_protocol::FOLDER_TRUST_YES);
+    let no = lines.iter().rposition(|line| option_text(line) == "No, exit");
+    let Some((y, n)) = yes.zip(no) else {
+        return false;
+    };
+    if y.abs_diff(n) != 1 || !(highlighted(lines[y]) || highlighted(lines[n])) {
+        return false;
+    }
+    let first = y.min(n);
+    let last = y.max(n);
+    let trailing = &lines[last + 1..];
+    if trailing.len() > 2 {
+        return false;
+    }
+    let trailing_is_footer_only = trailing.iter().all(|line| {
+        let lower = line.to_ascii_lowercase();
+        !lower.contains("? for shortcuts")
+            && (lower.contains("enter")
+                || lower.contains("esc")
+                || lower.contains("navigate")
+                || lower.contains("select")
+                || lower.contains("confirm")
+                || lower.contains("cancel")
+                || line.contains('↑')
+                || line.contains('↓'))
+    });
+    if !trailing_is_footer_only {
+        return false;
+    }
+    let header_slice = &lines[first.saturating_sub(15)..first];
+    header_slice.iter().any(|line| {
+        line.to_ascii_lowercase()
+            .contains("do you trust the contents of this project?")
+    })
 }
 
 /// How many lines down (positive) or up the highlight must move to reach the option
@@ -144,8 +190,9 @@ fn non_empty_lines(screen: &str) -> Vec<&str> {
 /// while a turn is running.
 pub fn agent_working_for(command: Option<&str>, screen: &str) -> bool {
     if matches!(command, Some("agy" | "agy.exe")) {
-        // Its permission prompt also ends with `esc to cancel`, but the turn waits for the person
-        if agy_confirmation(&non_empty_lines(screen)) {
+        let lines = non_empty_lines(screen);
+        // Its permission and workspace-trust prompts wait on the person, never work.
+        if agy_folder_trust(&lines) || folder_trust(&lines) || agy_confirmation(&lines) {
             return false;
         }
         let agy_working = screen
@@ -170,9 +217,12 @@ pub fn detect(command: Option<&str>, screen: &str) -> Option<TerminalAttention> 
     }
     let lines = non_empty_lines(screen);
     if matches!(command, Some("agy" | "agy.exe")) {
+        if agy_folder_trust(&lines) || folder_trust(&lines) {
+            return Some(TerminalAttention::FolderTrust);
+        }
         return agy_confirmation(&lines).then_some(TerminalAttention::Confirmation);
     }
-    if folder_trust(&lines) {
+    if folder_trust(&lines) || agy_folder_trust(&lines) {
         return Some(TerminalAttention::FolderTrust);
     }
     // Both TUIs put a keyboard instruction below their live choice selector.
@@ -430,5 +480,52 @@ mod tests {
         assert_eq!(detect(Some("zsh"), AGY_PROMPT), None);
         assert_eq!(detect(Some("agy"), &AGY_PROMPT.replace("Run this command?", "run this command")), None);
         assert_eq!(detect(Some("agy"), &AGY_PROMPT.replace("4. No, cancel", "4. Cancel")), None);
+    }
+
+    const AGY_TRUST: &str = "Accessing workspace: /tmp/demo-project\n\nDo you trust the contents of this project?\n\n> Yes, I trust this folder\n  No, exit\n";
+
+    #[test]
+    fn antigravity_workspace_trust_prompt_detected_and_chooses_yes() {
+        assert_eq!(
+            detect(Some("agy"), AGY_TRUST),
+            Some(TerminalAttention::FolderTrust)
+        );
+        assert_eq!(
+            detect(Some("agy.exe"), AGY_TRUST),
+            Some(TerminalAttention::FolderTrust)
+        );
+        assert!(!agent_working_for(Some("agy"), AGY_TRUST));
+        // `>` is already on "Yes, I trust this folder" -> 0 arrow moves + Enter.
+        assert_eq!(
+            choose_moves(AGY_TRUST, offdesk_protocol::FOLDER_TRUST_YES),
+            Some(0)
+        );
+
+        // When highlight is on "No, exit", still detected as FolderTrust and moves up 1.
+        let on_no = AGY_TRUST
+            .replace("> Yes, I trust this folder", "  Yes, I trust this folder")
+            .replace("  No, exit", "> No, exit");
+        assert_eq!(
+            detect(Some("agy"), &on_no),
+            Some(TerminalAttention::FolderTrust)
+        );
+        assert_eq!(
+            choose_moves(&on_no, offdesk_protocol::FOLDER_TRUST_YES),
+            Some(-1)
+        );
+
+        // With an esc-to-cancel footer, still FolderTrust and never reported as working.
+        let with_footer = format!("{AGY_TRUST}Enter to confirm · Esc to cancel\n");
+        assert_eq!(
+            detect(Some("agy"), &with_footer),
+            Some(TerminalAttention::FolderTrust)
+        );
+        assert!(!agent_working_for(Some("agy"), &with_footer));
+
+        // Once trusted and the ready chat UI renders below it, FolderTrust clears.
+        let after_trust = format!(
+            "{AGY_TRUST}\n────────\n>\n────────\n? for shortcuts      auto · Gemini 4 Neon · high\n"
+        );
+        assert_eq!(detect(Some("agy"), &after_trust), None);
     }
 }

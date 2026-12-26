@@ -268,14 +268,21 @@ impl MachineManager {
         self.announce_runs(Some(user_id.to_string()), db, result, terminal_id);
     }
 
-    /// An unattended Bot's run sees Claude's folder trust prompt: whether the hub answers it
-    /// itself (see `auto_trust_bot_folder`) instead of asking the owner.
+    /// An unattended Bot's run sees a folder trust prompt (Claude Code or Antigravity):
+    /// whether the hub answers it itself (see `auto_trust_bot_folder`) instead of asking the owner.
     fn auto_trusts(&self, db: &rusqlite::Connection, run: &AgentRunRow) -> bool {
-        run.agent == RunAgent::Claude
+        let is_bot = agent_runs::is_bot_run(db, &run.id).unwrap_or(false)
+            || run.terminal_id.as_deref().is_some_and(|tid| {
+                crate::db::terminal_bots::find_active_bot_by_terminal(db, tid)
+                    .ok()
+                    .flatten()
+                    .is_some()
+            });
+        matches!(run.agent, RunAgent::Claude | RunAgent::Antigravity)
             && run.ended_at.is_none()
             && now_ms() - run.started_at < FOLDER_TRUST_WINDOW_MS
             && !self.folder_trust_auto.lock().unwrap().contains(&run.id)
-            && agent_runs::is_bot_run(db, &run.id).unwrap_or(false)
+            && is_bot
     }
 
     /// `attention` as the run should see it: the folder trust prompt of a run the hub answers

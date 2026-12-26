@@ -3055,12 +3055,18 @@ impl PtyManager {
         let processes = crate::codex_title::snapshot_processes();
         let detected_agent =
             crate::agent_detect::agent_for_pane(current_command.as_deref(), shell_pid, &processes);
+        let attention_cmd = current_command.as_deref().or(match detected_agent {
+            Some(offdesk_protocol::RunAgent::Claude) => Some("claude"),
+            Some(offdesk_protocol::RunAgent::Codex) => Some("codex"),
+            Some(offdesk_protocol::RunAgent::Antigravity) => Some("agy"),
+            _ => None,
+        });
         let attention = screen
             .as_deref()
-            .and_then(|s| crate::terminal_attention::detect(current_command.as_deref(), s));
-        let agent_working = screen.as_deref().is_some_and(|s| {
-            crate::terminal_attention::agent_working_for(current_command.as_deref(), s)
-        });
+            .and_then(|s| crate::terminal_attention::detect(attention_cmd, s));
+        let agent_working = screen
+            .as_deref()
+            .is_some_and(|s| crate::terminal_attention::agent_working_for(attention_cmd, s));
         let has_open_session = shell_pid.is_some_and(|pid| {
             let single = HashMap::from([(
                 id.to_string(),
@@ -3257,7 +3263,19 @@ impl PromptReadyGate {
             self.ready_streak += 1;
             return self.ready_streak >= 1;
         };
-        if sample.attention.is_some() || sample.agent_working {
+        let screen_attention = sample.attention.or_else(|| {
+            let cmd = match agent {
+                offdesk_protocol::RunAgent::Claude => Some("claude"),
+                offdesk_protocol::RunAgent::Codex => Some("codex"),
+                offdesk_protocol::RunAgent::Antigravity => Some("agy"),
+                offdesk_protocol::RunAgent::Other => None,
+            };
+            sample
+                .screen
+                .as_deref()
+                .and_then(|s| crate::terminal_attention::detect(cmd, s))
+        });
+        if screen_attention.is_some() || sample.agent_working {
             self.ready_streak = 0;
             self.detected_idle_streak = 0;
             return false;
@@ -3400,6 +3418,9 @@ fn screen_has_claude_prompt(screen: &str) -> bool {
 }
 
 fn screen_has_agy_ready_ui(screen: &str) -> bool {
+    if crate::terminal_attention::detect(Some("agy"), screen).is_some() {
+        return false;
+    }
     screen
         .lines()
         .rev()
@@ -3408,6 +3429,14 @@ fn screen_has_agy_ready_ui(screen: &str) -> bool {
         .take(8)
         .any(|line| {
             let lc = line.to_ascii_lowercase();
+            // Never treat a trust/menu selection line (`> Yes, I trust this folder`, `> No, exit`)
+            // as the interactive chat input prompt.
+            if line.starts_with('>') {
+                let after = line.trim_start_matches('>').trim_start();
+                if after == offdesk_protocol::FOLDER_TRUST_YES || after == "No, exit" {
+                    return false;
+                }
+            }
             lc.contains("? for shortcuts")
                 || line.starts_with('❯')
                 || line.starts_with('›')
@@ -5922,6 +5951,53 @@ mod tests {
         };
         assert!(!agy_gate.poll(Some(RunAgent::Antigravity), &agy_fresh));
         assert!(agy_gate.poll(Some(RunAgent::Antigravity), &agy_fresh));
+    }
+
+    #[test]
+    fn prompt_ready_gate_blocks_on_agy_workspace_trust_dialog() {
+        use offdesk_protocol::{RunAgent, TerminalAttention};
+
+        let trust_screen = concat!(
+            "Accessing workspace: /tmp/fresh-workspace\n",
+            "Do you trust the contents of this project?\n",
+            "> Yes, I trust this folder\n",
+            "  No, exit\n",
+        );
+
+        assert!(!screen_has_agy_ready_ui(trust_screen));
+
+        // Even when `sample.attention` is None (e.g. command lagged) or set to FolderTrust,
+        // the gate MUST stay closed indefinitely — never firing ready or the 20-poll fallback!
+        let mut gate = PromptReadyGate::new();
+        let sample_without_attention = PromptReadySample {
+            detected_agent: Some(RunAgent::Antigravity),
+            screen: Some(trust_screen.into()),
+            attention: None,
+            ..Default::default()
+        };
+        for _ in 0..30 {
+            assert!(!gate.poll(Some(RunAgent::Antigravity), &sample_without_attention));
+        }
+
+        let sample_with_attention = PromptReadySample {
+            detected_agent: Some(RunAgent::Antigravity),
+            screen: Some(trust_screen.into()),
+            attention: Some(TerminalAttention::FolderTrust),
+            ..Default::default()
+        };
+        for _ in 0..5 {
+            assert!(!gate.poll(Some(RunAgent::Antigravity), &sample_with_attention));
+        }
+
+        // Once the trust dialog is accepted and the real ready UI appears, gate opens in 2 polls.
+        let ready_sample = PromptReadySample {
+            detected_agent: Some(RunAgent::Antigravity),
+            screen: Some("────────\n>\n────────\n? for shortcuts".into()),
+            attention: None,
+            ..Default::default()
+        };
+        assert!(!gate.poll(Some(RunAgent::Antigravity), &ready_sample));
+        assert!(gate.poll(Some(RunAgent::Antigravity), &ready_sample));
     }
 
     fn test_pty_manager(ids: &[&str]) -> PtyManager {

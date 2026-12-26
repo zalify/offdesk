@@ -527,7 +527,7 @@ pub(crate) fn apply_codex_model_effort_argv(
 }
 
 /// Budget for fetching the old runtime's recent transcript before switching.
-const SWITCH_TRANSCRIPT_BUDGET: Duration = Duration::from_secs(5);
+pub(super) const SWITCH_TRANSCRIPT_BUDGET: Duration = Duration::from_secs(5);
 /// Maximum number of recent user/assistant turns to carry across a runtime switch.
 const MAX_CARRIED_TURNS: usize = 10;
 /// Maximum characters per carried turn snippet.
@@ -2944,21 +2944,15 @@ impl MachineManager {
         };
 
         if bot.runtime_mode == "structured" {
-            if let Some(ref sid) = bot.structured_session_id {
-                let carried_messages = self
-                    .switch_structured_bot_engine(
-                        user_id,
-                        &bot,
-                        sid,
-                        req.agent,
-                        codex_model.map(str::to_string),
-                        codex_effort.map(str::to_string),
-                        req.carry_context,
-                        req.force,
-                    )
-                    .await?;
-                return Ok(SwitchRuntimeOutcome { carried_messages });
-            }
+            return self
+                .switch_structured_bot_runtime_native(
+                    user_id,
+                    &bot,
+                    req,
+                    codex_model.map(str::to_string),
+                    codex_effort.map(str::to_string),
+                )
+                .await;
         }
 
         // Determine current effective agent before touching anything.
@@ -3242,6 +3236,44 @@ impl MachineManager {
 
         if !self.user_can_access_machine(user_id, machine_id).await {
             return Err(SwitchRuntimeError::NotFound("Machine not found".into()));
+        }
+
+        // Native Wave 3 structured session path: `terminal_id` may be a structured
+        // `agent_sessions.id` (directly owned or linked to a `terminal_bots` row) or
+        // the `terminal_id` of a Bot running in `runtime_mode == "structured"`.
+        let structured_session = {
+            let conn = self
+                .db
+                .get()
+                .map_err(|e| SwitchRuntimeError::Internal(e.to_string()))?;
+            if let Some(sess) = crate::db::agent_sessions::find_session(&conn, terminal_id)
+                .map_err(|e| SwitchRuntimeError::Internal(e.to_string()))?
+                .filter(|s| s.user_id == user_id && s.machine_id == machine_id)
+            {
+                Some(sess)
+            } else {
+                terminal_bots::find_active_bot_by_terminal(&conn, terminal_id)
+                    .ok()
+                    .flatten()
+                    .filter(|b| {
+                        b.user_id == user_id
+                            && b.machine_id == machine_id
+                            && b.terminal_id == terminal_id
+                            && b.runtime_mode == "structured"
+                    })
+                    .and_then(|b| b.structured_session_id)
+                    .and_then(|sid| {
+                        crate::db::agent_sessions::find_session(&conn, &sid)
+                            .ok()
+                            .flatten()
+                    })
+                    .filter(|s| s.user_id == user_id && s.machine_id == machine_id)
+            }
+        };
+        if let Some(session) = structured_session {
+            return self
+                .switch_structured_session_runtime(user_id, machine_id, session, req)
+                .await;
         }
 
         let (online, supported, live_term, installed) = {
