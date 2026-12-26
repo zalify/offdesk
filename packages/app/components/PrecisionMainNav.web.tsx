@@ -37,7 +37,7 @@ export function MainNavButton({
   active: boolean;
   badge?: number;
   onSelect: (id: MainNavItem["id"]) => void;
-  look: "dock" | "bar" | "rail";
+  look: "dock" | "bar";
 }) {
   const { locale } = useI18n();
   const isZh = locale === "zh-CN";
@@ -52,18 +52,16 @@ export function MainNavButton({
         "relative flex min-w-0 flex-col items-center justify-center font-medium leading-none transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
         look === "dock" && "h-[50px] gap-1 rounded-full text-[11px]",
         look === "bar" && "h-[58px] flex-1 gap-[5px] text-[11.5px]",
-        look === "rail" && "h-12 w-[54px] gap-1 rounded-xl text-[10.5px]",
-        active && look !== "bar" && "bg-accent",
+        active && look === "dock" && "bg-accent",
         active
           ? look === "bar"
             ? "text-brand"
             : "text-foreground"
           : "text-foreground-secondary hover:text-foreground",
-        !active && look === "rail" && "hover:bg-accent",
       )}
     >
       <span className={cn("relative flex items-center justify-center", active && "text-brand")}>
-        <Icon size={look === "rail" ? 18 : 20} strokeWidth={1.8} />
+        <Icon size={20} strokeWidth={1.8} />
         <span className="absolute -top-1.5 left-[calc(100%-9px)] flex">
           <ListCount
             small

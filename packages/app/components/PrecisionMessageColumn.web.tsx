@@ -1,5 +1,5 @@
 import React, { useCallback, useState } from "react";
-import { Plus, Search } from "lucide-react";
+import { Ellipsis, Plus, Search } from "lucide-react";
 import {
   ListHeader,
   ListHeaderAction,
@@ -57,7 +57,11 @@ export interface PrecisionMessageColumnProps {
   /** Opens that search, where nothing over the page does. */
   onOpenCommandPalette?: () => void;
   /** Behind the +: a single choice happens at once, several are a menu. */
-  create: readonly CreateChoice[];
+  create?: readonly CreateChoice[];
+  /** Behind ⋯, where 新对话 has a button of its own beside the list. */
+  more?: readonly CreateChoice[];
+  /** In the open sidebar, which says 消息 itself. */
+  withoutHeader?: boolean;
   messages: Omit<
     PrecisionMessageListProps,
     "query" | "filter" | "onFilterChange" | "onShowAll" | "onNewAgent" | "onManageAgents"
@@ -68,6 +72,20 @@ export interface PrecisionMessageColumnProps {
   defaultCollapsedMap?: ImInboxCollapsedMap;
 }
 
+/** `CreateChoice`s as the lines of a menu. */
+export function CreateChoiceItems({ choices }: { choices: readonly CreateChoice[] }) {
+  return choices.map((choice, i) => (
+    <React.Fragment key={choice.id}>
+      {choice.apart && i > 0 ? <MenuSeparator /> : null}
+      <MenuItem data-testid={`messages-create-${choice.id}`} onClick={choice.onSelect}>
+        {choice.icon}
+        <span>{choice.label}</span>
+        {choice.shortcut ? <MenuShortcut>{choice.shortcut}</MenuShortcut> : null}
+      </MenuItem>
+    </React.Fragment>
+  ));
+}
+
 /** The start of the app on every device: 消息, and the list of agents behind it. */
 export function PrecisionMessageColumn({
   segment,
@@ -75,7 +93,9 @@ export function PrecisionMessageColumn({
   search,
   searchesEverything = false,
   onOpenCommandPalette,
-  create,
+  create = [],
+  more = [],
+  withoutHeader = false,
   messages,
   welcome,
   agents,
@@ -87,73 +107,83 @@ export function PrecisionMessageColumn({
   const only = create.length === 1 ? create[0] : null;
   return (
     <>
-      <ListHeader
-        testId="messages"
-        title={chats ? (isZh ? "消息" : "Messages") : isZh ? "智能体" : "Agents"}
-        onBack={chats ? undefined : () => onSegmentChange("chat")}
-        backLabel={isZh ? "返回消息" : "Back to messages"}
-        search={
-          searchesEverything
-            ? undefined
-            : {
-                label: chats
-                  ? isZh
-                    ? "搜索对话、智能体"
-                    : "Search chats and agents"
-                  : isZh
-                    ? "搜索智能体"
-                    : "Search agents",
-                query: search.query,
-                onQueryChange: search.setQuery,
-              }
-        }
-      >
-        {onOpenCommandPalette ? (
-          <ListHeaderAction
-            label={isZh ? "搜索" : "Search"}
-            shortcut="⌘K"
-            data-testid="precision-cmdk-trigger"
-            onClick={onOpenCommandPalette}
-          >
-            <Search />
-          </ListHeaderAction>
-        ) : null}
-        {only ? (
-          <ListHeaderAction
-            label={only.label}
-            shortcut={only.shortcut}
-            data-testid="messages-create"
-            onClick={only.onSelect}
-          >
-            <Plus />
-          </ListHeaderAction>
-        ) : create.length > 1 ? (
-          <Menu>
-            <MenuTrigger
-              render={
-                <ListHeaderAction
-                  label={isZh ? "新建" : "Create"}
-                  data-testid="messages-create"
-                />
-              }
+      {withoutHeader && chats ? null : (
+        <ListHeader
+          testId="messages"
+          title={chats ? (isZh ? "消息" : "Messages") : isZh ? "智能体" : "Agents"}
+          onBack={chats ? undefined : () => onSegmentChange("chat")}
+          backLabel={isZh ? "返回消息" : "Back to messages"}
+          search={
+            searchesEverything
+              ? undefined
+              : {
+                  label: chats
+                    ? isZh
+                      ? "搜索对话、智能体"
+                      : "Search chats and agents"
+                    : isZh
+                      ? "搜索智能体"
+                      : "Search agents",
+                  query: search.query,
+                  onQueryChange: search.setQuery,
+                }
+          }
+        >
+          {onOpenCommandPalette ? (
+            <ListHeaderAction
+              label={isZh ? "搜索" : "Search"}
+              shortcut="⌘K"
+              data-testid="precision-cmdk-trigger"
+              onClick={onOpenCommandPalette}
+            >
+              <Search />
+            </ListHeaderAction>
+          ) : null}
+          {only ? (
+            <ListHeaderAction
+              label={only.label}
+              shortcut={only.shortcut}
+              data-testid="messages-create"
+              onClick={only.onSelect}
             >
               <Plus />
-            </MenuTrigger>
-            <MenuPopup align="end" className="w-48" data-testid="messages-create-menu">
-              {create.map((choice) => (
-                <React.Fragment key={choice.id}>
-                  {choice.apart ? <MenuSeparator /> : null}
-                  <MenuItem data-testid={`messages-create-${choice.id}`} onClick={choice.onSelect}>
-                    {choice.icon}
-                    <span>{choice.label}</span>
-                    {choice.shortcut ? <MenuShortcut>{choice.shortcut}</MenuShortcut> : null}
-                  </MenuItem>
-                </React.Fragment>
-              ))}
-            </MenuPopup>
-          </Menu>
-        ) : null}
-      </ListHeader>
+            </ListHeaderAction>
+          ) : create.length > 1 ? (
+            <Menu>
+              <MenuTrigger
+                render={
+                  <ListHeaderAction
+                    label={isZh ? "新建" : "Create"}
+                    data-testid="messages-create"
+                  />
+                }
+              >
+                <Plus />
+              </MenuTrigger>
+              <MenuPopup align="end" className="w-48" data-testid="messages-create-menu">
+                <CreateChoiceItems choices={create} />
+              </MenuPopup>
+            </Menu>
+          ) : null}
+          {more.length > 0 ? (
+            <Menu>
+              <MenuTrigger
+                render={
+                  <ListHeaderAction
+                    label={isZh ? "新建别的" : "Create something else"}
+                    data-testid="messages-more"
+                  />
+                }
+              >
+                <Ellipsis />
+              </MenuTrigger>
+              <MenuPopup align="end" className="w-48">
+                <CreateChoiceItems choices={more} />
+              </MenuPopup>
+            </Menu>
+          ) : null}
+        </ListHeader>
+      )}
       {chats && welcome ? (
         welcome
       ) : chats ? (

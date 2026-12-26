@@ -12,3 +12,4 @@ export * from "./layout";
 export * from "./actions";
 export * from "./list-pins";
 export * from "./list-asks";
+export * from "./sidebar";

@@ -1421,8 +1421,12 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
       const box = newChat.getByTestId("agent-workspace-quick-input");
       const send = newChat.getByTestId("agent-workspace-new-session");
       const open = async () => {
-        await page.getByTestId("messages-create").click();
-        await page.getByTestId("messages-create-chat").click();
+        if (screen.touch) {
+          await page.getByTestId("messages-create").click();
+          await page.getByTestId("messages-create-chat").click();
+        } else {
+          await page.getByTestId("sidebar-new-chat").click();
+        }
         await expect(newChat).toBeVisible();
       };
       const audit = async (name: string) => {
@@ -1569,7 +1573,7 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
     await page.goto(`${baseUrl}/?token=layout-guard`, { waitUntil: "networkidle" });
     const shell = page.locator('[data-testid="precision-desktop-shell"]');
     const strip = shell.locator('[data-testid="app-title-bar"]');
-    const rail = page.locator('[data-testid="precision-feishu-rail"]');
+    const rail = page.locator('[data-testid="precision-sidebar"]');
     // In a browser there are no window buttons, so no strip
     await expect(rail).toBeVisible();
     await expect(strip).toHaveCount(0);
@@ -1599,7 +1603,8 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
       });
       expect(under, nav).not.toContain(false);
       expect(bottoms.length, nav).toBeGreaterThan(1);
-      for (const column of bottoms) expect(column, nav).toEqual([36, 800]);
+      // The sidebar reaches the window's edge, the sheet beside it stays a little off it
+      expect(bottoms, nav).toEqual([[36, 800], [36, 792]]);
       if (process.env.LAYOUT_SHOTS) {
         await page.evaluate(() => {
           document.querySelector("#mac-buttons")?.remove();
@@ -1616,12 +1621,80 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
     }
 
     // Search is in the middle of the strip, and nowhere else
+    await page.getByTestId("sidebar-fold").click();
+    await expect(rail).toHaveAttribute("data-folded", "false");
     const search = strip.locator('[data-testid="precision-cmdk-trigger"]');
     await expect(page.locator('[data-testid="precision-cmdk-trigger"]')).toHaveCount(1);
     const box = (await search.boundingBox())!;
     expect(box.x + box.width / 2).toBeCloseTo(600, 0);
     await search.click();
     await expect(page.locator('[data-testid="precision-command-palette"]')).toBeVisible();
+    await context.close();
+  });
+
+  test("The desktop's sidebar folds to icons, and opens with the chats in it", async ({ browser }) => {
+    const context = await browser.newContext({ viewport: { width: 1100, height: 800 }, locale: "zh-CN" });
+    const page = await context.newPage();
+    await setupApiMocks(page);
+    await hideFeedbackHint(page);
+    const saved: string[] = [];
+    page.on("request", (r) => {
+      if (r.url().endsWith("/api/settings") && r.method() !== "GET") saved.push(r.postData() ?? "");
+    });
+    await page.goto(`${baseUrl}/?token=layout-guard`, { waitUntil: "networkidle" });
+    const sidebar = page.getByTestId("precision-sidebar");
+    const column = page.getByTestId("precision-message-column");
+    const chats = page.getByTestId("message-list");
+    const audit = async (name: string) => {
+      await page.waitForTimeout(400);
+      if (process.env.LAYOUT_SHOTS) {
+        await page.screenshot({ path: path.join(process.env.LAYOUT_SHOTS, `sidebar-${name}.png`) });
+      }
+      expect(await auditLayout(page, `desktop/sidebar-${name}`)).toEqual([]);
+    };
+
+    // Folded to begin with: icons that say their names on hover, the chats in their own column
+    await expect(sidebar).toHaveAttribute("data-folded", "true");
+    expect((await sidebar.boundingBox())!.width).toBe(60);
+    await expect(column.getByTestId("message-list")).toBeVisible();
+    await expect(page.getByTestId("sidebar-glances")).toHaveCount(0);
+    await page.getByTestId("precision-nav-docs").hover();
+    await expect(page.getByText("产出", { exact: true })).toBeVisible();
+
+    // Elsewhere, whoever waits comes first in sight, and opens its chat
+    await page.getByTestId("precision-nav-tasks").click();
+    const glances = page.getByTestId("sidebar-glances").getByRole("button");
+    await expect(glances.first()).toHaveAttribute("data-asking", "true");
+    await audit("folded");
+    await glances.first().click();
+    await expect(page.getByTestId("precision-nav-chat")).toHaveAttribute("aria-current", "page");
+    await expect(page.getByTestId("precision-chat-title").first()).toBeVisible();
+
+    // Open, it holds the chats on every page, and the column of their own is gone
+    await page.getByTestId("sidebar-fold").click();
+    await expect(sidebar.getByTestId("message-list")).toBeVisible();
+    await expect(chats).toHaveCount(1);
+    await expect(column).toHaveCount(0);
+    await expect.poll(() => saved.join()).toContain('"pref.offdesk:sidebar-open":"1"');
+    await audit("open");
+    await page.getByTestId("precision-nav-tasks").click();
+    await expect(sidebar.getByTestId("message-list")).toBeVisible();
+    await expect(page.getByTestId("sidebar-glances")).toHaveCount(0);
+    await audit("open-tasks");
+    // Passing over a chat there doesn't leave the page
+    await sidebar.getByRole("listitem").nth(1).hover();
+    await page.waitForTimeout(600);
+    await expect(page.getByTestId("precision-nav-tasks")).toHaveAttribute("aria-current", "page");
+    await sidebar.getByRole("listitem").nth(1).click();
+    await expect(page.getByTestId("precision-nav-chat")).toHaveAttribute("aria-current", "page");
+
+    // The list of agents is behind the pins there too, and what else can be made behind the arrow
+    await page.getByTestId("sidebar-new-chat-more").click();
+    await expect(page.getByTestId("messages-create-agent")).toBeVisible();
+    await page.keyboard.press("Escape");
+    await page.getByTestId("sidebar-fold").click();
+    await expect(sidebar).toHaveAttribute("data-folded", "true");
+    await expect(column.getByTestId("message-list")).toBeVisible();
     await context.close();
   });
 
@@ -1705,7 +1778,7 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
       );
       await hideFeedbackHint(page);
       await page.goto(`${baseUrl}/?token=layout-guard`, { waitUntil: "networkidle" });
-      await page.locator('[data-testid="precision-feishu-rail"] [data-testid="precision-org-space-trigger"]').click();
+      await page.locator('[data-testid="precision-sidebar"] [data-testid="precision-org-space-trigger"]').click();
       const menu = page.locator('[data-testid="precision-org-space-popover"]');
       await expect(menu).toBeVisible();
       await expect(menu.locator('[data-testid^="precision-space-option-"]')).toHaveCount(count);
@@ -3206,7 +3279,7 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
     await page.goto(`${baseUrl}/?token=layout-guard`, { waitUntil: "domcontentloaded" });
     await page.locator('[data-testid="precision-nav-tasks"]').click();
 
-    const space = page.locator('[data-testid="precision-feishu-rail"] [data-testid="precision-org-space-trigger"]');
+    const space = page.locator('[data-testid="precision-sidebar"] [data-testid="precision-org-space-trigger"]');
     const title = page.getByTestId("tasks-list-menu");
     const spaces: Record<string, string> = { Mogiu: "MOG", Offdesk: "OFF", Videos: "VID" };
     const row = (name: string) => ({ click: () => pickTaskList(page, spaces[name] ?? name) });
@@ -3886,6 +3959,8 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
         expect(await panel.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(0);
         if (process.env.LAYOUT_SHOTS) await page.screenshot({ path: path.join(process.env.LAYOUT_SHOTS, `share-${name}-${state}.png`) });
       };
+      // The menu it was opened from gives the focus back as it goes, which closes a menu opened before
+      await expect(page.locator('[data-testid="precision-chat-title-menu"]')).toHaveCount(0);
       await page.locator('[data-testid="draft-artifact-stage-more"]').click();
       await page.locator('[data-testid="draft-share-button"]').click();
       await expect(panel.getByTestId("draft-public-share-create")).toBeVisible();
@@ -4085,7 +4160,7 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
       await mockDeck(page);
 
       await page.goto(`${baseUrl}/?token=layout-guard`, { waitUntil: "domcontentloaded" });
-      await page.getByText("产出", { exact: true }).first().click();
+      await page.getByTestId("precision-nav-docs").click();
       await page.getByTestId("output-row-open-artifact:oa_deck").getByRole("button").click();
       const slides = page.getByTestId("slide-deck-slide");
       await expect(slides).toHaveCount(2);
@@ -4144,7 +4219,7 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
     await setupApiMocks(page);
     await mockDeck(page);
     await page.goto(`${baseUrl}/?token=layout-guard`, { waitUntil: "domcontentloaded" });
-    await page.getByText("产出", { exact: true }).first().click();
+    await page.getByTestId("precision-nav-docs").click();
     await page.getByTestId("output-row-open-artifact:oa_deck").getByRole("button").click();
     const shared = () => page.evaluate(() => (window as unknown as { shared: string[] }).shared);
     const dialog = page.getByTestId("exported-file-dialog");

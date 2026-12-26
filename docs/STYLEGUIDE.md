@@ -60,6 +60,9 @@ A page is built from the named parts in `odk-ui/layout.tsx` and `odk-ui/actions.
 | Part | What it is |
 | --- | --- |
 | `ListDetailPage` | A list and what is picked in it: beside it on the foldable and the desktop, a full page over it on a phone |
+| `AppSidebar` | The desktop's way around: the space, the one thing to start, the pages, the computer and settings. Folded it is a column of icons with their names on hover; open it says the names and holds the chats |
+| `SidebarGlance` | In the folded sidebar while the chats are out of sight: who works or waits, as an `AgentFigure` |
+| `AppSheet` | The page beside an `AppSidebar`, as one sheet with an edge |
 | `ListPane` | Only the list's side of that, where the shell itself holds what is open (the chats); `hidden` keeps its scroll and search |
 | `ListHeader` | The one row over the list: avatar (or `onBack`, for a list opened from another), name (or a menu), search, then `ListHeaderAction`s with + last |
 | `ListTitleMenu` | The page's name as a menu, in `ListHeader`'s `title`: which computer, which list |

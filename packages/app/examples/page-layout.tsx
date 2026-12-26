@@ -7,6 +7,9 @@ import { useState } from "react";
 import { createRoot } from "react-dom/client";
 import { Bot, FileText, Folder, FolderInput, MessageSquare, Pencil, Plus, Table2, Trash2 } from "lucide-react";
 import {
+  AppSheet,
+  AppSidebar,
+  SidebarGlance,
   ActionsDivider,
   ActionsGroup,
   ActionsItem,
@@ -454,6 +457,63 @@ function ExamplePage() {
   );
 }
 
+/** The desktop's sidebar: folded, or open with the chats in it. */
+function ExampleDesktop() {
+  const [folded, setFolded] = useState(true);
+  const [page, setPage] = useState<"chat" | "doc">("doc");
+  return (
+    <>
+      <AppSidebar
+        label="主导航"
+        folded={folded}
+        onFoldedChange={setFolded}
+        account={<Avatar />}
+        create={{ label: "新对话", shortcut: "⌘N", onCreate: () => {} }}
+        items={[
+          { id: "chat", label: "消息", icon: <MessageSquare />, count: 2, countLabel: "2 个对话有新消息" },
+          { id: "doc", label: "产出", icon: <FileText /> },
+        ]}
+        value={page}
+        onSelect={setPage}
+        glances={
+          <div className="flex flex-col items-center gap-[7px] pt-3">
+            <SidebarGlance
+              label="12 月月报，退款要不要算进月报？"
+              asking
+              picture={<AgentFigure agent={{ name: "数据分析" }} pose="asking" />}
+              onOpen={() => {}}
+            />
+            <SidebarGlance
+              label="首页改版，正在改导航"
+              picture={<AgentFigure agent={{ name: "网站开发" }} pose="working" />}
+              onOpen={() => {}}
+            />
+          </div>
+        }
+        computer={{ name: "Acme 的电脑", online: true }}
+        settings={{ label: "设置", current: false, onOpen: () => {} }}
+      >
+        <ListBody>
+          <ListRow
+            picture={
+              <ListAvatar>
+                <AgentPortrait agent={{ name: "网站开发" }} />
+              </ListAvatar>
+            }
+            title="首页改版"
+            meta="正在改导航"
+            metaTone="live"
+            onOpen={() => {}}
+          />
+        </ListBody>
+      </AppSidebar>
+      <AppSheet>
+        <ExamplePage />
+      </AppSheet>
+    </>
+  );
+}
+
 function Examples() {
   const [end, setEnd] = useState<keyof typeof FRAMES>(() =>
     window.innerWidth < 680 ? "phone" : window.innerWidth <= 1024 ? "foldable" : "desktop",
@@ -472,7 +532,7 @@ function Examples() {
         className={`flex min-h-0 max-w-full flex-1 overflow-hidden rounded-xl border border-border ${width}`}
       >
         <PageFrameProvider key={end} frame={frame}>
-          <ExamplePage />
+          {end === "desktop" ? <ExampleDesktop /> : <ExamplePage />}
         </PageFrameProvider>
       </div>
     </main>

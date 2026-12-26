@@ -12,7 +12,6 @@ import { useQuery } from "@tanstack/react-query";
 import {
   CheckSquare,
   Columns2,
-  MessageSquarePlus,
   Search,
   Sparkles,
   Square,
@@ -79,14 +78,14 @@ import {
   PrecisionWorkspaceEditDialogs,
   type WorkspaceEditTarget,
 } from "./PrecisionWorkspaceEditDialogs.web";
-import {
-  PrecisionFeishuRail,
-} from "./PrecisionFeishuRail.web";
+import { useHubPref } from "@/lib/useHubPref";
+import { PrecisionSidebar, SIDEBAR_OPEN_PREF_KEY } from "./PrecisionSidebar.web";
 import {
   PrecisionMessageColumn,
   useMessageSearch,
   type CreateChoice,
   type MessageSegment,
+  type PrecisionMessageColumnProps,
 } from "./PrecisionMessageColumn.web";
 import type { ImInboxRow } from "@/lib/imInboxModel";
 import { PrecisionAgentRoster } from "./PrecisionAgentRoster.web";
@@ -100,6 +99,7 @@ import {
   DetailBar,
   DetailPane,
   DetailTabs,
+  AppSheet,
   ListPane,
   type DetailPlace,
   PaneLoading,
@@ -914,6 +914,8 @@ export function PrecisionDesktopShell({
     [providedThreads, storeSnapshot],
   );
 
+  const [savedSidebarOpen, saveSidebarOpen] = useHubPref(SIDEBAR_OPEN_PREF_KEY);
+  const sidebarOpen = savedSidebarOpen === "1";
   const [messageSegment, setMessageSegment] = useState<MessageSegment>("chat");
   const messageSearch = useMessageSearch();
   // 消息 was tapped again: its list is what should show
@@ -1599,17 +1601,6 @@ export function PrecisionDesktopShell({
     [space.id, space.localSpaceId, space.cloudListId].includes(activeOfficeSpaceId),
   );
   const createChoices: CreateChoice[] = [
-    ...(onNewChat
-      ? [
-          {
-            id: "chat",
-            icon: <MessageSquarePlus />,
-            label: isZh ? "新对话" : "New chat",
-            shortcut: "⌘N",
-            onSelect: onNewChat,
-          },
-        ]
-      : []),
     {
       id: "group",
       icon: <Users />,
@@ -1686,7 +1677,7 @@ export function PrecisionDesktopShell({
   const connection = { machineName: relay.machineName, online: relay.mode !== "offline" };
   const accountMenu = (
     <PrecisionAccountMenu
-      variant="rail"
+      variant={sidebarOpen ? "named" : "rail"}
       orgName={orgName}
       orgLogo={orgLogo}
       unifiedSpaces={unifiedSpaces}
@@ -1709,6 +1700,77 @@ export function PrecisionDesktopShell({
       onOpenConnection={onRelayClick}
       onOpenSettings={() => handleSelectNav("settings")}
     />
+  );
+
+  const onMessages = activeNav === "chat" || activeNav === "bots";
+  const messages: PrecisionMessageColumnProps["messages"] = {
+    threads: regularThreads,
+    agents: scopedAgents,
+    botGroups,
+    pinnedThreadIds,
+    threadForks,
+    threadLiveActivityById,
+    activeThreadId: showingChatFromList ? (activeThread?.id ?? null) : null,
+    activeBotGroupId: activeNav === "chat" && !showingNewChat ? openBotGroupId : null,
+    selectedAgentId: showingChatFromList ? selectedAgentId : null,
+    onSelectThread: (record, agent) =>
+      agent ? handleFeishuSelectAgentThread(agent, record) : handleSelectThread(record),
+    onSelectAgent: handleFeishuSelectAgent,
+    onSelectBotGroup: handleFeishuSelectBotGroup,
+    // Passing over the list doesn't take away a page or a message being written
+    onHoverRow: showingNewChat || !onMessages ? undefined : handleFeishuHoverRow,
+    onHoverLeave: () => feishuInboxHoverRef.current?.cancel(),
+    connection,
+    onOpenConnection: onRelayClick,
+    onTogglePinThread: togglePinThread,
+    onReorderPinnedThreads: reorderPinnedThreads,
+    onRenameThread,
+    onStartAgentThread: startAgentThread,
+    onBranchThread,
+    onOpenAgentProfile: handleOpenAgentProfile,
+    onUnnestThread,
+    onForkThreadToBot,
+    onAdoptThread,
+    onHandoffThread,
+    onDeleteThread: handleDeleteThread,
+  };
+  const messageColumn = (
+    <>
+      <PrecisionMessageColumn
+        segment={messageSegment}
+        onSegmentChange={setMessageSegment}
+        search={messageSearch}
+        searchesEverything
+        // The Mac's title bar has the search
+        onOpenCommandPalette={macTitleBar ? undefined : handleTriggerCommandPalette}
+        more={createChoices}
+        withoutHeader={sidebarOpen}
+        messages={messages}
+        agents={{
+          agents: scopedAgents,
+          archivedAgents,
+          threadLiveActivityById,
+          selectedAgentId: activeNav === "bots" ? null : selectedAgentId,
+          groupOrder: activeSpace?.botGroupOrder,
+          onSelectAgent: handleFeishuSelectAgent,
+          onNewAgent,
+          manage: { active: activeNav === "bots", onOpen: () => handleSelectNav("bots") },
+          onStartAgentThread: startAgentThread,
+          onOpenAgentProfile: handleOpenAgentProfile,
+          onSetAgentGroup,
+          onReorderGroups:
+            activeSpace?.localSpaceId && onUpdateBotGroupOrder
+              ? (order) => onUpdateBotGroupOrder(activeSpace.id, order)
+              : undefined,
+          onArchiveAgent,
+          onLoadArchivedAgents,
+          onRestoreAgent,
+        }}
+      />
+      {sidebarNotice ? (
+        <div className="shrink-0 px-2.5 pt-1 pb-2 empty:hidden">{sidebarNotice}</div>
+      ) : null}
+    </>
   );
 
   return (
@@ -1743,10 +1805,11 @@ export function PrecisionDesktopShell({
           />
         </div>
       ) : null}
-      <PrecisionFeishuRail
-        tauriDesktop={tauriDesktop}
-        dragRegionStyle={dragRegionStyle}
-        noDragRegionStyle={noDragRegionStyle}
+      <PrecisionSidebar
+        folded={!sidebarOpen}
+        onFoldedChange={(folded) => saveSidebarOpen(folded ? null : "1")}
+        dragStyle={dragRegionStyle}
+        noDragStyle={noDragRegionStyle}
         activeNav={activeNav}
         onSelectNav={(nav) => {
           if (nav === "chat" && activeNav === "chat") {
@@ -1756,320 +1819,227 @@ export function PrecisionDesktopShell({
             handleSelectNav(nav);
           }
         }}
-        unreadAttentionCount={feishuChatBadgeCount}
+        waitingCount={feishuChatBadgeCount}
         accountMenu={accountMenu}
-      />
-      {activeNav === "chat" || activeNav === "bots" ? (
-        <ListPane testId="precision-message-column" label={isZh ? "消息列表" : "Messages"}>
-          <PrecisionMessageColumn
-            segment={messageSegment}
-            onSegmentChange={setMessageSegment}
-            search={messageSearch}
-            searchesEverything
-            // The Mac's title bar has the search
-            onOpenCommandPalette={macTitleBar ? undefined : handleTriggerCommandPalette}
-            create={createChoices}
-            messages={{
-              threads: regularThreads,
-              agents: scopedAgents,
-              botGroups,
-              pinnedThreadIds,
-              threadForks,
-              threadLiveActivityById,
-              activeThreadId: showingChatFromList ? (activeThread?.id ?? null) : null,
-              activeBotGroupId: activeNav === "chat" && !showingNewChat ? openBotGroupId : null,
-              selectedAgentId: showingChatFromList ? selectedAgentId : null,
-              onSelectThread: (record, agent) =>
-                agent ? handleFeishuSelectAgentThread(agent, record) : handleSelectThread(record),
-              onSelectAgent: handleFeishuSelectAgent,
-              onSelectBotGroup: handleFeishuSelectBotGroup,
-              // Passing over the list doesn't take a message being written away
-              onHoverRow: showingNewChat ? undefined : handleFeishuHoverRow,
-              onHoverLeave: () => feishuInboxHoverRef.current?.cancel(),
-              connection,
-              onOpenConnection: onRelayClick,
-              onTogglePinThread: togglePinThread,
-              onReorderPinnedThreads: reorderPinnedThreads,
-              onRenameThread,
-              onStartAgentThread: startAgentThread,
-              onBranchThread,
-              onOpenAgentProfile: handleOpenAgentProfile,
-              onUnnestThread,
-              onForkThreadToBot,
-              onAdoptThread,
-              onHandoffThread,
-              onDeleteThread: handleDeleteThread,
-            }}
-            agents={{
-              agents: scopedAgents,
-              archivedAgents,
-              threadLiveActivityById,
-              selectedAgentId: activeNav === "bots" ? null : selectedAgentId,
-              groupOrder: activeSpace?.botGroupOrder,
-              onSelectAgent: handleFeishuSelectAgent,
-              onNewAgent,
-              manage: { active: activeNav === "bots", onOpen: () => handleSelectNav("bots") },
-              onStartAgentThread: startAgentThread,
-              onOpenAgentProfile: handleOpenAgentProfile,
-              onSetAgentGroup,
-              onReorderGroups:
-                activeSpace?.localSpaceId && onUpdateBotGroupOrder
-                  ? (order) => onUpdateBotGroupOrder(activeSpace.id, order)
-                  : undefined,
-              onArchiveAgent,
-              onLoadArchivedAgents,
-              onRestoreAgent,
-            }}
-          />
-          {sidebarNotice ? (
-            <div className="shrink-0 px-2.5 pt-1 pb-2 empty:hidden">{sidebarNotice}</div>
-          ) : null}
-        </ListPane>
-      ) : null}
-
-      {/* What is open, edge to edge beside the list */}
-      <main
-        className="@container/main box-border flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-background-secondary"
-        data-testid="precision-main-panel"
+        onNewChat={onNewChat}
+        createMore={createChoices}
+        // The Mac's title bar has the search
+        onOpenCommandPalette={macTitleBar ? undefined : handleTriggerCommandPalette}
+        computer={{ name: connection.machineName, online: connection.online, onOpen: onRelayClick }}
+        onOpenSettings={() => handleSelectNav("settings")}
+        chats={messages}
       >
-        {showStackBar ? (
-          <div
-            className="hidden shrink-0 items-center justify-end gap-2 border-b border-border-outline/80 bg-surface/90 px-2.5 py-0.5 @min-[1024px]/main:flex"
-            data-testid="precision-top-workspace-bar"
-            style={noDragRegionStyle}
-          >
+        {sidebarOpen ? messageColumn : null}
+      </PrecisionSidebar>
+      <AppSheet underTitleBar={macTitleBar}>
+        {onMessages && !sidebarOpen ? (
+          <ListPane testId="precision-message-column" label={isZh ? "消息列表" : "Messages"}>
+            {messageColumn}
+          </ListPane>
+        ) : null}
+
+        {/* What is open, beside the list */}
+        <main
+          className="@container/main box-border flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-background-secondary"
+          data-testid="precision-main-panel"
+        >
+          {showStackBar ? (
             <div
-              className="flex shrink-0 items-center gap-1"
-              data-testid="precision-command-grid-switcher"
+              className="hidden shrink-0 items-center justify-end gap-2 border-b border-border-outline/80 bg-surface/90 px-2.5 py-0.5 @min-[1024px]/main:flex"
+              data-testid="precision-top-workspace-bar"
+              style={noDragRegionStyle}
             >
-              <UnstyledAction
-                onClick={handleToggleStackMode}
-                aria-pressed={commandGridMode === "stack"}
-                title={
-                  commandGridMode === "stack"
-                    ? isZh
-                      ? "切回单窗聚焦"
-                      : "Back to single pane"
-                    : isZh
-                      ? "开启水平堆叠分屏（全高并排多会话，点 @agent 向右顺次铺开）"
-                      : "Open horizontal stacked panes (full-height side-by-side)"
-                }
-                data-testid="command-grid-mode-stack"
-                className={cn(
-                  "inline-flex h-[26px] items-center gap-1.5 rounded-lg border px-2 text-[11.5px] font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
-                  commandGridMode === "stack"
-                    ? "border-brand/45 bg-brand/12 text-brand shadow-2xs"
-                    : "border-border-outline/80 bg-background/75 text-foreground-secondary hover:bg-surface-hover hover:text-foreground",
-                )}
+              <div
+                className="flex shrink-0 items-center gap-1"
+                data-testid="precision-command-grid-switcher"
               >
-                <Columns2 size={12.5} strokeWidth={1.9} />
-                <span>
-                  {commandGridMode === "stack"
-                    ? isZh
-                      ? `堆叠 (${reconciledGridSlots.length})`
-                      : `Stacked (${reconciledGridSlots.length})`
-                    : isZh
-                      ? "堆叠分屏"
-                      : "Stack"}
-                </span>
-              </UnstyledAction>
-              {commandGridMode === "stack" ? (
                 <UnstyledAction
                   onClick={handleToggleStackMode}
-                  aria-label={isZh ? "切回单窗" : "Single pane"}
-                  title={isZh ? "切回单窗" : "Single pane"}
-                  data-testid="command-grid-mode-single"
-                  className="inline-flex size-[26px] items-center justify-center rounded-lg border border-border-outline/80 bg-background/75 text-foreground-muted transition-colors hover:bg-surface-hover hover:text-foreground"
+                  aria-pressed={commandGridMode === "stack"}
+                  title={
+                    commandGridMode === "stack"
+                      ? isZh
+                        ? "切回单窗聚焦"
+                        : "Back to single pane"
+                      : isZh
+                        ? "开启水平堆叠分屏（全高并排多会话，点 @agent 向右顺次铺开）"
+                        : "Open horizontal stacked panes (full-height side-by-side)"
+                  }
+                  data-testid="command-grid-mode-stack"
+                  className={cn(
+                    "inline-flex h-[26px] items-center gap-1.5 rounded-lg border px-2 text-[11.5px] font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                    commandGridMode === "stack"
+                      ? "border-brand/45 bg-brand/12 text-brand shadow-2xs"
+                      : "border-border-outline/80 bg-background/75 text-foreground-secondary hover:bg-surface-hover hover:text-foreground",
+                  )}
                 >
-                  <Square size={11.5} strokeWidth={1.9} />
+                  <Columns2 size={12.5} strokeWidth={1.9} />
+                  <span>
+                    {commandGridMode === "stack"
+                      ? isZh
+                        ? `堆叠 (${reconciledGridSlots.length})`
+                        : `Stacked (${reconciledGridSlots.length})`
+                      : isZh
+                        ? "堆叠分屏"
+                        : "Stack"}
+                  </span>
                 </UnstyledAction>
-              ) : null}
+                {commandGridMode === "stack" ? (
+                  <UnstyledAction
+                    onClick={handleToggleStackMode}
+                    aria-label={isZh ? "切回单窗" : "Single pane"}
+                    title={isZh ? "切回单窗" : "Single pane"}
+                    data-testid="command-grid-mode-single"
+                    className="inline-flex size-[26px] items-center justify-center rounded-lg border border-border-outline/80 bg-background/75 text-foreground-muted transition-colors hover:bg-surface-hover hover:text-foreground"
+                  >
+                    <Square size={11.5} strokeWidth={1.9} />
+                  </UnstyledAction>
+                ) : null}
+              </div>
             </div>
-          </div>
-        ) : null}
-        {showingNewChat && renderNewChat ? (
-          renderNewChat({ place: { density: "dense", onClose: () => setNewChatOpen(false) } })
-        ) : (activeNav === "bots" || activeNav === "chat") && openBotGroupId ? (
-          <PrecisionBotGroupChat
-            groupId={openBotGroupId}
-            agents={agents}
-            onPeekThread={onPeekThread}
-            onGroupDeleted={() => {
-              clearBotGroup();
-              setAgentViewMode("thread");
-            }}
-          />
-        ) : activeNav === "bots" &&
-        agentViewMode === "office" &&
-        scopedAgents.length > 0 &&
-        renderAgentWorkspace ? (
-          <PrecisionAgentRoster
-            agents={scopedAgents}
-            threads={sortedThreads}
-            onNewAgent={onNewAgent}
-            onOpenAgent={(agent) => {
-              setSelectedAgentId(agent.id);
-              setAgentWorkspaceInitialTab("sessions");
-              setAgentViewMode("workspace");
-            }}
-          />
-        ) : activeNav === "bots" && (agentViewMode === "office" || !workspaceAgent) ? (
-          <PrecisionPixelOffice
-            agents={agents}
-            hubLoading={hubLoading}
-            spaces={spaces}
-            unifiedSpaces={unifiedSpaces}
-            orgName={orgName}
-            onRenameOrg={onRenameOrg}
-            threads={sortedThreads}
-            selectedSpaceId={activeOfficeSpaceId}
-            onSelectSpace={handleSelectOfficeSpace}
-            onCreateSpace={onCreateSpace}
-            onMoveAgentToSpace={onMoveAgentToSpace}
-            cloudSignedIn={cloudSignedIn}
-            onPromoteSpaceToCloud={onPromoteSpaceToCloud}
-            cloudTeamMembers={cloudTeamMembers}
-            selectedAgentId={selectedAgentId}
-            workspaceInitialTab={agentWorkspaceInitialTab}
-            renderAgentWorkspace={renderAgentWorkspace}
-            onOpenThread={handleSelectThread}
-            onEnterThreadMode={() => setAgentViewMode("thread")}
-            onSelectAgent={(agent) => {
-              setSelectedAgentId(agent.id);
-              if (!renderAgentWorkspace) {
-                onSelectAgent?.(agent);
-              }
-            }}
-            onOpenAgentWorkspace={(agent) => {
-              setSelectedAgentId(agent.id);
-              setAgentWorkspaceInitialTab("sessions");
-              setAgentViewMode(renderAgentWorkspace ? "workspace" : "thread");
-            }}
-            onOpenAgentChat={(agent) => {
-              setSelectedAgentId(agent.id);
-              const matched = sortedThreads.find(
-                (t) =>
-                  t.id === agent.terminalId ||
-                  agent.sessionIds?.includes(t.id),
-              );
-              if (matched) {
-                handleSelectThread(matched);
-              } else {
-                handleSelectAgentClick(agent);
-              }
-            }}
-            onNewAgent={onNewAgent}
-            onNewTask={onNewTask}
-          />
-        ) : ((activeNav === "bots" &&
-            workspaceAgent &&
-            renderAgentWorkspace &&
-            (agentViewMode === "workspace" || workspaceAgentThreads.length === 0)) ||
-          (activeNav === "chat" &&
-            workspaceAgent &&
-            renderAgentWorkspace &&
-            agentViewMode === "workspace")) ? (
-          renderAgentWorkspace({
-            agent: workspaceAgent,
-            initialTab: agentWorkspaceInitialTab,
-            onOpenThread: handleSelectThread,
-            onEnterThreadMode: () => setAgentViewMode("thread"),
-          })
-        ) : splitMode ? (
-          <div
-            ref={splitContainerRef}
-            className={cn(
-              "flex min-h-0 min-w-0 flex-1",
-              resizingSplit && "select-none",
-            )}
-            data-testid="precision-chat-split"
-          >
-            {commandGridMode === "stack" &&
-            reconciledGridSlots.length >= 2 &&
-            renderChat ? (
-              <section
-                className={cn(
-                  "box-border flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-background-secondary",
-                  stageOpen && stageMaximized && "hidden",
-                )}
-                aria-label={isZh ? "堆叠分屏工作台" : "Stacked panes"}
-                data-testid="precision-chat-column"
-              >
-                <Suspense fallback={<PaneLoading className="bg-surface" />}>
-                  <PrecisionStackedPanes
-                    slotIds={reconciledGridSlots}
-                    focusedSlot={commandGridFocusedSlot}
-                    threads={sortedThreads}
-                    pinnedThreadIds={pinnedThreadIds}
-                    agentByTerminalId={agentByTerminalId}
-                    threadLiveActivityById={threadLiveActivityById}
-                    activeStageTab={shownStageTab}
-                    stageOpen={stageOpen}
-                    isZh={isZh}
-                    onFocusPane={(paneIndex, thread) => {
-                      setCommandGridState({ focusedSlot: paneIndex });
-                      if (thread.id !== activeThread?.id) {
-                        const owner = agentByTerminalId.get(thread.id);
-                        if (owner) setSelectedAgentId(owner.id);
-                        if (controlledThreadId === undefined) {
-                          setInternalState((prev) => ({
-                            ...prev,
-                            activeThreadId: thread.id,
-                          }));
+          ) : null}
+          {showingNewChat && renderNewChat ? (
+            renderNewChat({ place: { density: "dense", onClose: () => setNewChatOpen(false) } })
+          ) : (activeNav === "bots" || activeNav === "chat") && openBotGroupId ? (
+            <PrecisionBotGroupChat
+              groupId={openBotGroupId}
+              agents={agents}
+              onPeekThread={onPeekThread}
+              onGroupDeleted={() => {
+                clearBotGroup();
+                setAgentViewMode("thread");
+              }}
+            />
+          ) : activeNav === "bots" &&
+          agentViewMode === "office" &&
+          scopedAgents.length > 0 &&
+          renderAgentWorkspace ? (
+            <PrecisionAgentRoster
+              agents={scopedAgents}
+              threads={sortedThreads}
+              onNewAgent={onNewAgent}
+              onOpenAgent={(agent) => {
+                setSelectedAgentId(agent.id);
+                setAgentWorkspaceInitialTab("sessions");
+                setAgentViewMode("workspace");
+              }}
+            />
+          ) : activeNav === "bots" && (agentViewMode === "office" || !workspaceAgent) ? (
+            <PrecisionPixelOffice
+              agents={agents}
+              hubLoading={hubLoading}
+              spaces={spaces}
+              unifiedSpaces={unifiedSpaces}
+              orgName={orgName}
+              onRenameOrg={onRenameOrg}
+              threads={sortedThreads}
+              selectedSpaceId={activeOfficeSpaceId}
+              onSelectSpace={handleSelectOfficeSpace}
+              onCreateSpace={onCreateSpace}
+              onMoveAgentToSpace={onMoveAgentToSpace}
+              cloudSignedIn={cloudSignedIn}
+              onPromoteSpaceToCloud={onPromoteSpaceToCloud}
+              cloudTeamMembers={cloudTeamMembers}
+              selectedAgentId={selectedAgentId}
+              workspaceInitialTab={agentWorkspaceInitialTab}
+              renderAgentWorkspace={renderAgentWorkspace}
+              onOpenThread={handleSelectThread}
+              onEnterThreadMode={() => setAgentViewMode("thread")}
+              onSelectAgent={(agent) => {
+                setSelectedAgentId(agent.id);
+                if (!renderAgentWorkspace) {
+                  onSelectAgent?.(agent);
+                }
+              }}
+              onOpenAgentWorkspace={(agent) => {
+                setSelectedAgentId(agent.id);
+                setAgentWorkspaceInitialTab("sessions");
+                setAgentViewMode(renderAgentWorkspace ? "workspace" : "thread");
+              }}
+              onOpenAgentChat={(agent) => {
+                setSelectedAgentId(agent.id);
+                const matched = sortedThreads.find(
+                  (t) =>
+                    t.id === agent.terminalId ||
+                    agent.sessionIds?.includes(t.id),
+                );
+                if (matched) {
+                  handleSelectThread(matched);
+                } else {
+                  handleSelectAgentClick(agent);
+                }
+              }}
+              onNewAgent={onNewAgent}
+              onNewTask={onNewTask}
+            />
+          ) : ((activeNav === "bots" &&
+              workspaceAgent &&
+              renderAgentWorkspace &&
+              (agentViewMode === "workspace" || workspaceAgentThreads.length === 0)) ||
+            (activeNav === "chat" &&
+              workspaceAgent &&
+              renderAgentWorkspace &&
+              agentViewMode === "workspace")) ? (
+            renderAgentWorkspace({
+              agent: workspaceAgent,
+              initialTab: agentWorkspaceInitialTab,
+              onOpenThread: handleSelectThread,
+              onEnterThreadMode: () => setAgentViewMode("thread"),
+            })
+          ) : splitMode ? (
+            <div
+              ref={splitContainerRef}
+              className={cn(
+                "flex min-h-0 min-w-0 flex-1",
+                resizingSplit && "select-none",
+              )}
+              data-testid="precision-chat-split"
+            >
+              {commandGridMode === "stack" &&
+              reconciledGridSlots.length >= 2 &&
+              renderChat ? (
+                <section
+                  className={cn(
+                    "box-border flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-background-secondary",
+                    stageOpen && stageMaximized && "hidden",
+                  )}
+                  aria-label={isZh ? "堆叠分屏工作台" : "Stacked panes"}
+                  data-testid="precision-chat-column"
+                >
+                  <Suspense fallback={<PaneLoading className="bg-surface" />}>
+                    <PrecisionStackedPanes
+                      slotIds={reconciledGridSlots}
+                      focusedSlot={commandGridFocusedSlot}
+                      threads={sortedThreads}
+                      pinnedThreadIds={pinnedThreadIds}
+                      agentByTerminalId={agentByTerminalId}
+                      threadLiveActivityById={threadLiveActivityById}
+                      activeStageTab={shownStageTab}
+                      stageOpen={stageOpen}
+                      isZh={isZh}
+                      onFocusPane={(paneIndex, thread) => {
+                        setCommandGridState({ focusedSlot: paneIndex });
+                        if (thread.id !== activeThread?.id) {
+                          const owner = agentByTerminalId.get(thread.id);
+                          if (owner) setSelectedAgentId(owner.id);
+                          if (controlledThreadId === undefined) {
+                            setInternalState((prev) => ({
+                              ...prev,
+                              activeThreadId: thread.id,
+                            }));
+                          }
+                          onSelectThread?.(thread);
                         }
-                        onSelectThread?.(thread);
-                      }
-                    }}
-                    onOpenDroppedThread={(threadId, afterIndex) => {
-                      const nextStack = openInStack({
-                        slotIds: reconciledGridSlots,
-                        focusedSlot: commandGridFocusedSlot,
-                        threadId,
-                        afterIndex,
-                      });
-                      setCommandGridState(nextStack);
-                      const rec = sortedThreads.find((t) => t.id === threadId);
-                      if (rec) {
-                        const owner = agentByTerminalId.get(rec.id);
-                        if (owner) setSelectedAgentId(owner.id);
-                        if (controlledThreadId === undefined) {
-                          setInternalState((prev) => ({
-                            ...prev,
-                            activeThreadId: rec.id,
-                          }));
-                        }
-                        onSelectThread?.(rec);
-                      }
-                    }}
-                    onReorderPanes={(fromIndex, toIndex) => {
-                      const nextSlots = reorderStackPanes({
-                        slotIds: reconciledGridSlots,
-                        fromIndex,
-                        toIndex,
-                      });
-                      setCommandGridState({
-                        slotIds: nextSlots,
-                        focusedSlot: toIndex,
-                      });
-                    }}
-                    onClosePane={(paneIndex) => {
-                      const res = closeStackPane({
-                        slotIds: reconciledGridSlots,
-                        focusedSlot: commandGridFocusedSlot,
-                        index: paneIndex,
-                      });
-                      setCommandGridState({
-                        mode: res.shouldExitStack ? "single" : "stack",
-                        slotIds: res.slotIds,
-                        focusedSlot: res.focusedSlot,
-                      });
-                      if (
-                        res.remainingActiveId &&
-                        res.remainingActiveId !== activeThread?.id
-                      ) {
-                        const rec = sortedThreads.find(
-                          (t) => t.id === res.remainingActiveId,
-                        );
+                      }}
+                      onOpenDroppedThread={(threadId, afterIndex) => {
+                        const nextStack = openInStack({
+                          slotIds: reconciledGridSlots,
+                          focusedSlot: commandGridFocusedSlot,
+                          threadId,
+                          afterIndex,
+                        });
+                        setCommandGridState(nextStack);
+                        const rec = sortedThreads.find((t) => t.id === threadId);
                         if (rec) {
                           const owner = agentByTerminalId.get(rec.id);
                           if (owner) setSelectedAgentId(owner.id);
@@ -2081,30 +2051,57 @@ export function PrecisionDesktopShell({
                           }
                           onSelectThread?.(rec);
                         }
-                      }
-                    }}
-                    onMaximizePane={(thread) => {
-                      setCommandGridState({
-                        mode: "single",
-                        slotIds: [thread.id],
-                        focusedSlot: 0,
-                      });
-                      const owner = agentByTerminalId.get(thread.id);
-                      if (owner) setSelectedAgentId(owner.id);
-                      if (controlledThreadId === undefined) {
-                        setInternalState((prev) => ({
-                          ...prev,
-                          activeThreadId: thread.id,
-                        }));
-                      }
-                      onSelectThread?.(thread);
-                    }}
-                    onTogglePinThread={(threadId) => togglePinThread(threadId)}
-                    onSelectStageTab={handleSelectStageTab}
-                    onToggleStageForThread={(thread) => {
-                      const owner = agentByTerminalId.get(thread.id);
-                      if (owner) setSelectedAgentId(owner.id);
-                      if (thread.id !== activeThread?.id) {
+                      }}
+                      onReorderPanes={(fromIndex, toIndex) => {
+                        const nextSlots = reorderStackPanes({
+                          slotIds: reconciledGridSlots,
+                          fromIndex,
+                          toIndex,
+                        });
+                        setCommandGridState({
+                          slotIds: nextSlots,
+                          focusedSlot: toIndex,
+                        });
+                      }}
+                      onClosePane={(paneIndex) => {
+                        const res = closeStackPane({
+                          slotIds: reconciledGridSlots,
+                          focusedSlot: commandGridFocusedSlot,
+                          index: paneIndex,
+                        });
+                        setCommandGridState({
+                          mode: res.shouldExitStack ? "single" : "stack",
+                          slotIds: res.slotIds,
+                          focusedSlot: res.focusedSlot,
+                        });
+                        if (
+                          res.remainingActiveId &&
+                          res.remainingActiveId !== activeThread?.id
+                        ) {
+                          const rec = sortedThreads.find(
+                            (t) => t.id === res.remainingActiveId,
+                          );
+                          if (rec) {
+                            const owner = agentByTerminalId.get(rec.id);
+                            if (owner) setSelectedAgentId(owner.id);
+                            if (controlledThreadId === undefined) {
+                              setInternalState((prev) => ({
+                                ...prev,
+                                activeThreadId: rec.id,
+                              }));
+                            }
+                            onSelectThread?.(rec);
+                          }
+                        }
+                      }}
+                      onMaximizePane={(thread) => {
+                        setCommandGridState({
+                          mode: "single",
+                          slotIds: [thread.id],
+                          focusedSlot: 0,
+                        });
+                        const owner = agentByTerminalId.get(thread.id);
+                        if (owner) setSelectedAgentId(owner.id);
                         if (controlledThreadId === undefined) {
                           setInternalState((prev) => ({
                             ...prev,
@@ -2112,184 +2109,199 @@ export function PrecisionDesktopShell({
                           }));
                         }
                         onSelectThread?.(thread);
-                      }
-                      handleToggleStage();
-                    }}
-                    renderChat={renderChat}
-                  />
-                </Suspense>
-              </section>
-            ) : (
-            <>
-            <section
-              className={cn(
-                "box-border flex min-h-0 flex-col overflow-hidden bg-background-secondary",
-                stageOpen && stageMaximized
-                  ? "hidden"
-                  : stageOpen
-                    ? "shrink-0"
-                    : "odk-shell-chat--expanded w-auto flex-1 border-r-0",
-              )}
-              style={
-                stageOpen && !stageMaximized
-                  ? { width: chatSplitWidth }
-                  : undefined
-              }
-              aria-label={t("nav.chat")}
-              data-testid="precision-chat-column"
-            >
-              {renderChat ? (
-                renderChat({
-                  activeThread,
-                  activeStageTab: shownStageTab,
-                  onSelectStageTab: handleSelectStageTab,
-                  stageOpen,
-                  onToggleStage: handleToggleStage,
-                  onOpenSideBySide:
-                    typeof window !== "undefined" &&
-                    window.innerWidth >= SIDE_BY_SIDE_MIN_WIDTH
-                      ? handleToggleStackMode
-                      : undefined,
-                  onUnifiedViewerOpenChange: handleUnifiedViewerOpenChange,
-                  closeUnifiedViewerNonce,
-                })
+                      }}
+                      onTogglePinThread={(threadId) => togglePinThread(threadId)}
+                      onSelectStageTab={handleSelectStageTab}
+                      onToggleStageForThread={(thread) => {
+                        const owner = agentByTerminalId.get(thread.id);
+                        if (owner) setSelectedAgentId(owner.id);
+                        if (thread.id !== activeThread?.id) {
+                          if (controlledThreadId === undefined) {
+                            setInternalState((prev) => ({
+                              ...prev,
+                              activeThreadId: thread.id,
+                            }));
+                          }
+                          onSelectThread?.(thread);
+                        }
+                        handleToggleStage();
+                      }}
+                      renderChat={renderChat}
+                    />
+                  </Suspense>
+                </section>
               ) : (
-                <div className={SLOT_EMPTY_CLASS}>{t("nav.chat")}</div>
-              )}
-            </section>
-            </>
-            )}
-
-            {stageOpen && !stageMaximized && commandGridMode === "single" ? (
-              <div
-                role="separator"
-                aria-orientation="vertical"
-                aria-label={
-                  isZh ? "拖动调整对话与工作区宽度" : "Resize chat and stage panes"
-                }
-                aria-valuemin={PRECISION_CHAT_COLUMN_MIN_WIDTH}
-                aria-valuenow={chatSplitWidth}
-                tabIndex={0}
-                title={
-                  isZh
-                    ? "拖动调整宽度（双击恢复默认）"
-                    : "Drag to resize (double-click to reset)"
-                }
-                data-testid="precision-chat-stage-resizer"
-                onPointerDown={handleSplitPointerDown}
-                onPointerMove={handleSplitPointerMove}
-                onPointerUp={finishSplitDrag}
-                onPointerCancel={finishSplitDrag}
-                onDoubleClick={handleSplitDoubleClick}
-                onKeyDown={handleSplitKeyDown}
-                className="group relative z-10 -mx-1 flex w-2 shrink-0 cursor-col-resize touch-none select-none items-center justify-center focus:outline-none"
-              >
-                <span
-                  aria-hidden="true"
-                  className={cn(
-                    "h-full transition-colors",
-                    resizingSplit
-                      ? "w-[2px] bg-brand"
-                      : "w-px bg-border-outline group-hover:w-[2px] group-hover:bg-brand/60 group-focus-visible:w-[2px] group-focus-visible:bg-brand",
-                  )}
-                />
-              </div>
-            ) : null}
-
-            {stageOpen ? (
+              <>
               <section
                 className={cn(
-                  "flex min-h-0 min-w-0 flex-col overflow-hidden bg-background-secondary",
-                  commandGridMode !== "single" && !stageMaximized
-                    ? "w-[380px] shrink-0 border-l border-border-outline"
-                    : "flex-1",
+                  "box-border flex min-h-0 flex-col overflow-hidden bg-background-secondary",
+                  stageOpen && stageMaximized
+                    ? "hidden"
+                    : stageOpen
+                      ? "shrink-0"
+                      : "odk-shell-chat--expanded w-auto flex-1 border-r-0",
                 )}
-                aria-label="Live stage"
-                data-testid="precision-live-stage"
+                style={
+                  stageOpen && !stageMaximized
+                    ? { width: chatSplitWidth }
+                    : undefined
+                }
+                aria-label={t("nav.chat")}
+                data-testid="precision-chat-column"
               >
-                <DetailPane
-                  density="dense"
-                  expanded={stageMaximized}
-                  onToggleExpanded={() => setStageMaximized((prev) => !prev)}
-                  onClose={handleToggleStage}
-                >
-                  <DetailBar>
-                    <DetailTabs
-                      label={isZh ? "侧面板" : "Side panel"}
-                      testId="precision-stage-tab"
-                      items={visibleStageTabs(
-                        shownStageTab,
-                        hasStageProfile,
-                        hideStageTerminal,
-                        stageTabCounts?.task,
-                      ).map((id) => ({
-                        id,
-                        label: stageTabLabel(id, isZh),
-                        count: id === "task" ? stageTabCounts?.task : undefined,
-                      }))}
-                      value={shownStageTab}
-                      onChange={handleSelectStageTab}
-                    />
-                  </DetailBar>
-                </DetailPane>
-
-                <div
-                  className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-surface"
-                  role="tabpanel"
-                  data-testid={`precision-stage-panel-${shownStageTab}`}
-                >
-                  {renderStageContent()}
-                </div>
+                {renderChat ? (
+                  renderChat({
+                    activeThread,
+                    activeStageTab: shownStageTab,
+                    onSelectStageTab: handleSelectStageTab,
+                    stageOpen,
+                    onToggleStage: handleToggleStage,
+                    onOpenSideBySide:
+                      typeof window !== "undefined" &&
+                      window.innerWidth >= SIDE_BY_SIDE_MIN_WIDTH
+                        ? handleToggleStackMode
+                        : undefined,
+                    onUnifiedViewerOpenChange: handleUnifiedViewerOpenChange,
+                    closeUnifiedViewerNonce,
+                  })
+                ) : (
+                  <div className={SLOT_EMPTY_CLASS}>{t("nav.chat")}</div>
+                )}
               </section>
-            ) : (
-              chatAside
-            )}
-          </div>
-        ) : (
-          <div
-            className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden"
-            data-testid={`precision-view-${activeNav}`}
-          >
-            {activeNav === "tasks" ? (
-              renderMultiList ? (
-                renderMultiList({
-                  activeThread,
-                  onOpenThread: handleOpenThreadById,
-                  onNewTask,
-                })
-              ) : (
-                <div className={SLOT_EMPTY_CLASS}>{t("nav.tasks")}</div>
-              )
-            ) : activeNav === "docs" ? (
-              renderTaskDoc ? (
-                renderTaskDoc({
-                  mode: "doc",
-                  activeThread,
-                  surface: "nav",
-                })
-              ) : (
-                <div className={SLOT_EMPTY_CLASS}>
-                  {t("nav.docsCanvas")}
+              </>
+              )}
+
+              {stageOpen && !stageMaximized && commandGridMode === "single" ? (
+                <div
+                  role="separator"
+                  aria-orientation="vertical"
+                  aria-label={
+                    isZh ? "拖动调整对话与工作区宽度" : "Resize chat and stage panes"
+                  }
+                  aria-valuemin={PRECISION_CHAT_COLUMN_MIN_WIDTH}
+                  aria-valuenow={chatSplitWidth}
+                  tabIndex={0}
+                  title={
+                    isZh
+                      ? "拖动调整宽度（双击恢复默认）"
+                      : "Drag to resize (double-click to reset)"
+                  }
+                  data-testid="precision-chat-stage-resizer"
+                  onPointerDown={handleSplitPointerDown}
+                  onPointerMove={handleSplitPointerMove}
+                  onPointerUp={finishSplitDrag}
+                  onPointerCancel={finishSplitDrag}
+                  onDoubleClick={handleSplitDoubleClick}
+                  onKeyDown={handleSplitKeyDown}
+                  className="group relative z-10 -mx-1 flex w-2 shrink-0 cursor-col-resize touch-none select-none items-center justify-center focus:outline-none"
+                >
+                  <span
+                    aria-hidden="true"
+                    className={cn(
+                      "h-full transition-colors",
+                      resizingSplit
+                        ? "w-[2px] bg-brand"
+                        : "w-px bg-border-outline group-hover:w-[2px] group-hover:bg-brand/60 group-focus-visible:w-[2px] group-focus-visible:bg-brand",
+                    )}
+                  />
                 </div>
-              )
-            ) : activeNav === "files" ? (
-              renderFiles ? (
-                renderFiles({
-                  activeThread,
-                  surface: "nav",
-                  onOpenThread: handleOpenThreadById,
-                })
+              ) : null}
+
+              {stageOpen ? (
+                <section
+                  className={cn(
+                    "flex min-h-0 min-w-0 flex-col overflow-hidden bg-background-secondary",
+                    commandGridMode !== "single" && !stageMaximized
+                      ? "w-[380px] shrink-0 border-l border-border-outline"
+                      : "flex-1",
+                  )}
+                  aria-label="Live stage"
+                  data-testid="precision-live-stage"
+                >
+                  <DetailPane
+                    density="dense"
+                    expanded={stageMaximized}
+                    onToggleExpanded={() => setStageMaximized((prev) => !prev)}
+                    onClose={handleToggleStage}
+                  >
+                    <DetailBar>
+                      <DetailTabs
+                        label={isZh ? "侧面板" : "Side panel"}
+                        testId="precision-stage-tab"
+                        items={visibleStageTabs(
+                          shownStageTab,
+                          hasStageProfile,
+                          hideStageTerminal,
+                          stageTabCounts?.task,
+                        ).map((id) => ({
+                          id,
+                          label: stageTabLabel(id, isZh),
+                          count: id === "task" ? stageTabCounts?.task : undefined,
+                        }))}
+                        value={shownStageTab}
+                        onChange={handleSelectStageTab}
+                      />
+                    </DetailBar>
+                  </DetailPane>
+
+                  <div
+                    className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-surface"
+                    role="tabpanel"
+                    data-testid={`precision-stage-panel-${shownStageTab}`}
+                  >
+                    {renderStageContent()}
+                  </div>
+                </section>
               ) : (
-                <div className={SLOT_EMPTY_CLASS}>{t("nav.files")}</div>
-              )
-            ) : renderSettings ? (
-              renderSettings({ onClose: () => handleSelectNav("chat") })
-            ) : (
-              <div className={SLOT_EMPTY_CLASS}>{t("nav.settings")}</div>
-            )}
-          </div>
-        )}
-      </main>
+                chatAside
+              )}
+            </div>
+          ) : (
+            <div
+              className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden"
+              data-testid={`precision-view-${activeNav}`}
+            >
+              {activeNav === "tasks" ? (
+                renderMultiList ? (
+                  renderMultiList({
+                    activeThread,
+                    onOpenThread: handleOpenThreadById,
+                    onNewTask,
+                  })
+                ) : (
+                  <div className={SLOT_EMPTY_CLASS}>{t("nav.tasks")}</div>
+                )
+              ) : activeNav === "docs" ? (
+                renderTaskDoc ? (
+                  renderTaskDoc({
+                    mode: "doc",
+                    activeThread,
+                    surface: "nav",
+                  })
+                ) : (
+                  <div className={SLOT_EMPTY_CLASS}>
+                    {t("nav.docsCanvas")}
+                  </div>
+                )
+              ) : activeNav === "files" ? (
+                renderFiles ? (
+                  renderFiles({
+                    activeThread,
+                    surface: "nav",
+                    onOpenThread: handleOpenThreadById,
+                  })
+                ) : (
+                  <div className={SLOT_EMPTY_CLASS}>{t("nav.files")}</div>
+                )
+              ) : renderSettings ? (
+                renderSettings({ onClose: () => handleSelectNav("chat") })
+              ) : (
+                <div className={SLOT_EMPTY_CLASS}>{t("nav.settings")}</div>
+              )}
+            </div>
+          )}
+        </main>
+      </AppSheet>
 
       <PrecisionWorkspaceEditDialogs
         target={editingWorkspace}
