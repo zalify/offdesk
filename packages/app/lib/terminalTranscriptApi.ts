@@ -218,6 +218,14 @@ function isLessThan(a: [number, number], b: [number, number]): boolean {
   return isOffsetIdLessThan(a, b);
 }
 
+export function isSyntheticLiveMessageId(id: string): boolean {
+  return id.startsWith("live-");
+}
+
+export function isLocalPlaceholderMessageId(id: string): boolean {
+  return id.startsWith("optimistic-") || id.startsWith("live-");
+}
+
 export function findLastConfirmedMessage(
   messages: readonly TerminalTranscriptMessage[],
 ): TerminalTranscriptMessage | undefined {
@@ -364,6 +372,102 @@ export function shouldPruneOptimisticMessage(
   return false;
 }
 
+/**
+ * Decide whether a temporary `live-*` streaming placeholder should be retired
+ * given the newly-arrived canonical transcript messages (`newCanonical`) and
+ * the full confirmed canonical set (`confirmed`):
+ * - Never drops a live placeholder when `confirmed` has no canonical messages
+ *   covering it yet (e.g. a background poll returning stale on-disk history
+ *   before the new turn flushes to JSONL).
+ * - Cleanly replaces `live-seq-*` user messages when a canonical user message
+ *   matches (or any new canonical agent message arrives).
+ * - Cleanly replaces `live-tool-*` and `live-agent-turn-*` placeholders as
+ *   soon as canonical tool/agent messages arrive for the turn so zero duplicate
+ *   bubbles ever appear.
+ */
+export function shouldPruneLiveMessage(
+  live: TerminalTranscriptMessage,
+  confirmed: readonly TerminalTranscriptMessage[],
+  newCanonical: readonly TerminalTranscriptMessage[],
+): boolean {
+  if (!isSyntheticLiveMessageId(live.id)) return false;
+  const liveAt = typeof live.at_ms === "number" ? live.at_ms : null;
+  const hasNewCanonicalAgent = newCanonical.some((c) => c.role === "agent");
+  const hasNewCanonicalTool = newCanonical.some((c) => c.role === "tool");
+
+  if (live.role === "user") {
+    if (hasNewCanonicalAgent) return true;
+    const liveSeqSuffix = live.id.startsWith("live-seq-")
+      ? live.id.slice("live-seq-".length)
+      : null;
+    for (const c of newCanonical) {
+      if (c.role === "user" && matchesOptimisticUserPrompt(c.text, live.text)) {
+        return true;
+      }
+      if (liveSeqSuffix && c.id === `seq-${liveSeqSuffix}`) {
+        return true;
+      }
+    }
+    for (const c of confirmed) {
+      if (isLocalPlaceholderMessageId(c.id)) continue;
+      if (liveSeqSuffix && c.id === `seq-${liveSeqSuffix}`) {
+        return true;
+      }
+      if (liveAt !== null && typeof c.at_ms === "number") {
+        if (
+          c.role === "user" &&
+          matchesOptimisticUserPrompt(c.text, live.text) &&
+          c.at_ms >= liveAt - 10_000
+        ) {
+          return true;
+        }
+        if (c.role === "user" && c.at_ms >= liveAt + STALE_OPTIMISTIC_NEWER_USER_MS) {
+          return true;
+        }
+        if (c.at_ms >= liveAt + STALE_OPTIMISTIC_NEWER_ACTIVITY_MS) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  if (live.role === "tool") {
+    if (hasNewCanonicalAgent || hasNewCanonicalTool) return true;
+    for (const c of confirmed) {
+      if (isLocalPlaceholderMessageId(c.id)) continue;
+      if (liveAt !== null && typeof c.at_ms === "number") {
+        if (c.role === "agent" && c.at_ms >= liveAt - 2_000) return true;
+        if (c.role === "user" && c.at_ms >= liveAt + 2_000) return true;
+        if (c.at_ms >= liveAt + STALE_OPTIMISTIC_NEWER_ACTIVITY_MS) return true;
+      }
+    }
+    return false;
+  }
+
+  // live.role === "agent"
+  if (hasNewCanonicalAgent) return true;
+  const liveTrim = live.text.trim();
+  for (const c of confirmed) {
+    if (isLocalPlaceholderMessageId(c.id)) continue;
+    if (liveAt !== null && typeof c.at_ms === "number") {
+      if (c.role === "agent" && c.at_ms >= liveAt - 5_000) {
+        if (
+          !liveTrim ||
+          c.text.trim() === liveTrim ||
+          c.text.trim().startsWith(liveTrim) ||
+          liveTrim.startsWith(c.text.trim())
+        ) {
+          return true;
+        }
+      }
+      if (c.role === "user" && c.at_ms >= liveAt + 2_000) return true;
+      if (c.at_ms >= liveAt + STALE_OPTIMISTIC_NEWER_ACTIVITY_MS) return true;
+    }
+  }
+  return false;
+}
+
 export function mergeTranscriptMessages(
   existing: TerminalTranscriptMessage[],
   incoming: TerminalTranscriptMessage[],
@@ -389,17 +493,22 @@ export function mergeTranscriptMessages(
     return incoming.length > maxMessages ? incoming.slice(-maxMessages) : incoming;
   }
 
-  // Drop optimistic placeholders that have now been confirmed (or superseded by
-  // newer confirmed conversation turns) so stale bubbles never linger below newer
-  // messages with an infinite "Sending..." indicator.
+  // Drop optimistic and temporary `live-*` streaming placeholders that have now
+  // been confirmed or superseded by canonical transcript messages so duplicate
+  // bubbles never appear.
   const confirmedMessages = [
-    ...existing.filter((m) => !m.id.startsWith("optimistic-")),
-    ...incoming.filter((m) => !m.id.startsWith("optimistic-")),
+    ...existing.filter((m) => !isLocalPlaceholderMessageId(m.id)),
+    ...incoming.filter((m) => !isLocalPlaceholderMessageId(m.id)),
   ];
+  const newCanonical = incoming.filter(
+    (m) => !isLocalPlaceholderMessageId(m.id) && !existingIds.has(m.id),
+  );
   const prunedExisting =
     confirmedMessages.length > 0
       ? existing.filter(
-          (m) => !shouldPruneOptimisticMessage(m, confirmedMessages),
+          (m) =>
+            !shouldPruneOptimisticMessage(m, confirmedMessages) &&
+            !shouldPruneLiveMessage(m, confirmedMessages, newCanonical),
         )
       : existing;
 
@@ -408,13 +517,22 @@ export function mergeTranscriptMessages(
   if (unseenIncoming.length === 0) return prunedExisting;
 
   // Check if any unseen incoming message predates our existing tail (e.g. a
-  // full-history HTTP fetch completing after a late WS delta already arrived).
+  // full-history HTTP fetch completing after a late WS delta already arrived)
+  // OR if canonical incoming messages arrived while live/optimistic placeholders
+  // sit at the tail (so canonical messages stay ordered BEFORE trailing placeholders).
+  const hasTrailingPlaceholders =
+    prunedExisting.length > 0 &&
+    isLocalPlaceholderMessageId(prunedExisting[prunedExisting.length - 1].id);
+  const hasCanonicalIncoming = unseenIncoming.some(
+    (m) => !isLocalPlaceholderMessageId(m.id),
+  );
   const needsSort =
-    lastExisting !== null &&
-    unseenIncoming.some((m) => {
-      const parsed = parseOffsetId(m.id);
-      return parsed !== null && isLessThan(parsed, lastExisting);
-    });
+    (lastExisting !== null &&
+      unseenIncoming.some((m) => {
+        const parsed = parseOffsetId(m.id);
+        return parsed !== null && isLessThan(parsed, lastExisting);
+      })) ||
+    (hasTrailingPlaceholders && hasCanonicalIncoming);
 
   let combined: TerminalTranscriptMessage[];
   if (!needsSort) {
@@ -424,19 +542,28 @@ export function mergeTranscriptMessages(
       msg: TerminalTranscriptMessage;
       key: [number, number];
     }> = [];
-    const nonOffsetTrailing: TerminalTranscriptMessage[] = [];
+    const nonOffsetCanonical: TerminalTranscriptMessage[] = [];
+    const trailingPlaceholders: TerminalTranscriptMessage[] = [];
     for (const msg of [...prunedExisting, ...unseenIncoming]) {
+      if (isLocalPlaceholderMessageId(msg.id)) {
+        trailingPlaceholders.push(msg);
+        continue;
+      }
       const parsed = parseOffsetId(msg.id);
       if (parsed) {
         withOffsets.push({ msg, key: parsed });
       } else {
-        nonOffsetTrailing.push(msg);
+        nonOffsetCanonical.push(msg);
       }
     }
     withOffsets.sort((a, b) =>
       a.key[0] !== b.key[0] ? a.key[0] - b.key[0] : a.key[1] - b.key[1],
     );
-    combined = [...withOffsets.map((item) => item.msg), ...nonOffsetTrailing];
+    combined = [
+      ...withOffsets.map((item) => item.msg),
+      ...nonOffsetCanonical,
+      ...trailingPlaceholders,
+    ];
   }
 
   return combined.length > maxMessages ? combined.slice(-maxMessages) : combined;
@@ -508,8 +635,16 @@ export function applyTranscriptTail(
     }
   }
   const confirmed = [...snapshot, ...newer];
+  const existingCanonicalIds = new Set(
+    existing.filter((m) => !isLocalPlaceholderMessageId(m.id)).map((m) => m.id),
+  );
+  const newCanonical = confirmed.filter(
+    (m) => !isLocalPlaceholderMessageId(m.id) && !existingCanonicalIds.has(m.id),
+  );
   const waiting = unsent.filter(
-    (m) => !shouldPruneOptimisticMessage(m, confirmed),
+    (m) =>
+      !shouldPruneOptimisticMessage(m, confirmed) &&
+      !shouldPruneLiveMessage(m, confirmed, newCanonical),
   );
   const next = opts.reset
     ? [...older, ...snapshot]

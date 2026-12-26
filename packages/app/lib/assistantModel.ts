@@ -7,6 +7,7 @@ import {
   type SemanticToolDisplay,
 } from "@/components/agentActivityModel";
 import { parseRemoteFileHref } from "./artifactSegments";
+import { stripOaiMemCitations } from "./precisionChatMarkdown";
 import type { BotSleepState, TerminalBot, WorkItem } from "./terminalBotsApi";
 import type { TerminalPlanStep, TerminalTranscriptMessage, TerminalTranscriptQuestion } from "./terminalTranscriptApi";
 import { THEMES, type ThemeScheme } from "./themes";
@@ -389,7 +390,7 @@ export function activityAt(bot: Pick<TerminalBot, "last_at" | "updated_at" | "cr
 
 /** One quiet line for the list: markdown stripped, whitespace collapsed. */
 export function plainPreview(text: string): string {
-  const first = text
+  const first = stripOaiMemCitations(text)
     .replace(OWNER_PREFIX, "")
     .replace(/```[\s\S]*?```/g, " ")
     .split("\n")
@@ -643,7 +644,8 @@ function idKey(kind: "draft" | "database", ref: string): string {
 export function extractArtifactRefs(raw: string): ArtifactRef[] {
   if (!raw) return [];
   // The terminal's own escapes (OSC 8 hyperlinks, colours) are not part of the words.
-  const text = raw.replace(/\u001b\][^\u0007\u001b]*(?:\u0007|\u001b\\)/g, "").replace(/\u001b\[[0-9;]*m/g, "");
+  const withoutCitations = stripOaiMemCitations(raw);
+  const text = withoutCitations.replace(/\u001b\][^\u0007\u001b]*(?:\u0007|\u001b\\)/g, "").replace(/\u001b\[[0-9;]*m/g, "");
   const found: ArtifactRef[] = [];
   const add = (ref: ArtifactRef) => found.push(ref);
 
@@ -704,7 +706,9 @@ const CLI_LINE_RES = [
  * `⬇ name (size)  /path`): the card replaces the line, the surrounding words stay.
  */
 export function stripArtifactLines(raw: string): string {
-  const clean = raw.replace(/\u001b\][^\u0007\u001b]*(?:\u0007|\u001b\\)/g, "").replace(/\u001b\[[0-9;]*m/g, "");
+  const clean = stripOaiMemCitations(raw)
+    .replace(/\u001b\][^\u0007\u001b]*(?:\u0007|\u001b\\)/g, "")
+    .replace(/\u001b\[[0-9;]*m/g, "");
   const kept = clean.split(/\r?\n/).filter((line) => !CLI_LINE_RES.some((re) => re.test(line)));
   return kept.join("\n").replace(/\n{3,}/g, "\n\n").trim();
 }

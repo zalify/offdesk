@@ -4,6 +4,7 @@ import type {
   LocalAgentTaskRecord,
   TerminalInfo,
 } from "@offdesk/shared";
+import { stripOaiMemCitations } from "./precisionChatMarkdown";
 import type { TerminalTranscriptMessage } from "./terminalTranscriptApi";
 
 export type ThreadLiveActivityState = "working" | "waiting" | "error";
@@ -276,7 +277,7 @@ function extractRecentToolMessage(
 }
 
 function extractFirstSentence(raw?: string | null): string {
-  const cleaned = cleanSingleLine(raw)
+  const cleaned = cleanSingleLine(raw ? stripOaiMemCitations(raw) : raw)
     // Strip inline Markdown syntax so raw backticks/bold never leak into plain-text pills
     .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
     .replace(/[`*_~]/g, "");
@@ -338,11 +339,15 @@ export function buildThreadLiveActivityMap({
   const terminalsById = new Map(
     (hubSnapshot?.terminals ?? []).map((t) => [t.id, t]),
   );
+  const agentSessionsById = new Map(
+    (hubSnapshot?.agent_sessions ?? []).map((s) => [s.id, s]),
+  );
 
   for (const thread of threads) {
     const id = thread.id;
     const run = pickBestOpenRun(hubSnapshot?.agent_runs, id);
     const term = terminalsById.get(id);
+    const agentSession = agentSessionsById.get(id);
     const fullMsgs = transcriptsByThread[id];
     const msgs =
       fullMsgs && fullMsgs.length > 0
@@ -374,12 +379,15 @@ export function buildThreadLiveActivityMap({
       openRequest ||
       termNeedsAttention ||
       run?.status === "waiting" ||
+      agentSession?.status === "asked" ||
       waitingOnQuestionCard
     ) {
       const asks: ThreadLiveActivity["asks"] =
         openRequest?.kind === "approval" || (!openRequest && term?.attention === "confirmation")
           ? "approval"
-          : openRequest?.kind === "question" || waitingOnQuestionCard
+          : openRequest?.kind === "question" ||
+              waitingOnQuestionCard ||
+              agentSession?.status === "asked"
             ? "question"
             : "other";
       const prompt = cleanSingleLine(
@@ -426,7 +434,27 @@ export function buildThreadLiveActivityMap({
       continue;
     }
 
+    if (agentSession?.status === "error") {
+      map.set(id, {
+        state: "error",
+        summary: isZh ? "执行异常" : "Session error",
+        startedAtMs: null,
+      });
+      continue;
+    }
+
     if (recentlyInterrupted && !isSending) {
+      continue;
+    }
+
+    // Structured `agent_sessions` report authoritative turn status directly from
+    // Hub/ACP (`working` / `starting` / `idle`). When idle and there is no fresh
+    // optimistic local send pending, do not keep spinning on an older tail line.
+    const structuredWorking =
+      agentSession?.status === "working" || agentSession?.status === "starting";
+    const structuredAuthoritativeIdle =
+      agentSession?.status === "idle" && !isSending && pendingSince === null;
+    if (structuredAuthoritativeIdle) {
       continue;
     }
 
@@ -491,6 +519,7 @@ export function buildThreadLiveActivityMap({
 
     if (
       isSending ||
+      structuredWorking ||
       runGenuinelyWorking ||
       hasFreshPending ||
       hasRecentTool ||
@@ -575,7 +604,10 @@ export function buildThreadLiveActivityMap({
       if (!summary) {
         if (isSending) {
           summary = isZh ? "正在发送消息…" : "Sending message…";
-        } else if (run?.status === "starting") {
+        } else if (
+          run?.status === "starting" ||
+          agentSession?.status === "starting"
+        ) {
           summary = isZh ? "正在启动智能体…" : "Starting agent…";
         } else {
           summary = isZh ? "正在思考与执行…" : "Thinking & working…";

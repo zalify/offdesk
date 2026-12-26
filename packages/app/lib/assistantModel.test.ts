@@ -432,6 +432,30 @@ describe("raw CLI lines behind cards", () => {
     const only = buildThreadItems([{ id: "1:0", role: "agent", text: `saved draft ${DRAFT_ID.slice(0, 8)} [r] "T"` }]);
     expect(only[0]).toMatchObject({ kind: "assistant", text: "" });
   });
+
+  it("strips Codex <oai-mem-citation> XML from assistant replies and list previews while preserving fenced code", () => {
+    const withCitation = [
+      "<oai-mem-citation>",
+      "<citation_entries>MEMORY.md:1-5</citation_entries>",
+      "<rollout_ids>abc-123</rollout_ids>",
+      "</oai-mem-citation>",
+      "",
+      "**结论**：Wave 3 已就绪。",
+    ].join("\n");
+
+    expect(plainPreview(withCitation)).toBe("结论：Wave 3 已就绪。");
+    expect(stripArtifactLines(withCitation)).toBe("**结论**：Wave 3 已就绪。");
+    const items = buildThreadItems([
+      { id: "10:0", role: "agent", text: withCitation },
+    ]);
+    expect(items[0]).toMatchObject({
+      kind: "assistant",
+      text: "**结论**：Wave 3 已就绪。",
+    });
+
+    const inCode = "```xml\n<oai-mem-citation><rollout_ids>keep</rollout_ids></oai-mem-citation>\n```";
+    expect(stripArtifactLines(inCode)).toContain("<oai-mem-citation>");
+  });
 });
 
 describe("Chinese step verbs", () => {

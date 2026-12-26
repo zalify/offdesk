@@ -127,6 +127,13 @@ const HUB_ONLY_PREFIXES = [
 export function unwrapHubWsFrame(
   raw: Record<string, unknown>,
 ): UnwrappedHubEvent {
+  // Direct (non-enveloped) frames carry a top-level `type` (including
+  // `agent_session_event`, which ALSO has a nested `event: { type, ... }` payload).
+  // Sequenced Hub envelopes `{ seq, event: { type, ... } }` never have a top-level `type`.
+  const directType = typeof raw.type === "string" ? raw.type : null;
+  if (directType) {
+    return { seq: null, eventType: directType, payload: raw };
+  }
   const seq =
     typeof raw.seq === "number" && Number.isFinite(raw.seq) ? raw.seq : null;
   const nested =
@@ -137,8 +144,7 @@ export function unwrapHubWsFrame(
   if (nested && typeof nested.type === "string") {
     return { seq, eventType: nested.type, payload: nested };
   }
-  const directType = typeof raw.type === "string" ? raw.type : null;
-  return { seq, eventType: directType, payload: raw };
+  return { seq, eventType: null, payload: raw };
 }
 
 function extractTerminalId(payload: Record<string, unknown>): string | null {
@@ -166,6 +172,26 @@ export function routeHubWsEvent(raw: Record<string, unknown>): RoutedHubEvent {
   const { seq, eventType, payload } = unwrapHubWsFrame(raw);
   if (!eventType || IGNORED_EVENT_TYPES.has(eventType)) {
     return { kind: "ignore", seq, eventType };
+  }
+
+  if (
+    eventType === "agent_session_event" &&
+    typeof payload.session_id === "string"
+  ) {
+    // High-frequency live ACP streaming events (`agent_message_chunk`, `tool_call`,
+    // `tool_call_update`, `user_message`, `thought_chunk`, `turn_ended`, `error`)
+    // are consumed directly via `subscribeBotSyncEvents` in `usePrecisionTranscripts`
+    // without triggering full Hub REST reloads on every streamed chunk.
+    const innerType =
+      payload.event &&
+      typeof payload.event === "object" &&
+      !Array.isArray(payload.event) &&
+      typeof (payload.event as Record<string, unknown>).type === "string"
+        ? ((payload.event as Record<string, unknown>).type as string)
+        : null;
+    if (innerType !== "question" && innerType !== "question_resolved") {
+      return { kind: "ignore", seq, eventType };
+    }
   }
 
   if (

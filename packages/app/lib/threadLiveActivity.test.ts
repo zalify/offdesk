@@ -769,4 +769,82 @@ describe("buildThreadLiveActivityMap", () => {
     });
     expect(after.has("t-geo")).toBe(false);
   });
+
+  it("reflects structured agent_sessions working/asked/idle transitions immediately and strips oai-mem-citation from interim summaries", () => {
+    const thread = makeThread("sess-structured", "GEO", now - 2_000);
+    const makeSnap = (status: "working" | "starting" | "asked" | "idle"): BrowserStateSnapshot => ({
+      snapshot_seq: 11,
+      machines: [],
+      terminals: [],
+      machine_stats: [],
+      control_leases: [],
+      agent_runs: [],
+      agent_sessions: [
+        {
+          id: "sess-structured",
+          machine_id: "mac-1",
+          agent_kind: "codex",
+          cwd: "/work/geo",
+          title: "GEO",
+          status,
+          auto_run: true,
+          last_event_seq: 12,
+          created_at_ms: now - 60_000,
+        },
+      ],
+    });
+
+    const working = buildThreadLiveActivityMap({
+      threads: [thread],
+      hubSnapshot: makeSnap("working"),
+      transcriptsByThread: {
+        "sess-structured": [
+          {
+            id: "live-tool-t1",
+            role: "tool",
+            tool_name: "read_file",
+            text: JSON.stringify({ Path: "/work/geo/report.md" }),
+            at_ms: now - 500,
+          },
+        ],
+      },
+      isZh: true,
+      nowMs: now,
+    });
+    expect(working.get("sess-structured")).toMatchObject({
+      state: "working",
+      summary: "正在读取 report.md",
+      isTooling: true,
+    });
+
+    const asked = buildThreadLiveActivityMap({
+      threads: [thread],
+      hubSnapshot: makeSnap("asked"),
+      transcriptsByThread: {},
+      isZh: true,
+      nowMs: now,
+    });
+    expect(asked.get("sess-structured")).toMatchObject({
+      state: "waiting",
+      asks: "question",
+    });
+
+    const idle = buildThreadLiveActivityMap({
+      threads: [thread],
+      hubSnapshot: makeSnap("idle"),
+      transcriptsByThread: {
+        "sess-structured": [
+          {
+            id: "live-seq-5",
+            role: "user",
+            text: "hi",
+            at_ms: now - 2_000,
+          },
+        ],
+      },
+      isZh: true,
+      nowMs: now,
+    });
+    expect(idle.has("sess-structured")).toBe(false);
+  });
 });

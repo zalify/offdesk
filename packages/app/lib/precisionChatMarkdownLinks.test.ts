@@ -5,6 +5,7 @@ import {
   simplifyLinksInHtml,
   simplifyUrlLabel,
   splitSafeMarkdownBlocks,
+  stripOaiMemCitations,
 } from "./precisionChatMarkdown";
 
 describe("simplifyUrlLabel", () => {
@@ -272,5 +273,67 @@ describe("renderSafeMarkdownHtml safe <br> rendering", () => {
     expect(html).toContain("&lt;script&gt;alert(1)&lt;/script&gt;");
     expect(html).toContain("&lt;img src=&quot;x&quot; onerror=&quot;alert(1)&quot;&gt;");
     expect(html).toContain("&lt;div&gt;a&lt;br&gt;b&lt;/div&gt;");
+  });
+});
+
+describe("stripOaiMemCitations & renderSafeMarkdownHtml Codex citation stripping", () => {
+  it("strips multiline <oai-mem-citation> blocks from prose and rendered HTML", () => {
+    const raw = [
+      "这里是最终结论。",
+      "",
+      "<oai-mem-citation>",
+      "  <citation_entries>",
+      "    MEMORY.md:10-24|note=[wave3 rollout]",
+      "  </citation_entries>",
+      "  <rollout_ids>",
+      "    019d74b0-1234-7000-8000-abcdef123456",
+      "  </rollout_ids>",
+      "</oai-mem-citation>",
+    ].join("\n");
+
+    expect(stripOaiMemCitations(raw)).toBe("这里是最终结论。");
+    const html = renderSafeMarkdownHtml(raw);
+    expect(html).toContain("这里是最终结论。");
+    expect(html).not.toContain("oai-mem-citation");
+    expect(html).not.toContain("citation_entries");
+    expect(html).not.toContain("rollout_ids");
+  });
+
+  it("strips <oai-mem-citation> blocks with blank lines even in long (>400 chars) streaming replies", () => {
+    const body = "详细分析结果：".repeat(80);
+    const raw = `${body}\n\n<oai-mem-citation>\n\n<citation_entries>\nfoo\n</citation_entries>\n\n<rollout_ids>\nid-1\n</rollout_ids>\n</oai-mem-citation>`;
+    const html = renderSafeMarkdownHtml(raw);
+    expect(html).toContain("详细分析结果：");
+    expect(html).not.toContain("oai-mem-citation");
+    expect(html).not.toContain("citation_entries");
+  });
+
+  it("preserves <oai-mem-citation> inside fenced code blocks and inline code spans", () => {
+    const md = [
+      "行内示例：`<oai-mem-citation><rollout_ids>r1</rollout_ids></oai-mem-citation>`",
+      "",
+      "```xml",
+      "<oai-mem-citation>",
+      "  <citation_entries>MEMORY.md</citation_entries>",
+      "</oai-mem-citation>",
+      "```",
+      "",
+      "~~~xml",
+      "<oai-mem-citation><rollout_ids>tilde</rollout_ids></oai-mem-citation>",
+      "~~~",
+      "",
+      "真实尾部清理：",
+      "<oai-mem-citation><rollout_ids>should-be-removed</rollout_ids></oai-mem-citation>",
+    ].join("\n");
+
+    const cleaned = stripOaiMemCitations(md);
+    expect(cleaned).toContain("`<oai-mem-citation><rollout_ids>r1</rollout_ids></oai-mem-citation>`");
+    expect(cleaned).toContain("<citation_entries>MEMORY.md</citation_entries>");
+    expect(cleaned).toContain("<rollout_ids>tilde</rollout_ids>");
+    expect(cleaned).not.toContain("should-be-removed");
+
+    const html = renderSafeMarkdownHtml(md);
+    expect(html).toContain("&lt;oai-mem-citation&gt;");
+    expect(html).not.toContain("should-be-removed");
   });
 });

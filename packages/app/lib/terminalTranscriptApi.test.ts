@@ -243,4 +243,63 @@ describe("a conversation never shows with a piece missing", () => {
       mergeTranscriptMessages([staleOpt], tail).map((m) => m.id),
     ).toEqual(["1417885:0", "1420833:0"]);
   });
+
+  it("preserves in-flight live-* streaming placeholders before disk flushes, keeps canonical user ordered before streaming reply, and replaces all live-* on canonical finish", () => {
+    const t0 = 1_700_000_000_000;
+    const streaming: TerminalTranscriptMessage[] = [
+      { id: "100:0", role: "user", text: "hi", at_ms: t0 - 60_000 },
+      { id: "200:0", role: "agent", text: "hello", at_ms: t0 - 55_000 },
+      { id: "live-seq-5", role: "user", text: "hi", at_ms: t0 },
+      { id: "live-agent-turn-6", role: "agent", text: "Streaming reply...", at_ms: t0 + 200 },
+    ];
+
+    // 1. Stale poll returning only already-known history must NOT drop in-flight live-* bubbles
+    const staleTail = applyTranscriptTail(
+      streaming,
+      [
+        { id: "100:0", role: "user", text: "hi", at_ms: t0 - 60_000 },
+        { id: "200:0", role: "agent", text: "hello", at_ms: t0 - 55_000 },
+      ],
+      { readTo: "200:0" },
+    );
+    expect(staleTail.map((m) => m.id)).toEqual([
+      "100:0",
+      "200:0",
+      "live-seq-5",
+      "live-agent-turn-6",
+    ]);
+
+    // 2. Partial flush (canonical user landed, assistant still streaming): replaces live-seq-5
+    //    and keeps canonical user ordered BEFORE live-agent-turn-6
+    const partial = mergeTranscriptMessages(streaming, [
+      { id: "200:0", role: "agent", text: "hello", at_ms: t0 - 55_000 },
+      { id: "300:0", role: "user", text: "hi", at_ms: t0 + 10 },
+    ]);
+    expect(partial.map((m) => m.id)).toEqual([
+      "100:0",
+      "200:0",
+      "300:0",
+      "live-agent-turn-6",
+    ]);
+
+    // 3. Full flush (canonical assistant landed): cleanly replaces live-agent-turn-6 with ZERO duplicates
+    const done = mergeTranscriptMessages(partial, [
+      { id: "300:0", role: "user", text: "hi", at_ms: t0 + 10 },
+      { id: "400:0", role: "agent", text: "Streaming reply complete.", at_ms: t0 + 500 },
+    ]);
+    expect(done.map((m) => m.id)).toEqual(["100:0", "200:0", "300:0", "400:0"]);
+
+    // 4. Hub `seq-*` fallback canonical messages also replace `live-*` cleanly
+    const seqFallback = mergeTranscriptMessages(
+      [
+        { id: "live-seq-1", role: "user", text: "ping", at_ms: t0 },
+        { id: "live-agent-turn-2", role: "agent", text: "pong", at_ms: t0 + 100 },
+      ],
+      [
+        { id: "seq-1", role: "user", text: "ping" },
+        { id: "seq-2", role: "agent", text: "pong" },
+      ],
+    );
+    expect(seqFallback.map((m) => m.id)).toEqual(["seq-1", "seq-2"]);
+  });
 });

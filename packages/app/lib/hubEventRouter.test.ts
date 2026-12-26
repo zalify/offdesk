@@ -28,6 +28,88 @@ describe("unwrapHubWsFrame & routeHubWsEvent", () => {
       eventType: "bot_ask_created",
       payload: { type: "bot_ask_created", terminal_id: "t2" },
     });
+
+    // Direct agent_session_event has BOTH top-level `type` AND nested `event: { type }`
+    // and must NOT be mis-unwrapped into the inner `agent_message_chunk`.
+    expect(
+      unwrapHubWsFrame({
+        type: "agent_session_event",
+        session_id: "sess-1",
+        seq: 5,
+        event: { type: "agent_message_chunk", text: "hi" },
+      }),
+    ).toEqual({
+      seq: null,
+      eventType: "agent_session_event",
+      payload: {
+        type: "agent_session_event",
+        session_id: "sess-1",
+        seq: 5,
+        event: { type: "agent_message_chunk", text: "hi" },
+      },
+    });
+
+    // Sequenced Hub envelope wrapping agent_session_event keeps envelope seq and outer payload.
+    expect(
+      unwrapHubWsFrame({
+        seq: 99,
+        event: {
+          type: "agent_session_event",
+          session_id: "sess-1",
+          seq: 5,
+          event: { type: "agent_message_chunk", text: "hi" },
+        },
+      }),
+    ).toEqual({
+      seq: 99,
+      eventType: "agent_session_event",
+      payload: {
+        type: "agent_session_event",
+        session_id: "sess-1",
+        seq: 5,
+        event: { type: "agent_message_chunk", text: "hi" },
+      },
+    });
+  });
+
+  it("ignores high-frequency streaming agent_session_event chunks while syncing questions and status updates", () => {
+    expect(
+      routeHubWsEvent({
+        seq: 100,
+        event: {
+          type: "agent_session_event",
+          session_id: "sess-1",
+          seq: 5,
+          event: { type: "agent_message_chunk", text: "hello" },
+        },
+      }),
+    ).toEqual({
+      kind: "ignore",
+      seq: 100,
+      eventType: "agent_session_event",
+    });
+
+    expect(
+      routeHubWsEvent({
+        seq: 101,
+        event: {
+          type: "agent_session_event",
+          session_id: "sess-1",
+          seq: 6,
+          event: { type: "question", request_id: "q1", prompt: "Continue?", options: [] },
+        },
+      }).kind,
+    ).toBe("state-sync");
+
+    expect(
+      routeHubWsEvent({
+        seq: 102,
+        event: {
+          type: "agent_session_updated",
+          session: { id: "sess-1", status: "working" },
+        },
+      }).kind,
+    ).toBe("state-sync");
   });
 
   it("routes enveloped transcript_delta and flags interactive questions for hub sync", () => {
