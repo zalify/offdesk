@@ -33,6 +33,9 @@ const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(150);
 const DEFAULT_AGY_IDLE_RELEASE_TIMEOUT: Duration = Duration::from_secs(15 * 60);
 /// Grace window after closing stdin on idle auto-release before force-killing.
 const IDLE_RELEASE_EXIT_GRACE: Duration = Duration::from_secs(2);
+/// Quiet window before an autonomous `agy acp` wakeup (cron/background task
+/// emitting `session/update` without `session/prompt`) settles back to `Idle`.
+const AUTONOMOUS_TURN_IDLE_SETTLE: Duration = Duration::from_secs(6);
 /// tool_call_update content is serialized into the event; cap it so a chatty
 /// tool can't flood the hub's event log.
 const TOOL_CALL_CONTENT_CAP: usize = 8 * 1024;
@@ -199,6 +202,7 @@ enum ActorMsg {
         rpc_id: u64,
     },
     IdleCheck(u64),
+    AutonomousIdleSettle(u64),
     SwarmUpdate(crate::agy_acp_swarm::SwarmSnapshot),
 }
 
@@ -646,6 +650,8 @@ impl AcpManager {
             idle_since: None,
             idle_release_timeout,
             idle_timer_seq: 0,
+            autonomous_working: false,
+            autonomous_settle_seq: 0,
             idle_released: false,
             reopening: false,
             next_generation: 2,
@@ -937,6 +943,10 @@ struct SessionActor {
     idle_since: Option<tokio::time::Instant>,
     idle_release_timeout: Option<Duration>,
     idle_timer_seq: u64,
+    /// True while an autonomous `agy acp` wakeup (cron/background task with no
+    /// in-flight `session/prompt`) has transitioned UI status to `Working`.
+    autonomous_working: bool,
+    autonomous_settle_seq: u64,
     /// True while the `agy acp` child was gracefully closed on idle timeout
     /// and the actor is parked waiting for the next Prompt to resume it.
     idle_released: bool,
@@ -980,6 +990,7 @@ impl SessionActor {
                     }
                 }
                 ActorMsg::IdleCheck(timer_seq) => self.on_idle_check(timer_seq).await,
+                ActorMsg::AutonomousIdleSettle(seq) => self.on_autonomous_idle_settle(seq).await,
                 ActorMsg::SwarmUpdate(snapshot) => self.on_swarm_update(snapshot).await,
             }
             if self.ended.load(Ordering::Acquire) {
@@ -1227,6 +1238,8 @@ impl SessionActor {
         };
         // Echo of the prompt: the event log is the full transcript.
         self.emit_event(AgentEvent::UserMessage { text }).await;
+        self.autonomous_working = false;
+        self.autonomous_settle_seq = self.autonomous_settle_seq.wrapping_add(1);
         self.clear_idle_timer();
         self.send_status(AgentSessionStatus::Working).await;
         self.send_request(
@@ -1421,9 +1434,35 @@ impl SessionActor {
             }
             // Autonomous `agy acp` wakeups (cron triggers, background command
             // completions, subagent replies) stream `session/update` without an
-            // incoming `session/prompt` RPC. Resetting the idle timer on every
-            // live update ensures we NEVER kill an agent mid-turn.
-            if self.agent_kind == AgentKind::Antigravity {
+            // incoming `session/prompt` RPC. Transition status to `Working` so
+            // the UI shows live execution, keep `idle_since` cleared, and settle
+            // cleanly back to `Idle` once tool calls finish and output quiets.
+            let is_turn_activity = matches!(
+                event,
+                AgentEvent::AgentMessageChunk { .. }
+                    | AgentEvent::ThoughtChunk { .. }
+                    | AgentEvent::ToolCall { .. }
+                    | AgentEvent::ToolCallUpdate { .. }
+            );
+            let has_pending_prompt = self
+                .pending
+                .values()
+                .any(|kind| matches!(kind, PendingRpc::Prompt));
+            if self.agent_kind == AgentKind::Antigravity && is_turn_activity && !has_pending_prompt
+            {
+                if self.current_status == AgentSessionStatus::Idle {
+                    self.autonomous_working = true;
+                    self.clear_idle_timer();
+                    self.send_status(AgentSessionStatus::Working).await;
+                }
+                if self.autonomous_working {
+                    if !self.active_tool_calls.is_empty() {
+                        self.autonomous_settle_seq = self.autonomous_settle_seq.wrapping_add(1);
+                    } else {
+                        self.schedule_autonomous_idle_settle();
+                    }
+                }
+            } else if self.agent_kind == AgentKind::Antigravity {
                 if !self.active_tool_calls.is_empty() {
                     self.clear_idle_timer();
                 } else if self.current_status == AgentSessionStatus::Idle {
@@ -1945,6 +1984,37 @@ impl SessionActor {
         });
     }
 
+    fn schedule_autonomous_idle_settle(&mut self) {
+        self.autonomous_settle_seq = self.autonomous_settle_seq.wrapping_add(1);
+        let seq = self.autonomous_settle_seq;
+        let self_tx = self.self_tx.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(AUTONOMOUS_TURN_IDLE_SETTLE).await;
+            let _ = self_tx.send(ActorMsg::AutonomousIdleSettle(seq)).await;
+        });
+    }
+
+    async fn on_autonomous_idle_settle(&mut self, seq: u64) {
+        if seq != self.autonomous_settle_seq || !self.autonomous_working {
+            return;
+        }
+        let has_pending_prompt = self
+            .pending
+            .values()
+            .any(|kind| matches!(kind, PendingRpc::Prompt));
+        if has_pending_prompt || !self.active_tool_calls.is_empty() {
+            return;
+        }
+        self.autonomous_working = false;
+        let status = if self.pending_question.is_some() {
+            AgentSessionStatus::Asked
+        } else {
+            AgentSessionStatus::Idle
+        };
+        self.send_status(status).await;
+        self.maybe_arm_idle_timer();
+    }
+
     async fn on_idle_check(&mut self, timer_seq: u64) {
         if timer_seq != self.idle_timer_seq {
             return;
@@ -1995,6 +2065,8 @@ impl SessionActor {
         );
         self.stop_swarm_observer();
         self.active_tool_calls.clear();
+        self.autonomous_working = false;
+        self.autonomous_settle_seq = self.autonomous_settle_seq.wrapping_add(1);
         self.idle_released = true;
         self.clear_idle_timer();
         let ChildProcess {
@@ -2016,6 +2088,8 @@ impl SessionActor {
         self.idle_released = false;
         self.reopening = true;
         self.clear_idle_timer();
+        self.autonomous_working = false;
+        self.autonomous_settle_seq = self.autonomous_settle_seq.wrapping_add(1);
         self.active_tool_calls.clear();
         self.background_task_tracker = None;
         self.pending.clear();
