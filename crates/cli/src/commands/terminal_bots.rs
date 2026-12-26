@@ -880,21 +880,83 @@ pub async fn restart(
     Ok(())
 }
 
+pub fn resolve_runtime_mode_args(
+    bot: Option<String>,
+    mode: Option<String>,
+    all: bool,
+) -> Result<(Option<String>, String), CliError> {
+    if all {
+        if bot.is_some() && mode.is_some() {
+            return Err(CliError::Usage(
+                "cannot pass both <BOT> and `--all`; use `offdesk bot runtime-mode --all <structured|pty>`"
+                    .into(),
+            ));
+        }
+        let target_mode = mode
+            .or(bot)
+            .ok_or_else(|| {
+                CliError::Usage(
+                    "missing target mode; use `offdesk bot runtime-mode --all <structured|pty>`"
+                        .into(),
+                )
+            })?
+            .trim()
+            .to_ascii_lowercase();
+        if target_mode != "structured" && target_mode != "pty" {
+            return Err(CliError::Usage(format!(
+                "invalid runtime mode '{target_mode}'; expected 'structured' or 'pty'"
+            )));
+        }
+        return Ok((None, target_mode));
+    }
+    let bot = bot.ok_or_else(|| {
+        CliError::Usage(
+            "missing <BOT>; pass a Bot @handle/id or `--all <structured|pty>`".into(),
+        )
+    })?;
+    let target_mode = mode
+        .ok_or_else(|| {
+            CliError::Usage(
+                "missing <MODE>; expected `structured` or `pty` (e.g. `offdesk bot runtime-mode <bot> structured`)"
+                    .into(),
+            )
+        })?
+        .trim()
+        .to_ascii_lowercase();
+    if target_mode != "structured" && target_mode != "pty" {
+        return Err(CliError::Usage(format!(
+            "invalid runtime mode '{target_mode}'; expected 'structured' or 'pty'"
+        )));
+    }
+    Ok((Some(bot), target_mode))
+}
+
+#[allow(clippy::too_many_arguments)]
 pub async fn runtime_mode(
     client: &HubClient,
-    bot: String,
-    mode: String,
+    bot: Option<String>,
+    mode: Option<String>,
+    all: bool,
+    wake: Option<bool>,
     carry_context: bool,
     force: bool,
     json_out: bool,
 ) -> Result<(), CliError> {
+    let (target_bot_arg, mode) = resolve_runtime_mode_args(bot, mode, all)?;
+    if target_bot_arg.is_none() {
+        return runtime_mode_all(client, &mode, wake, carry_context, force, json_out).await;
+    }
+    let bot = target_bot_arg.unwrap();
     let target = target_bot(client, Some(&bot)).await?;
     let path = format!("/terminal-bots/{}/runtime-mode", target.id);
-    let body = json!({
+    let mut body = json!({
         "mode": mode,
         "carry_context": carry_context,
         "force": force,
     });
+    if let Some(w) = wake {
+        body["wake"] = json!(w);
+    }
     let raw: Value = client
         .call_bot(
             Method::POST,
@@ -938,6 +1000,133 @@ pub async fn runtime_mode(
         "Switched Bot {} (@{}) runtime mode to {}{}.",
         updated.name, updated.handle, effective_mode, detail_str
     ));
+    Ok(())
+}
+
+async fn runtime_mode_all(
+    client: &HubClient,
+    mode: &str,
+    wake: Option<bool>,
+    carry_context: bool,
+    force: bool,
+    json_out: bool,
+) -> Result<(), CliError> {
+    let raw_list = list_bots_raw(client, None).await?;
+    let mut results: Vec<Value> = Vec::new();
+    let mut switched = 0usize;
+    let mut already = 0usize;
+    let mut skipped_busy = 0usize;
+    let mut failed = 0usize;
+    let tid_env = terminal_id_from_env();
+
+    for item in raw_list {
+        let Some(id) = item.get("id").and_then(|v| v.as_str()) else {
+            continue;
+        };
+        let handle = item.get("handle").and_then(|v| v.as_str()).unwrap_or("");
+        let name = item.get("name").and_then(|v| v.as_str()).unwrap_or(handle);
+        let cur_mode = item
+            .get("runtime_mode")
+            .and_then(|v| v.as_str())
+            .unwrap_or("pty");
+        let run_status = item
+            .get("run_status")
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        let sleep_state = item
+            .get("sleep_state")
+            .and_then(|v| v.as_str())
+            .unwrap_or("active");
+
+        if cur_mode == mode {
+            already += 1;
+            results.push(json!({ "id": id, "handle": handle, "name": name, "status": "already" }));
+            continue;
+        }
+        if !force && matches!(run_status, "working" | "waiting") {
+            skipped_busy += 1;
+            results.push(json!({ "id": id, "handle": handle, "name": name, "status": "skipped_busy", "run_status": run_status }));
+            if !json_out {
+                super::out_line(&format!(
+                    "  [skip-busy] {name} (@{handle}) — currently {run_status} (pass --force to include)"
+                ));
+            }
+            continue;
+        }
+
+        let path = format!("/terminal-bots/{id}/runtime-mode");
+        let mut body = json!({
+            "mode": mode,
+            "carry_context": carry_context,
+            "force": force,
+        });
+        if let Some(w) = wake {
+            body["wake"] = json!(w);
+        }
+        match client
+            .call_bot::<Value>(Method::POST, &path, Some(&body), tid_env.as_deref())
+            .await
+        {
+            Ok(resp) => {
+                switched += 1;
+                let sid = resp
+                    .get("structured_session_id")
+                    .and_then(|v| v.as_str())
+                    .map(short_id);
+                let lazy = sleep_state == "hibernated" && wake != Some(true);
+                results.push(json!({
+                    "id": id,
+                    "handle": handle,
+                    "name": name,
+                    "status": "switched",
+                    "lazy": lazy,
+                    "structured_session_id": resp.get("structured_session_id"),
+                }));
+                if !json_out {
+                    let tag = if lazy { "lazy" } else { "live" };
+                    let sid_part = sid.map(|s| format!(" session={s}")).unwrap_or_default();
+                    super::out_line(&format!(
+                        "  [ok/{tag}] {name} (@{handle}) -> {mode}{sid_part}"
+                    ));
+                }
+            }
+            Err(err) => {
+                failed += 1;
+                results.push(json!({
+                    "id": id,
+                    "handle": handle,
+                    "name": name,
+                    "status": "failed",
+                    "error": err.to_string(),
+                }));
+                if !json_out {
+                    super::out_line(&format!(
+                        "  [fail] {name} (@{handle}): {err}"
+                    ));
+                }
+            }
+        }
+    }
+
+    if json_out {
+        super::out_line(&super::json_pretty(&json!({
+            "mode": mode,
+            "switched": switched,
+            "already": already,
+            "skipped_busy": skipped_busy,
+            "failed": failed,
+            "results": results,
+        }))?);
+    } else {
+        super::out_line(&format!(
+            "Done: switched={switched}, already={already}, skipped_busy={skipped_busy}, failed={failed}."
+        ));
+    }
+    if failed > 0 {
+        return Err(CliError::Protocol(format!(
+            "{failed} Bot(s) failed to switch to {mode}"
+        )));
+    }
     Ok(())
 }
 

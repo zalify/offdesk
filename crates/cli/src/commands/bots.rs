@@ -156,11 +156,20 @@ pub enum BotAction {
     },
     /// Switch a Terminal Bot's runtime mode between native structured driver (`structured`) and PTY (`pty`)
     RuntimeMode {
-        /// Bot @handle or id
-        bot: String,
+        /// Bot @handle or id (omit when using `--all`)
+        bot: Option<String>,
         /// Target runtime mode (`structured` or `pty`)
         #[arg(value_parser = ["structured", "pty"])]
-        mode: String,
+        mode: Option<String>,
+        /// Switch all active Terminal Bots (hibernated Bots migrate lazily without waking)
+        #[arg(long)]
+        all: bool,
+        /// Start the live structured process immediately even for hibernated Bots
+        #[arg(long, conflicts_with = "no_wake")]
+        wake: bool,
+        /// Lazily rebind to structured mode without spawning a live process right now
+        #[arg(long, conflicts_with = "wake")]
+        no_wake: bool,
         /// Do not carry conversation context across the mode switch
         #[arg(long)]
         no_carry_context: bool,
@@ -588,12 +597,31 @@ pub async fn run(client: &HubClient, action: BotAction) -> Result<(), CliError> 
         BotAction::RuntimeMode {
             bot,
             mode,
+            all,
+            wake,
+            no_wake,
             no_carry_context,
             force,
             json,
         } => {
-            super::terminal_bots::runtime_mode(client, bot, mode, !no_carry_context, force, json)
-                .await
+            let wake_opt = if wake {
+                Some(true)
+            } else if no_wake {
+                Some(false)
+            } else {
+                None
+            };
+            super::terminal_bots::runtime_mode(
+                client,
+                bot,
+                mode,
+                all,
+                wake_opt,
+                !no_carry_context,
+                force,
+                json,
+            )
+            .await
         }
         BotAction::Fork {
             terminal_id,

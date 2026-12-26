@@ -78,10 +78,20 @@ fn check_owner(
     headers: &HeaderMap,
     denied: &str,
 ) -> Result<(), ApiErr> {
-    match actor_from_headers(conn, user_id, headers)? {
-        Actor::Bot(_) => Err(err_resp(StatusCode::FORBIDDEN, denied)),
-        _ => Ok(()),
+    // Only an adopted Bot terminal is blocked; an unadopted plain terminal opened by the
+    // authenticated owner (which still carries `X-Offdesk-Terminal-Id`) is the owner.
+    if let Some(tid) = header_str(headers, TERMINAL_ID_HEADER)
+        .map(str::trim)
+        .filter(|t| !t.is_empty())
+    {
+        if terminal_bots::find_bot_for_terminal(conn, user_id, tid)
+            .map_err(db_err)?
+            .is_some()
+        {
+            return Err(err_resp(StatusCode::FORBIDDEN, denied));
+        }
     }
+    Ok(())
 }
 
 fn header_str<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
@@ -1507,6 +1517,10 @@ struct SetRuntimeModeBody {
     carry_context: bool,
     #[serde(default)]
     force: bool,
+    /// Whether to start/resume the live structured driver immediately.
+    /// Defaults to `true` for active Bots and `false` (lazy bind) for hibernated Bots.
+    #[serde(default)]
+    wake: Option<bool>,
 }
 
 #[derive(Serialize)]
@@ -1541,6 +1555,7 @@ async fn set_bot_runtime_mode(
                 mode: body.mode,
                 carry_context: body.carry_context,
                 force: body.force,
+                wake: body.wake,
             },
             Some(vault_key),
         )
@@ -5347,6 +5362,48 @@ mod tests {
         .await;
         assert_eq!(st, StatusCode::OK, "{noop}");
         assert!(rx.try_recv().is_err());
+
+        // 8. Owner running from an unadopted plain Offdesk terminal (`t-plain`) is allowed,
+        //    and a hibernated Bot migrates lazily by default (`wake: None` -> Exited, no start).
+        {
+            let conn = state.db.get().unwrap();
+            crate::db::terminal_bots::mark_hibernated(
+                &conn,
+                &bot_id,
+                1_700_000_000_000,
+                "{\"cwd\":\"/tmp/proj\",\"argv\":[\"claude\",\"--resume\",\"sess-hib-99\"]}",
+                Some("sess-hib-99"),
+                Some("claude"),
+            )
+            .unwrap();
+        }
+        let (st, lazy_resp) = call(
+            &state,
+            Method::POST,
+            &format!("/api/terminal-bots/{bot_id}/runtime-mode"),
+            Some("t-plain"),
+            Some(json!({ "mode": "structured" })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK, "{lazy_resp}");
+        assert_eq!(lazy_resp["bot"]["runtime_mode"], "structured");
+        assert_eq!(lazy_resp["resumed_session_ref"], "sess-hib-99");
+        let lazy_sid = lazy_resp["structured_session_id"]
+            .as_str()
+            .expect("structured_session_id")
+            .to_string();
+        assert!(
+            rx.try_recv().is_err(),
+            "hibernated Bot should migrate lazily without spawning a live structured process"
+        );
+        {
+            let conn = state.db.get().unwrap();
+            let sess = crate::db::agent_sessions::find_session(&conn, &lazy_sid)
+                .unwrap()
+                .expect("bound session");
+            assert_eq!(sess.status, "disconnected");
+            assert_eq!(sess.acp_session_id.as_deref(), Some("sess-hib-99"));
+        }
     }
 
     #[tokio::test]

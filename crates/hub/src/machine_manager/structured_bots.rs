@@ -40,6 +40,7 @@ pub struct SwitchRuntimeModeRequest {
     pub mode: String,
     pub carry_context: bool,
     pub force: bool,
+    pub wake: Option<bool>,
 }
 
 #[derive(Debug, Clone)]
@@ -615,6 +616,7 @@ impl MachineManager {
                     bot_id,
                     req.carry_context,
                     req.force,
+                    req.wake,
                     vault_key_override,
                 )
                 .await
@@ -636,6 +638,7 @@ impl MachineManager {
         bot_id: &str,
         carry_context: bool,
         force: bool,
+        wake: Option<bool>,
         vault_key_override: Option<[u8; 32]>,
     ) -> Result<SwitchRuntimeModeOutcome, StructuredModeError> {
         let (bot, existing_structured, current_agent_opt, latest_run) = {
@@ -674,9 +677,17 @@ impl MachineManager {
             (bot, existing, current, run)
         };
 
+        let should_wake = wake.unwrap_or(bot.sleep_state != BotSleepState::Hibernated);
+
         // Idempotent: already in structured mode with a valid bound `agent_sessions` row.
         if bot.runtime_mode == "structured" {
             if let Some(existing) = existing_structured {
+                if !should_wake {
+                    return Ok(SwitchRuntimeModeOutcome {
+                        structured_session_id: Some(existing.id),
+                        resumed_session_ref: existing.acp_session_id,
+                    });
+                }
                 let live = self
                     .ensure_structured_session_running(user_id, &existing.id, vault_key_override)
                     .await?;
@@ -711,7 +722,7 @@ impl MachineManager {
                 ),
             }
         };
-        if !online {
+        if should_wake && !online {
             return Err(StructuredModeError::Conflict(
                 "Bot's machine is offline".into(),
             ));
@@ -857,6 +868,12 @@ impl MachineManager {
                         && s.agent_kind == engine_str
                 });
 
+            let initial_session_status = if should_wake {
+                AgentSessionStatus::Starting
+            } else {
+                AgentSessionStatus::Disconnected
+            };
+
             let (sid, reused, initial_seq, effective_model) = match reusable {
                 Some(existing) => {
                     let eff_model = model_id
@@ -866,7 +883,7 @@ impl MachineManager {
                     agent_sessions::apply_update(
                         &conn,
                         &existing.id,
-                        Some(AgentSessionStatus::Starting),
+                        Some(initial_session_status),
                         Some(&fresh_bot.name),
                         resumed_ref.as_deref(),
                         None,
@@ -889,7 +906,7 @@ impl MachineManager {
                         agent_kind,
                         &cwd,
                         &fresh_bot.name,
-                        AgentSessionStatus::Starting,
+                        initial_session_status,
                         true,
                         workspace_group_id.as_deref(),
                         model_id.as_deref(),
@@ -953,31 +970,35 @@ impl MachineManager {
             )
         };
 
-        // Dispatch `HubToMachine::AgentSessionStart` with `OFFDESK_TERMINAL_ID`.
-        if let Err(err) = self
-            .send_to_machine(
-                &bot.machine_id,
-                HubToMachine::AgentSessionStart {
-                    session_id: session_id.clone(),
-                    agent_kind,
-                    cwd,
-                    auto_run: true,
-                    resume_acp_session_id: resumed_session_ref.clone(),
-                    model_id,
-                    initial_seq,
-                    env_vars,
-                    system_prompt_extra,
-                    sandbox: None,
-                },
-            )
-            .await
-        {
-            if !reused_existing {
-                if let Ok(conn) = self.db.get() {
-                    let _ = agent_sessions::delete_session(&conn, &session_id);
+        // Dispatch `HubToMachine::AgentSessionStart` with `OFFDESK_TERMINAL_ID` when waking immediately.
+        // When `should_wake == false` (e.g. hibernated Bot lazy migration), leave the bound
+        // `agent_sessions` row in `Exited` state so the first prompt/message auto-resumes it on demand.
+        if should_wake {
+            if let Err(err) = self
+                .send_to_machine(
+                    &bot.machine_id,
+                    HubToMachine::AgentSessionStart {
+                        session_id: session_id.clone(),
+                        agent_kind,
+                        cwd,
+                        auto_run: true,
+                        resume_acp_session_id: resumed_session_ref.clone(),
+                        model_id,
+                        initial_seq,
+                        env_vars,
+                        system_prompt_extra,
+                        sandbox: None,
+                    },
+                )
+                .await
+            {
+                if !reused_existing {
+                    if let Ok(conn) = self.db.get() {
+                        let _ = agent_sessions::delete_session(&conn, &session_id);
+                    }
                 }
+                return Err(StructuredModeError::Conflict(err));
             }
-            return Err(StructuredModeError::Conflict(err));
         }
 
         // Update `terminal_bots`: `runtime_mode = "structured"`, `structured_session_id = Some(sid)`,
