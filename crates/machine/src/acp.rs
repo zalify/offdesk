@@ -300,6 +300,7 @@ impl AcpOutboundBroker {
 struct AcpSessionHandle {
     cmd_tx: mpsc::Sender<SessionCommand>,
     ended: Arc<AtomicBool>,
+    linked_terminal_id: Option<String>,
 }
 
 /// Registry of live agent sessions. Lives across Hub WebSocket reconnects so
@@ -440,6 +441,17 @@ impl AcpManager {
         guard.hub_tx = None;
     }
 
+    /// True if `id` matches any live (non-ended) structured session ID or its
+    /// linked Bot `$OFFDESK_TERMINAL_ID`. Used by `agent_socket` so `offdesk run`
+    /// and agent hooks continue working after a Bot switches from PTY to structured.
+    pub fn has_terminal_or_session(&self, id: &str) -> bool {
+        let map = self.sessions.lock().unwrap();
+        map.iter().any(|(sid, handle)| {
+            !handle.ended.load(Ordering::Acquire)
+                && (sid == id || handle.linked_terminal_id.as_deref() == Some(id))
+        })
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub async fn start_session(
         &self,
@@ -467,6 +479,12 @@ impl AcpManager {
         // Space directories may be saved as `~/...`; a process's working
         // directory is never shell-expanded, so expand it here.
         let cwd = crate::hub_conn::expand_tilde(&cwd);
+
+        let linked_terminal_id = env_vars
+            .get("OFFDESK_TERMINAL_ID")
+            .or_else(|| env_vars.get("OFFDESK_SESSION"))
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
 
         // Fast path: when local `claude` or `codex` CLI is installed and no
         // explicit `acp_agents` override is configured, use the direct persistent
@@ -533,6 +551,7 @@ impl AcpManager {
                 AcpSessionHandle {
                     cmd_tx: handle.cmd_tx,
                     ended: handle.ended,
+                    linked_terminal_id,
                 },
             );
             return;
@@ -663,7 +682,11 @@ impl AcpManager {
 
         self.sessions.lock().unwrap().insert(
             session_id,
-            AcpSessionHandle { cmd_tx, ended },
+            AcpSessionHandle {
+                cmd_tx,
+                ended,
+                linked_terminal_id,
+            },
         );
     }
 
@@ -800,6 +823,11 @@ fn spawn_acp_child(
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .kill_on_drop(true);
+    if !env_vars.contains_key("PATH") {
+        if let Some(path) = crate::agent_launch::augmented_user_path() {
+            cmd.env("PATH", path);
+        }
+    }
     for (k, v) in env_vars {
         cmd.env(k, v);
     }
@@ -3047,8 +3075,12 @@ mod tests {
             AcpSessionHandle {
                 cmd_tx,
                 ended: Arc::new(AtomicBool::new(false)),
+                linked_terminal_id: Some("term-bot-1".to_string()),
             },
         );
+        assert!(manager.has_terminal_or_session("s-keep"));
+        assert!(manager.has_terminal_or_session("term-bot-1"));
+        assert!(!manager.has_terminal_or_session("unknown"));
         if let Some(broker) = &manager.broker {
             broker.lock().await.record_session_started(
                 "s-keep".to_string(),

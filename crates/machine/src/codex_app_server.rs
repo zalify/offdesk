@@ -662,6 +662,11 @@ impl CodexAppServerActor {
             cmd.env_remove("OFFDESK_SANDBOX_CUSTOMER_ID")
                 .env_remove("OFFDESK_CUSTOMER_ACCESS_TOKEN");
         }
+        if !self.env_vars.contains_key("PATH") {
+            if let Some(path) = crate::agent_launch::augmented_user_path() {
+                cmd.env("PATH", path);
+            }
+        }
         for (k, v) in &self.env_vars {
             if is_read_only && crate::bwrap_sandbox::is_stripped_in_read_only_profile(k) {
                 continue;
