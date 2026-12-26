@@ -2742,6 +2742,10 @@ log({"event": "eof_exit"})
             "term-bot-uuid-12345".to_string(),
         );
         env_vars.insert(
+            "OFFDESK_SESSION".to_string(),
+            "sess-bot-uuid-67890".to_string(),
+        );
+        env_vars.insert(
             "OFFDESK_SANDBOX_CAPABILITY_PROFILE".to_string(),
             "read_only".to_string(),
         );
@@ -2790,10 +2794,11 @@ log({"event": "eof_exit"})
         };
 
         let out = actor.redact(
-            "tid=term-bot-uuid-12345 prof=read_only scope=workspace part=partition-key-001 lock=/tmp/member/.kitik/.kitik-auth.lock catok=catok-secret-value-123 secret=super-secret-value"
+            "tid=term-bot-uuid-12345 sess=sess-bot-uuid-67890 prof=read_only scope=workspace part=partition-key-001 lock=/tmp/member/.kitik/.kitik-auth.lock catok=catok-secret-value-123 secret=super-secret-value"
                 .to_string(),
         );
         assert!(out.contains("term-bot-uuid-12345"), "OFFDESK_TERMINAL_ID must not be redacted");
+        assert!(out.contains("sess-bot-uuid-67890"), "OFFDESK_SESSION must not be redacted");
         assert!(out.contains("read_only"), "OFFDESK_SANDBOX_CAPABILITY_PROFILE must not be redacted");
         assert!(out.contains("workspace"), "OFFDESK_SANDBOX_SCOPE_TYPE must not be redacted");
         assert!(out.contains("partition-key-001"), "OFFDESK_SANDBOX_PARTITION_KEY must not be redacted");
@@ -2807,6 +2812,7 @@ log({"event": "eof_exit"})
         let sys = compose_system_prompt(&env_vars, None, false).unwrap();
         assert!(sys.contains("MY_API_SECRET"));
         assert!(!sys.contains("OFFDESK_TERMINAL_ID"));
+        assert!(!sys.contains("OFFDESK_SESSION"));
         assert!(!sys.contains("OFFDESK_SANDBOX_CAPABILITY_PROFILE"));
         assert!(!sys.contains("OFFDESK_SANDBOX_SCOPE_TYPE"));
         assert!(!sys.contains("OFFDESK_SANDBOX_PARTITION_KEY"));
