@@ -25,6 +25,8 @@ jobs:
     timeout-minutes: 10
     outputs:
       runtime: ${{ steps.scope.outputs.runtime }}
+      rust: ${{ steps.scope.outputs.rust }}
+      frontend: ${{ steps.scope.outputs.frontend }}
       android: ${{ steps.scope.outputs.android }}
       site: ${{ steps.scope.outputs.site }}
     steps:
@@ -62,7 +64,7 @@ jobs:
 
   rust-check:
     needs: changes
-    if: needs.changes.outputs.runtime == 'true'
+    if: needs.changes.outputs.rust == 'true'
     name: Rust Check
     runs-on: ubuntu-latest
     timeout-minutes: 25
@@ -82,7 +84,7 @@ jobs:
   # hub, the pty-daemon on ConPTY and the agent socket.
   windows-check:
     needs: changes
-    if: needs.changes.outputs.runtime == 'true'
+    if: needs.changes.outputs.rust == 'true'
     name: Windows Hub
     runs-on: windows-latest
     timeout-minutes: 45
@@ -247,7 +249,7 @@ jobs:
   # Runs right after frontend-build without waiting for Rust binaries or Docker Compose.
   layout-guard:
     needs: [changes, frontend-build]
-    if: needs.changes.outputs.runtime == 'true'
+    if: needs.changes.outputs.frontend == 'true'
     name: Layout Guard (${{ matrix.shard }}/2)
     runs-on: ubuntu-latest
     timeout-minutes: 20

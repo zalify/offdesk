@@ -11,19 +11,23 @@ on:
     inputs:
       channel:
         type: choice
-        options: [rc, stable]
+        options: [rc, stable, both]
         default: rc
-        description: UI channel (existing compatible shells only)
+        description: UI channel (existing compatible shells only; "both" publishes to rc and stable in one run)
       run_e2e:
         type: boolean
         default: false
         description: Run Docker container browser regression before publishing (~6m extra)
+      skip_tests:
+        type: boolean
+        default: false
+        description: Skip redundant unit tests when publishing an already-CI-green commit (keeps typecheck, build and signing key check)
 
 permissions:
   contents: write
 
 concurrency:
-  group: ui-release-${{ inputs.channel }}
+  group: ui-release-${{ github.event_name == 'pull_request' && format('pr-{0}', github.ref) || 'publish' }}
   cancel-in-progress: false
 
 jobs:
@@ -31,6 +35,7 @@ jobs:
     runs-on: ubuntu-latest
     env:
       UI_CHANNEL: ${{ inputs.channel }}
+      UI_CHANNELS: ${{ inputs.channel == 'both' && 'rc stable' || inputs.channel }}
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
     steps:
       - uses: actions/checkout@v6
@@ -42,11 +47,15 @@ jobs:
           node-version: 22
           cache: pnpm
       - uses: dtolnay/rust-toolchain@stable
+        if: github.event_name != 'workflow_dispatch' || inputs.skip_tests != true
       - run: pnpm install --frozen-lockfile
       - run: pnpm typecheck
       - run: pnpm test
+        if: github.event_name != 'workflow_dispatch' || inputs.skip_tests != true
       - run: cargo test -p offdesk-ui-updates --locked
+        if: github.event_name != 'workflow_dispatch' || inputs.skip_tests != true
       - run: node --test scripts/ui-updates/package.test.mjs scripts/mirror-release.test.mjs
+        if: github.event_name != 'workflow_dispatch' || inputs.skip_tests != true
       - name: Container browser regression
         if: github.event_name == 'pull_request' || inputs.run_e2e == true
         env:
@@ -60,41 +69,52 @@ jobs:
           OFFDESK_UI_SIGNING_KEY: ${{ secrets.OFFDESK_UI_SIGNING_KEY }}
           EXPECTED_KEY: ${{ vars.OFFDESK_UI_PUBLIC_KEY }}
         run: |
-          version="${UI_CHANNEL}-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
           sequence="$((GITHUB_RUN_ID * 100 + GITHUB_RUN_ATTEMPT))"
-          node scripts/stamp-build.mjs packages/app/dist "ui-$version"
-          node scripts/ui-updates/package.mjs packages/app/dist ui-release "$version" "$sequence" "$UI_CHANNEL" > ui-release-meta.json
-          node --input-type=module -e 'import fs from "node:fs"; const m=JSON.parse(fs.readFileSync("ui-release-meta.json")); if (!process.env.EXPECTED_KEY || m.publicKey !== process.env.EXPECTED_KEY) throw new Error("UI signing key does not match the shell key");'
-          echo "UI_VERSION=$version" >> "$GITHUB_ENV"
+          for ch in $UI_CHANNELS; do
+            version="${ch}-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+            rm -rf "ui-dist-$ch" "ui-release/$ch"
+            mkdir -p "ui-release/$ch"
+            cp -a packages/app/dist "ui-dist-$ch"
+            node scripts/stamp-build.mjs "ui-dist-$ch" "ui-$version"
+            node scripts/ui-updates/package.mjs "ui-dist-$ch" "ui-release/$ch" "$version" "$sequence" "$ch" > "ui-release/$ch/meta.json"
+            node --input-type=module -e 'import fs from "node:fs"; const m=JSON.parse(fs.readFileSync(process.argv[1])); if (!process.env.EXPECTED_KEY || m.publicKey !== process.env.EXPECTED_KEY) throw new Error("UI signing key does not match the shell key");' "ui-release/$ch/meta.json"
+          done
       # Each channel is one release (ui-stable, ui-rc) that holds its bundles,
       # each bundle's signed manifest (for rollback), and latest.json, the
       # pointer the apps read. The bundle goes up before the pointer moves.
       - name: Publish the bundle, then move the channel pointer
         if: github.event_name == 'workflow_dispatch'
         run: |
-          release="ui-$UI_CHANNEL"
-          if ! gh release view "$release" >/dev/null 2>&1; then
-            gh release create "$release" --target "$GITHUB_SHA" --prerelease --latest=false \
-              --title "Web UI $UI_CHANNEL channel" \
-              --notes "Signed Web UI bundles for the apps' $UI_CHANNEL channel, and latest.json, the manifest they follow. Not an app release: the apps update their interface from here on their own."
-          fi
-          cp ui-release/bundle.json "ui-release/bundle-$UI_VERSION.json"
-          cp ui-release/latest.json "ui-release/manifest-$UI_VERSION.json"
-          gh release upload "$release" "ui-release/bundle-$UI_VERSION.json" "ui-release/manifest-$UI_VERSION.json"
-          gh release upload "$release" ui-release/latest.json --clobber
+          for ch in $UI_CHANNELS; do
+            version="${ch}-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+            release="ui-$ch"
+            if ! gh release view "$release" >/dev/null 2>&1; then
+              gh release create "$release" --target "$GITHUB_SHA" --prerelease --latest=false \
+                --title "Web UI $ch channel" \
+                --notes "Signed Web UI bundles for the apps' $ch channel, and latest.json, the manifest they follow. Not an app release: the apps update their interface from here on their own."
+            fi
+            cp "ui-release/$ch/bundle.json" "ui-release/$ch/bundle-$version.json"
+            cp "ui-release/$ch/latest.json" "ui-release/$ch/manifest-$version.json"
+            gh release upload "$release" "ui-release/$ch/bundle-$version.json" "ui-release/$ch/manifest-$version.json"
+            gh release upload "$release" "ui-release/$ch/latest.json" --clobber
+          done
       # Keep the ten newest bundles (rollback targets) and never the one the
       # pointer names; older bundles and their manifests are removed.
       - name: Prune old bundles
         if: github.event_name == 'workflow_dispatch'
         run: |
-          release="ui-$UI_CHANNEL"
-          gh release view "$release" --json assets --jq '.assets | map(select(.name | startswith("bundle-"))) | sort_by(.createdAt) | reverse | .[10:] | .[].name' |
-            while read -r bundle; do
-              [ "$bundle" = "bundle-$UI_VERSION.json" ] && continue
-              version="${bundle#bundle-}"; version="${version%.json}"
-              gh release delete-asset "$release" "$bundle" --yes
-              gh release delete-asset "$release" "manifest-$version.json" --yes || true
-            done
+          for ch in $UI_CHANNELS; do
+            version="${ch}-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+            release="ui-$ch"
+            gh release view "$release" --json assets --jq '.assets | map(select(.name | startswith("bundle-"))) | sort_by(.createdAt) | reverse | .[10:] | .[].name' |
+              while read -r bundle; do
+                [ -z "$bundle" ] && continue
+                [ "$bundle" = "bundle-$version.json" ] && continue
+                old_version="${bundle#bundle-}"; old_version="${old_version%.json}"
+                gh release delete-asset "$release" "$bundle" --yes
+                gh release delete-asset "$release" "manifest-$old_version.json" --yes || true
+              done
+          done
       # offdesk.dev keeps a copy of the channel release and its own signed
       # pointer, updates/ui/<channel>/latest.json, which links the copy:
       # shells released after 0.24.0 ask there first (github.com is unreliable from
@@ -106,4 +126,9 @@ jobs:
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-        run: node scripts/mirror-release.mjs "ui-$UI_CHANNEL" --ui-pointer "$UI_CHANNEL=ui-release/mirror-latest.json"
+        run: |
+          args=()
+          for ch in $UI_CHANNELS; do
+            args+=("ui-$ch" --ui-pointer "$ch=ui-release/$ch/mirror-latest.json")
+          done
+          node scripts/mirror-release.mjs "${args[@]}"

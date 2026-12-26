@@ -38,20 +38,56 @@ export function versionOnlyDiff(diff) {
   return changed.length > 0 && changed.every(line => /^[-+]\s*("version"\s*:|version\s*=)\s*"[^"]*",?\s*$/.test(line));
 }
 
+const isRuntimePath = p => {
+  if (p === 'site/public/install' || p === 'site/public/install.ps1' || p === 'site/install.test.mjs') return true;
+  return !(p.startsWith('site/') || p.startsWith('docs/') || /^(README(?:\.[^/]+)?\.md|CHANGELOG(?:\.[^/]+)?\.md|LICENSE|COPYING)$/.test(p) || p === '.github/workflows/site.yml');
+};
+
+// Granular PR scopes: a pure-frontend PR skips rust-check and windows-check
+// while keeping frontend-build, layout-guard, native-check and e2e (prebuilt
+// Rust binaries hit cache); a pure-Rust PR skips layout-guard while keeping
+// rust-check, windows-check, native-check, frontend-build and e2e. Any
+// unclassified runtime path opts into both scopes, and pushes to main run
+// every scope whenever runtime is true.
+const RUST_PATHS = [
+  /^crates\//,
+  /^Cargo\.(toml|lock)$/,
+  /^packages\/desktop\/src-tauri\//,
+  /^Dockerfile(?:\.[^/]+)?$/,
+  /^e2e\//,
+  /^site\/public\/install/,
+  /^site\/install\.test\.mjs$/,
+  /^\.github\/workflows\/ci\.yml$/,
+  /^scripts\/ci\//,
+];
+const FRONTEND_PATHS = [
+  /^packages\/app\//,
+  /^packages\/shared\//,
+  /^(package\.json|pnpm-lock\.yaml|pnpm-workspace\.yaml|playwright\.config\.ts|tsconfig\.json|vitest\.config\.ts)$/,
+  /^vendor\/open-artifacts\//,
+  /^e2e\//,
+  /^\.github\/workflows\/ci\.yml$/,
+  /^scripts\/ci\//,
+];
+const matchesRust = path => RUST_PATHS.some(re => re.test(path));
+const matchesFrontend = path => FRONTEND_PATHS.some(re => re.test(path));
+const needsRustCheck = path => matchesRust(path) || !matchesFrontend(path);
+const needsFrontendCheck = path => matchesFrontend(path) || !matchesRust(path);
+
 // Only known non-runtime paths may bypass the app suite. Unknown/new paths
 // deliberately opt into full CI. The website also ships the real installer.
-// Pull requests run the Android check only for the paths above; other events
-// run it whenever the runtime suite runs.
+// Pull requests run the Android, Rust and frontend checks only for the paths
+// above; other events run them whenever the runtime suite runs.
 // `versionOnly` names the VERSION_FILES whose change is only a version bump.
 export function scopeFor(paths, eventName = 'pull_request', versionOnly = []) {
   // The release mirror script shares worker.js's rules, so its tests run with the site's.
   const site = paths.some(p => p.startsWith('site/') || p === '.github/workflows/site.yml' || p === '.github/workflows/ci.yml' || p.startsWith('scripts/ci/') || p.startsWith('scripts/mirror-release'));
-  const runtime = paths.some(p => {
-    if (p === 'site/public/install' || p === 'site/public/install.ps1' || p === 'site/install.test.mjs') return true;
-    return !(p.startsWith('site/') || p.startsWith('docs/') || /^(README(?:\.[^/]+)?\.md|CHANGELOG(?:\.[^/]+)?\.md|LICENSE|COPYING)$/.test(p) || p === '.github/workflows/site.yml');
-  });
+  const runtimePaths = paths.filter(isRuntimePath);
+  const runtime = runtimePaths.length > 0;
+  const rust = runtime && (eventName !== 'pull_request' || runtimePaths.some(needsRustCheck));
+  const frontend = runtime && (eventName !== 'pull_request' || runtimePaths.some(needsFrontendCheck));
   const android = runtime && (eventName !== 'pull_request' || paths.some(p => !versionOnly.includes(p) && needsAndroidCheck(p)));
-  return { site, runtime, android };
+  return { site, runtime, rust, frontend, android };
 }
 
 /** The two revisions an event compares, or null when everything should run. */
@@ -93,9 +129,9 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   const range = diffRange(event, eventName);
   const paths = range && changedPaths(event, eventName);
   const versionOnly = paths ? versionOnlyFiles(range, paths) : [];
-  const scope = paths === null ? { site: true, runtime: true, android: true } : scopeFor(paths, eventName, versionOnly);
+  const scope = paths === null ? { site: true, runtime: true, rust: true, frontend: true, android: true } : scopeFor(paths, eventName, versionOnly);
   for (const [key, value] of Object.entries(scope)) appendFileSync(process.env.GITHUB_OUTPUT, `${key}=${value}\n`);
-  console.log(`Changed paths: ${paths?.length ?? 'unknown'}; version bumps only: ${versionOnly.join(', ') || 'none'}; site=${scope.site}; runtime=${scope.runtime}; android=${scope.android}`);
+  console.log(`Changed paths: ${paths?.length ?? 'unknown'}; version bumps only: ${versionOnly.join(', ') || 'none'}; site=${scope.site}; runtime=${scope.runtime}; rust=${scope.rust}; frontend=${scope.frontend}; android=${scope.android}`);
   // Only a note: changes to the app shell reach people through a
   // desktop-vX.Y.Z or mobile-vX.Y.Z release, not over the air or with the
   // Hub (docs/releasing.md).

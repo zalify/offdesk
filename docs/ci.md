@@ -1,7 +1,7 @@
 # CI: which checks run, and what a red X means
 
 `.github/workflows/ci.yml` runs on every pull request and every push to `main`.
-`Change Scope` sorts the changed files into three scopes, each job runs for one
+`Change Scope` sorts the changed files into five scopes, each job runs for one
 of them, and `CI Result` decides whether the run passes.
 
 ## Scopes
@@ -12,6 +12,8 @@ of them, and `CI Result` decides whether the run passes.
 | --- | --- |
 | `site` | `site/`, the site or CI workflow, `scripts/ci/` or the release mirror script changed |
 | `runtime` | anything changed other than `site/`, `docs/`, the README, changelog and license files, and the site workflow. The installer in `site/public/` counts as runtime, and so does any path the script does not know |
+| `rust` | on `main`: whenever `runtime` is true. On a pull request: when Rust/Cargo/Tauri/installer/Dockerfile/E2E/CI-routing or any unclassified runtime path changed (skipped for pure-frontend PRs) |
+| `frontend` | on `main`: whenever `runtime` is true. On a pull request: when frontend/shared/workspace/E2E/CI-routing or any unclassified runtime path changed (skipped for pure-Rust PRs) |
 | `android` | on `main`: whenever `runtime` is true. On a pull request: only when a file the Android check depends on changed (`ANDROID_PATHS`, and the Android parts in `scripts/release-line.mjs`), not for a version bump alone |
 
 ## Jobs
@@ -20,19 +22,23 @@ of them, and `CI Result` decides whether the run passes.
 | --- | --- |
 | Change Scope, CI Result | always |
 | Site Build and Links | `site` |
-| Rust Check, Windows Hub, Native Encryption Check, Frontend Build, E2E Rust Binaries, E2E (4 shards) | `runtime` |
+| Rust Check, Windows Hub | `rust` |
+| Layout Guard (1/2, 2/2) | `frontend` |
+| Native Encryption Check, Frontend Build, E2E Rust Binaries, E2E | `runtime` |
 | Android Updater Check | `android` |
 
 So on `main`:
 
-| Change | Site | Runtime jobs | Android |
-| --- | --- | --- | --- |
-| Docs only | skipped | skipped | skipped |
-| Website only | runs | skipped | skipped |
-| Frontend only, or Rust only | skipped | run | runs |
-| CI workflow or `scripts/ci/` | runs | run | runs |
+| Change | Site | Rust | Frontend | Other runtime | Android |
+| --- | --- | --- | --- | --- | --- |
+| Docs only | skipped | skipped | skipped | skipped | skipped |
+| Website only | runs | skipped | skipped | skipped | skipped |
+| Frontend only, or Rust only | skipped | runs | runs | runs | runs |
+| CI workflow or `scripts/ci/` | runs | runs | runs | runs | runs |
 
-Frontend and Rust changes run the same jobs: the E2E suite tests them together.
+On pull requests, pure-frontend changes skip Rust Check and Windows Hub, while
+pure-Rust changes skip Layout Guard; E2E still runs for both (with prebuilt
+Rust binaries cached when Rust did not change).
 
 ## CI Result
 
