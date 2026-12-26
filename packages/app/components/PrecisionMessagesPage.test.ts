@@ -243,7 +243,8 @@ describe("the messages page in PrecisionMobileShell", () => {
     for (const id of ["chat", "tasks", "docs", "files"]) at(html, `precision-nav-${id}`);
     expect(html).not.toContain('data-testid="precision-nav-bots"');
     at(html, "precision-nav-chat-badge");
-    at(html, "message-pins-toggle");
+    at(html, "messages-agents");
+    at(html, "message-section-__pinned__");
   });
 
   it("shows the list beside the chat on a foldable", () => {

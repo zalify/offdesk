@@ -22,13 +22,13 @@ export interface ImInboxCustomFoldersState {
 /** Which conversations the list shows: all, those with something new, or one of the person's groups. */
 export type InboxFilter = "all" | "unread" | `folder:${string}`;
 
-/** The message list from the top down. A pinned conversation is among `rows` as well. */
+/** The message list from the top down. Under `all`, pinned chats live in `pins` only (not duplicated in `rows`). */
 export interface ImInboxView {
   /** In the person's own order. */
   pins: ImInboxRow[];
   /** What waits for the person, newest first. */
   waiting: ImInboxRow[];
-  /** One list, newest first. */
+  /** One list, newest first. Under `all`, excludes pinned rows (rendered in `pins`). */
   rows: ImInboxRow[];
   /** Side chats that are done, folded away at the end. */
   done: ImInboxRow[];
@@ -321,7 +321,7 @@ export function buildImInboxView(params: {
   return {
     pins,
     waiting,
-    rows: sorted.filter((row) => !isDone(row)),
+    rows: sorted.filter((row) => !row.pinned && !isDone(row)),
     done: sorted.filter(isDone),
   };
 }

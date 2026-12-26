@@ -10,6 +10,7 @@ import React, {
 } from "react";
 import { useQuery } from "@tanstack/react-query";
 import {
+  Bot,
   CheckSquare,
   Columns2,
   Search,
@@ -1645,6 +1646,13 @@ export function PrecisionDesktopShell({
           },
         ]
       : []),
+    {
+      id: "agents",
+      icon: <Bot />,
+      label: isZh ? "管理智能体" : "Manage agents",
+      apart: true,
+      onSelect: () => setMessageSegment("bots"),
+    },
   ];
 
   const stageTabCounts = getStageTabCounts?.({ activeThread, activeAgent });

@@ -113,7 +113,8 @@ describe("PrecisionDesktopShell Feishu 3-column mode", () => {
 
     expect(html).toContain('data-testid="precision-sidebar"');
     expect(html).toContain('data-testid="precision-nav-chat"');
-    expect(html).toContain('data-testid="message-pins"');
+    expect(html).toContain('data-testid="messages-agents"');
+    expect(html).not.toContain('data-testid="message-pins"');
     expect(html).toContain('data-testid="messages-filter-unread"');
     expect(html).toContain('data-testid="precision-nav-tasks"');
     expect(html).toContain('data-testid="precision-nav-docs"');
@@ -220,6 +221,7 @@ describe("PrecisionDesktopShell Feishu 3-column mode", () => {
 
     // The side panel starts closed, and the chat has the width
     expect(receivedStageOpen).toBe(false);
+    expect(html).toContain('data-testid="message-section-__pinned__"');
     expect(html).not.toContain('data-testid="precision-live-stage"');
     expect(html).toContain("odk-shell-chat--expanded");
   });
