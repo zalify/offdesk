@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Activity,
   Archive,
@@ -111,17 +111,14 @@ import {
   CardFrameHeader,
   CardFrameTitle,
   CardPanel,
-  Dialog,
-  DialogBody,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
   EmptyDescription,
   EmptyHeader,
   EmptyState,
   EmptyTitle,
   IconButton,
+  FormName,
+  FormPage,
+  FormText,
   Input,
   Logo,
   Menu,
@@ -134,7 +131,6 @@ import {
   PopoverTrigger,
   Separator,
   StatusDot,
-  Textarea,
   UnstyledAction,
   HtmlContent,
 } from "@/components/odk-ui";
@@ -323,8 +319,7 @@ export function CloudWebShell() {
     }
   };
 
-  const handleDialogCreate = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const handleDialogCreate = async () => {
     const title = dialogTitle.trim();
     if (!title || !createDialogKind || dialogBusy) return;
     if (createDialogKind === "task") {
@@ -632,11 +627,18 @@ export function CloudWebShell() {
     if (!isWorkspaceRoute) navigate("/");
   };
 
+  /** Left with the way back: what was typed is there again the next time. */
+  const leftCreateKind = useRef<"task" | "doc" | null>(null);
   const openCreateDialog = (kind: "task" | "doc") => {
-    setDialogTitle("");
-    setDialogBody("");
+    if (leftCreateKind.current !== kind) {
+      setDialogTitle("");
+      setDialogBody("");
+    }
+    leftCreateKind.current = null;
     setCreateDialogKind(kind);
   };
+
+  const createLabel = dialogBusy ? (isZh ? "创建中…" : "Creating…") : isZh ? "创建" : "Create";
 
   const headerTitle = (() => {
     switch (route.kind) {
@@ -1732,48 +1734,47 @@ export function CloudWebShell() {
         </nav>
       </div>
 
-      {/* Quick Create Task / Doc Dialog */}
-      <Dialog open={createDialogKind !== null} onOpenChange={(open) => { if (!open) setCreateDialogKind(null); }}>
-        <DialogHeader>
-          <DialogTitle>
-            {createDialogKind === "doc"
-              ? isZh
-                ? "新建文档"
-                : "New Document"
-              : isZh
-                ? "新建任务"
-                : "New Task"}
-          </DialogTitle>
-          <DialogDescription>
-            {isZh ? `将创建在「${activeTeamName}」中。` : `Will be added to ${activeTeamName}.`}
-          </DialogDescription>
-        </DialogHeader>
-        <form onSubmit={handleDialogCreate}>
-          <DialogBody className="space-y-3">
-            <Input
-              value={dialogTitle}
-              onChange={(e) => setDialogTitle(e.target.value)}
-              placeholder={createDialogKind === "doc" ? (isZh ? "文档标题…" : "Document title…") : isZh ? "任务标题…" : "Task title…"}
-              required
-              autoFocus
-            />
-            <Textarea
-              value={dialogBody}
-              onChange={(e) => setDialogBody(e.target.value)}
-              rows={4}
-              placeholder={isZh ? "补充说明或 Markdown 正文（可选）…" : "Details or Markdown content (optional)…"}
-            />
-          </DialogBody>
-          <DialogFooter>
-            <Button type="button" variant="ghost" size="sm" onClick={() => setCreateDialogKind(null)}>
-              {isZh ? "取消" : "Cancel"}
-            </Button>
-            <Button type="submit" variant="primary" size="sm" disabled={dialogBusy || !dialogTitle.trim()}>
-              {dialogBusy ? (isZh ? "创建中…" : "Creating…") : isZh ? "创建" : "Create"}
-            </Button>
-          </DialogFooter>
-        </form>
-      </Dialog>
+      <FormPage
+        open={createDialogKind !== null}
+        testId="cloud-new"
+        title={
+          createDialogKind === "doc"
+            ? isZh
+              ? "新建文档"
+              : "New document"
+            : isZh
+              ? "新建任务"
+              : "New task"
+        }
+        description={isZh ? `将创建在「${activeTeamName}」中。` : `Will be added to ${activeTeamName}.`}
+        submitLabel={createLabel}
+        submitShort={createLabel}
+        canSubmit={!dialogBusy && Boolean(dialogTitle.trim())}
+        onSubmit={() => void handleDialogCreate()}
+        onClose={() => {
+          leftCreateKind.current = createDialogKind;
+          setCreateDialogKind(null);
+        }}
+        onCancel={() => setCreateDialogKind(null)}
+      >
+        <FormName
+          label={isZh ? "标题" : "Title"}
+          short={createDialogKind === "doc" ? (isZh ? "文档标题" : "Document title") : isZh ? "任务标题" : "Task title"}
+          placeholder={createDialogKind === "doc" ? (isZh ? "文档标题…" : "Document title…") : isZh ? "任务标题…" : "Task title…"}
+          value={dialogTitle}
+          onChange={setDialogTitle}
+          onEnter={() => void handleDialogCreate()}
+          autoFocus
+        />
+        <FormText
+          label={isZh ? "正文（可选）" : "Details (optional)"}
+          short={isZh ? "补充说明或 Markdown 正文（可选）" : "Details or Markdown content (optional)"}
+          placeholder={isZh ? "补充说明或 Markdown 正文（可选）…" : "Details or Markdown content (optional)…"}
+          value={dialogBody}
+          onChange={setDialogBody}
+          onEnter={() => void handleDialogCreate()}
+        />
+      </FormPage>
     </div>
   );
 }

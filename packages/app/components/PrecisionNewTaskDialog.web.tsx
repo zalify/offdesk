@@ -1,8 +1,6 @@
 import React, { useCallback, useMemo, useRef, useState } from "react";
 import type { CloudTaskList } from "@offdesk/shared";
-import { isImeComposingEvent } from "@/lib/imeGuard";
 import { Paperclip, Plus, Sparkles } from "lucide-react";
-import { cn } from "@/lib/cn";
 import { hubErrorMessage } from "@/lib/draftDatabases";
 import { useI18n } from "@/lib/i18n";
 import { useDialogOpenInit } from "@/lib/useDialogOpenInit";
@@ -14,23 +12,13 @@ import {
 } from "@/lib/taskAttachments";
 import { findPersonalTaskList } from "@/lib/personalTaskList";
 import {
-  ActionChip,
-  Button,
-  Dialog,
-  DialogBody,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
   FileInput,
-  Input,
+  FormChoice,
+  FormName,
+  FormPage,
+  FormText,
+  FormTool,
   Kbd,
-  Select,
-  SelectItem,
-  SelectPopup,
-  SelectTrigger,
-  SelectValue,
-  Textarea,
 } from "@/components/odk-ui";
 import { StagedTaskFileList, useStagedTaskFiles } from "./TaskFileChips.web";
 import { parseQuickAddInput } from "./CloudMultiListView.web";
@@ -44,15 +32,16 @@ export interface NewTaskSubmitPayload {
   aiEnrich?: boolean;
 }
 
-/** What was filled in for a task that couldn't be created: the next opening brings it back. */
-interface FailedDraft {
+/** What was filled in for a task that isn't there yet: the next opening brings it back. */
+interface TaskDraft {
   title: string;
   notes: string;
   targetListKey: string;
   files: File[];
   aiEnrich: boolean;
   aiEnrichTouched: boolean;
-  error: string;
+  /** Why it couldn't be created; null when the form was only left. */
+  error: string | null;
 }
 
 export interface PrecisionNewTaskDialogProps {
@@ -63,6 +52,7 @@ export interface PrecisionNewTaskDialogProps {
   onCreate: (payload: NewTaskSubmitPayload) => Promise<string | void> | void;
 }
 
+/** A new task, from anywhere: a page of its own on the phone and the foldable, a dialog on the desktop. */
 export function PrecisionNewTaskDialog({
   open,
   onOpenChange,
@@ -102,23 +92,27 @@ export function PrecisionNewTaskDialog({
     staged.items.find((item) => !isTaskImageFile(item.file))?.file.name ?? null;
   const [aiEnrich, setAiEnrich] = useState(false);
   const [aiEnrichTouched, setAiEnrichTouched] = useState(false);
-  const [dragging, setDragging] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const failedDraftsRef = useRef<FailedDraft[]>([]);
+  const failedDraftsRef = useRef<TaskDraft[]>([]);
+  /** Left without creating it: a swipe back mustn't lose what was typed. */
+  const leftDraftRef = useRef<TaskDraft | null>(null);
   const titleInputRef = useRef<HTMLInputElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   useDialogOpenInit(open, null, () => {
-    const failed = failedDraftsRef.current.shift();
-    setTitle(failed?.title ?? "");
-    setNotes(failed?.notes ?? "");
-    setTargetListKey(failed?.targetListKey || resolvedDefaultKey);
+    let draft = failedDraftsRef.current.shift();
+    if (!draft && leftDraftRef.current) {
+      draft = leftDraftRef.current;
+      leftDraftRef.current = null;
+    }
+    setTitle(draft?.title ?? "");
+    setNotes(draft?.notes ?? "");
+    setTargetListKey(draft?.targetListKey || resolvedDefaultKey);
     staged.clear();
-    if (failed) void staged.add(failed.files);
-    setAiEnrich(failed?.aiEnrich ?? false);
-    setAiEnrichTouched(failed?.aiEnrichTouched ?? false);
-    setDragging(false);
-    setError(failed?.error ?? null);
+    if (draft) void staged.add(draft.files);
+    setAiEnrich(draft?.aiEnrich ?? false);
+    setAiEnrichTouched(draft?.aiEnrichTouched ?? false);
+    setError(draft?.error ?? null);
     const timer = window.setTimeout(() => {
       titleInputRef.current?.focus();
     }, 30);
@@ -136,16 +130,11 @@ export function PrecisionNewTaskDialog({
     [aiEnrichTouched, stagedAdd],
   );
 
-  const handlePaste = useCallback(
-    (e: React.ClipboardEvent) => {
-      const pasted = extractTransferFiles(e.clipboardData);
-      if (pasted.length > 0) {
-        e.preventDefault();
-        void addFiles(pasted);
-      }
-    },
-    [addFiles],
-  );
+  const takeFiles = (data: DataTransfer) => {
+    const files = extractTransferFiles(data);
+    if (files.length > 0) void addFiles(files);
+    return files.length > 0;
+  };
 
   const parsed = parseQuickAddInput(title);
   const draftPlan = resolveNewTaskDraftPlan({
@@ -160,19 +149,28 @@ export function PrecisionNewTaskDialog({
   const canSubmit = draftPlan.canSubmit;
   const effectiveAiEnrich = draftPlan.effectiveAiEnrich;
 
+  const currentDraft = (): TaskDraft => ({
+    title,
+    notes,
+    targetListKey,
+    files: staged.items.map((i) => i.file),
+    aiEnrich,
+    aiEnrichTouched,
+    error: null,
+  });
+
+  const handleLeave = () => {
+    const draft = currentDraft();
+    const empty = !title.trim() && !notes.trim() && draft.files.length === 0;
+    leftDraftRef.current = empty ? null : draft;
+    onOpenChange(false);
+  };
+
   // Closes at once and creates in the background, so the user goes on with what they were
   // doing; a toast says how it went (OFF-213)
   const handleSubmit = () => {
     if (!open || !canSubmit) return;
-    const draft: FailedDraft = {
-      title,
-      notes,
-      targetListKey,
-      files: staged.items.map((i) => i.file),
-      aiEnrich,
-      aiEnrichTouched,
-      error: "",
-    };
+    const draft = currentDraft();
     const payload: NewTaskSubmitPayload = {
       title: draftPlan.resolvedTitle,
       notes: notes.trim() || undefined,
@@ -196,261 +194,176 @@ export function PrecisionNewTaskDialog({
     })();
   };
 
+  const fromNotes = effectiveAiEnrich && !draftPlan.hasTitle && images.length === 0;
+  const fileCount = staged.items.length;
+  const choices = selectableLists.map((list) => {
+    const name = list.id === personalList?.id ? (isZh ? "个人" : "Personal") : list.name;
+    return { value: list.key, label: `${list.key} · ${name}`, short: name };
+  });
+
   return (
-    <Dialog
+    <FormPage
       open={open}
-      onOpenChange={onOpenChange}
-      data-testid="precision-new-task-dialog"
-      maxWidth="sm"
-    >
-      <DialogHeader>
-        <DialogTitle>{isZh ? "新建任务" : "New Task"}</DialogTitle>
-        <DialogDescription>
-          {isZh
-            ? "输入标题或补充说明即可创建，可附图片、视频和文件（支持 ⌘V 粘贴或拖入）；开启本机 PM AI 后，纯文字也能自动整理标题、描述、标签与排期。"
-            : "Enter a title or notes; attach images, videos and files (⌘V or drop). Local PM AI enriches details from text alone or with screenshots."}
-        </DialogDescription>
-      </DialogHeader>
-
-      <DialogBody
-        className={cn(
-          "flex flex-col gap-3 transition-colors",
-          dragging && "rounded-xl bg-brand/5 ring-1 ring-brand/40",
-        )}
-        onPaste={handlePaste}
-        onDragOver={(e) => {
-          e.preventDefault();
-          if (!dragging) setDragging(true);
-        }}
-        onDragLeave={() => setDragging(false)}
-        onDrop={(e) => {
-          e.preventDefault();
-          setDragging(false);
-          const dropped = Array.from(e.dataTransfer.files ?? []);
-          if (dropped.length > 0) void addFiles(dropped);
-        }}
-      >
-        <FileInput
-          inputRef={fileInputRef}
-          multiple
-          data-testid="precision-new-task-file-input"
-          onChange={(e) => {
-            const picked = Array.from(e.currentTarget.files ?? []);
-            e.currentTarget.value = "";
-            if (picked.length > 0) void addFiles(picked);
-          }}
-        />
-
-        <div className="flex flex-col gap-1.5">
-          <label className="text-xs font-medium text-foreground-secondary">
-            {isZh ? "任务标题" : "Title"}
-          </label>
-          <Input
-            ref={titleInputRef}
-            size="sm"
-            value={title}
-            onChange={(e) => setTitle(e.target.value)}
-            onKeyDown={(e) => {
-              if (isImeComposingEvent(e)) return;
-              if (e.key === "Enter" && !e.shiftKey) {
-                e.preventDefault();
-                handleSubmit();
-              }
-            }}
-            placeholder={
-              effectiveAiEnrich || images.length > 0
-                ? images.length > 0
-                  ? isZh
-                    ? "可留空，由本机 PM AI 根据截图与说明自动生成标题…"
-                    : "Optional — local PM AI will draft title from screenshot & notes…"
-                  : isZh
-                    ? "可留空，直接写下方补充说明，由本机 PM AI 自动生成标题…"
-                    : "Optional — write notes below and local PM AI will draft the title…"
-                : isZh
-                  ? "例如：完善快捷键支持 #odk（支持直接 ⌘V 贴图）"
-                  : "e.g. Add keyboard shortcuts #odk (or ⌘V paste screenshot)"
-            }
-            data-testid="precision-new-task-title"
-          />
-        </div>
-
-        <div className="flex flex-col gap-1.5">
-          <label className="text-xs font-medium text-foreground-secondary">
-            {effectiveAiEnrich && !draftPlan.hasTitle && images.length === 0
-              ? isZh
-                ? "任务描述 / 需求速记"
-                : "Task description / rough notes"
-              : isZh
-                ? "补充说明（可选）"
-                : "Notes (optional)"}
-          </label>
-          <Textarea
-            rows={3}
-            value={notes}
-            onChange={(e) => setNotes(e.target.value)}
-            onKeyDown={(e) => {
-              if (isImeComposingEvent(e)) return;
-              if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
-                e.preventDefault();
-                handleSubmit();
-              }
-            }}
-            placeholder={
-              effectiveAiEnrich && !draftPlan.hasTitle && images.length === 0
-                ? isZh
-                  ? "直接写下想法、需求或待办细节（无需截图），AI 会自动提炼标题、验收标准与日期…"
-                  : "Describe your idea or requirement (no screenshot needed) — AI will draft title, checklist, and dates…"
-                : isZh
-                  ? "补充上下文、验收标准或相关链接…"
-                  : "Add context, acceptance criteria, or links…"
-            }
-            data-testid="precision-new-task-notes"
-          />
-        </div>
-
-        {/* Target list selector (when multiple Cloud lists exist) */}
-        {selectableLists.length > 1 ? (
-          <div className="flex flex-col gap-1.5">
-            <label className="text-[11px] font-medium text-foreground-secondary">
-              {isZh ? "创建到列表" : "Target list"}
-            </label>
-            {(() => {
-              const activeKey = targetListKey || resolvedDefaultKey;
-              const matched = selectableLists.find((l) => l.key === activeKey);
-              const label = matched
-                ? `${matched.key} · ${matched.id === personalList?.id ? (isZh ? "个人" : "Personal") : matched.name}`
-                : activeKey;
-              return (
-                <Select
-                  value={activeKey}
-                  onValueChange={(val) => {
-                    if (typeof val === "string" && val) {
-                      setTargetListKey(val);
-                    }
-                  }}
-                >
-                  <SelectTrigger size="sm" className="w-full">
-                    <SelectValue>{label}</SelectValue>
-                  </SelectTrigger>
-                  <SelectPopup>
-                    {selectableLists.map((list) => (
-                      <SelectItem key={list.id} value={list.key}>
-                        {list.key} ·{" "}
-                        {list.id === personalList?.id
-                          ? isZh
-                            ? "个人"
-                            : "Personal"
-                          : list.name}
-                      </SelectItem>
-                    ))}
-                  </SelectPopup>
-                </Select>
-              );
-            })()}
-          </div>
-        ) : null}
-
-        {/* Screenshot attachments + Local PM AI toggle */}
-        <div className="flex flex-col gap-2">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <Button
-              type="button"
-              variant="outline"
-              size="xs"
-              disabled={staged.items.length >= MAX_NEW_TASK_FILES}
-              onClick={() => fileInputRef.current?.click()}
-              className="gap-1.5"
-              data-testid="precision-new-task-add-image"
-            >
-              <Paperclip size={12} strokeWidth={1.9} />
-              <span>
-                {isZh
-                  ? staged.items.length > 0
-                    ? `添加附件 (${staged.items.length}/${MAX_NEW_TASK_FILES})`
-                    : "添加图片 / 视频 / 文件"
-                  : staged.items.length > 0
-                    ? `Add attachment (${staged.items.length}/${MAX_NEW_TASK_FILES})`
-                    : "Add image / video / file"}
-              </span>
-            </Button>
-
-            <ActionChip
-              active={effectiveAiEnrich}
-              onClick={() => {
-                setAiEnrichTouched(true);
-                setAiEnrich(!effectiveAiEnrich);
-              }}
-              data-testid="precision-new-task-ai-toggle"
-              className={cn(
-                "h-7 rounded-lg px-2.5 text-[11.5px]",
-                effectiveAiEnrich
-                  ? "border-brand/40 bg-brand/10 font-medium text-brand"
-                  : "text-foreground-secondary",
-              )}
-            >
-              <Sparkles size={12} strokeWidth={1.9} />
-              <span>
-                {isZh ? "本机 PM AI 自动完善" : "Local PM AI enrich"}
-              </span>
-            </ActionChip>
-          </div>
-
-          <StagedTaskFileList staged={staged} isZh={isZh} />
-          {staged.items.length > 0 ? (
-            <span className="text-[11px] text-foreground-muted">
-              {isZh
-                ? "单个文件最大 25 MB；本机 PM AI 只读取其中的图片。"
-                : "Up to 25 MB per file; local PM AI reads the images only."}
-            </span>
-          ) : null}
-        </div>
-
-        {error ? (
-          <div className="rounded-lg bg-danger/10 px-3 py-2 text-xs text-danger">
-            {error}
-          </div>
-        ) : null}
-      </DialogBody>
-
-      <DialogFooter className="items-center sm:justify-between">
-        <span className="hidden items-center gap-1 text-[11px] text-foreground-muted sm:inline-flex">
+      testId="precision-new-task"
+      title={isZh ? "新建任务" : "New task"}
+      description={
+        isZh
+          ? "输入标题或补充说明即可创建，可附图片、视频和文件（支持 ⌘V 粘贴或拖入）；开启本机 PM AI 后，纯文字也能自动整理标题、描述、标签与排期。"
+          : "Enter a title or notes; attach images, videos and files (⌘V or drop). Local PM AI enriches details from text alone or with screenshots."
+      }
+      submitLabel={
+        effectiveAiEnrich
+          ? isZh
+            ? "AI 创建任务"
+            : "Create with AI"
+          : isZh
+            ? "创建任务"
+            : "Create task"
+      }
+      submitShort={isZh ? "创建" : "Create"}
+      submitIcon={effectiveAiEnrich ? <Sparkles /> : <Plus />}
+      canSubmit={canSubmit}
+      onSubmit={handleSubmit}
+      onClose={handleLeave}
+      onCancel={() => onOpenChange(false)}
+      onFiles={takeFiles}
+      failure={error}
+      hint={
+        <>
           <Kbd>Enter</Kbd>
           <span>{isZh ? "立即创建" : "to create"}</span>
-        </span>
-        <div className="flex items-center gap-2">
-          <Button
-            type="button"
-            variant="ghost"
-            size="sm"
-            onClick={() => onOpenChange(false)}
-          >
-            {isZh ? "取消" : "Cancel"}
-          </Button>
-          <Button
-            type="button"
-            variant="default"
-            size="sm"
-            disabled={!canSubmit}
-            onClick={() => handleSubmit()}
-            data-testid="precision-new-task-submit"
-          >
-            {effectiveAiEnrich ? (
-              <Sparkles size={13} strokeWidth={2} />
-            ) : (
-              <Plus size={13} strokeWidth={2} />
-            )}
-            <span>
-              {effectiveAiEnrich
+        </>
+      }
+      choice={
+        choices.length > 1 ? (
+          <FormChoice
+            label={isZh ? "创建到列表" : "Target list"}
+            value={targetListKey || resolvedDefaultKey}
+            options={choices}
+            onChange={setTargetListKey}
+            testId="precision-new-task-list"
+          />
+        ) : undefined
+      }
+      tools={
+        <>
+          <FileInput
+            inputRef={fileInputRef}
+            multiple
+            data-testid="precision-new-task-file-input"
+            onChange={(e) => {
+              const picked = Array.from(e.currentTarget.files ?? []);
+              e.currentTarget.value = "";
+              if (picked.length > 0) void addFiles(picked);
+            }}
+          />
+          <FormTool
+            icon={<Paperclip />}
+            label={
+              fileCount > 0
                 ? isZh
-                  ? "AI 创建任务"
-                  : "Create with AI"
+                  ? `添加附件 (${fileCount}/${MAX_NEW_TASK_FILES})`
+                  : `Add attachment (${fileCount}/${MAX_NEW_TASK_FILES})`
                 : isZh
-                  ? "创建任务"
-                  : "Create Task"}
-            </span>
-          </Button>
-        </div>
-      </DialogFooter>
-    </Dialog>
+                  ? "添加图片 / 视频 / 文件"
+                  : "Add image / video / file"
+            }
+            short={isZh ? "附件" : "Attach"}
+            disabled={fileCount >= MAX_NEW_TASK_FILES}
+            onClick={() => fileInputRef.current?.click()}
+            testId="precision-new-task-add-image"
+          />
+          <FormTool
+            icon={<Sparkles />}
+            label={isZh ? "本机 PM AI 自动完善" : "Local PM AI enrich"}
+            short={isZh ? "AI 完善" : "AI fill"}
+            active={effectiveAiEnrich}
+            onClick={() => {
+              setAiEnrichTouched(true);
+              setAiEnrich(!effectiveAiEnrich);
+            }}
+            testId="precision-new-task-ai-toggle"
+          />
+        </>
+      }
+      files={
+        fileCount > 0 || staged.problem ? (
+          <div className="flex shrink-0 flex-col gap-2">
+            <StagedTaskFileList staged={staged} isZh={isZh} />
+            {fileCount > 0 ? (
+              <span className="text-xs text-foreground-muted">
+                {isZh
+                  ? "单个文件最大 25 MB；本机 PM AI 只读取其中的图片。"
+                  : "Up to 25 MB per file; local PM AI reads the images only."}
+              </span>
+            ) : null}
+          </div>
+        ) : undefined
+      }
+    >
+      <FormName
+        inputRef={titleInputRef}
+        label={isZh ? "任务标题" : "Title"}
+        short={
+          effectiveAiEnrich
+            ? isZh
+              ? "标题（可留空，AI 来写）"
+              : "Title (AI can write it)"
+            : isZh
+              ? "任务标题"
+              : "Task title"
+        }
+        value={title}
+        onChange={setTitle}
+        onEnter={handleSubmit}
+        placeholder={
+          images.length > 0
+            ? isZh
+              ? "可留空，由本机 PM AI 根据截图与说明自动生成标题…"
+              : "Optional — local PM AI will draft title from screenshot & notes…"
+            : effectiveAiEnrich
+              ? isZh
+                ? "可留空，直接写下方补充说明，由本机 PM AI 自动生成标题…"
+                : "Optional — write notes below and local PM AI will draft the title…"
+              : isZh
+                ? "例如：完善快捷键支持 #odk（支持直接 ⌘V 贴图）"
+                : "e.g. Add keyboard shortcuts #odk (or ⌘V paste screenshot)"
+        }
+        testId="precision-new-task-title"
+      />
+      <FormText
+        label={
+          fromNotes
+            ? isZh
+              ? "任务描述 / 需求速记"
+              : "Task description / rough notes"
+            : isZh
+              ? "补充说明（可选）"
+              : "Notes (optional)"
+        }
+        short={
+          fromNotes
+            ? isZh
+              ? "写下想法或需求，AI 会整理好"
+              : "Write it down as it comes; AI sorts it out"
+            : isZh
+              ? "补充说明（可选）"
+              : "Notes (optional)"
+        }
+        value={notes}
+        onChange={setNotes}
+        onEnter={handleSubmit}
+        placeholder={
+          fromNotes
+            ? isZh
+              ? "直接写下想法、需求或待办细节（无需截图），AI 会自动提炼标题、验收标准与日期…"
+              : "Describe your idea or requirement (no screenshot needed) — AI will draft title, checklist, and dates…"
+            : isZh
+              ? "补充上下文、验收标准或相关链接…"
+              : "Add context, acceptance criteria, or links…"
+        }
+        testId="precision-new-task-notes"
+      />
+    </FormPage>
   );
 }

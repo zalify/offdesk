@@ -5,7 +5,7 @@
 import "../global.css";
 import { useState } from "react";
 import { createRoot } from "react-dom/client";
-import { Bot, FileText, Folder, FolderInput, MessageSquare, Pencil, Plus, Table2, Trash2 } from "lucide-react";
+import { Bot, CheckSquare, FileText, Folder, FolderInput, MessageSquare, Paperclip, Pencil, Plus, Table2, Trash2 } from "lucide-react";
 import {
   AppSheet,
   AppSidebar,
@@ -48,6 +48,11 @@ import {
   ListDetailPage,
   ListEmpty,
   ListHeader,
+  FormChoice,
+  FormName,
+  FormPage,
+  FormText,
+  FormTool,
   ListHeaderAction,
   ListHost,
   ListLink,
@@ -119,6 +124,41 @@ const ITEMS = [
 ] as const;
 
 /** 页面只写内容，不知道自己在哪一端。 */
+/** 按窗口宽度，不按上面选的那一端：手机和折叠屏是整页，电脑是弹窗 */
+function ExampleForm({ open, onClose }: { open: boolean; onClose: () => void }) {
+  const [name, setName] = useState("");
+  const [text, setText] = useState("");
+  const [list, setList] = useState("shop");
+  return (
+    <FormPage
+      open={open}
+      testId="example-form"
+      title="新建任务"
+      submitLabel="创建任务"
+      submitShort="创建"
+      canSubmit={Boolean(name.trim())}
+      onSubmit={onClose}
+      onClose={onClose}
+      onCancel={onClose}
+      tools={<FormTool icon={<Paperclip />} label="添加附件" short="附件" onClick={() => {}} />}
+      choice={
+        <FormChoice
+          label="创建到列表"
+          value={list}
+          options={[
+            { value: "shop", label: "ACM · 网店", short: "网店" },
+            { value: "me", label: "ME · 个人", short: "个人" },
+          ]}
+          onChange={setList}
+        />
+      }
+    >
+      <FormName label="任务标题" short="任务标题" placeholder="例如：换首页的图" value={name} onChange={setName} onEnter={onClose} />
+      <FormText label="补充说明（可选）" short="补充说明（可选）" placeholder="背景、要求或链接" value={text} onChange={setText} onEnter={onClose} />
+    </FormPage>
+  );
+}
+
 function ExamplePage() {
   const [items, setItems] = useState<
     { id: string; kind: "doc" | "table"; title: string; meta: string }[]
@@ -139,6 +179,7 @@ function ExamplePage() {
   const [draft, setDraft] = useState("");
   const [asking, setAsking] = useState(true);
   const [starting, setStarting] = useState(false);
+  const [adding, setAdding] = useState(false);
   const [to, setTo] = useState("网站开发");
   const pin = (name: string) => ({
     id: name,
@@ -179,10 +220,14 @@ function ExamplePage() {
             }
             search={{ label: "搜索", query, onQueryChange: setQuery }}
           >
+            <ListHeaderAction label="新建任务" onClick={() => setAdding(true)}>
+              <CheckSquare />
+            </ListHeaderAction>
             <ListHeaderAction label="新建" onClick={() => setStarting(true)}>
               <Plus />
             </ListHeaderAction>
           </ListHeader>
+          <ExampleForm open={adding} onClose={() => setAdding(false)} />
           <ListBody
             top={
               <>

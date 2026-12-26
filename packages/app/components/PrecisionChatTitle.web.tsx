@@ -111,7 +111,9 @@ export function PrecisionChatTitle({
       isStructuredBot(agent) &&
       agent.structuredSessionId === thread.id,
   );
-  const under = [heading.taskRef, heading.agentName, heading.place].filter(
+  // The button to the task says its number already
+  const linked = overview?.tasks.length === 1 && overview.tasks[0].ref === heading.taskRef;
+  const under = [linked ? null : heading.taskRef, heading.agentName, heading.place].filter(
     (part): part is string => Boolean(part),
   );
   const text = (

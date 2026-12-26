@@ -101,16 +101,18 @@ A page is built from the named parts in `odk-ui/layout.tsx` and `odk-ui/actions.
 | `ComposerAsk`, `ComposerAskOptions`, `ComposerAskOption` | Over the text in `ComposerCard`: what waits for the person, answered by pressing one, by the buttons in its `footer`, or by writing. A long one scrolls between its title and `footer` |
 | `ComposerStart` | A page for something that isn't there yet (新对话): a question, a large `AgentFigure` on the box, and the choices under it |
 | `ComposerChoices`, `ComposerChoice`, `ComposerChoiceMore` | Under the box: pictures with names, one of them on (who gets it) |
-| `PhonePage` | A full page over a phone screen, for the few cases `ListDetailPage` doesn't cover |
+| `FormPage` | Something new to fill in (a task): a page of its own on the phone and the foldable, a dialog on the desktop. It has the button that makes it, `tools`, a `choice` of where it goes, `files`, and `failure`. Leaving with the way back keeps what was typed; the page brings it back |
+| `FormName`, `FormText`, `FormTool`, `FormChoice` | In a `FormPage`: its name in one line, what else there is to say, something to add or switch on, one of a few |
+| `PhonePage` | A full page over a touch screen, for the few cases `ListDetailPage` and `FormPage` don't cover |
 
 - **The message list is one flat list by time.** An Agent's own chat has the Agent's name; a task has its own name, with who is on it before the last message and its number (OFF-240) at the end of that line; a plain chat has its folder's name as its picture. Pinned and waiting ones stay in the list too. Nothing is nested.
-- **A task to review stands over the list and only there**, not in the groups below as well. Approving it takes one press, and the notice takes it back.
+- **A task to review is a row like any other**, in its group, with 等你审核 after its number. It is approved on its own page, in one press, and the notice takes it back. Nothing stands over the task list.
 - An Agent is an `AgentPortrait` in a row, and an `AgentFigure` where it sits at an edge (`working`, `asking`, `done`).
 - **What an Agent does now and asks is said at the composer**, once: not in the chat's bar and not as a card among the messages.
 - **Text is one step smaller on the desktop** than on a phone or foldable. The parts do it by themselves; text to read or write takes `var(--odk-text-body)`, lines about it `var(--odk-text-sub)` (`global.css`).
 - Pass icons bare (`<Plus />`): the part gives them their size.
 - See them all, on each end, on the dev server at `/examples/page-layout.html` (`packages/app/examples/page-layout.tsx`).
-- The chat's bar is `PrecisionLiveChatHeader` on every end; the shell only passes its `place`. A new chat action goes in its ⋯ once.
+- The chat's bar is `PrecisionLiveChatHeader` on every end; the shell only passes its `place`. A new chat action goes in its ⋯ once. The task a chat is about stands in it as a button with its number (`lib/chatTasks.ts`), and the task's way back leads to the chat.
 - `odk-ui-architecture.test.ts` keeps header rows made by hand out of screens.
 
 ## Agent & Bot Transcript Craft
