@@ -1819,6 +1819,7 @@ mod tests {
                 schedule_kind: "daily".into(),
                 at: Some("09:00".into()),
                 every_hours: None,
+                every_minutes: None,
                 weekdays: None,
                 utc_offset_minutes: 0,
                 grace_minutes: None,

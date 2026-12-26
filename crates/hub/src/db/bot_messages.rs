@@ -886,6 +886,28 @@ pub fn opens_chat_on(conn: &Connection, bot_id: &str, task: &OnTask) -> rusqlite
     )
 }
 
+/// Whether an undelivered (`pending`/`sending`/retryable) `notice` with the given prefix
+/// is already queued for `to_bot_id` (prevents recurring `remind` routines from piling up
+/// duplicate reminders while a Bot is busy or offline).
+pub fn has_pending_notice_with_prefix(
+    conn: &Connection,
+    to_bot_id: &str,
+    prefix: &str,
+) -> rusqlite::Result<bool> {
+    conn.query_row(
+        &format!(
+            "SELECT EXISTS (SELECT 1 FROM bot_messages
+             WHERE to_bot_id = ?1
+               AND kind = 'notice'
+               AND delivery_status IN ({}, 'sending')
+               AND substr(text, 1, length(?2)) = ?2)",
+            retryable_list()
+        ),
+        params![to_bot_id, prefix],
+        |r| r.get(0),
+    )
+}
+
 /// Queue a finished line for a Bot that belongs to no work item (routine reminders). Returns
 /// whether a line was queued: `false` when the Bot is gone or archived.
 pub fn queue_line_notice(conn: &Connection, user_id: &str, to_bot_id: &str, text: &str) -> rusqlite::Result<bool> {

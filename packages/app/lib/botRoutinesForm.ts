@@ -42,6 +42,7 @@ export interface RoutineForm {
   weekdays: number[];
   /** Kept as text so the field can be edited freely. */
   everyHours: string;
+  everyMinutes?: string;
   prompt: string;
   graceMinutes: string;
 }
@@ -53,6 +54,7 @@ export const emptyRoutineForm = (): RoutineForm => ({
   at: "09:00",
   weekdays: [...ALL_WEEKDAYS],
   everyHours: "4",
+  everyMinutes: "5",
   prompt: "",
   graceMinutes: String(DEFAULT_GRACE_MINUTES),
 });
@@ -65,6 +67,7 @@ export function routineToForm(r: BotRoutine): RoutineForm {
     at: formatAt(r.at_minute),
     weekdays: r.weekdays.length > 0 ? [...r.weekdays] : [...ALL_WEEKDAYS],
     everyHours: String(r.every_hours || 4),
+    everyMinutes: String(r.every_minutes || 5),
     prompt: r.prompt,
     graceMinutes: String(r.grace_minutes),
   };
@@ -89,6 +92,10 @@ export function buildRoutineInput(form: RoutineForm): FormResult {
     input.at = form.at;
     // Every day is the default: leave `weekdays` out.
     if (days.length < 7) input.weekdays = days;
+  } else if (form.scheduleKind === "every_minutes") {
+    const n = wholeNumber(form.everyMinutes ?? "");
+    if (n == null || n < 1 || n > 1440) return { ok: false, error: "间隔要是 1 到 1440 之间的整数分钟。" };
+    input.every_minutes = n;
   } else {
     const n = wholeNumber(form.everyHours);
     if (n == null || n < 1 || n > 24) return { ok: false, error: "间隔要是 1 到 24 之间的整数小时。" };

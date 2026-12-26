@@ -34,6 +34,8 @@ describe("formatSchedule", () => {
     expect(daily(75, [6])).toBe("每天 01:15（周日）");
     expect(formatSchedule({ schedule_kind: "every_hours", at_minute: 0, weekdays: [], every_hours: 4 })).toBe("每 4 小时");
     expect(formatSchedule({ schedule_kind: "every_hours", at_minute: 0, weekdays: [], every_hours: 1 })).toBe("每小时");
+    expect(formatSchedule({ schedule_kind: "every_minutes", at_minute: 0, weekdays: [], every_hours: 0, every_minutes: 5 })).toBe("每 5 分钟");
+    expect(formatSchedule({ schedule_kind: "every_minutes", at_minute: 0, weekdays: [], every_hours: 0, every_minutes: 1 })).toBe("每分钟");
   });
 
   it("ignores duplicate and unordered weekdays", () => {

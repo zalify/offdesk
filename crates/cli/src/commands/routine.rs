@@ -59,7 +59,7 @@ pub enum RoutineAction {
 
 /// `offdesk routine add --bot @h --name X --kind remind --daily 09:00 --prompt "..."`
 #[derive(Args, Debug)]
-#[command(group(ArgGroup::new("schedule").required(true).args(["daily", "every_hours"])))]
+#[command(group(ArgGroup::new("schedule").required(true).args(["daily", "every_hours", "every_minutes"])))]
 pub struct AddArgs {
     /// The Bot (@handle, id or id prefix)
     #[arg(long)]
@@ -79,6 +79,9 @@ pub struct AddArgs {
     /// Every N hours (1 to 24), counted from local midnight
     #[arg(long, value_name = "N")]
     pub every_hours: Option<i64>,
+    /// Every N minutes (1 to 1440), counted from local midnight
+    #[arg(long, value_name = "N")]
+    pub every_minutes: Option<i64>,
     /// The text to remind with, what the patrol should check, or what study should research (`-` reads stdin; required for remind/patrol/study)
     #[arg(long, required_if_eq_any = [("kind", "remind"), ("kind", "patrol"), ("kind", "study")])]
     pub prompt: Option<String>,
@@ -106,6 +109,8 @@ struct Routine {
     weekdays: Vec<i64>,
     #[serde(default)]
     every_hours: i64,
+    #[serde(default)]
+    every_minutes: i64,
     #[serde(default)]
     enabled: bool,
     #[serde(default)]
@@ -171,7 +176,9 @@ fn format_weekdays(days: &[i64]) -> String {
 }
 
 fn format_schedule(r: &Routine) -> String {
-    if r.schedule_kind == "every_hours" {
+    if r.schedule_kind == "every_minutes" {
+        format!("every {}m", r.every_minutes)
+    } else if r.schedule_kind == "every_hours" {
         format!("every {}h", r.every_hours)
     } else {
         format!("{:02}:{:02} {}", r.at_minute / 60, r.at_minute % 60, format_weekdays(&r.weekdays))
@@ -189,22 +196,29 @@ pub fn add_payload(args: &AddArgs, prompt: &str, offset_minutes: i64) -> Result<
         "prompt": prompt,
         "utc_offset_minutes": offset_minutes,
     });
-    match (&args.daily, args.every_hours) {
-        (Some(at), None) => {
+    match (&args.daily, args.every_hours, args.every_minutes) {
+        (Some(at), None, None) => {
             body["schedule_kind"] = json!("daily");
             body["at"] = json!(at);
             if let Some(days) = &args.weekdays {
                 body["weekdays"] = json!(parse_weekdays(days)?);
             }
         }
-        (None, Some(hours)) => {
+        (None, Some(hours), None) => {
             if args.weekdays.is_some() {
                 return Err(CliError::Usage("--weekdays only works with --daily".into()));
             }
             body["schedule_kind"] = json!("every_hours");
             body["every_hours"] = json!(hours);
         }
-        _ => return Err(CliError::Usage("pass exactly one of --daily HH:MM or --every-hours N".into())),
+        (None, None, Some(minutes)) => {
+            if args.weekdays.is_some() {
+                return Err(CliError::Usage("--weekdays only works with --daily".into()));
+            }
+            body["schedule_kind"] = json!("every_minutes");
+            body["every_minutes"] = json!(minutes);
+        }
+        _ => return Err(CliError::Usage("pass exactly one of --daily HH:MM, --every-hours N, or --every-minutes N".into())),
     }
     if let Some(grace) = args.grace {
         body["grace_minutes"] = json!(grace);
@@ -475,6 +489,7 @@ mod tests {
             daily: daily.map(str::to_string),
             weekdays: weekdays.map(str::to_string),
             every_hours: every,
+            every_minutes: None,
             prompt: None,
             grace: None,
             json: false,
@@ -523,6 +538,12 @@ mod tests {
         assert_eq!(study_body["prompt"], "调研 B2B SEO 案例");
         assert!(add_payload(&study, "   ", 480).is_err());
 
+        let mut mins = args(None, None, None);
+        mins.every_minutes = Some(5);
+        let mins_body = add_payload(&mins, "patrol", 480).unwrap();
+        assert_eq!(mins_body["schedule_kind"], "every_minutes");
+        assert_eq!(mins_body["every_minutes"].as_i64(), Some(5));
+
         let mut tidy = args(Some("03:00"), None, None);
         tidy.kind = "tidy".into();
         assert_eq!(add_payload(&tidy, "", 480).unwrap()["kind"], "tidy");
@@ -539,6 +560,7 @@ mod tests {
             at_minute: 540,
             weekdays: vec![0, 1, 2, 3, 4],
             every_hours: 0,
+            every_minutes: 0,
             enabled: true,
             missed_count: 2,
             last_result: Some("done: queued".into()),
