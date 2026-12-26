@@ -4,7 +4,9 @@ import {
   decideMobileBackAction,
   hasOpenChildOverlayInDom,
   hasRegisteredMobileBackHandler,
+  hasUserActivation,
   invokeTopMobileBackHandler,
+  isBackForwardNavigation,
   isRemoteMobileHubOrigin,
   recordNavHistoryTransition,
   registerMobileBackHandler,
@@ -228,5 +230,28 @@ describe("hasOpenChildOverlayInDom", () => {
         fakeDoc([makeNode({ "data-slot": "drawer-popup", "aria-hidden": "true" })]),
       ),
     ).toBe(false);
+  });
+});
+
+describe("Chromium History Manipulation Intervention guards", () => {
+  it("defers initial pushState until user activation when userActivation API is present", () => {
+    expect(hasUserActivation({ userActivation: { hasBeenActive: false } })).toBe(false);
+    expect(hasUserActivation({ userActivation: { hasBeenActive: true } })).toBe(true);
+    expect(hasUserActivation({})).toBe(true);
+    expect(hasUserActivation(null)).toBe(true);
+  });
+
+  it("detects back_forward navigation entries cleanly", () => {
+    expect(
+      isBackForwardNavigation({
+        getEntriesByType: () => [{ type: "back_forward" }],
+      }),
+    ).toBe(true);
+    expect(
+      isBackForwardNavigation({
+        getEntriesByType: () => [{ type: "navigate" }],
+      }),
+    ).toBe(false);
+    expect(isBackForwardNavigation(null)).toBe(false);
   });
 });

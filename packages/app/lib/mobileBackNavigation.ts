@@ -12,6 +12,62 @@ export type RootExitStrategy =
   | "keep_guard_and_process_exit";
 
 /**
+ * True when the current document has already received a real user gesture (or
+ * when the browser does not implement `navigator.userActivation`).
+ *
+ * Chromium's History Manipulation Intervention (`SetShouldSkipOnBackForwardUIIfNeeded`)
+ * checks `previous_document_was_activated` (sticky document-level user activation)
+ * and marks the current history entry as `should_skip_on_back_forward_ui = true`
+ * whenever a page calls `history.pushState()` before any user activation.
+ * On Android WebView in `mobile_hub` mode, calling `pushState` on mount therefore
+ * causes the very first Back press to skip the Hub entry entirely and jump straight
+ * back into `http://tauri.localhost/` ("Can't reach Hub / Not reached on launch").
+ *
+ * Waiting until `hasBeenActive` is true (first touch/pointer/key gesture) keeps
+ * `previous_document_was_activated = true` permanently for the document, so
+ * synchronous `pushState` re-arming inside `popstate` is both race-free for
+ * rapid Back presses and immune to History Manipulation Intervention.
+ */
+export function hasUserActivation(
+  nav: { userActivation?: { hasBeenActive?: boolean } } | null = typeof navigator !==
+  "undefined"
+    ? (navigator as Navigator & { userActivation?: { hasBeenActive?: boolean } })
+    : null,
+): boolean {
+  if (!nav || !nav.userActivation) return true;
+  return Boolean(nav.userActivation.hasBeenActive);
+}
+
+/**
+ * True when this document was reached via browser/WebView back-forward
+ * traversal (e.g. Android Back popping into stale `http://tauri.localhost/`).
+ */
+export function isBackForwardNavigation(
+  perf: {
+    getEntriesByType?: (type: string) => ReadonlyArray<unknown>;
+  } | null = typeof performance !== "undefined" ? performance : null,
+): boolean {
+  try {
+    const entries = perf?.getEntriesByType?.("navigation");
+    const first = entries?.[0];
+    return (
+      typeof first === "object" &&
+      first !== null &&
+      "type" in first &&
+      (first as { type?: unknown }).type === "back_forward"
+    );
+  } catch {
+    return false;
+  }
+}
+
+declare global {
+  interface Window {
+    __odkHandleNativeBack?: () => "handled" | "exit" | "unhandled";
+  }
+}
+
+/**
  * True when running inside the Tauri mobile WebView on a remote Hub origin
  * (legacy `mobile_hub` mode). In that mode WebView history entry [0] is the
  * bundled `tauri.localhost` launch shell, so disarming the guard or calling
@@ -296,8 +352,46 @@ export function useMobileBackNavigation(
   const poppingNavRef = useRef(false);
   const lastRootBackAtRef = useRef<number | null>(null);
   const exitHintTimerRef = useRef<number | null>(null);
+  const armOnGestureCleanupRef = useRef<(() => void) | null>(null);
 
-  const cancelExitWarningAndRearm = () => {
+  const armGuardWithUserGesture = () => {
+    if (typeof window === "undefined") return true;
+    if (hasBackGuardState()) return true;
+    if (!hasUserActivation()) return false;
+    pushBackGuard();
+    return hasBackGuardState();
+  };
+
+  const ensureGestureArming = () => {
+    if (typeof window === "undefined") return;
+    if (armGuardWithUserGesture()) {
+      armOnGestureCleanupRef.current?.();
+      armOnGestureCleanupRef.current = null;
+      return;
+    }
+    if (armOnGestureCleanupRef.current) return;
+    const events: ReadonlyArray<keyof WindowEventMap> = [
+      "pointerdown",
+      "touchstart",
+      "keydown",
+      "click",
+    ];
+    const onGesture = () => {
+      pushBackGuard();
+      armOnGestureCleanupRef.current?.();
+      armOnGestureCleanupRef.current = null;
+    };
+    for (const ev of events) {
+      window.addEventListener(ev, onGesture, { capture: true, passive: true });
+    }
+    armOnGestureCleanupRef.current = () => {
+      for (const ev of events) {
+        window.removeEventListener(ev, onGesture, { capture: true });
+      }
+    };
+  };
+
+  const clearExitWarning = () => {
     if (exitHintTimerRef.current !== null) {
       window.clearTimeout(exitHintTimerRef.current);
       exitHintTimerRef.current = null;
@@ -306,7 +400,11 @@ export function useMobileBackNavigation(
       lastRootBackAtRef.current = null;
       setExitHintVisible(false);
     }
-    pushBackGuard();
+  };
+
+  const cancelExitWarningAndRearm = () => {
+    clearExitWarning();
+    ensureGestureArming();
   };
 
   // Track user-initiated tab switches into the bounded back stack.
@@ -375,9 +473,11 @@ export function useMobileBackNavigation(
 
   useEffect(() => {
     if (typeof window === "undefined") return;
-    pushBackGuard();
+    ensureGestureArming();
 
-    const release = claimSamePagePops(() => {
+    let releasePopstate: (() => void) | null = null;
+
+    const handleBackPress = (fromNativeBridge: boolean): "handled" | "exit" => {
       const cur = optsRef.current;
       const nowMs = Date.now();
       const action = decideMobileBackAction({
@@ -395,23 +495,21 @@ export function useMobileBackNavigation(
       });
 
       if (action.type === "allow_exit") {
-        if (exitHintTimerRef.current !== null) {
-          window.clearTimeout(exitHintTimerRef.current);
-          exitHintTimerRef.current = null;
+        clearExitWarning();
+        if (fromNativeBridge) {
+          return "exit";
         }
-        lastRootBackAtRef.current = null;
-        setExitHintVisible(false);
         if (resolveRootExitStrategy() === "keep_guard_and_process_exit") {
           // Never pop WebView history back into the bundled `tauri.localhost` shell.
-          pushBackGuard();
+          ensureGestureArming();
           void import("@tauri-apps/plugin-process")
             .then(({ exit }) => exit(0))
             .catch(() => {});
-          return;
+          return "exit";
         }
-        release();
+        releasePopstate?.();
         window.history.back();
-        return;
+        return "exit";
       }
 
       if (action.type === "warn_exit") {
@@ -420,23 +518,33 @@ export function useMobileBackNavigation(
         if (exitHintTimerRef.current !== null) {
           window.clearTimeout(exitHintTimerRef.current);
         }
-        if (resolveRootExitStrategy() === "keep_guard_and_process_exit") {
-          // Keep the guard armed on remote Hub origins so a 2nd Back press is
-          // handled in JS rather than letting Android WebView goBack() to
-          // `http://tauri.localhost/` ("Can't reach Hub").
-          pushBackGuard();
+        if (
+          !fromNativeBridge &&
+          resolveRootExitStrategy() === "keep_guard_and_process_exit"
+        ) {
+          // Keep the guard armed on remote Hub origins so a 2nd Back press stays
+          // in JS rather than letting Android WebView goBack() to tauri.localhost.
+          ensureGestureArming();
         }
         exitHintTimerRef.current = window.setTimeout(() => {
           exitHintTimerRef.current = null;
           lastRootBackAtRef.current = null;
           setExitHintVisible(false);
-          pushBackGuard();
+          if (!fromNativeBridge) {
+            ensureGestureArming();
+          }
         }, EXIT_CONFIRM_WINDOW_MS);
-        return;
+        return "handled";
       }
 
-      // Re-arm the single sentinel guard entry immediately before mutating UI state.
-      cancelExitWarningAndRearm();
+      // Re-arm the sentinel guard entry synchronously before mutating UI state.
+      // Because initial arming waited for user activation, the document's sticky
+      // activation is already true so Chromium will not mark the base entry skippable.
+      if (fromNativeBridge) {
+        clearExitWarning();
+      } else {
+        cancelExitWarningAndRearm();
+      }
 
       switch (action.type) {
         case "close_shell_modal":
@@ -465,10 +573,23 @@ export function useMobileBackNavigation(
           cur.onSelectNav(action.targetNav);
           break;
       }
+      return "handled";
+    };
+
+    const nativeHandler = () => handleBackPress(true);
+    window.__odkHandleNativeBack = nativeHandler;
+
+    releasePopstate = claimSamePagePops(() => {
+      handleBackPress(false);
     });
 
     return () => {
-      release();
+      releasePopstate?.();
+      armOnGestureCleanupRef.current?.();
+      armOnGestureCleanupRef.current = null;
+      if (window.__odkHandleNativeBack === nativeHandler) {
+        delete window.__odkHandleNativeBack;
+      }
       if (exitHintTimerRef.current !== null) {
         window.clearTimeout(exitHintTimerRef.current);
         exitHintTimerRef.current = null;
