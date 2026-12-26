@@ -91,7 +91,8 @@ pub fn init_schema(conn: &Connection) -> rusqlite::Result<()> {
     )?;
     // `task_ref`, `task_title`, `opening`: a mention's task, and the first message of a new
     // conversation on it. `root_request_id`: cross-bot collaboration chain identifier.
-    // `group_id`: shared Bot group room that queued a `group_turn`.
+    // `group_id` / `group_thread_id`: shared Bot group room (and optional topic thread) that
+    // queued a `group_turn`.
     for column in [
         "chat",
         "from_chat",
@@ -100,6 +101,7 @@ pub fn init_schema(conn: &Connection) -> rusqlite::Result<()> {
         "opening",
         "root_request_id",
         "group_id",
+        "group_thread_id",
     ] {
         if !super::column_exists(conn, "bot_messages", column)? {
             conn.execute(&format!("ALTER TABLE bot_messages ADD COLUMN {column} TEXT"), [])?;
@@ -109,7 +111,10 @@ pub fn init_schema(conn: &Connection) -> rusqlite::Result<()> {
         "CREATE INDEX IF NOT EXISTS idx_bot_messages_root_request
             ON bot_messages(root_request_id) WHERE root_request_id IS NOT NULL;
          CREATE INDEX IF NOT EXISTS idx_bot_messages_group
-            ON bot_messages(group_id, delivery_status) WHERE group_id IS NOT NULL;",
+            ON bot_messages(group_id, delivery_status) WHERE group_id IS NOT NULL;
+         CREATE INDEX IF NOT EXISTS idx_bot_messages_group_thread
+            ON bot_messages(group_id, group_thread_id, to_bot_id, delivery_status)
+            WHERE group_id IS NOT NULL;",
     )?;
     Ok(())
 }
@@ -153,6 +158,10 @@ pub struct MessageRow {
     pub opening: Option<String>,
     pub reply_to: Option<String>,
     pub root_request_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub group_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub group_thread_id: Option<String>,
     pub text: String,
     pub done_means: String,
     pub delivery_status: String,
@@ -170,8 +179,8 @@ const COLUMNS: &str = concat!("m.id, m.user_id, m.space_id, m.from_bot_id, fb.na
      COALESCE((SELECT ts.id FROM terminal_sessions ts WHERE ts.id = m.chat AND ts.destroyed_at IS NULL), tb.terminal_id), \
      m.kind, m.item_id, i.number, i.title, m.reply_to, m.text, m.done_means, \
      m.delivery_status, m.delivered_at, m.created_at, m.chat, m.from_chat, \
-     (m.chat IS NOT NULL AND m.kind IN ('question', 'handoff', 'mention') AND NOT EXISTS ( \
-        SELECT 1 FROM terminal_sessions ts WHERE ts.id = m.chat AND ts.destroyed_at IS NULL)), ", super::bot_work_items::item_ref_sql!("i"), ", m.task_ref, m.task_title, m.opening, m.root_request_id");
+     (m.chat IS NOT NULL AND m.kind IN ('question', 'handoff', 'mention', 'group_turn') AND NOT EXISTS ( \
+        SELECT 1 FROM terminal_sessions ts WHERE ts.id = m.chat AND ts.destroyed_at IS NULL)), ", super::bot_work_items::item_ref_sql!("i"), ", m.task_ref, m.task_title, m.opening, m.root_request_id, m.group_id, m.group_thread_id");
 
 pub fn short_id(id: &str) -> String {
     id.chars().take(8).collect()
@@ -197,6 +206,8 @@ fn message_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<MessageRow> {
         item_title: row.get(13)?,
         reply_to: row.get(14)?,
         root_request_id: row.get(27)?,
+        group_id: row.get(28)?,
+        group_thread_id: row.get(29)?,
         text: row.get(15)?,
         done_means: row.get(16)?,
         delivery_status: row.get(17)?,
@@ -904,12 +915,20 @@ pub fn queue_typed_notice_id(
 }
 
 /// Queue a group room turn (`kind = "group_turn"`) for a member Bot. Linked to `group_id`
-/// so the human Stop circuit-breaker can cancel any pending/held deliveries for that room.
+/// (and optional `group_thread_id`) so the human Stop circuit-breaker can cancel any
+/// pending/held deliveries scoped by `(group_id, thread_id, bot_id)`.
+///
+/// `chat` controls session isolation:
+/// - `None`: deliver to the Bot's main terminal (`isolate_sessions == false`)
+/// - `Some(terminal_id)`: deliver ONLY to that bound isolated sub-session
+/// - `Some(NEW_CHAT)`: spawn a fresh isolated sub-session via `bot_chats`
 pub fn queue_group_turn(
     conn: &Connection,
     user_id: &str,
     to_bot_id: &str,
     group_id: &str,
+    group_thread_id: Option<&str>,
+    chat: Option<&str>,
     text: &str,
 ) -> rusqlite::Result<Option<String>> {
     let Some(target) = get_bot(conn, user_id, to_bot_id)?.filter(|b| b.archived_at.is_none()) else {
@@ -917,19 +936,63 @@ pub fn queue_group_turn(
     };
     let now = now_ms();
     let id = uuid::Uuid::new_v4().to_string();
+    let thread_id = group_thread_id.map(str::trim).filter(|s| !s.is_empty());
+    let chat_target = chat.map(str::trim).filter(|s| !s.is_empty());
     conn.execute(
         "INSERT INTO bot_messages
             (id, user_id, space_id, from_bot_id, to_bot_id, kind, item_id, text, delivery_status,
-             delivery_updated_at, created_at, group_id)
-         VALUES (?1, ?2, ?3, NULL, ?4, 'group_turn', NULL, ?5, 'pending', ?6, ?6, ?7)",
-        params![id, user_id, target.space_id, target.id, text, now, group_id],
+             delivery_updated_at, created_at, chat, group_id, group_thread_id)
+         VALUES (?1, ?2, ?3, NULL, ?4, 'group_turn', NULL, ?5, 'pending', ?6, ?6, ?7, ?8, ?9)",
+        params![id, user_id, target.space_id, target.id, text, now, chat_target, group_id, thread_id],
     )?;
-    crate::bot_ask_delivery::wake_delivery();
+    if chat_target == Some(NEW_CHAT) {
+        crate::bot_chats::wake_chats();
+    } else {
+        crate::bot_ask_delivery::wake_delivery();
+    }
     Ok(Some(id))
 }
 
-/// Cancel all pending/held deliveries belonging to a Bot group room (Human Stop circuit-breaker).
-pub fn cancel_for_group(conn: &Connection, group_id: &str) -> rusqlite::Result<usize> {
+/// Retarget a pending `needs_new_chat` group turn onto an already-opened sub-session terminal.
+pub fn retarget_chat(conn: &Connection, id: &str, terminal_id: &str) -> rusqlite::Result<bool> {
+    let changed = conn.execute(
+        &format!(
+            "UPDATE bot_messages SET chat = ?1, delivery_updated_at = ?2
+             WHERE id = ?3 AND delivery_status IN ({})",
+            retryable_list()
+        ),
+        params![terminal_id, now_ms(), id],
+    )?;
+    Ok(changed > 0)
+}
+
+/// Cancel pending/held deliveries belonging to a Bot group room, scoped by `thread_id`
+/// (`None` = main room where `group_thread_id IS NULL`; `Some(tid)` = that thread) and
+/// optionally `bot_id` (`Some(bid)` = only that member Bot; `None` = all members).
+pub fn cancel_for_group(
+    conn: &Connection,
+    group_id: &str,
+    thread_id: Option<&str>,
+    bot_id: Option<&str>,
+) -> rusqlite::Result<usize> {
+    let tid = thread_id.map(str::trim).filter(|s| !s.is_empty());
+    let bid = bot_id.map(str::trim).filter(|s| !s.is_empty());
+    conn.execute(
+        &format!(
+            "UPDATE bot_messages SET delivery_status = 'canceled', delivery_updated_at = ?4
+             WHERE group_id = ?1
+               AND ((?2 IS NULL AND group_thread_id IS NULL) OR group_thread_id = ?2)
+               AND (?3 IS NULL OR to_bot_id = ?3)
+               AND delivery_status IN ({})",
+            retryable_list()
+        ),
+        params![group_id, tid, bid, now_ms()],
+    )
+}
+
+/// Cancel ALL pending/held deliveries across the entire group (main room and every thread),
+/// used when archiving a group.
+pub fn cancel_all_for_group(conn: &Connection, group_id: &str) -> rusqlite::Result<usize> {
     conn.execute(
         &format!(
             "UPDATE bot_messages SET delivery_status = 'canceled', delivery_updated_at = ?2

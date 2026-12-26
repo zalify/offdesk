@@ -401,16 +401,17 @@ impl MachineManager {
             })
             .collect();
 
-        // Separate `context_handoff` messages (never coalesced) from coalescable messages,
-        // and track per-Bot urgency so FYI-only bursts defer briefly when no urgent mail waits.
-        let mut context_handoffs: Vec<bot_messages::MessageRow> = Vec::new();
+        // Separate `context_handoff` and `group_turn` messages (never coalesced: group turns
+        // carry multiline `<quoted_room_history>` or exact `/compact` commands) from coalescable
+        // messages, and track per-Bot urgency so FYI-only bursts defer briefly when no urgent mail waits.
+        let mut uncoalesced: Vec<bot_messages::MessageRow> = Vec::new();
         let mut has_urgent_by_bot: HashMap<String, bool> = HashMap::new();
         let mut group_order: Vec<(String, String)> = Vec::new();
         let mut groups: HashMap<(String, String), Vec<bot_messages::MessageRow>> = HashMap::new();
 
         for msg in filtered {
-            if msg.kind == "context_handoff" {
-                context_handoffs.push(msg);
+            if matches!(msg.kind.as_str(), "context_handoff" | "group_turn") {
+                uncoalesced.push(msg);
                 continue;
             }
             if is_urgent_kind(&msg.kind) {
@@ -445,7 +446,7 @@ impl MachineManager {
             delivered += self.attempt_bot_message_batch_delivery(&msgs[..batch_len]).await;
         }
 
-        for msg in context_handoffs {
+        for msg in uncoalesced {
             if self.attempt_bot_message_delivery(&msg).await {
                 delivered += 1;
             }
@@ -466,6 +467,12 @@ impl MachineManager {
     ) -> Option<(String, DeliveryContext, Option<String>)> {
         let mut target_terminal_id = msg.to_terminal_id.clone();
         let (mut ctx, mut machine_id) = self.delivery_context(&msg.user_id, &target_terminal_id).await;
+        // Isolated group turns (`chat = Some(session_terminal_id)`) must deliver ONLY to
+        // their bound sub-session (auto-waking it if hibernated) and NEVER fall back to
+        // the Bot's main terminal or another unrelated sub-session.
+        if msg.kind == "group_turn" && msg.chat.is_some() {
+            return Some((target_terminal_id, ctx, machine_id));
+        }
         // When a Bot's primary `terminal_id` is gone/unreachable (not hibernated), fall back
         // to the Bot's sub-sessions in `terminal_bot_sessions` so inter-bot handoffs/questions
         // never strand in `pending` forever:
