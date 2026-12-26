@@ -458,6 +458,43 @@ describe('createCloudWorkspaceController (useCloudWorkspace state machine)', () 
     controller.disconnect()
   })
 
+  it('keeps two lists with the same key apart, and tasks that have an older one', async () => {
+    const team = (id: string) => ({ id, name: id, key: 'NEW', slug: id })
+    const task = (id: string, ref: string, teamId: string | null) => ({
+      id, ref, kind: 'task', name: ref, status: 'not-started', team: teamId ? { id: teamId, name: teamId } : null,
+    })
+    const rows: Record<string, unknown[]> = {
+      '': [task('p-1', 'NEW-9', null)],
+      a: [task('a-1', 'OLD-1', 'a'), task('a-2', 'NEW-2', 'a')],
+      b: [task('b-1', 'NEW-1', 'b')],
+    }
+    const controller = createCloudWorkspaceController({
+      storage: createMemoryStorage(),
+      fallbackToMock: false,
+      fetchImpl: vi.fn<CloudFetch>(async (input, init) => {
+        const url = String(input)
+        if (url.endsWith('/api/teams')) return jsonResponse({ teams: [team('a'), team('b')] })
+        if (url.includes('kind=doc')) return jsonResponse([])
+        if (url.includes('/api/tasks')) {
+          return jsonResponse(rows[new Headers(init?.headers).get('x-offdesk-team') ?? ''])
+        }
+        return jsonResponse({}, 404)
+      }),
+    })
+    const ids = () => controller.getSnapshot().tasks.map((t) => t.id).sort()
+    const openCounts = () =>
+      Object.fromEntries(controller.getSnapshot().lists.map((l) => [l.kind === 'personal' ? 'me' : l.id, l.openCount]))
+    await controller.connect({ baseUrl: 'https://cloud.example.com', token: 'tok' })
+    expect(ids()).toEqual(['a-1', 'a-2', 'b-1', 'p-1'])
+    expect(openCounts()).toEqual({ me: 1, a: 2, b: 1 })
+
+    rows.b = [task('b-1', 'NEW-1', 'b'), task('b-2', 'NEW-3', 'b')]
+    expect((await controller.fetchTasksForList('b')).map((t) => t.id)).toEqual(['b-1', 'b-2'])
+    expect(ids()).toEqual(['a-1', 'a-2', 'b-1', 'b-2', 'p-1'])
+    expect(openCounts()).toEqual({ me: 1, a: 2, b: 2 })
+    controller.disconnect()
+  })
+
   it('falls back gracefully on offline errors and reports HTTP errors accurately', async () => {
     const storage = createMemoryStorage()
     const offlineFetch = vi.fn<CloudFetch>(async () => {

@@ -3071,7 +3071,7 @@ export function usePrecisionComposerDrafts(activeThreadId: string | null) {
 
 export function promoteTaskToCloudList(params: {
   task: CloudTaskItem;
-  targetListKey: string;
+  targetListId: string;
   taskRefStore: LocalTaskRefStore;
   cloudOverride?: CloudWorkspaceOverride;
   cloudWorkspace: {
@@ -3084,35 +3084,35 @@ export function promoteTaskToCloudList(params: {
     }) => Promise<{ cloudRef: string; taskId: string }>;
   };
 }): void {
-  const { task, targetListKey, taskRefStore, cloudOverride, cloudWorkspace } =
+  const { task, targetListId, taskRefStore, cloudOverride, cloudWorkspace } =
     params;
   if (cloudOverride?.onMoveToCloud) {
-    void cloudOverride.onMoveToCloud(task, targetListKey);
+    void cloudOverride.onMoveToCloud(task, targetListId);
     return;
   }
+  const targetList = cloudWorkspace.lists.find((l) => l.id === targetListId);
+  if (!targetList) return;
+  const targetListKey = targetList.key.toUpperCase();
   if (
     cloudWorkspace.status === "connected" &&
     (task.isLocalOnly ?? isOdkRef(task.ref))
   ) {
-    const targetList = cloudWorkspace.lists.find(
-      (l) => l.key.toUpperCase() === targetListKey.toUpperCase(),
-    );
     void cloudWorkspace
       .promoteLocalTask({
         localRef: task.ref,
         title: task.title,
-        targetListId: targetList?.id ?? targetListKey,
+        targetListId: targetList.id,
       })
       .then((res) => {
         taskRefStore.promoteToCloud(task.ref, {
-          listKey: targetListKey.toUpperCase(),
+          listKey: targetListKey,
           cloudRef: res.cloudRef,
           taskId: res.taskId,
         });
         void promoteLocalTaskRefApi(
           task.ref,
           res.cloudRef,
-          targetListKey.toUpperCase(),
+          targetListKey,
         ).catch(() => {});
       })
       .catch(() => {

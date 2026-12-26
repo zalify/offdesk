@@ -95,13 +95,13 @@ describe("useOdkUiStore (Zustand client UI dispatcher)", () => {
   });
 
   it("increments focusedTaskTarget sequence monotonically on repeated focusTask dispatches", () => {
-    useOdkUiStore.getState().focusTask("task-1", "ODK");
+    useOdkUiStore.getState().focusTask("task-1", "team-1");
     const first = useOdkUiStore.getState().focusedTaskTarget;
-    expect(first).toEqual({ taskId: "task-1", listKey: "ODK", seq: 1 });
+    expect(first).toEqual({ taskId: "task-1", listId: "team-1", seq: 1 });
 
-    useOdkUiStore.getState().focusTask("task-1", "ODK");
+    useOdkUiStore.getState().focusTask("task-1", "team-1");
     const second = useOdkUiStore.getState().focusedTaskTarget;
-    expect(second).toEqual({ taskId: "task-1", listKey: "ODK", seq: 2 });
+    expect(second).toEqual({ taskId: "task-1", listId: "team-1", seq: 2 });
 
     useOdkUiStore.getState().clearFocusedTask();
     expect(useOdkUiStore.getState().focusedTaskTarget).toBeNull();

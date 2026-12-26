@@ -3270,22 +3270,28 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
     const page = await context.newPage();
     await setupApiMocks(page);
     await setupCloudMocks(page);
-    // The personal list also has what agents took on, under ODK-* refs
+    // The personal list also has what agents took on, under ODK-* refs, and a team has tasks
+    // from before its key was changed, one of them under the key another team has now
     await page.route(/cloud\.test\/api\/tasks(\?|$)/, async (route) => {
       const req = route.request();
-      if (req.method() !== "GET" || req.headers()["x-offdesk-team"] || req.url().includes("kind=doc")) return route.fallback();
-      const task = (ref: string, name: string) => ({ id: ref, ref, kind: "task", name, status: "not-started", tags: [], team: null });
+      const teamId = req.headers()["x-offdesk-team"];
+      if (req.method() !== "GET" || (teamId && teamId !== "team-mog") || req.url().includes("kind=doc")) return route.fallback();
+      const team = teamId ? { id: teamId, name: "Mogiu" } : null;
+      const task = (ref: string, name: string) => ({ id: `${teamId}/${ref}`, ref, kind: "task", name, status: "not-started", tags: [], team });
+      const tasks = team
+        ? [task("MOG-1", "Mogiu 任务 1"), task("OLD-2", "改前缀之前的任务"), task("OFF-3", "用过别人前缀的任务")]
+        : [task("RYA-1", "个人任务 1"), task("ODK-7", "智能体接的任务")];
       await route.fulfill({
         status: 200,
         headers: { "access-control-allow-origin": "*" },
         contentType: "application/json",
-        body: JSON.stringify({ tasks: [task("RYA-1", "个人任务 1"), task("ODK-7", "智能体接的任务")] }),
+        body: JSON.stringify({ tasks }),
       });
     });
     await page.goto(`${baseUrl}/?token=layout-guard`, { waitUntil: "domcontentloaded" });
     await page.getByRole("button", { name: "任务", exact: true }).filter({ visible: true }).first().click();
 
-    const lists = { ALL: "11", RYA: "2", MOG: "3" };
+    const lists = { ALL: "11", RYA: "2", MOG: "3", OFF: "3" };
     const expectCounts = async (picked: string) => {
       await page.getByTestId("tasks-list-menu").click();
       for (const [key, count] of Object.entries(lists)) {
@@ -3300,6 +3306,7 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
       await pickTaskList(page, key);
       await expectCounts(key);
       if (key === "RYA") await expect(page.getByText("智能体接的任务", { exact: true }).first()).toBeVisible();
+      if (key === "MOG") await expect(page.getByText("改前缀之前的任务", { exact: true }).first()).toBeVisible();
     }
     await context.close();
   });

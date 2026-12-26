@@ -97,6 +97,7 @@ export function TaskStatusIcon({ status, size = 15 }: { status: CloudTaskStatus;
 }
 
 export interface TaskListChoice {
+  /** The list's id, or `ALL`. */
   key: string;
   /** Its short key, e.g. ACM; none for "all". */
   code?: string;
@@ -135,7 +136,7 @@ export function TaskListMenuItems({
                   key={list.key}
                   value={list.key}
                   closeOnClick
-                  data-testid={`tasks-list-${list.key}`}
+                  data-testid={`tasks-list-${list.code ?? list.key}`}
                 >
                   <span className="flex min-w-0 items-center gap-2">
                     <span className="min-w-0 truncate">{list.name}</span>

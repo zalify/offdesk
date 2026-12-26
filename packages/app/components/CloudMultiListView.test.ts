@@ -58,26 +58,30 @@ describe("CloudMultiListView pure helpers", () => {
   });
 
   it("filters tasks by listKey, statusTab, and search query", () => {
-    const offAll = filterCloudTasks(MOCK_CLOUD_TASKS, { listKey: "OFF", statusTab: "all" });
+    const offAll = filterCloudTasks(MOCK_CLOUD_TASKS, {
+      listId: "list-off-team",
+      lists: MOCK_CLOUD_TASK_LISTS,
+      statusTab: "all",
+    });
     expect(offAll.length).toBeGreaterThan(0);
     expect(offAll.every((t) => t.listKey === "OFF")).toBe(true);
 
     const inProgress = filterCloudTasks(MOCK_CLOUD_TASKS, {
-      listKey: "ALL",
+      listId: "ALL",
       statusTab: "in-progress",
     });
     expect(inProgress.length).toBeGreaterThan(0);
     expect(inProgress.every((t) => t.status === "in-progress")).toBe(true);
 
     const inReview = filterCloudTasks(MOCK_CLOUD_TASKS, {
-      listKey: "ALL",
+      listId: "ALL",
       statusTab: "in-review",
     });
     expect(inReview.length).toBeGreaterThan(0);
     expect(inReview.every((t) => t.status === "in-review")).toBe(true);
 
     const queryMatches = filterCloudTasks(MOCK_CLOUD_TASKS, {
-      listKey: "ALL",
+      listId: "ALL",
       statusTab: "all",
       query: "OFF-162",
     });
@@ -112,11 +116,12 @@ describe("CloudMultiListView pure helpers", () => {
     expect(groupTasksByList([task], [])[0].list.openCount).toBe(0);
   });
 
-  it("groups tasks in list definition order and handles unknown cloud list keys", () => {
+  it("groups tasks in list definition order and handles unknown Cloud lists", () => {
     const extraTask: CloudTaskItem = {
       id: "task-ops-7",
       ref: "OPS-7",
       listKey: "OPS",
+      teamId: "list-ops-team",
       title: "Rotate relay TLS certs",
       status: "in-progress",
     };
@@ -148,7 +153,7 @@ describe("CloudMultiListView pure helpers", () => {
   it("counts tasks per list and per status tab", () => {
     const listCounts = countTasksByList(MOCK_CLOUD_TASKS, MOCK_CLOUD_TASK_LISTS, false);
     expect(listCounts.ALL).toBe(MOCK_CLOUD_TASKS.length);
-    expect(listCounts.ODK + listCounts.OFF + listCounts.ZAL + listCounts.MKT).toBe(
+    expect(MOCK_CLOUD_TASK_LISTS.reduce((sum, list) => sum + listCounts[list.id], 0)).toBe(
       MOCK_CLOUD_TASKS.length,
     );
 
@@ -232,7 +237,7 @@ describe("OFF-167 stage & degraded view SSR smoke tests", () => {
     expect(html).not.toContain('data-testid="chat-action-ODK-1"');
 
     const personalHtml = wrapEn(
-      createElement(CloudMultiListView, { initialListKey: "ODK" }),
+      createElement(CloudMultiListView, { initialListId: "list-odk-personal" }),
     );
     expect(personalHtml).toContain('data-testid="task-row-ODK-1"');
     expect(personalHtml).not.toContain('data-testid="task-row-OFF-159"');

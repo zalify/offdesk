@@ -26,7 +26,8 @@ import { parseQuickAddInput } from "./CloudMultiListView.web";
 export interface NewTaskSubmitPayload {
   title: string;
   notes?: string;
-  projectGroup?: string;
+  /** The list it goes to, by id. */
+  listId?: string;
   tags?: string[];
   attachments?: File[];
   aiEnrich?: boolean;
@@ -36,7 +37,7 @@ export interface NewTaskSubmitPayload {
 interface TaskDraft {
   title: string;
   notes: string;
-  targetListKey: string;
+  targetListId: string;
   files: File[];
   aiEnrich: boolean;
   aiEnrichTouched: boolean;
@@ -48,7 +49,7 @@ export interface PrecisionNewTaskDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   lists?: readonly CloudTaskList[];
-  defaultListKey?: string | null;
+  defaultListId?: string | null;
   onCreate: (payload: NewTaskSubmitPayload) => Promise<string | void> | void;
 }
 
@@ -57,7 +58,7 @@ export function PrecisionNewTaskDialog({
   open,
   onOpenChange,
   lists = [],
-  defaultListKey = null,
+  defaultListId = null,
   onCreate,
 }: PrecisionNewTaskDialogProps) {
   const { locale } = useI18n();
@@ -71,17 +72,17 @@ export function PrecisionNewTaskDialog({
     [lists],
   );
   const personalList = useMemo(() => findPersonalTaskList(lists) ?? null, [lists]);
-  const resolvedDefaultKey =
-    (defaultListKey &&
-    selectableLists.some((l) => l.key === defaultListKey)
-      ? defaultListKey
-      : personalList?.key) ??
-    selectableLists[0]?.key ??
+  const resolvedDefaultId =
+    (defaultListId &&
+    selectableLists.some((l) => l.id === defaultListId)
+      ? defaultListId
+      : personalList?.id) ??
+    selectableLists[0]?.id ??
     "";
 
   const [title, setTitle] = useState("");
   const [notes, setNotes] = useState("");
-  const [targetListKey, setTargetListKey] = useState(resolvedDefaultKey);
+  const [targetListId, setTargetListId] = useState(resolvedDefaultId);
   // Screenshots, videos and files; the local PM AI reads the screenshots only
   const staged = useStagedTaskFiles(MAX_NEW_TASK_FILES, isZh);
   const images = useMemo(
@@ -107,7 +108,7 @@ export function PrecisionNewTaskDialog({
     }
     setTitle(draft?.title ?? "");
     setNotes(draft?.notes ?? "");
-    setTargetListKey(draft?.targetListKey || resolvedDefaultKey);
+    setTargetListId(draft?.targetListId || resolvedDefaultId);
     staged.clear();
     if (draft) void staged.add(draft.files);
     setAiEnrich(draft?.aiEnrich ?? false);
@@ -152,7 +153,7 @@ export function PrecisionNewTaskDialog({
   const currentDraft = (): TaskDraft => ({
     title,
     notes,
-    targetListKey,
+    targetListId,
     files: staged.items.map((i) => i.file),
     aiEnrich,
     aiEnrichTouched,
@@ -174,7 +175,7 @@ export function PrecisionNewTaskDialog({
     const payload: NewTaskSubmitPayload = {
       title: draftPlan.resolvedTitle,
       notes: notes.trim() || undefined,
-      projectGroup: targetListKey || undefined,
+      listId: targetListId || undefined,
       tags: parsed.tags.length > 0 ? parsed.tags : undefined,
       attachments: draft.files.length > 0 ? draft.files : undefined,
       aiEnrich: effectiveAiEnrich,
@@ -198,7 +199,7 @@ export function PrecisionNewTaskDialog({
   const fileCount = staged.items.length;
   const choices = selectableLists.map((list) => {
     const name = list.id === personalList?.id ? (isZh ? "个人" : "Personal") : list.name;
-    return { value: list.key, label: `${list.key} · ${name}`, short: name };
+    return { value: list.id, label: `${list.key} · ${name}`, short: name };
   });
 
   return (
@@ -238,9 +239,9 @@ export function PrecisionNewTaskDialog({
         choices.length > 1 ? (
           <FormChoice
             label={isZh ? "创建到列表" : "Target list"}
-            value={targetListKey || resolvedDefaultKey}
+            value={targetListId || resolvedDefaultId}
             options={choices}
-            onChange={setTargetListKey}
+            onChange={setTargetListId}
             testId="precision-new-task-list"
           />
         ) : undefined

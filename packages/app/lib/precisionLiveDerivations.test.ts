@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { countTasksByList, filterCloudTasks } from "@/components/CloudMultiListView.web";
 import { MOCK_CLOUD_TASK_LISTS } from "./cloudMockData";
 import { deriveMergedListsAndTasks } from "./precisionLiveDerivations";
 import type { TodoInfo } from "./api";
@@ -41,6 +42,28 @@ describe("deriveMergedListsAndTasks", () => {
     ]);
   });
 
+  it("puts tasks in their list by id, whatever their numbers start with", () => {
+    const list = (id: string, key: string, kind: CloudTaskList["kind"]): CloudTaskList => ({
+      id, key, kind, name: id, orgSlug: "acme", openCount: 0,
+    });
+    // OLD was renamed to NEW; another organization uses NEW too, and so did the person once
+    const lists = [list("me", "ME", "personal"), list("a", "NEW", "team"), list("b", "NEW", "team")];
+    const task = (ref: string, teamId: string | null): CloudTaskItem => ({
+      id: `${teamId}/${ref}`, ref, teamId, listKey: ref.split("-")[0], title: ref, status: "in-progress",
+    });
+    const { mergedLists, mergedTasks } = deriveMergedListsAndTasks({
+      hubTodos: [],
+      cloudLists: lists,
+      cloudTasks: [task("OLD-1", "a"), task("NEW-2", "a"), task("NEW-1", "b"), task("NEW-9", null)],
+      recordsCount: 0,
+      isZh: false,
+    });
+    expect(mergedTasks.map((t) => t.listId)).toEqual(["a", "a", "b", "me"]);
+    expect(countTasksByList(mergedTasks, mergedLists)).toEqual({ ALL: 4, me: 1, a: 2, b: 1 });
+    const inA = filterCloudTasks(mergedTasks, { listId: "a", lists: mergedLists });
+    expect(inA.map((t) => t.ref)).toEqual(["OLD-1", "NEW-2"]);
+  });
+
   describe("with to-dos in a group on this Hub", () => {
     const personal: CloudTaskList = {
       id: "personal",
@@ -61,6 +84,18 @@ describe("deriveMergedListsAndTasks", () => {
       expect(mergedLists.map((l) => [l.key, l.openCount])).toEqual([["ME", 0], ["OFF", 1]]);
       expect(mergedTasks[0]).toMatchObject({ listKey: "OFF", teamId: team.id });
       expect(findPersonalTaskList(mergedLists)?.key).toBe("ME");
+    });
+
+    it("knows a linked Space's list while Cloud can't be reached", () => {
+      const { mergedTasks } = deriveMergedListsAndTasks({
+        hubTodos: [todo("OFF"), todo("notes")],
+        cloudLists: [],
+        cloudTasks: [],
+        linkedLists: [{ id: team.id, key: "OFF" }],
+        recordsCount: 0,
+        isZh: false,
+      });
+      expect(mergedTasks.map((t) => t.listId)).toEqual([team.id, "hub:notes"]);
     });
 
     it("makes no list of one that is on Cloud already", () => {
