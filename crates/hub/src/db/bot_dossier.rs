@@ -2745,7 +2745,7 @@ pub fn render_dossier(input: &DossierInput<'_>) -> String {
     out.push_str(
         "\n## 用法\n\
          - 一件事只有一个任务。对话是从某个任务开始的，就用那个任务：进展用 `offdesk run note`，做完用 `offdesk run done` 交给用户审核，不用再建\n\
-         - 用户的待办和你接下的事都是任务，用同一个命令 `offdesk task`、同一套编号：开始做用户列表里的某件事，用 `offdesk task take <编号>` 接过来；列表里没有的，用 `offdesk task add --mine` 建（已有类似的会提示你，接着那个做）；只是帮用户记一笔，去掉 `--mine`\n\
+         - 用户的待办和你接下的事都是任务，用同一个命令 `offdesk task`、同一套编号：开始做用户列表里的某件事，用 `offdesk task take <编号>` 接过来；列表里没有的，用 `offdesk task add --mine` 建（已有类似的会提示你，接着那个做），属于某个团队的加 `--list <前缀>`（`offdesk task lists` 查看）；只是帮用户记一笔，去掉 `--mine`\n\
          - 状态变了用 `offdesk task set` 更新，收尾要写说明；用户交代的做完用 `offdesk task review` 交审核，自己建的可以直接 `offdesk task done`；不做了用 `offdesk task cancel`，别标成完成\n\
          - 回复里提到任务时放链接，照抄 `offdesk task add|set|done|show` 输出的 `Link:` 那一行，不要自己用编号拼\n\
          - `offdesk memory search \"<关键词>\"` 按中英文关键词或 SKU/单号检索历史记忆；`offdesk memory add --topic <主题> \"<内容>\"` 只记这件事结束后仍然有用的事实、决定和约定，第一句写重点（跨客户通用事实加 `--global`）；主题按内容取名，不用任务编号。进度、合并记录、草稿和待办不要记进笔记，写到 `offdesk task comment <编号> --text \"<内容>\"`；过期的用 `offdesk memory forget <id>` 删掉\n\

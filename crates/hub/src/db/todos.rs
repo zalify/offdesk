@@ -2,11 +2,12 @@ use std::collections::HashMap;
 
 use chrono::{DateTime, NaiveDate, Utc};
 use offdesk_protocol::{ItemCommentInfo, TodoAttachmentInfo, TodoInfo};
-use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBehavior};
+use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 
 use super::draft_tags;
 use super::now_ms;
+use super::write_tx::WriteTx;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TodoView {
@@ -117,6 +118,8 @@ fn map_todo_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<TodoInfo> {
     Ok(TodoInfo {
         id: row.get(0)?,
         task_ref: row.get(26)?,
+        local_ref: row.get(28)?,
+        list_id: row.get(29)?,
         item_id: row.get(27)?,
         user_id: row.get(1)?,
         title,
@@ -300,6 +303,20 @@ pub fn delete_item_comment(
     Ok(n > 0)
 }
 
+/// Puts a to-do on a list of the person's on Cloud (`None`: their own). Its group is the
+/// list's key, unless it had one of its own.
+pub fn set_list(conn: &Connection, user_id: &str, todo_id: &str, list: Option<&super::todo_cloud::List>) -> rusqlite::Result<bool> {
+    let keys: Vec<String> = super::todo_cloud::lists(conn, user_id)?.into_iter().map(|l| l.key).collect();
+    let key = list.filter(|l| l.id.is_some()).map_or("~", |l| l.key.as_str());
+    let changed = conn.execute(
+        "UPDATE todos SET cloud_list_id = ?3, updated_at = ?4, version = version + 1,
+                project_group = CASE WHEN project_group = '~' OR project_group IN (SELECT value FROM json_each(?5)) THEN ?6 ELSE project_group END
+         WHERE id = ?1 AND user_id = ?2",
+        params![todo_id, user_id, list.and_then(|l| l.id.as_deref()), now_ms(), serde_json::json!(keys).to_string(), key],
+    )?;
+    Ok(changed > 0)
+}
+
 /// Maximum characters of `notes` returned per row when `summary_only = true`.
 #[allow(dead_code)]
 pub const SUMMARY_NOTES_MAX_CHARS: usize = 240;
@@ -309,14 +326,16 @@ const TODO_SELECT: &str = "id, user_id, title, notes, status, priority, due_date
     start_date, archived_at, cloud_id, cloud_ref, cloud_synced_at,
     version, due_has_time, reminder_minutes, recurrence, agent_id, canceled_at,
     COALESCE(NULLIF(cloud_ref, ''), 'ODK-' || ref_seq),
-    (SELECT i.id FROM bot_work_items i WHERE i.todo_id = todos.id)";
+    (SELECT i.id FROM bot_work_items i WHERE i.todo_id = todos.id),
+    CASE WHEN NULLIF(cloud_ref, '') IS NOT NULL THEN 'ODK-' || ref_seq END, cloud_list_id";
 
 const TODO_SELECT_SUMMARY: &str = "id, user_id, title, substr(notes, 1, 240), status, priority, due_date, tags,
     project_group, space_id, draft_id, source_terminal_id, completed_at, created_at, updated_at,
     start_date, archived_at, cloud_id, cloud_ref, cloud_synced_at,
     version, due_has_time, reminder_minutes, recurrence, agent_id, canceled_at,
     COALESCE(NULLIF(cloud_ref, ''), 'ODK-' || ref_seq),
-    (SELECT i.id FROM bot_work_items i WHERE i.todo_id = todos.id)";
+    (SELECT i.id FROM bot_work_items i WHERE i.todo_id = todos.id),
+    CASE WHEN NULLIF(cloud_ref, '') IS NOT NULL THEN 'ODK-' || ref_seq END, cloud_list_id";
 
 pub fn get_todo(
     conn: &Connection,
@@ -381,7 +400,7 @@ pub fn create_todo(
         .map(str::trim)
         .filter(|s| !s.is_empty());
 
-    let tx = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
+    let tx = WriteTx::begin(conn)?;
     let conn: &Connection = &tx;
     let resolved_space_id: Option<String> = match input.space_id {
         Some(explicit) => explicit
@@ -452,7 +471,7 @@ pub fn update_todo(
     todo_id: &str,
     patch: TodoPatch<'_>,
 ) -> Result<Option<TodoInfo>, TodoWriteError> {
-    let tx = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
+    let tx = WriteTx::begin(conn)?;
     let conn: &Connection = &tx;
     let Some(existing) = get_todo(conn, user_id, todo_id)? else {
         return Ok(None);
@@ -601,7 +620,7 @@ pub fn complete_todo(
     user_id: &str,
     todo_id: &str,
 ) -> rusqlite::Result<Option<TodoInfo>> {
-    let tx = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
+    let tx = WriteTx::begin(conn)?;
     let conn: &Connection = &tx;
     let Some(existing) = get_todo(conn, user_id, todo_id)? else {
         return Ok(None);
@@ -623,7 +642,7 @@ pub fn reopen_todo(
     user_id: &str,
     todo_id: &str,
 ) -> rusqlite::Result<Option<TodoInfo>> {
-    let tx = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
+    let tx = WriteTx::begin(conn)?;
     let conn: &Connection = &tx;
     if get_todo(conn, user_id, todo_id)?.is_none() {
         return Ok(None);
@@ -644,8 +663,9 @@ pub fn delete_todo(
     user_id: &str,
     todo_id: &str,
 ) -> rusqlite::Result<bool> {
-    let tx = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
+    let tx = WriteTx::begin(conn)?;
     let conn: &Connection = &tx;
+    super::todo_cloud::before_delete(conn, user_id, todo_id)?;
     conn.execute(
         "DELETE FROM todo_attachments WHERE todo_id = ?1 AND user_id = ?2",
         params![todo_id, user_id],
@@ -666,7 +686,7 @@ pub fn create_todo_attachment(
     mime: &str,
     bytes: &[u8],
 ) -> rusqlite::Result<Option<(TodoAttachmentInfo, TodoInfo)>> {
-    let tx = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
+    let tx = WriteTx::begin(conn)?;
     let conn: &Connection = &tx;
     let exists: Option<String> = conn
         .query_row(
@@ -740,7 +760,7 @@ pub fn delete_todo_attachment(
     todo_id: &str,
     attachment_id: &str,
 ) -> rusqlite::Result<Option<TodoInfo>> {
-    let tx = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
+    let tx = WriteTx::begin(conn)?;
     let conn: &Connection = &tx;
     let affected = conn.execute(
         "DELETE FROM todo_attachments WHERE id = ?1 AND todo_id = ?2 AND user_id = ?3",

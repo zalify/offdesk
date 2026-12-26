@@ -56,6 +56,7 @@ pub mod spaces;
 pub mod task_ids;
 pub mod terminal_bots;
 pub mod terminal_sessions;
+pub mod todo_cloud;
 pub mod todo_items;
 pub mod write_tx;
 pub mod todos;
@@ -850,6 +851,10 @@ pub fn init_db(conn: &Connection) -> rusqlite::Result<()> {
     if !column_exists(conn, "todos", "cloud_id")? {
         conn.execute("ALTER TABLE todos ADD COLUMN cloud_id TEXT", [])?;
     }
+    // The list there it belongs to (`todo_cloud`); NULL is the person's own
+    if !column_exists(conn, "todos", "cloud_list_id")? {
+        conn.execute("ALTER TABLE todos ADD COLUMN cloud_list_id TEXT", [])?;
+    }
     if !column_exists(conn, "todos", "cloud_ref")? {
         conn.execute("ALTER TABLE todos ADD COLUMN cloud_ref TEXT", [])?;
     }
@@ -976,6 +981,7 @@ pub fn init_db(conn: &Connection) -> rusqlite::Result<()> {
     space_coordinator::init_schema(conn)?;
     embed_sessions::init_schema(conn)?;
     todo_items::init_schema(conn)?;
+    todo_cloud::init_schema(conn)?;
     // After the tables whose numbers it gives ids
     task_ids::init_schema(conn)?;
 

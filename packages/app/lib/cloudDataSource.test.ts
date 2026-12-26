@@ -141,10 +141,10 @@ describe("cloudDataSource", () => {
     expect(noPrio.status).toBe("not-started");
 
     const highPrio = buildCloudTaskCreatePayload(
-      sampleTodo({ priority: 2, status: "in-review", start_date: "2026-12-14" }),
+      sampleTodo({ priority: 3, status: "in-review", start_date: "2026-12-14" }),
       { sourceDocCloudId: "cloud-doc-9" },
     );
-    expect(highPrio.tags).toEqual(["backend", "p2"]);
+    expect(highPrio.tags).toEqual(["backend", "p1"]);
     expect(highPrio.status).toBe("in-review");
     expect(highPrio.startDate).toBe("2026-12-14");
     expect(highPrio.sourceId).toBe("cloud-doc-9");
