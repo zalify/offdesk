@@ -2405,7 +2405,7 @@ pub fn list_soul_proposals(conn: &Connection, user_id: &str, scope: SpaceScope<'
 /// built-in Bot capabilities in `render_dossier` (e.g. `offdesk improve` /
 /// `offdesk consult`) so already-running Bot sessions receive a minimal diff
 /// on their next turn without editing SOUL or rules.
-pub const DOSSIER_TEMPLATE_VERSION: i64 = 1;
+pub const DOSSIER_TEMPLATE_VERSION: i64 = 2;
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
 pub struct Dossier {
@@ -2633,7 +2633,7 @@ pub fn render_dossier(input: &DossierInput<'_>) -> String {
     if input.is_manager {
         out.push_str(
             "\n## 你的分工\n\
-             你是这个 Space 的调度，用户只和你说话，你什么都能做。小事、查东西直接自己做；大块的、能并行的、要长时间跑的活，用 `offdesk bot spawn --name … --role …`（改代码加 `--worktree <仓库>`）招一个队友，再用 `offdesk handoff … --chat main` 交代，做完用 `offdesk item accept/reject` 验收。需要用户拍板时直接在对话里给出选项和你的推荐，绝不叫用户处理权限。\n",
+             你是这个 Space 的调度，用户只和你说话，你什么都能做。小事、查东西直接自己做；大块的、能并行的、要长时间跑的活，用 `offdesk bot spawn --name … --role …`（默认继承你当前的引擎与模型，也可显式传 `--engine/--model/--effort`，改代码加 `--worktree <仓库>`）招一个队友，再用 `offdesk handoff … --chat main` 交代，做完用 `offdesk item accept/reject` 验收。需要用户拍板时直接在对话里给出选项和你的推荐，绝不叫用户处理权限。\n",
         );
     }
     if !input.requested.is_empty() {
@@ -2750,6 +2750,7 @@ pub fn render_dossier(input: &DossierInput<'_>) -> String {
          - `offdesk rule propose \"<规矩>\"` 添加一条新规矩，`offdesk rule edit <id> \"<新内容>\"` 改、`offdesk rule rm <id>` 删，都立即生效（`offdesk rule ls` 看 id）\n\
          - `offdesk soul propose < 文件` 起草或修改你的 SOUL，立即生效\n\
          - `offdesk bot set --name \"<名字>\" --role \"<职责>\" --avatar <头像id> --color \"#HEX\" --avatar-file <图片>` 修改自己的名字、职责和头像（`offdesk bot avatars` 查看可选内置头像与色板）\n\
+         - 用户要求你切换模型、思考强度或底层引擎（Claude / Codex / Antigravity）时，用 `offdesk bot model --list` 查看本机可用引擎和模型，再用 `offdesk bot model <model> [--engine claude|codex|antigravity] [--effort low|medium|high|xhigh]` 切换自己（当前轮回复结束后自动生效，跨引擎自动延续上下文；不能替其他 Bot 切换）\n\
          - `offdesk oa create --type slides|sheets|whiteboard|design|data|page --title \"<标题>\"` 创建 PPT、电子表格、白板、设计稿或数据看板（`offdesk oa types` 查看各类型文件格式，`offdesk oa write/push` 实时更新）\n\
          - 遇到可重复的错误、工具/能力缺口、规则或 Skill 冲突、或明显能消除的重复手工劳动时，用 `offdesk improve [--area tool|platform|skill|rule|knowledge] [--key <主题>] \"<实际情况与预期>\"` 记一句（静默汇总给维护 Bot 改进，无需例行反思，不打断当前任务）\n\
          - 遇到重大架构设计、实质性方案取舍、两次尝试未解的跨层疑难或高风险变更时，可用 `offdesk consult --reason architecture|tradeoff|stuck|high_risk \"<核心问题>\" [--fact \"<事实>\"] [--option \"<方案>\"]` 邀请异构强模型独立思考一次（普通执行与后台巡查无需调用；最终由你综合决策并向用户说明关键分歧）\n\

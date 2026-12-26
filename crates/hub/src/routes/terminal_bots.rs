@@ -1309,6 +1309,131 @@ async fn switch_bot_runtime(
     }))
 }
 
+#[derive(Deserialize)]
+struct SwitchBotModelBody {
+    #[serde(default)]
+    engine: Option<offdesk_protocol::RunAgent>,
+    #[serde(default)]
+    model: Option<String>,
+    #[serde(default)]
+    effort: Option<String>,
+    #[serde(default = "default_true")]
+    carry_context: bool,
+}
+
+#[derive(Serialize)]
+struct SwitchBotModelResponse {
+    bot_id: String,
+    terminal_id: String,
+    status: &'static str,
+    previous_engine: Option<String>,
+    target_engine: String,
+    model: Option<String>,
+    effort: Option<String>,
+    cross_engine: bool,
+    carried_messages: usize,
+    message: String,
+}
+
+/// Inspect a Bot's current engine, live model, and available machine engines/models
+/// (`GET /api/terminal-bots/{id}/model`). Accessible to the owner or the Bot itself.
+async fn get_bot_model(
+    State(state): State<AppState>,
+    auth_user: AuthUser,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Result<Json<crate::machine_manager::BotRuntimeInfo>, ApiErr> {
+    let user_id = auth_user.user_id.clone();
+    let bot_id = id.clone();
+    db_blocking(&state, move |conn| {
+        let actor = actor_from_headers(conn, &user_id, &headers)?;
+        require_self_or_owner(&actor, &bot_id)
+    })
+    .await?;
+    let info = state
+        .manager
+        .bot_runtime_info(&auth_user.user_id, &id)
+        .await
+        .map_err(|e| match e {
+            crate::machine_manager::SwitchRuntimeError::NotFound(m) => {
+                err_resp(StatusCode::NOT_FOUND, m)
+            }
+            crate::machine_manager::SwitchRuntimeError::BadRequest(m) => {
+                err_resp(StatusCode::BAD_REQUEST, m)
+            }
+            crate::machine_manager::SwitchRuntimeError::Conflict(m) => {
+                err_resp(StatusCode::CONFLICT, m)
+            }
+            crate::machine_manager::SwitchRuntimeError::Internal(m) => {
+                err_resp(StatusCode::INTERNAL_SERVER_ERROR, m)
+            }
+        })?;
+    Ok(Json(info))
+}
+
+/// Switch a Bot's model, reasoning effort, or underlying engine
+/// (`POST /api/terminal-bots/{id}/model`).
+/// Accessible to the owner (for any Bot) or the Bot itself (never another Bot).
+async fn switch_bot_model(
+    State(state): State<AppState>,
+    auth_user: AuthUser,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(body): Json<SwitchBotModelBody>,
+) -> Result<Json<SwitchBotModelResponse>, ApiErr> {
+    let user_id = auth_user.user_id.clone();
+    let bot_id = id.clone();
+    let caller_is_self_bot = db_blocking(&state, move |conn| {
+        let actor = actor_from_headers(conn, &user_id, &headers)?;
+        require_self_or_owner(&actor, &bot_id)?;
+        Ok(matches!(actor, Actor::Bot(_)))
+    })
+    .await?;
+    let outcome = state
+        .manager
+        .switch_bot_model(
+            &auth_user.user_id,
+            &id,
+            crate::machine_manager::SwitchBotModelRequest {
+                engine: body.engine,
+                model: body.model,
+                effort: body.effort,
+                carry_context: body.carry_context,
+            },
+            caller_is_self_bot,
+        )
+        .await
+        .map_err(|e| match e {
+            crate::machine_manager::SwitchRuntimeError::NotFound(m) => {
+                err_resp(StatusCode::NOT_FOUND, m)
+            }
+            crate::machine_manager::SwitchRuntimeError::BadRequest(m) => {
+                err_resp(StatusCode::BAD_REQUEST, m)
+            }
+            crate::machine_manager::SwitchRuntimeError::Conflict(m) => {
+                err_resp(StatusCode::CONFLICT, m)
+            }
+            crate::machine_manager::SwitchRuntimeError::Internal(m) => {
+                err_resp(StatusCode::INTERNAL_SERVER_ERROR, m)
+            }
+        })?;
+    if outcome.cross_engine && outcome.status == "applied" {
+        hot_cache::invalidate_terminal_bots(&state, &auth_user.user_id);
+    }
+    Ok(Json(SwitchBotModelResponse {
+        bot_id: outcome.bot_id,
+        terminal_id: outcome.terminal_id,
+        status: outcome.status,
+        previous_engine: outcome.previous_engine.map(|a| a.as_str().to_string()),
+        target_engine: outcome.target_engine.as_str().to_string(),
+        model: outcome.model,
+        effort: outcome.effort,
+        cross_engine: outcome.cross_engine,
+        carried_messages: outcome.carried_messages,
+        message: outcome.message,
+    }))
+}
+
 #[derive(Serialize)]
 struct ByTerminalResponse {
     bot: Option<TerminalBotView>,
@@ -1728,6 +1853,7 @@ pub fn router() -> Router<AppState> {
         .route("/api/terminal-bots/{id}/wake", post(wake_bot))
         .route("/api/terminal-bots/{id}/upgrade-hooks", post(upgrade_bot_hooks))
         .route("/api/terminal-bots/{id}/switch-runtime", post(switch_bot_runtime))
+        .route("/api/terminal-bots/{id}/model", get(get_bot_model).post(switch_bot_model))
         .route("/api/work-items", post(create_item).get(list_items))
         .route("/api/work-items/{id}", get(get_item).patch(patch_item))
         .route("/api/work-items/{id}/comments", post(comment_item))
@@ -2843,6 +2969,394 @@ mod tests {
         let found = list.as_array().unwrap().iter().find(|b| b["id"] == bot_id).unwrap();
         assert_eq!(found["engine"], "codex");
         assert_eq!(found["sleep_state"], "waking");
+    }
+
+    #[tokio::test]
+    async fn bot_model_route_enforces_self_or_owner_and_queues_self_same_engine_switch() {
+        use offdesk_protocol::{
+            AgentKey, AgentModelOption, AgentRunStatus, AgentSignal, HubToMachine, InstalledAgent,
+            MachineInfo, MachineToHub, RunAgent, TerminalInfo, TERMINAL_HIBERNATE_CAPABILITY,
+        };
+
+        let state = test_state();
+        let (_conn_id, mut rx) = state
+            .manager
+            .register_machine_with_capabilities(
+                MachineInfo {
+                    id: "m-a".into(),
+                    name: "m-a".into(),
+                    os: "linux".into(),
+                    home_dir: "/tmp".into(),
+                    production: false,
+                },
+                Some("user-a".into()),
+                vec![TERMINAL_HIBERNATE_CAPABILITY.into()],
+            )
+            .await;
+        state
+            .manager
+            .handle_machine_message(
+                "m-a",
+                MachineToHub::InstalledAgents {
+                    agents: vec![
+                        InstalledAgent {
+                            agent: RunAgent::Antigravity,
+                            version: Some("1.0".into()),
+                            models: vec![
+                                AgentModelOption {
+                                    id: "gemini-4-neon".into(),
+                                    label: "Gemini Neon".into(),
+                                    short_label: Some("Neon".into()),
+                                    efforts: vec!["low".into(), "medium".into(), "high".into()],
+                                    default_effort: Some("medium".into()),
+                                },
+                                AgentModelOption {
+                                    id: "gemini-4-carbon".into(),
+                                    label: "Gemini Carbon".into(),
+                                    short_label: Some("Carbon".into()),
+                                    efforts: vec!["low".into(), "medium".into(), "high".into()],
+                                    default_effort: Some("medium".into()),
+                                },
+                                AgentModelOption {
+                                    id: "claude-opus-5-5".into(),
+                                    label: "Claude Opus 5.5".into(),
+                                    short_label: Some("Opus 5.5".into()),
+                                    efforts: vec!["low".into(), "medium".into(), "high".into()],
+                                    default_effort: Some("medium".into()),
+                                },
+                            ],
+                        },
+                        InstalledAgent {
+                            agent: RunAgent::Codex,
+                            version: Some("1.0".into()),
+                            models: vec![AgentModelOption {
+                                id: "gpt-6.3-astra".into(),
+                                label: "GPT-6.3-Astra".into(),
+                                short_label: None,
+                                efforts: vec!["medium".into(), "high".into(), "xhigh".into()],
+                                default_effort: Some("high".into()),
+                            }],
+                        },
+                    ],
+                },
+            )
+            .await;
+        state
+            .manager
+            .handle_machine_message(
+                "m-a",
+                MachineToHub::ExistingTerminals {
+                    terminals: vec![
+                        TerminalInfo {
+                            id: "t1".into(),
+                            machine_id: "m-a".into(),
+                            title: "agy-1".into(),
+                            title_source: Default::default(),
+                            cwd: "/tmp".into(),
+                            workspace_group_id: None,
+                            cols: 80,
+                            rows: 24,
+                            reachable: true,
+                            attention: None,
+                            opened_by: None,
+                            last_activity_ms: None,
+                            last_message_ms: None,
+                            last_said: None,
+                            custom_title: None,
+                        },
+                        TerminalInfo {
+                            id: "t2".into(),
+                            machine_id: "m-a".into(),
+                            title: "agy-2".into(),
+                            title_source: Default::default(),
+                            cwd: "/tmp".into(),
+                            workspace_group_id: None,
+                            cols: 80,
+                            rows: 24,
+                            reachable: true,
+                            attention: None,
+                            opened_by: None,
+                            last_activity_ms: None,
+                            last_message_ms: None,
+                            last_said: None,
+                            custom_title: None,
+                        },
+                    ],
+                },
+            )
+            .await;
+
+        let bot1 = adopt(&state, "t1", "BotOne").await;
+        let _bot2 = adopt(&state, "t2", "BotTwo").await;
+        {
+            let conn = state.db.get().unwrap();
+            crate::db::agent_runs::insert(
+                &conn,
+                "m-a",
+                "t1",
+                RunAgent::Antigravity,
+                "/tmp",
+                AgentRunStatus::Working,
+            )
+            .unwrap();
+        }
+
+        // Another Bot (`t2`) cannot inspect or switch `bot1`.
+        let (st, _) = call(&state, Method::GET, &format!("/api/terminal-bots/{bot1}/model"), Some("t2"), None).await;
+        assert_eq!(st, StatusCode::FORBIDDEN);
+        let (st, _) = call(
+            &state,
+            Method::POST,
+            &format!("/api/terminal-bots/{bot1}/model"),
+            Some("t2"),
+            Some(json!({"model": "gemini-4-carbon"})),
+        )
+        .await;
+        assert_eq!(st, StatusCode::FORBIDDEN);
+
+        // Self (`t1`) can inspect its own runtime & available models.
+        let (st, info) = call(&state, Method::GET, &format!("/api/terminal-bots/{bot1}/model"), Some("t1"), None).await;
+        assert_eq!(st, StatusCode::OK, "{info}");
+        assert_eq!(info["engine"], "antigravity");
+        assert_eq!(info["installed_agents"].as_array().unwrap().len(), 2);
+
+        // Requesting `claude-opus-5-5` while on Antigravity (whose catalog includes it)
+        // stays on Antigravity (same-engine) instead of restarting into Claude Code.
+        let (st, resp) = call(
+            &state,
+            Method::POST,
+            &format!("/api/terminal-bots/{bot1}/model"),
+            Some("t1"),
+            Some(json!({"model": "claude-opus-5-5", "effort": "high"})),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK, "{resp}");
+        assert_eq!(resp["status"], "queued");
+        assert_eq!(resp["cross_engine"], false);
+        assert_eq!(resp["target_engine"], "antigravity");
+        assert!(rx.try_recv().is_err());
+
+        // Overwrite with `gemini-4-carbon` + `high` while still mid-turn; latest request wins.
+        let (st, resp) = call(
+            &state,
+            Method::POST,
+            &format!("/api/terminal-bots/{bot1}/model"),
+            Some("t1"),
+            Some(json!({"model": "gemini-4-carbon", "effort": "high"})),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK, "{resp}");
+        assert_eq!(resp["status"], "queued");
+        assert!(rx.try_recv().is_err());
+
+        // When `t1` finishes its turn (`AgentSignal::Idle`), Hub immediately sends `/model gemini-4-carbon-high`.
+        state
+            .manager
+            .handle_machine_message(
+                "m-a",
+                MachineToHub::AgentSignal {
+                    terminal_id: "t1".into(),
+                    agent: Some(RunAgent::Antigravity),
+                    signal: AgentSignal::Idle,
+                    source: "hooks".into(),
+                },
+            )
+            .await;
+        let msg = rx.try_recv().expect("expected SendAgentKeys on Idle");
+        match msg {
+            HubToMachine::SendAgentKeys { terminal_id, keys } => {
+                assert_eq!(terminal_id, "t1");
+                assert_eq!(
+                    keys,
+                    vec![
+                        AgentKey::Text("/model gemini-4-carbon-high".into()),
+                        AgentKey::Enter,
+                    ]
+                );
+            }
+            other => panic!("expected SendAgentKeys, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn bot_model_route_supports_self_deferred_cross_engine_switch_with_post_wake_model() {
+        use offdesk_protocol::{
+            AgentKey, AgentModelOption, AgentRunStatus, AgentSignal, HubToMachine, InstalledAgent,
+            MachineInfo, MachineToHub, RunAgent, TerminalInfo, TERMINAL_HIBERNATE_CAPABILITY,
+        };
+
+        let state = test_state();
+        let (_conn_id, mut rx) = state
+            .manager
+            .register_machine_with_capabilities(
+                MachineInfo {
+                    id: "m-a".into(),
+                    name: "m-a".into(),
+                    os: "linux".into(),
+                    home_dir: "/tmp".into(),
+                    production: false,
+                },
+                Some("user-a".into()),
+                vec![TERMINAL_HIBERNATE_CAPABILITY.into()],
+            )
+            .await;
+        state
+            .manager
+            .handle_machine_message(
+                "m-a",
+                MachineToHub::InstalledAgents {
+                    agents: vec![
+                        InstalledAgent {
+                            agent: RunAgent::Antigravity,
+                            version: None,
+                            models: vec![],
+                        },
+                        InstalledAgent {
+                            agent: RunAgent::Codex,
+                            version: None,
+                            models: vec![AgentModelOption {
+                                id: "gpt-6.3-astra".into(),
+                                label: "GPT-6.3-Astra".into(),
+                                short_label: None,
+                                efforts: vec!["medium".into(), "high".into(), "xhigh".into()],
+                                default_effort: Some("high".into()),
+                            }],
+                        },
+                    ],
+                },
+            )
+            .await;
+        state
+            .manager
+            .handle_machine_message(
+                "m-a",
+                MachineToHub::ExistingTerminals {
+                    terminals: vec![TerminalInfo {
+                        id: "t1".into(),
+                        machine_id: "m-a".into(),
+                        title: "agy".into(),
+                        title_source: Default::default(),
+                        cwd: "/tmp".into(),
+                        workspace_group_id: None,
+                        cols: 80,
+                        rows: 24,
+                        reachable: true,
+                        attention: None,
+                        opened_by: None,
+                        last_activity_ms: None,
+                        last_message_ms: None,
+                        last_said: None,
+                        custom_title: None,
+                    }],
+                },
+            )
+            .await;
+
+        let bot_id = adopt(&state, "t1", "AgyBot").await;
+        {
+            let conn = state.db.get().unwrap();
+            crate::db::agent_runs::insert(
+                &conn,
+                "m-a",
+                "t1",
+                RunAgent::Antigravity,
+                "/tmp",
+                AgentRunStatus::Working,
+            )
+            .unwrap();
+        }
+
+        // Bot asks to switch to `gpt-6.3-astra` + `high` without even specifying `--engine`:
+        // Hub infers `codex`, queues the switch cleanly, and does NOT kill its PTY yet.
+        let (st, resp) = call(
+            &state,
+            Method::POST,
+            &format!("/api/terminal-bots/{bot_id}/model"),
+            Some("t1"),
+            Some(json!({"model": "gpt-6.3-astra", "effort": "high", "carry_context": false})),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK, "{resp}");
+        assert_eq!(resp["status"], "queued");
+        assert_eq!(resp["cross_engine"], true);
+        assert_eq!(resp["target_engine"], "codex");
+        assert_eq!(resp["model"], "gpt-6.3-astra");
+        assert_eq!(resp["effort"], "high");
+        assert!(rx.try_recv().is_err(), "must not hibernate while Bot is still mid-turn");
+
+        // Now Bot finishes replying (`AgentSignal::Idle`).
+        // Deferred worker runs HibernateTerminal -> WakeTerminal(Codex) -> TerminalPromptReady
+        // flushes `/model gpt-6.3-astra` and `/effort high`!
+        let mgr = state.manager.clone();
+        let responder = tokio::spawn(async move {
+            let Some(HubToMachine::HibernateTerminal { request_id, terminal_id, .. }) = rx.recv().await else {
+                panic!("expected HibernateTerminal after Idle");
+            };
+            mgr.handle_machine_message(
+                "m-a",
+                MachineToHub::TerminalHibernated {
+                    request_id,
+                    terminal_id: terminal_id.clone(),
+                    resume_argv: vec!["agy".into(), "--conversation".into(), "old-c".into()],
+                    agent: Some(RunAgent::Antigravity),
+                    session_id: Some("old-c".into()),
+                    cwd: "/tmp".into(),
+                    cols: 80,
+                    rows: 24,
+                    freed_bytes: 512,
+                },
+            )
+            .await;
+            let Some(HubToMachine::WakeTerminal { request_id: wake_req, agent, resume_argv, .. }) = rx.recv().await else {
+                panic!("expected WakeTerminal(Codex)");
+            };
+            assert_eq!(agent, Some(RunAgent::Codex));
+            assert!(resume_argv.is_empty());
+
+            mgr.handle_machine_message(
+                "m-a",
+                MachineToHub::TerminalWoke {
+                    request_id: wake_req,
+                    terminal_id: terminal_id.clone(),
+                },
+            )
+            .await;
+            mgr.handle_machine_message(
+                "m-a",
+                MachineToHub::TerminalPromptReady {
+                    terminal_id: terminal_id.clone(),
+                },
+            )
+            .await;
+
+            let mut sent_cmds = Vec::new();
+            for _ in 0..2 {
+                if let Some(HubToMachine::SendAgentKeys { keys, .. }) = rx.recv().await {
+                    if let Some(AgentKey::Text(t)) = keys.first() {
+                        sent_cmds.push(t.clone());
+                    }
+                }
+            }
+            assert_eq!(sent_cmds, vec!["/model gpt-6.3-astra", "/effort high"]);
+        });
+
+        state
+            .manager
+            .handle_machine_message(
+                "m-a",
+                MachineToHub::AgentSignal {
+                    terminal_id: "t1".into(),
+                    agent: Some(RunAgent::Antigravity),
+                    signal: AgentSignal::Idle,
+                    source: "hooks".into(),
+                },
+            )
+            .await;
+
+        tokio::time::timeout(std::time::Duration::from_secs(5), responder)
+            .await
+            .expect("deferred cross-engine switch timed out")
+            .unwrap();
     }
 
     #[tokio::test]

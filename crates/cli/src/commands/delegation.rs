@@ -257,11 +257,146 @@ pub struct SpawnArgs {
     pub role: Option<String>,
     pub dir: Option<String>,
     pub worktree: bool,
-    pub engine: String,
+    pub engine: Option<String>,
+    pub model: Option<String>,
+    pub effort: Option<String>,
     pub manager: bool,
     pub space: Option<String>,
     pub machine: Option<String>,
     pub json: bool,
+}
+
+const EFFORT_SUFFIXES: [&str; 6] = ["none", "low", "medium", "high", "xhigh", "max"];
+
+fn strip_effort_suffix(model: &str) -> (&str, Option<&str>) {
+    let trimmed = model.trim();
+    let lower = trimmed.to_ascii_lowercase();
+    for suffix in EFFORT_SUFFIXES {
+        if lower.ends_with(&format!("-{suffix}")) && trimmed.len() > suffix.len() + 1 {
+            return (&trimmed[..trimmed.len() - suffix.len() - 1], Some(suffix));
+        }
+    }
+    (trimmed, None)
+}
+
+fn catalog_matches_model(agent: &offdesk_protocol::InstalledAgent, model: &str) -> bool {
+    let q = model.trim();
+    if q.is_empty() {
+        return false;
+    }
+    let (q_base, _) = strip_effort_suffix(q);
+    agent.models.iter().any(|opt| {
+        opt.id.eq_ignore_ascii_case(q)
+            || opt.id.eq_ignore_ascii_case(q_base)
+            || opt.label.eq_ignore_ascii_case(q)
+            || opt
+                .short_label
+                .as_deref()
+                .is_some_and(|s| s.eq_ignore_ascii_case(q))
+    })
+}
+
+/// Resolve the effective `(engine, model, effort)` for `offdesk bot spawn`:
+/// - Explicit `--engine` wins; otherwise infer from `--model` (against installed catalogs,
+///   then prefix heuristics); otherwise inherit the calling Bot's current engine; otherwise
+///   prefer installed `antigravity` -> `claude` -> `codex` (matching the UI dialog).
+/// - Explicit `--model` wins; otherwise inherit the calling Bot's live model when spawning
+///   on the same engine.
+/// - For Antigravity, if `--effort` is explicitly provided alongside a model carrying an
+///   existing effort suffix (e.g. inherited `gemini-4-neon-high` + `--effort low`), strip
+///   the old suffix so the node constructs `gemini-4-neon-low`.
+pub fn resolve_spawn_runtime(
+    explicit_engine: Option<&str>,
+    explicit_model: Option<&str>,
+    explicit_effort: Option<&str>,
+    caller_engine: Option<RunAgent>,
+    caller_model: Option<&str>,
+    installed_agents: &[offdesk_protocol::InstalledAgent],
+) -> Result<(RunAgent, Option<String>, Option<String>), CliError> {
+    let explicit_model = explicit_model
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let explicit_effort = explicit_effort
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_ascii_lowercase());
+    let caller_engine = caller_engine.filter(|a| *a != RunAgent::Other);
+    let caller_model = caller_model
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+
+    let agent = if let Some(raw_engine) = explicit_engine.map(str::trim).filter(|s| !s.is_empty()) {
+        spawn_engine(raw_engine)?
+    } else if let Some(ref m) = explicit_model {
+        // Prefer staying on caller's engine if its catalog already offers this model.
+        let matched_caller = caller_engine.and_then(|cur| {
+            installed_agents
+                .iter()
+                .find(|a| a.agent == cur && catalog_matches_model(a, m))
+                .map(|a| a.agent)
+        });
+        let matched_any = matched_caller.or_else(|| {
+            installed_agents
+                .iter()
+                .find(|a| a.agent != RunAgent::Other && catalog_matches_model(a, m))
+                .map(|a| a.agent)
+        });
+        if let Some(found) = matched_any {
+            found
+        } else {
+            let lower = m.to_ascii_lowercase();
+            if lower.starts_with("gpt-")
+                || lower.starts_with("o1")
+                || lower.starts_with("o3")
+                || lower.starts_with("o4")
+                || lower.contains("codex")
+            {
+                RunAgent::Codex
+            } else if lower.starts_with("gemini-") {
+                RunAgent::Antigravity
+            } else if lower.starts_with("claude-") {
+                if caller_engine == Some(RunAgent::Antigravity) {
+                    RunAgent::Antigravity
+                } else {
+                    RunAgent::Claude
+                }
+            } else {
+                caller_engine.unwrap_or(RunAgent::Claude)
+            }
+        }
+    } else if let Some(cur) = caller_engine {
+        cur
+    } else {
+        // Match UI new-agent dialog preference: antigravity -> claude -> codex -> fallback claude.
+        installed_agents
+            .iter()
+            .find(|a| a.agent == RunAgent::Antigravity)
+            .or_else(|| installed_agents.iter().find(|a| a.agent == RunAgent::Claude))
+            .or_else(|| installed_agents.iter().find(|a| a.agent == RunAgent::Codex))
+            .map(|a| a.agent)
+            .unwrap_or(RunAgent::Claude)
+    };
+
+    let mut model = if explicit_model.is_some() {
+        explicit_model
+    } else if Some(agent) == caller_engine {
+        caller_model
+    } else {
+        None
+    };
+
+    if agent == RunAgent::Antigravity && explicit_effort.is_some() {
+        if let Some(ref m) = model {
+            let (base, existing_eff) = strip_effort_suffix(m);
+            if existing_eff.is_some() {
+                model = Some(base.to_string());
+            }
+        }
+    }
+
+    Ok((agent, model, explicit_effort))
 }
 
 pub fn spawn_engine(engine: &str) -> Result<RunAgent, CliError> {
@@ -291,6 +426,8 @@ pub fn spawn_request(
     cwd: String,
     machine_id: String,
     space_id: Option<String>,
+    model: Option<String>,
+    effort: Option<String>,
 ) -> StartAgentRun {
     StartAgentRun {
         fork_of: None,
@@ -307,8 +444,8 @@ pub fn spawn_request(
         bot: true,
         worktree: args.worktree,
         manager: args.manager,
-        model: None,
-        effort: None,
+        model,
+        effort,
         sandbox: None,
     }
 }
@@ -322,47 +459,92 @@ pub async fn spawn(client: &HubClient, args: SpawnArgs) -> Result<(), CliError> 
         None => None,
     };
     let spaces = client.spaces().await.unwrap_or_default();
-    let agent = spawn_engine(&args.engine)?;
-    let (space_id, machine_query, actor_terminal) = match &me {
-        Some(bot) => {
-            if !bot.is_manager {
-                return Err(CliError::Usage("only the Space's manager can start Bots".into()));
+    let (space_id, machine_query, actor_terminal, caller_engine, caller_model, installed_agents) =
+        match &me {
+            Some(bot) => {
+                if !bot.is_manager {
+                    return Err(CliError::Usage("only the Space's manager can start Bots".into()));
+                }
+                if args.manager {
+                    return Err(CliError::Usage("only the owner can appoint a manager".into()));
+                }
+                if args.space.is_some() {
+                    return Err(CliError::Usage("a manager starts Bots in its own Space; drop --space".into()));
+                }
+                // The worker goes on the machine this manager's terminal runs on
+                let terminals = client.terminals().await?;
+                let machine = terminals
+                    .iter()
+                    .find(|t| Some(&t.id) == terminal.as_ref())
+                    .map(|t| t.machine_id.clone())
+                    .or_else(|| (!bot.machine_id.is_empty()).then(|| bot.machine_id.clone()))
+                    .ok_or_else(|| CliError::Usage("can't tell which machine this terminal is on".into()))?;
+                // Best-effort fetch caller's live engine/model & installed catalogs so spawned
+                // teammates inherit the same engine & model by default.
+                let runtime_info = super::terminal_bots::fetch_bot_runtime_info(
+                    client,
+                    &bot.id,
+                    terminal.as_deref(),
+                )
+                .await
+                .ok();
+                let caller_engine = runtime_info
+                    .as_ref()
+                    .and_then(|info| info.engine.as_deref())
+                    .or(bot.engine.as_deref())
+                    .and_then(|e| spawn_engine(e).ok());
+                let caller_model = runtime_info.as_ref().and_then(|info| info.model.clone());
+                let installed = runtime_info
+                    .map(|info| info.installed_agents)
+                    .unwrap_or_default();
+                (
+                    bot.space_id.clone(),
+                    machine,
+                    terminal.clone(),
+                    caller_engine,
+                    caller_model,
+                    installed,
+                )
             }
-            if args.manager {
-                return Err(CliError::Usage("only the owner can appoint a manager".into()));
+            None => {
+                let space_id = match &args.space {
+                    Some(arg) => super::terminal_bots::resolve_space_choice(arg, &spaces)?,
+                    None => None,
+                };
+                let machines = client.machines().await?;
+                let machine = match &args.machine {
+                    Some(query) => resolve_machine(query, &machines)?.id.clone(),
+                    None => machines
+                        .first()
+                        .map(|m| m.id.clone())
+                        .ok_or_else(|| CliError::Usage("no machine is registered".into()))?,
+                };
+                let installed: Vec<offdesk_protocol::InstalledAgent> = client
+                    .call_bot(Method::GET, &format!("/machines/{machine}/agents"), None, None)
+                    .await
+                    .unwrap_or_default();
+                (space_id, machine, None, None, None, installed)
             }
-            if args.space.is_some() {
-                return Err(CliError::Usage("a manager starts Bots in its own Space; drop --space".into()));
-            }
-            // The worker goes on the machine this manager's terminal runs on
-            let terminals = client.terminals().await?;
-            let machine = terminals
-                .iter()
-                .find(|t| Some(&t.id) == terminal.as_ref())
-                .map(|t| t.machine_id.clone())
-                .or_else(|| (!bot.machine_id.is_empty()).then(|| bot.machine_id.clone()))
-                .ok_or_else(|| CliError::Usage("can't tell which machine this terminal is on".into()))?;
-            (bot.space_id.clone(), machine, terminal.clone())
-        }
-        None => {
-            let space_id = match &args.space {
-                Some(arg) => super::terminal_bots::resolve_space_choice(arg, &spaces)?,
-                None => None,
-            };
-            let machines = client.machines().await?;
-            let machine = match &args.machine {
-                Some(query) => resolve_machine(query, &machines)?.id.clone(),
-                None => machines
-                    .first()
-                    .map(|m| m.id.clone())
-                    .ok_or_else(|| CliError::Usage("no machine is registered".into()))?,
-            };
-            (space_id, machine, None)
-        }
-    };
+        };
+    let (agent, resolved_model, resolved_effort) = resolve_spawn_runtime(
+        args.engine.as_deref(),
+        args.model.as_deref(),
+        args.effort.as_deref(),
+        caller_engine,
+        caller_model.as_deref(),
+        &installed_agents,
+    )?;
     let space = space_id.as_ref().and_then(|id| spaces.iter().find(|s| &s.id == id));
     let cwd = spawn_dir(args.dir.as_deref(), space)?;
-    let start = spawn_request(&args, agent, cwd, String::new(), space_id.clone());
+    let start = spawn_request(
+        &args,
+        agent,
+        cwd,
+        String::new(),
+        space_id.clone(),
+        resolved_model.clone(),
+        resolved_effort.clone(),
+    );
     let started = super::runs::start_run_as(client, &machine_query, start, actor_terminal.as_deref()).await?;
 
     let mut body = json!({
@@ -387,9 +569,16 @@ pub async fn spawn(client: &HubClient, args: SpawnArgs) -> Result<(), CliError> 
     }
     let bot: TerminalBot = serde_json::from_value(raw)
         .map_err(|e| CliError::Protocol(format!("unexpected hub response: {e}")))?;
+    let model_suffix = match (&resolved_model, &resolved_effort) {
+        (Some(m), Some(e)) => format!(" ({m}, effort={e})"),
+        (Some(m), None) => format!(" ({m})"),
+        (None, Some(e)) => format!(" (effort={e})"),
+        (None, None) => String::new(),
+    };
     super::out_line(&format!(
-        "Started {} as {} {} (@{}) in {}. Hand it work with `offdesk handoff @{} \"<goal>\" --done-means \"...\" --chat main`.",
+        "Started {}{} as {} {} (@{}) in {}. Hand it work with `offdesk handoff @{} \"<goal>\" --done-means \"...\" --chat main`.",
         started.run.agent.as_str(),
+        model_suffix,
         if bot.is_manager { "manager Bot" } else { "Bot" },
         bot.name,
         bot.handle,
@@ -465,16 +654,84 @@ mod tests {
             role: None,
             dir: None,
             worktree: true,
-            engine: "claude".into(),
+            engine: Some("claude".into()),
+            model: Some("claude-sonnet-5-5".into()),
+            effort: Some("high".into()),
             manager: false,
             space: None,
             machine: None,
             json: false,
         };
-        let start = spawn_request(&args, RunAgent::Claude, "/w".into(), "m1".into(), Some("s1".into()));
+        let start = spawn_request(
+            &args,
+            RunAgent::Claude,
+            "/w".into(),
+            "m1".into(),
+            Some("s1".into()),
+            args.model.clone(),
+            args.effort.clone(),
+        );
         assert!(start.bot && start.worktree && !start.manager);
         assert_eq!(start.permission_mode, Some(AgentPermissionMode::Auto));
         assert_eq!(start.space_id.as_deref(), Some("s1"));
+        assert_eq!(start.model.as_deref(), Some("claude-sonnet-5-5"));
+        assert_eq!(start.effort.as_deref(), Some("high"));
+
+        // Manager Bot inherits its own engine & live model when flags are omitted.
+        let (eng, mdl, eff) = resolve_spawn_runtime(
+            None,
+            None,
+            None,
+            Some(RunAgent::Antigravity),
+            Some("gemini-4-neon-high"),
+            &[],
+        )
+        .unwrap();
+        assert_eq!(eng, RunAgent::Antigravity);
+        assert_eq!(mdl.as_deref(), Some("gemini-4-neon-high"));
+        assert_eq!(eff, None);
+
+        // Explicit --effort overrides inherited Antigravity suffix cleanly.
+        let (eng, mdl, eff) = resolve_spawn_runtime(
+            None,
+            None,
+            Some("low"),
+            Some(RunAgent::Antigravity),
+            Some("gemini-4-neon-high"),
+            &[],
+        )
+        .unwrap();
+        assert_eq!(eng, RunAgent::Antigravity);
+        assert_eq!(mdl.as_deref(), Some("gemini-4-neon"));
+        assert_eq!(eff.as_deref(), Some("low"));
+
+        // Explicit --engine switching away from caller drops caller's incompatible model.
+        let (eng, mdl, eff) = resolve_spawn_runtime(
+            Some("codex"),
+            None,
+            None,
+            Some(RunAgent::Antigravity),
+            Some("gemini-4-neon-high"),
+            &[],
+        )
+        .unwrap();
+        assert_eq!(eng, RunAgent::Codex);
+        assert_eq!(mdl, None);
+        assert_eq!(eff, None);
+
+        // Explicit --model without --engine infers the right engine.
+        let (eng, mdl, eff) = resolve_spawn_runtime(
+            None,
+            Some("gpt-6.3-astra"),
+            Some("high"),
+            Some(RunAgent::Antigravity),
+            Some("gemini-4-neon-high"),
+            &[],
+        )
+        .unwrap();
+        assert_eq!(eng, RunAgent::Codex);
+        assert_eq!(mdl.as_deref(), Some("gpt-6.3-astra"));
+        assert_eq!(eff.as_deref(), Some("high"));
     }
 
     #[test]

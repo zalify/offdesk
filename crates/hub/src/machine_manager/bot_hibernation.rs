@@ -14,8 +14,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use offdesk_protocol::{
-    AgentMessage, AgentMessageRole, AgentPermissionMode, AgentRunStatus, BotSleepState,
-    BrowserEvent, HubToMachine, ResourceStats, RoutineMode, RunAgent, TerminalInfo,
+    AgentKey, AgentMessage, AgentMessageRole, AgentPermissionMode, AgentRunStatus, BotSleepState,
+    BrowserEvent, HubToMachine, InstalledAgent, ResourceStats, RoutineMode, RunAgent, TerminalInfo,
     ROUTINE_RUN_CAPABILITY, TERMINAL_HIBERNATE_CAPABILITY,
 };
 use tokio::sync::oneshot;
@@ -180,6 +180,265 @@ pub(super) struct PendingTerminalSwitch {
     pub handoff: Option<String>,
     pub is_bot: bool,
     pub is_manager: bool,
+}
+
+/// Live runtime & available model catalog for a Bot (`GET /api/terminal-bots/{id}/model`).
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct BotRuntimeInfo {
+    pub bot_id: String,
+    pub terminal_id: String,
+    pub machine_id: String,
+    pub engine: Option<String>,
+    pub model: Option<String>,
+    pub sleep_state: BotSleepState,
+    pub installed_agents: Vec<InstalledAgent>,
+}
+
+/// Request payload for `MachineManager::switch_bot_model` (`POST /api/terminal-bots/{id}/model`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SwitchBotModelRequest {
+    pub engine: Option<RunAgent>,
+    pub model: Option<String>,
+    pub effort: Option<String>,
+    pub carry_context: bool,
+}
+
+/// Outcome of `MachineManager::switch_bot_model`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SwitchBotModelOutcome {
+    pub bot_id: String,
+    pub terminal_id: String,
+    /// `"applied"`, `"queued"`, or `"noop"`.
+    pub status: &'static str,
+    pub previous_engine: Option<RunAgent>,
+    pub target_engine: RunAgent,
+    pub model: Option<String>,
+    pub effort: Option<String>,
+    pub cross_engine: bool,
+    pub carried_messages: usize,
+    pub message: String,
+}
+
+/// Deferred model or cross-engine switch queued while a Bot is mid-turn and flushed on `AgentSignal::Idle`.
+#[derive(Debug, Clone)]
+pub(super) struct PendingBotModelSwitch {
+    pub user_id: String,
+    pub bot_id: String,
+    pub terminal_id: String,
+    pub machine_id: String,
+    pub target_engine: RunAgent,
+    pub cross_engine: bool,
+    pub carry_context: bool,
+    pub control_commands: Vec<String>,
+}
+
+const VALID_EFFORTS: [&str; 6] = ["none", "low", "medium", "high", "xhigh", "max"];
+/// Short best-effort budget to query live model from transcript on `GET/POST .../model`.
+const MODEL_PROBE_BUDGET: Duration = Duration::from_secs(2);
+/// Grace delay before tearing down a Bot's PTY after `AgentSignal::Idle` on a self-triggered
+/// cross-engine switch, so the final assistant reply finishes flushing to the transcript file.
+#[cfg(not(test))]
+const DEFERRED_CROSS_ENGINE_GRACE: Duration = Duration::from_millis(500);
+#[cfg(test)]
+const DEFERRED_CROSS_ENGINE_GRACE: Duration = Duration::from_millis(0);
+
+pub(crate) fn normalize_effort(raw: Option<&str>) -> Result<Option<String>, SwitchRuntimeError> {
+    let Some(raw) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(None);
+    };
+    let lower = raw.to_ascii_lowercase();
+    if VALID_EFFORTS.contains(&lower.as_str()) {
+        Ok(Some(lower))
+    } else {
+        Err(SwitchRuntimeError::BadRequest(format!(
+            "无效的思考强度 '{raw}'（可选：none, low, medium, high, xhigh, max）"
+        )))
+    }
+}
+
+pub(crate) fn strip_effort_suffix(model: &str) -> (&str, Option<&str>) {
+    let trimmed = model.trim();
+    let lower = trimmed.to_ascii_lowercase();
+    for suffix in VALID_EFFORTS {
+        if lower.ends_with(&format!("-{suffix}")) && trimmed.len() > suffix.len() + 1 {
+            let head = &trimmed[..trimmed.len() - suffix.len() - 1];
+            return (head, Some(suffix));
+        }
+    }
+    (trimmed, None)
+}
+
+fn catalog_contains_model(agent_meta: &InstalledAgent, raw_model: &str) -> Option<String> {
+    let q = raw_model.trim();
+    if q.is_empty() {
+        return None;
+    }
+    let (q_base, q_eff) = strip_effort_suffix(q);
+    for opt in &agent_meta.models {
+        if opt.id.eq_ignore_ascii_case(q) {
+            return Some(opt.id.clone());
+        }
+        if opt.id.eq_ignore_ascii_case(q_base) {
+            if let Some(eff) = q_eff {
+                if agent_meta.agent == RunAgent::Antigravity
+                    && opt.efforts.iter().any(|e| e.eq_ignore_ascii_case(eff))
+                {
+                    return Some(format!("{}-{eff}", opt.id));
+                }
+            }
+            return Some(opt.id.clone());
+        }
+        if opt.label.eq_ignore_ascii_case(q)
+            || opt
+                .short_label
+                .as_deref()
+                .is_some_and(|s| s.eq_ignore_ascii_case(q))
+        {
+            return Some(opt.id.clone());
+        }
+    }
+    None
+}
+
+/// Resolve the effective target engine and canonical model id from explicit engine,
+/// requested model, current engine, and the machine's probed `installed_agents`.
+pub(crate) fn resolve_target_engine_and_model(
+    explicit_engine: Option<RunAgent>,
+    raw_model: Option<&str>,
+    current_engine: Option<RunAgent>,
+    installed_agents: &[InstalledAgent],
+) -> Result<(RunAgent, Option<String>), SwitchRuntimeError> {
+    let model_trimmed = raw_model.map(str::trim).filter(|s| !s.is_empty());
+
+    if let Some(engine) = explicit_engine {
+        if engine == RunAgent::Other {
+            return Err(SwitchRuntimeError::BadRequest(
+                "target agent must be claude, codex, or antigravity".into(),
+            ));
+        }
+        let resolved_model = model_trimmed.map(|m| {
+            installed_agents
+                .iter()
+                .find(|a| a.agent == engine)
+                .and_then(|meta| catalog_contains_model(meta, m))
+                .unwrap_or_else(|| m.to_string())
+        });
+        return Ok((engine, resolved_model));
+    }
+
+    if let Some(m) = model_trimmed {
+        // 1. Prefer staying on the current engine if its catalog already offers this model
+        //    (e.g. `claude-opus-5-5` inside Antigravity stays on Antigravity instead of
+        //    restarting into Claude Code).
+        if let Some(cur) = current_engine {
+            if let Some(meta) = installed_agents.iter().find(|a| a.agent == cur) {
+                if let Some(matched) = catalog_contains_model(meta, m) {
+                    return Ok((cur, Some(matched)));
+                }
+            }
+        }
+        // 2. Otherwise search all other installed engines' model catalogs.
+        for meta in installed_agents {
+            if Some(meta.agent) == current_engine || meta.agent == RunAgent::Other {
+                continue;
+            }
+            if let Some(matched) = catalog_contains_model(meta, m) {
+                return Ok((meta.agent, Some(matched)));
+            }
+        }
+        // 3. Fallback prefix heuristics when model catalogs aren't populated yet.
+        let lower = m.to_ascii_lowercase();
+        let inferred = if lower.starts_with("gpt-")
+            || lower.starts_with("o1")
+            || lower.starts_with("o3")
+            || lower.starts_with("o4")
+            || lower.contains("codex")
+        {
+            Some(RunAgent::Codex)
+        } else if lower.starts_with("gemini-") {
+            Some(RunAgent::Antigravity)
+        } else if lower.starts_with("claude-") {
+            if current_engine == Some(RunAgent::Antigravity) {
+                Some(RunAgent::Antigravity)
+            } else {
+                Some(RunAgent::Claude)
+            }
+        } else {
+            current_engine
+        };
+        if let Some(engine) = inferred.filter(|e| *e != RunAgent::Other) {
+            return Ok((engine, Some(m.to_string())));
+        }
+        return Err(SwitchRuntimeError::BadRequest(format!(
+            "无法从模型 '{m}' 推断目标引擎，请同时指定 --engine"
+        )));
+    }
+
+    if let Some(cur) = current_engine.filter(|e| *e != RunAgent::Other) {
+        return Ok((cur, None));
+    }
+    Err(SwitchRuntimeError::BadRequest(
+        "无法识别当前引擎，请明确指定 --engine 或 --model".into(),
+    ))
+}
+
+/// Build the exact CLI control slash command(s) (`/model ...`, `/effort ...`) to apply
+/// `model` and/or `effort` inside `agent`.
+pub(crate) fn format_model_control_commands(
+    agent: RunAgent,
+    current_model: Option<&str>,
+    model: Option<&str>,
+    effort: Option<&str>,
+    installed_agents: &[InstalledAgent],
+) -> Vec<String> {
+    let model = model.map(str::trim).filter(|s| !s.is_empty());
+    let effort = effort.map(str::trim).filter(|s| !s.is_empty());
+
+    match agent {
+        RunAgent::Antigravity => {
+            // Antigravity encodes reasoning effort as a suffix on the model id
+            // (e.g. `gemini-4-neon-high`, `claude-opus-5-5-medium`).
+            let base_opt = model.or(current_model.map(str::trim).filter(|s| !s.is_empty()));
+            if let Some(raw_target) = base_opt {
+                let (base, existing_eff) = strip_effort_suffix(raw_target);
+                let agy_meta = installed_agents
+                    .iter()
+                    .find(|a| a.agent == RunAgent::Antigravity);
+                let catalog_opt = agy_meta
+                    .and_then(|meta| meta.models.iter().find(|o| o.id.eq_ignore_ascii_case(base)));
+                let effective_model = if let Some(eff) = effort {
+                    if catalog_opt.is_some_and(|o| o.efforts.is_empty()) {
+                        base.to_string()
+                    } else {
+                        format!("{base}-{eff}")
+                    }
+                } else if existing_eff.is_some() {
+                    raw_target.to_string()
+                } else if let Some(def_eff) = catalog_opt.and_then(|o| o.default_effort.as_deref())
+                {
+                    format!("{base}-{def_eff}")
+                } else {
+                    raw_target.to_string()
+                };
+                return vec![format!("/model {effective_model}")];
+            }
+            if let Some(eff) = effort {
+                return vec![format!("/effort {eff}")];
+            }
+            Vec::new()
+        }
+        RunAgent::Claude | RunAgent::Codex => {
+            let mut cmds = Vec::new();
+            if let Some(m) = model {
+                cmds.push(format!("/model {m}"));
+            }
+            if let Some(eff) = effort {
+                cmds.push(format!("/effort {eff}"));
+            }
+            cmds
+        }
+        RunAgent::Other => Vec::new(),
+    }
 }
 
 /// Budget for fetching the old runtime's recent transcript before switching.
@@ -401,6 +660,7 @@ impl MachineManager {
     /// non-blocking post-hibernation memory extraction worker.
     pub fn start_bot_hibernation_task(self: &Arc<Self>) {
         self.start_memory_extraction_worker();
+        self.ensure_deferred_switch_worker();
         let manager = Arc::clone(self);
         tokio::spawn(async move {
             let mut interval = tokio::time::interval(HIBERNATION_TICK);
@@ -412,6 +672,515 @@ impl MachineManager {
                 manager.reap_idle_bots_once(now_ms()).await;
             }
         });
+    }
+
+    /// Initialize the non-blocking channel that runs deferred cross-engine Bot runtime
+    /// switches off the machine WebSocket loop (preventing deadlocks on `hibernate_waiters`).
+    pub fn ensure_deferred_switch_worker(self: &Arc<Self>) {
+        if self.deferred_runtime_switch_tx.get().is_some() {
+            return;
+        }
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<PendingBotModelSwitch>();
+        if self.deferred_runtime_switch_tx.set(tx).is_ok() {
+            let manager = Arc::clone(self);
+            tokio::spawn(async move {
+                while let Some(pending) = rx.recv().await {
+                    let mgr = Arc::clone(&manager);
+                    tokio::spawn(async move {
+                        mgr.execute_deferred_cross_engine_switch(pending).await;
+                    });
+                }
+            });
+        }
+    }
+
+    async fn execute_deferred_cross_engine_switch(&self, pending: PendingBotModelSwitch) {
+        if !DEFERRED_CROSS_ENGINE_GRACE.is_zero() {
+            tokio::time::sleep(DEFERRED_CROSS_ENGINE_GRACE).await;
+        }
+        if !pending.control_commands.is_empty() {
+            self.pending_post_wake_controls
+                .lock()
+                .unwrap()
+                .insert(pending.terminal_id.clone(), pending.control_commands.clone());
+        }
+        if let Err(err) = self
+            .switch_bot_runtime(
+                &pending.user_id,
+                &pending.bot_id,
+                SwitchRuntimeRequest {
+                    agent: pending.target_engine,
+                    carry_context: pending.carry_context,
+                    wake: Some(true),
+                    force: true,
+                },
+            )
+            .await
+        {
+            self.pending_post_wake_controls
+                .lock()
+                .unwrap()
+                .remove(&pending.terminal_id);
+            tracing::warn!(
+                bot_id = %pending.bot_id,
+                terminal_id = %pending.terminal_id,
+                target_engine = %pending.target_engine.as_str(),
+                error = ?err,
+                "deferred cross-engine bot runtime switch failed"
+            );
+        }
+    }
+
+    /// Inspect a Bot's current engine, live model (best-effort from transcript), and its
+    /// machine's installed agents/models catalog.
+    pub async fn bot_runtime_info(
+        &self,
+        user_id: &str,
+        bot_id: &str,
+    ) -> Result<BotRuntimeInfo, SwitchRuntimeError> {
+        let (bot, current_agent) = {
+            let conn = self
+                .db
+                .get()
+                .map_err(|e| SwitchRuntimeError::Internal(e.to_string()))?;
+            let bot = terminal_bots::get_bot(&conn, user_id, bot_id)
+                .map_err(|e| SwitchRuntimeError::Internal(e.to_string()))?
+                .filter(|b| b.archived_at.is_none())
+                .ok_or_else(|| SwitchRuntimeError::NotFound("Bot not found".into()))?;
+            let run = agent_runs::latest_for_terminal(&conn, &bot.terminal_id)
+                .ok()
+                .flatten();
+            let current = match bot.sleep_state {
+                BotSleepState::Active => run
+                    .as_ref()
+                    .filter(|r| r.ended_at.is_none() && r.agent != RunAgent::Other)
+                    .map(|r| r.agent)
+                    .or_else(|| bot.parsed_resume().and_then(|s| s.agent))
+                    .or_else(|| bot.engine.as_deref().map(RunAgent::from_name))
+                    .filter(|a| *a != RunAgent::Other),
+                _ => bot
+                    .parsed_resume()
+                    .and_then(|s| s.agent)
+                    .or_else(|| bot.engine.as_deref().map(RunAgent::from_name))
+                    .filter(|a| *a != RunAgent::Other),
+            };
+            (bot, current)
+        };
+
+        let (installed_agents, reachable) = {
+            let machines = self.machines.lock().await;
+            match machines.get(&bot.machine_id) {
+                Some(conn) => (
+                    conn.installed_agents.clone(),
+                    conn.terminals
+                        .get(&bot.terminal_id)
+                        .is_some_and(|t| t.reachable),
+                ),
+                None => (Vec::new(), false),
+            }
+        };
+
+        let live_model = if bot.sleep_state == BotSleepState::Active && reachable {
+            match tokio::time::timeout(
+                MODEL_PROBE_BUDGET,
+                self.terminal_transcript(user_id, &bot.machine_id, &bot.terminal_id, None, None, 1),
+            )
+            .await
+            {
+                Ok(Ok(conv)) => conv.usage.and_then(|u| u.model),
+                _ => None,
+            }
+        } else {
+            None
+        };
+
+        Ok(BotRuntimeInfo {
+            bot_id: bot.id,
+            terminal_id: bot.terminal_id,
+            machine_id: bot.machine_id,
+            engine: current_agent.map(|a| a.as_str().to_string()),
+            model: live_model,
+            sleep_state: bot.sleep_state,
+            installed_agents,
+        })
+    }
+
+    /// Switch a Bot's model, reasoning effort, and/or underlying engine.
+    ///
+    /// When triggered by the Bot itself during a turn (`caller_is_self_bot == true`) or while
+    /// the Bot is busy (`Working` / `Waiting`), the switch is queued and automatically applied
+    /// as soon as `AgentSignal::Idle` arrives — avoiding mid-turn collisions or killing the
+    /// Bot's own PTY before it finishes replying to the user.
+    pub async fn switch_bot_model(
+        self: &Arc<Self>,
+        user_id: &str,
+        bot_id: &str,
+        req: SwitchBotModelRequest,
+        caller_is_self_bot: bool,
+    ) -> Result<SwitchBotModelOutcome, SwitchRuntimeError> {
+        self.ensure_deferred_switch_worker();
+
+        let effort = normalize_effort(req.effort.as_deref())?;
+        let model_req = req
+            .model
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+
+        if req.engine.is_none() && model_req.is_none() && effort.is_none() {
+            return Err(SwitchRuntimeError::BadRequest(
+                "请至少指定 --engine、--model 或 --effort 之一".into(),
+            ));
+        }
+
+        let (bot, current_agent, latest_run) = {
+            let conn = self
+                .db
+                .get()
+                .map_err(|e| SwitchRuntimeError::Internal(e.to_string()))?;
+            let bot = terminal_bots::get_bot(&conn, user_id, bot_id)
+                .map_err(|e| SwitchRuntimeError::Internal(e.to_string()))?
+                .filter(|b| b.archived_at.is_none())
+                .ok_or_else(|| SwitchRuntimeError::NotFound("Bot not found".into()))?;
+            let run = agent_runs::latest_for_terminal(&conn, &bot.terminal_id)
+                .ok()
+                .flatten();
+            let current = match bot.sleep_state {
+                BotSleepState::Active => run
+                    .as_ref()
+                    .filter(|r| r.ended_at.is_none() && r.agent != RunAgent::Other)
+                    .map(|r| r.agent)
+                    .or_else(|| bot.parsed_resume().and_then(|s| s.agent))
+                    .or_else(|| bot.engine.as_deref().map(RunAgent::from_name))
+                    .filter(|a| *a != RunAgent::Other),
+                _ => bot
+                    .parsed_resume()
+                    .and_then(|s| s.agent)
+                    .or_else(|| bot.engine.as_deref().map(RunAgent::from_name))
+                    .filter(|a| *a != RunAgent::Other),
+            };
+            (bot, current, run)
+        };
+
+        let (online, supported, reachable, installed_agents) = {
+            let machines = self.machines.lock().await;
+            match machines.get(&bot.machine_id) {
+                None => (false, false, false, Vec::new()),
+                Some(conn) => {
+                    let supported = conn
+                        .capabilities
+                        .iter()
+                        .any(|c| c == TERMINAL_HIBERNATE_CAPABILITY);
+                    let reachable = conn
+                        .terminals
+                        .get(&bot.terminal_id)
+                        .is_some_and(|t| t.reachable);
+                    (true, supported, reachable, conn.installed_agents.clone())
+                }
+            }
+        };
+        if !online {
+            return Err(SwitchRuntimeError::Conflict(
+                "Bot's machine is offline".into(),
+            ));
+        }
+
+        let (target_engine, resolved_model) = resolve_target_engine_and_model(
+            req.engine,
+            model_req.as_deref(),
+            current_agent,
+            &installed_agents,
+        )?;
+
+        if !installed_agents.is_empty()
+            && !installed_agents.iter().any(|a| a.agent == target_engine)
+        {
+            return Err(SwitchRuntimeError::BadRequest(format!(
+                "目标引擎 {} 未在该机器上安装",
+                target_engine.as_str()
+            )));
+        }
+
+        let cross_engine = current_agent != Some(target_engine);
+        if cross_engine && !supported {
+            return Err(SwitchRuntimeError::Conflict(
+                "Machine does not support terminal hibernation/runtime switching".into(),
+            ));
+        }
+
+        match bot.sleep_state {
+            BotSleepState::Hibernating => {
+                return Err(SwitchRuntimeError::Conflict(
+                    "Bot is currently hibernating; retry shortly".into(),
+                ));
+            }
+            BotSleepState::Waking => {
+                return Err(SwitchRuntimeError::Conflict(
+                    "Bot is currently waking up; retry once active".into(),
+                ));
+            }
+            BotSleepState::Active if !reachable => {
+                return Err(SwitchRuntimeError::Conflict(
+                    "Bot's terminal is not reachable".into(),
+                ));
+            }
+            _ => {}
+        }
+
+        let current_model = if !cross_engine
+            && resolved_model.is_none()
+            && effort.is_some()
+            && target_engine == RunAgent::Antigravity
+            && bot.sleep_state == BotSleepState::Active
+            && reachable
+        {
+            match tokio::time::timeout(
+                MODEL_PROBE_BUDGET,
+                self.terminal_transcript(user_id, &bot.machine_id, &bot.terminal_id, None, None, 1),
+            )
+            .await
+            {
+                Ok(Ok(conv)) => conv.usage.and_then(|u| u.model),
+                _ => None,
+            }
+        } else {
+            None
+        };
+
+        let control_commands = format_model_control_commands(
+            target_engine,
+            current_model.as_deref(),
+            resolved_model.as_deref(),
+            effort.as_deref(),
+            &installed_agents,
+        );
+
+        if !cross_engine && control_commands.is_empty() {
+            return Ok(SwitchBotModelOutcome {
+                bot_id: bot.id,
+                terminal_id: bot.terminal_id,
+                status: "noop",
+                previous_engine: current_agent,
+                target_engine,
+                model: resolved_model,
+                effort,
+                cross_engine: false,
+                carried_messages: 0,
+                message: format!("Already on engine {}", target_engine.as_str()),
+            });
+        }
+
+        let run_busy = latest_run.as_ref().is_some_and(|r| {
+            r.ended_at.is_none()
+                && matches!(r.status, AgentRunStatus::Working | AgentRunStatus::Waiting)
+        });
+        let defer_until_idle =
+            bot.sleep_state == BotSleepState::Active && (caller_is_self_bot || run_busy);
+
+        if defer_until_idle {
+            let pending = PendingBotModelSwitch {
+                user_id: user_id.to_string(),
+                bot_id: bot.id.clone(),
+                terminal_id: bot.terminal_id.clone(),
+                machine_id: bot.machine_id.clone(),
+                target_engine,
+                cross_engine,
+                carry_context: req.carry_context,
+                control_commands,
+            };
+            self.pending_bot_model_switches
+                .lock()
+                .unwrap()
+                .insert(bot.terminal_id.clone(), pending);
+            let msg = if cross_engine {
+                format!(
+                    "Queued runtime switch to {} (model: {}, effort: {}). Finish your brief reply to the user; Offdesk will switch automatically once your turn ends.",
+                    target_engine.as_str(),
+                    resolved_model.as_deref().unwrap_or("default"),
+                    effort.as_deref().unwrap_or("default"),
+                )
+            } else {
+                format!(
+                    "Queued model/effort switch on {} (model: {}, effort: {}). It will be applied automatically as soon as this turn ends.",
+                    target_engine.as_str(),
+                    resolved_model.as_deref().unwrap_or("unchanged"),
+                    effort.as_deref().unwrap_or("unchanged"),
+                )
+            };
+            return Ok(SwitchBotModelOutcome {
+                bot_id: bot.id,
+                terminal_id: bot.terminal_id,
+                status: "queued",
+                previous_engine: current_agent,
+                target_engine,
+                model: resolved_model,
+                effort,
+                cross_engine,
+                carried_messages: 0,
+                message: msg,
+            });
+        }
+
+        if cross_engine {
+            if !control_commands.is_empty() {
+                self.pending_post_wake_controls
+                    .lock()
+                    .unwrap()
+                    .insert(bot.terminal_id.clone(), control_commands);
+            }
+            let outcome = match self
+                .switch_bot_runtime(
+                    user_id,
+                    bot_id,
+                    SwitchRuntimeRequest {
+                        agent: target_engine,
+                        carry_context: req.carry_context,
+                        wake: Some(true),
+                        force: false,
+                    },
+                )
+                .await
+            {
+                Ok(out) => out,
+                Err(err) => {
+                    self.pending_post_wake_controls
+                        .lock()
+                        .unwrap()
+                        .remove(&bot.terminal_id);
+                    return Err(err);
+                }
+            };
+            return Ok(SwitchBotModelOutcome {
+                bot_id: bot.id,
+                terminal_id: bot.terminal_id,
+                status: "applied",
+                previous_engine: current_agent,
+                target_engine,
+                model: resolved_model,
+                effort,
+                cross_engine: true,
+                carried_messages: outcome.carried_messages,
+                message: format!(
+                    "Switched runtime to {} (carried {} messages)",
+                    target_engine.as_str(),
+                    outcome.carried_messages,
+                ),
+            });
+        }
+
+        // Same-engine switch on an idle or sleeping Bot.
+        if matches!(
+            bot.sleep_state,
+            BotSleepState::Hibernated | BotSleepState::WakeFailed
+        ) {
+            self.pending_post_wake_controls
+                .lock()
+                .unwrap()
+                .insert(bot.terminal_id.clone(), control_commands);
+            if let Err(e) = self.ensure_bot_awake(&bot.id).await {
+                self.pending_post_wake_controls
+                    .lock()
+                    .unwrap()
+                    .remove(&bot.terminal_id);
+                return Err(match e {
+                    WakeError::NotFound => SwitchRuntimeError::NotFound("Bot not found".into()),
+                    WakeError::MachineOffline(m)
+                    | WakeError::Unsupported(m)
+                    | WakeError::Conflict(m) => SwitchRuntimeError::Conflict(m),
+                    WakeError::Internal(m) => SwitchRuntimeError::Internal(m),
+                });
+            }
+            return Ok(SwitchBotModelOutcome {
+                bot_id: bot.id,
+                terminal_id: bot.terminal_id,
+                status: "queued",
+                previous_engine: current_agent,
+                target_engine,
+                model: resolved_model,
+                effort,
+                cross_engine: false,
+                carried_messages: 0,
+                message: format!(
+                    "Waking Bot on {} to apply model/effort switch",
+                    target_engine.as_str()
+                ),
+            });
+        }
+
+        for cmd in &control_commands {
+            self.send_to_machine(
+                &bot.machine_id,
+                HubToMachine::SendAgentKeys {
+                    terminal_id: bot.terminal_id.clone(),
+                    keys: vec![AgentKey::Text(cmd.clone()), AgentKey::Enter],
+                },
+            )
+            .await
+            .map_err(SwitchRuntimeError::Conflict)?;
+        }
+
+        Ok(SwitchBotModelOutcome {
+            bot_id: bot.id,
+            terminal_id: bot.terminal_id,
+            status: "applied",
+            previous_engine: current_agent,
+            target_engine,
+            model: resolved_model,
+            effort,
+            cross_engine: false,
+            carried_messages: 0,
+            message: format!("Applied {} on {}", control_commands.join(" && "), target_engine.as_str()),
+        })
+    }
+
+    /// Flush any pending Bot model or cross-engine switch once `AgentSignal::Idle` arrives.
+    /// Returns `true` when a cross-engine switch was dispatched (caller must NOT inject
+    /// queued prompts or Bot messages into the old runtime being torn down).
+    pub(crate) async fn flush_pending_bot_model_switch(&self, terminal_id: &str) -> bool {
+        let pending = self
+            .pending_bot_model_switches
+            .lock()
+            .unwrap()
+            .remove(terminal_id);
+        let Some(pending) = pending else {
+            return false;
+        };
+
+        if pending.cross_engine {
+            if let Some(tx) = self.deferred_runtime_switch_tx.get() {
+                if tx.send(pending).is_ok() {
+                    return true;
+                }
+            } else {
+                tracing::warn!(
+                    terminal_id,
+                    "deferred_runtime_switch_tx not initialized; skipping deferred cross-engine switch"
+                );
+            }
+            return true;
+        }
+
+        for cmd in &pending.control_commands {
+            if let Err(err) = self
+                .send_to_machine(
+                    &pending.machine_id,
+                    HubToMachine::SendAgentKeys {
+                        terminal_id: pending.terminal_id.clone(),
+                        keys: vec![AgentKey::Text(cmd.clone()), AgentKey::Enter],
+                    },
+                )
+                .await
+            {
+                tracing::warn!(
+                    terminal_id = %pending.terminal_id,
+                    command = %cmd,
+                    "failed to send deferred model switch command: {err}"
+                );
+                break;
+            }
+        }
+        false
     }
 
     /// Initialize the non-blocking channel that dispatches post-hibernation memory extraction
@@ -3510,6 +4279,24 @@ impl MachineManager {
                     })
                 });
             self.send_event(user_id, BrowserEvent::AgentRunUpdated { run });
+        }
+
+        let post_wake_controls = self
+            .pending_post_wake_controls
+            .lock()
+            .unwrap()
+            .remove(&terminal_id)
+            .unwrap_or_default();
+        for cmd in post_wake_controls {
+            let _ = self
+                .send_to_machine(
+                    machine_id,
+                    HubToMachine::SendAgentKeys {
+                        terminal_id: terminal_id.clone(),
+                        keys: vec![AgentKey::Text(cmd), AgentKey::Enter],
+                    },
+                )
+                .await;
         }
 
         if let Some(sw) = pending_switch {

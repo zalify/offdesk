@@ -65,9 +65,15 @@ pub enum BotAction {
         /// Work in its own git worktree beside the repo (for code)
         #[arg(long)]
         worktree: bool,
-        /// Agent to start
-        #[arg(long, default_value = "claude", value_parser = ["claude", "codex", "antigravity", "agy"])]
-        engine: String,
+        /// Agent engine to start (default: inherit the calling Bot's engine, or machine default)
+        #[arg(long, value_parser = ["claude", "codex", "antigravity", "agy"])]
+        engine: Option<String>,
+        /// Model id to start with (default: inherit calling Bot's live model when same engine)
+        #[arg(long)]
+        model: Option<String>,
+        /// Reasoning effort (`none`, `low`, `medium`, `high`, `xhigh`, `max`)
+        #[arg(long, value_parser = ["none", "low", "medium", "high", "xhigh", "max"])]
+        effort: Option<String>,
         /// Start it as the Space's manager (owner only)
         #[arg(long)]
         manager: bool,
@@ -77,6 +83,29 @@ pub enum BotAction {
         /// Machine name or id (owner only; default: the first online machine)
         #[arg(long)]
         machine: Option<String>,
+        /// Machine-readable JSON on stdout
+        #[arg(long)]
+        json: bool,
+    },
+    /// Show or switch a Bot's model, reasoning effort, or engine (default: this terminal's Bot)
+    Model {
+        /// Target model id (e.g. `gemini-4-carbon`, `claude-sonnet-5-5`, `gpt-6.3-astra`)
+        model: Option<String>,
+        /// Target engine (`claude`, `codex`, `antigravity`/`agy`); optional when same engine or inferred from model
+        #[arg(long, value_parser = ["claude", "codex", "antigravity", "agy"])]
+        engine: Option<String>,
+        /// Reasoning effort (`none`, `low`, `medium`, `high`, `xhigh`, `max`)
+        #[arg(long, value_parser = ["none", "low", "medium", "high", "xhigh", "max"])]
+        effort: Option<String>,
+        /// Target Bot @handle or id (owner only; a Bot can only inspect/switch itself)
+        #[arg(long)]
+        bot: Option<String>,
+        /// List available engines and models on the Bot's machine without switching
+        #[arg(long)]
+        list: bool,
+        /// Do not carry recent conversation context when switching across engines
+        #[arg(long)]
+        no_carry_context: bool,
         /// Machine-readable JSON on stdout
         #[arg(long)]
         json: bool,
@@ -464,10 +493,57 @@ pub async fn run(client: &HubClient, action: BotAction) -> Result<(), CliError> 
         BotAction::Adopt { terminal, name, role, handle, group, space, manager, json } => {
             super::terminal_bots::adopt(client, terminal, name, role, handle, group, space, manager, json).await
         }
-        BotAction::Spawn { name, role, dir, worktree, engine, manager, space, machine, json } => {
+        BotAction::Spawn {
+            name,
+            role,
+            dir,
+            worktree,
+            engine,
+            model,
+            effort,
+            manager,
+            space,
+            machine,
+            json,
+        } => {
             super::delegation::spawn(
                 client,
-                super::delegation::SpawnArgs { name, role, dir, worktree, engine, manager, space, machine, json },
+                super::delegation::SpawnArgs {
+                    name,
+                    role,
+                    dir,
+                    worktree,
+                    engine,
+                    model,
+                    effort,
+                    manager,
+                    space,
+                    machine,
+                    json,
+                },
+            )
+            .await
+        }
+        BotAction::Model {
+            model,
+            engine,
+            effort,
+            bot,
+            list,
+            no_carry_context,
+            json,
+        } => {
+            super::terminal_bots::model(
+                client,
+                super::terminal_bots::BotModelArgs {
+                    model,
+                    engine,
+                    effort,
+                    bot,
+                    list,
+                    carry_context: !no_carry_context,
+                    json,
+                },
             )
             .await
         }
