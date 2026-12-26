@@ -68,7 +68,7 @@ A page is built from the named parts in `odk-ui/layout.tsx` and `odk-ui/actions.
 | `ListTitleMenu` | The page's name as a menu, in `ListHeader`'s `title`: which computer, which list |
 | `FilterChips` | One row of kinds, states or the person's own groups, one of them on; a group has its actions behind a long press or right click |
 | `ListPins` | Over the rows, what is kept at hand: `lg` pictures with names, five in a row. Folded it is one row; unfolded it adds `others` and `actions`. Pins are dragged into order |
-| `ListAsks`, `ListAsk`, `ListAskRow` | Over the rows, what waits for the person: one in full with its answers and an `AgentFigure`, the others in a line. An answer is offered only with what it is about |
+| `ListAsks`, `ListAsk`, `ListAskRow`, `ListAsksMore` | Over the rows, what waits for the person: one in full with its answers and an `AgentFigure`, others in a line, the rest behind 还有 N 个. An answer is offered only with what it is about; `openToo` when it is something to look at first |
 | `ListBody`, `ListSectionHeading` | The scrolling part, with those three in `top`; the line over a group, which folds it when it gets `onToggle` |
 | `ListSection` | A heading with its rows: folds, says what to do while `empty`, and keeps `unread` in sight while folded |
 | `ListRow` | One thing: `icon` or `picture`, `title`, `time`, `meta` (who and when, in a `metaTone`), `trailing` (a count, a state) |
@@ -85,6 +85,7 @@ A page is built from the named parts in `odk-ui/layout.tsx` and `odk-ui/actions.
 | `DetailBarAction`, `DetailBarButton`, `DetailBarMenu` | An icon; a button with text (at most one is `primary`); ⋯, with Delete last |
 | `DetailTitle`, `DetailTitleField`, `DetailSaveState` | The name (pressing it renames), the name while writing, 保存中 / 已保存 |
 | `DetailBody`, `DetailMessage` | A column to read or write in; one line for loading, errors or nothing picked |
+| `DetailProperties`, `DetailProperty` | Under the name, what is known about it (状态, 交给, 截止, 列表) on one plate: four in a row, two where it is narrow. Pressing one changes it, so it goes in a `MenuTrigger`'s `render` |
 | `DetailRows` | `ListRow`s as the content of a detail |
 | `DetailStep` | Around something opened within a detail (a terminal in the list of terminals): back leads to where it was opened |
 | `DetailPanel` | Around a detail shown in a chat's side panel |
@@ -100,6 +101,7 @@ A page is built from the named parts in `odk-ui/layout.tsx` and `odk-ui/actions.
 | `PhonePage` | A full page over a phone screen, for the few cases `ListDetailPage` doesn't cover |
 
 - **The message list is one flat list by time.** An Agent's own chat has the Agent's name; a task has its own name, with who is on it before the last message and its number (OFF-240) at the end of that line; a plain chat has its folder's name as its picture. Pinned and waiting ones stay in the list too. Nothing is nested.
+- **A task to review stands over the list and only there**, not in the groups below as well. Approving it takes one press, and the notice takes it back.
 - An Agent is an `AgentPortrait` in a row, and an `AgentFigure` where it sits at an edge (`working`, `asking`, `done`).
 - **What an Agent does now and asks is said at the composer**, once: not in the chat's bar and not as a card among the messages.
 - Pass icons bare (`<Plus />`): the part gives them their size.

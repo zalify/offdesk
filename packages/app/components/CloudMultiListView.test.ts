@@ -12,6 +12,7 @@ import {
   countTasksByStatusTab,
   filterCloudTasks,
   formatRecurrenceLabel,
+  formatTaskDueDateLabel,
   groupTasksByList,
   isMineTask,
   isPromotableLocalTask,
@@ -354,5 +355,20 @@ describe("OFF-167 stage & degraded view SSR smoke tests", () => {
       },
       { kind: "markdown", content: "Closing notes." },
     ]);
+  });
+});
+
+describe("formatTaskDueDateLabel", () => {
+  const now = new Date(2026, 11, 26, 10, 0);
+  const label = (raw: string, weekday: boolean, dueHasTime = false) =>
+    formatTaskDueDateLabel(raw, { isZh: true, weekday, dueHasTime, now })?.label;
+
+  it("says a day of the coming week by its name when asked", () => {
+    expect(label("2026-12-28", true)).toBe("周一");
+    expect(label("2026-12-28T17:30", true, true)).toBe("周一 17:30");
+    expect(label("2026-12-28", false)).toBe("12月28日");
+    expect(label("2026-12-27", true)).toBe("明天");
+    // A week on, the name would mean another day
+    expect(label("2027-01-02", true)).toBe("2027/1/2");
   });
 });

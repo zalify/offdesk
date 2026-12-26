@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { taskRowMeta } from "./taskRowMeta";
+import { taskRowMeta, waitsForMyReview } from "./taskRowMeta";
 
 describe("taskRowMeta", () => {
   const agent = { name: "Dev", isAgent: true };
@@ -20,5 +20,12 @@ describe("taskRowMeta", () => {
     expect(taskRowMeta("not-started", me, true)).toBe("");
     expect(taskRowMeta("done", agent, true)).toBe("Dev");
     expect(taskRowMeta("not-started", null, true)).toBe("");
+  });
+
+  it("waits for me when an agent did it, not when a teammate has it", () => {
+    expect(waitsForMyReview("in-review", { name: "Dev", isAgent: true })).toBe(true);
+    expect(waitsForMyReview("in-review", null)).toBe(true);
+    expect(waitsForMyReview("in-review", { name: "Sam" })).toBe(false);
+    expect(waitsForMyReview("in-progress", { name: "Dev", isAgent: true })).toBe(false);
   });
 });

@@ -1,13 +1,9 @@
 import React from "react";
 import {
   ArrowLeft,
-  ArrowUpRight,
   Bell,
   BellOff,
-  Calendar,
-  Check,
   Copy,
-  FolderInput,
   Globe,
   GlobeLock,
   Hash,
@@ -18,7 +14,6 @@ import {
   MoreHorizontal,
   Paperclip,
   Trash2,
-  UserRound,
   X,
 } from "lucide-react";
 import type { CloudTaskStatus } from "@offdesk/shared";
@@ -30,11 +25,14 @@ import {
   Badge,
   Button,
   type ButtonProps,
+  ComposerAsk,
   ComposerDock,
+  ComposerSeat,
   DetailBar,
   DetailBarAction,
-  DetailBarButton,
   DetailBarMenu,
+  DetailProperty,
+  DetailTitle,
   DateRangePicker,
   IconButton,
   Input,
@@ -47,10 +45,8 @@ import {
   MenuRadioGroup,
   MenuRadioItem,
   MenuSeparator,
-  MenuSub,
-  MenuSubPopup,
-  MenuSubTrigger,
   MenuTrigger,
+  NoticeBannerAction,
   Popover,
   PopoverPopup,
   PopoverTrigger,
@@ -61,7 +57,8 @@ import {
   SelectValue,
   UnstyledAction,
 } from "@/components/odk-ui";
-import { AgentPortrait } from "./AgentPortrait.web";
+import { AgentFigure } from "./AgentFigure.web";
+import { AgentPortrait, type AgentPortraitAgent } from "./AgentPortrait.web";
 import type { PrecisionAgentMember } from "./PrecisionDesktopShell.web";
 import { TaskStatusIcon } from "./PrecisionTaskListParts.web";
 
@@ -100,53 +97,34 @@ export function TaskPortrait({
   );
 }
 
-/** The bar over the task: approving it, its chat, and everything else in ⋯. */
+/** The bar over the task: its number, its chat, and everything else in ⋯. */
 export function TaskDetailHeader({
   taskRef,
-  onApprove,
   onOpenChat,
   menu,
 }: {
   taskRef: string;
-  /** While it waits for the user's review. */
-  onApprove?: () => Promise<unknown>;
   onOpenChat?: () => void;
   menu?: React.ReactNode;
 }) {
-  const { locale, t } = useI18n();
-  const [approving, setApproving] = React.useState(false);
+  const { t } = useI18n();
   return (
     <DetailBar
       actions={
-        <>
-          {onApprove ? (
-            <DetailBarButton
-              primary
-              busy={approving}
-              disabled={approving}
-              data-testid="task-detail-approve"
-              onClick={() => {
-                setApproving(true);
-                void onApprove().finally(() => setApproving(false));
-              }}
-            >
-              {approving ? null : <Check strokeWidth={2.2} />}
-              <span>{locale === "zh-CN" ? "通过" : "Approve"}</span>
-            </DetailBarButton>
-          ) : null}
-          {onOpenChat ? (
-            <DetailBarAction
-              label={t("tasks.openChat")}
-              data-testid={`chat-action-${taskRef}`}
-              onClick={onOpenChat}
-            >
-              <MessageSquare />
-            </DetailBarAction>
-          ) : null}
-        </>
+        onOpenChat ? (
+          <DetailBarAction
+            label={t("tasks.openChat")}
+            data-testid={`chat-action-${taskRef}`}
+            onClick={onOpenChat}
+          >
+            <MessageSquare />
+          </DetailBarAction>
+        ) : null
       }
       menu={menu ? <DetailBarMenu testId="task-detail-more">{menu}</DetailBarMenu> : undefined}
-    />
+    >
+      <DetailTitle testId="task-detail-ref" value={taskRef} />
+    </DetailBar>
   );
 }
 
@@ -161,8 +139,6 @@ export function TaskMoreMenuItems({
   onAttach,
   follow,
   share,
-  move,
-  moveToCloud,
   cancelItems,
   onDelete,
 }: {
@@ -170,14 +146,10 @@ export function TaskMoreMenuItems({
   onAttach?: () => void;
   follow?: { following: boolean; names: string[]; busy: boolean; onToggle: () => void };
   share?: { shared: boolean; busy: boolean; onShare: () => void };
-  /** The lists it can be in, and the one it is in. */
-  move?: { value: string; targets: TaskMoveTarget[]; onMove: (value: string) => void };
-  /** For a task only on this computer. */
-  moveToCloud?: { testId: string; targets: TaskMoveTarget[]; onMove: (value: string) => void };
   cancelItems?: React.ReactNode;
   onDelete?: () => void;
 }) {
-  const hasOwn = Boolean(onAttach || follow || (share && !share.shared) || move || moveToCloud);
+  const hasOwn = Boolean(onAttach || follow || (share && !share.shared));
   return (
     <>
       {onAttach ? (
@@ -218,55 +190,6 @@ export function TaskMoreMenuItems({
           <span>{isZh ? "公开分享并复制链接" : "Share publicly and copy link"}</span>
         </MenuItem>
       ) : null}
-      {move ? (
-        <MenuSub>
-          <MenuSubTrigger data-testid="task-detail-move-list">
-            <FolderInput />
-            <span>{isZh ? "移到其他列表" : "Move to list"}</span>
-          </MenuSubTrigger>
-          <MenuSubPopup>
-            <MenuRadioGroup
-              value={move.value}
-              onValueChange={(value) => {
-                if (value !== move.value) move.onMove(String(value));
-              }}
-            >
-              {move.targets.map((target) => (
-                <MenuRadioItem key={target.value} value={target.value} closeOnClick>
-                  {target.label}
-                </MenuRadioItem>
-              ))}
-            </MenuRadioGroup>
-          </MenuSubPopup>
-        </MenuSub>
-      ) : null}
-      {moveToCloud?.targets.length === 1 ? (
-        <MenuItem
-          data-testid={moveToCloud.testId}
-          onClick={() => moveToCloud.onMove(moveToCloud.targets[0].value)}
-        >
-          <ArrowUpRight />
-          <span>
-            {isZh
-              ? `转到云端 ${moveToCloud.targets[0].label}`
-              : `Move to Cloud ${moveToCloud.targets[0].label}`}
-          </span>
-        </MenuItem>
-      ) : moveToCloud ? (
-        <MenuSub>
-          <MenuSubTrigger data-testid={moveToCloud.testId}>
-            <ArrowUpRight />
-            <span>{isZh ? "转到云端列表" : "Move to a Cloud list"}</span>
-          </MenuSubTrigger>
-          <MenuSubPopup>
-            {moveToCloud.targets.map((target) => (
-              <MenuItem key={target.value} onClick={() => moveToCloud.onMove(target.value)}>
-                {target.label}
-              </MenuItem>
-            ))}
-          </MenuSubPopup>
-        </MenuSub>
-      ) : null}
       {cancelItems ? (
         <>
           {hasOwn ? <MenuSeparator /> : null}
@@ -283,7 +206,7 @@ export function TaskMoreMenuItems({
   );
 }
 
-export function TaskStatusChip({
+export function TaskStatusProperty({
   status,
   label,
   children,
@@ -299,10 +222,19 @@ export function TaskStatusChip({
       <span className="truncate">{label}</span>
     </>
   );
-  if (!children) return <TaskChip disabled>{content}</TaskChip>;
+  const name = useI18n().locale === "zh-CN" ? "状态" : "Status";
+  if (!children) {
+    return (
+      <DetailProperty label={name} disabled>
+        {content}
+      </DetailProperty>
+    );
+  }
   return (
     <Menu>
-      <MenuTrigger render={<TaskChip data-testid="task-detail-status-menu" />}>{content}</MenuTrigger>
+      <MenuTrigger render={<DetailProperty label={name} data-testid="task-detail-status-menu" />}>
+        {content}
+      </MenuTrigger>
       <MenuPopup align="start" className="min-w-[180px]">
         {children}
       </MenuPopup>
@@ -310,7 +242,7 @@ export function TaskStatusChip({
   );
 }
 
-export function TaskDatesChip({
+export function TaskDatesProperty({
   start,
   end,
   label,
@@ -343,25 +275,24 @@ export function TaskDatesChip({
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger
         render={
-          <TaskChip
+          <DetailProperty
+            label={end || !start ? (isZh ? "截止" : "Due") : isZh ? "日期" : "Dates"}
             disabled={disabled}
             data-testid="task-detail-dates-chip"
-            aria-label={`${isZh ? "日期" : "Dates"}${label ? `: ${label}` : ""}`}
           />
         }
       >
-        <Calendar className={cn(overdue && "text-danger")} />
         <span
           className={cn(
             "truncate tabular-nums",
             overdue && "text-danger",
-            !label && "text-muted-foreground",
+            !label && "font-normal text-muted-foreground",
           )}
         >
-          {label ?? (isZh ? "日期" : "Date")}
+          {label ?? (isZh ? "没定" : "Not set")}
         </span>
         {repeatLabel ? (
-          <span className="truncate text-muted-foreground">· {repeatLabel}</span>
+          <span className="truncate font-normal text-muted-foreground">· {repeatLabel}</span>
         ) : null}
       </PopoverTrigger>
       <PopoverPopup
@@ -409,7 +340,7 @@ export function TaskDatesChip({
 }
 
 /** Who does it: the person it is assigned to, and the agent it was handed to. */
-export function TaskPersonChip({
+export function TaskPersonProperty({
   members,
   assigneeId,
   assigneeName,
@@ -438,6 +369,7 @@ export function TaskPersonChip({
   const canHand = Boolean(onHandToAgent) && agents.length > 0;
   if (!canAssign && !canHand && !shownAgent && !assigneeName) return null;
   const names = [shownAgent, assigneeName].filter(Boolean) as string[];
+  const label = isZh ? "交给" : "With";
   const content = (
     <>
       {assigningAgentId ? (
@@ -448,20 +380,28 @@ export function TaskPersonChip({
           name={shownAgent ?? assigneeName ?? ""}
           className={cn("size-[18px] text-[10px]", shownAgent ? "rounded-[5px]" : "rounded-full")}
         />
-      ) : (
-        <UserRound />
-      )}
-      <span className={cn("truncate", names.length === 0 && "text-muted-foreground")}>
+      ) : null}
+      <span
+        title={names.join(" · ") || undefined}
+        className={cn("truncate", names.length === 0 && "font-normal text-muted-foreground")}
+      >
         {names.length > 0 ? names.join(" · ") : isZh ? "未指派" : "Unassigned"}
       </span>
     </>
   );
-  if (!canAssign && !canHand) return <TaskChip disabled>{content}</TaskChip>;
+  if (!canAssign && !canHand) {
+    return (
+      <DetailProperty label={label} disabled>
+        {content}
+      </DetailProperty>
+    );
+  }
   return (
     <Menu>
       <MenuTrigger
         render={
-          <TaskChip
+          <DetailProperty
+            label={label}
             disabled={assigningAgentId !== null}
             aria-busy={assigningAgentId !== null}
             data-testid="task-detail-person"
@@ -518,6 +458,77 @@ export function TaskPersonChip({
             </MenuGroup>
           </>
         ) : null}
+      </MenuPopup>
+    </Menu>
+  );
+}
+
+/** The list it is in; pressing it moves the task to another, or to Cloud. */
+export function TaskListProperty({
+  name,
+  move,
+  moveToCloud,
+  isZh,
+}: {
+  name: string;
+  /** The lists it can be in, and the one it is in. */
+  move?: { value: string; targets: TaskMoveTarget[]; onMove: (value: string) => void };
+  /** For a task only on this computer. */
+  moveToCloud?: { testId: string; targets: TaskMoveTarget[]; onMove: (value: string) => void };
+  isZh: boolean;
+}) {
+  const label = isZh ? "列表" : "List";
+  const content = (
+    <span title={name} className="truncate">
+      {name}
+    </span>
+  );
+  if (!move && !moveToCloud) {
+    return (
+      <DetailProperty label={label} disabled>
+        {content}
+      </DetailProperty>
+    );
+  }
+  return (
+    <Menu>
+      <MenuTrigger
+        render={
+          <DetailProperty
+            label={label}
+            data-testid={move ? "task-detail-move-list" : moveToCloud?.testId}
+          />
+        }
+      >
+        {content}
+      </MenuTrigger>
+      <MenuPopup align="start" className="min-w-[180px]">
+        {move ? (
+          <MenuGroup>
+            <MenuGroupLabel>{isZh ? "移到列表" : "Move to list"}</MenuGroupLabel>
+            <MenuRadioGroup
+              value={move.value}
+              onValueChange={(value) => {
+                if (value !== move.value) move.onMove(String(value));
+              }}
+            >
+              {move.targets.map((target) => (
+                <MenuRadioItem key={target.value} value={target.value} closeOnClick>
+                  {target.label}
+                </MenuRadioItem>
+              ))}
+            </MenuRadioGroup>
+          </MenuGroup>
+        ) : (
+          <MenuGroup>
+            <MenuGroupLabel>{isZh ? "转到云端列表" : "Move to a Cloud list"}</MenuGroupLabel>
+            {moveToCloud?.targets.map((target) => (
+              <MenuItem key={target.value} onClick={() => moveToCloud.onMove(target.value)}>
+                {target.label}
+              </MenuItem>
+            ))}
+          </MenuGroup>
+        )}
       </MenuPopup>
     </Menu>
   );
@@ -642,6 +653,63 @@ export function TaskCommentDock({ children }: { children: React.ReactNode }) {
     >
       <div className="mx-auto w-full max-w-[728px]">{children}</div>
     </ComposerDock>
+  );
+}
+
+/** Who did the task, at the comment box while it waits for the person's review. */
+export function TaskReviewSeat({ agent }: { agent: AgentPortraitAgent }) {
+  const isZh = useI18n().locale === "zh-CN";
+  return (
+    <ComposerSeat
+      testId="task-review-seat"
+      figure={<AgentFigure agent={agent} pose="done" className="rounded-t-xl rounded-b-none" />}
+    >
+      <span className="min-w-0 truncate font-semibold text-foreground">
+        {isZh ? "做完了，看看行不行" : "Done. Does it look right?"}
+      </span>
+    </ComposerSeat>
+  );
+}
+
+/** First in the comment box while the task waits for the person's review. */
+export function TaskReviewAsk({
+  title,
+  approveKey,
+  onApprove,
+  onSendBack,
+}: {
+  /** Without a `TaskReviewSeat`, what it is about. */
+  title?: string;
+  /** Where the press is recorded: the same as on the task's card in the list. */
+  approveKey: string;
+  onApprove: () => unknown;
+  /** 还要改: what has to change is written in the box. */
+  onSendBack: () => void;
+}) {
+  const isZh = useI18n().locale === "zh-CN";
+  return (
+    <ComposerAsk
+      testId="task-review"
+      title={title}
+      footer={
+        <>
+          <NoticeBannerAction
+            actionKey={approveKey}
+            onAction={onApprove}
+            // It can be taken back, and then given again
+            disableWhenDone={false}
+            variant="primary"
+            size="sm"
+            data-testid="task-detail-approve"
+          >
+            {isZh ? "通过" : "Approve"}
+          </NoticeBannerAction>
+          <Button variant="outline" size="sm" data-testid="task-detail-send-back" onClick={onSendBack}>
+            {isZh ? "还要改" : "Needs changes"}
+          </Button>
+        </>
+      }
+    />
   );
 }
 

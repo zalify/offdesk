@@ -64,24 +64,29 @@ import type {
 import { MOCK_CLOUD_TASK_LISTS, MOCK_CLOUD_TASKS } from "@/lib/cloudMockData";
 import { cn } from "@/lib/cn";
 import { useI18n } from "@/lib/i18n";
-import { taskRowMeta, type TaskRowPerson } from "@/lib/taskRowMeta";
+import { taskRowMeta, waitsForMyReview, type TaskRowPerson } from "@/lib/taskRowMeta";
 import type { PrecisionAgentMember } from "./PrecisionDesktopShell.web";
 import {
   TaskListMenuItems,
   TaskStatusIcon,
   type TaskListChoice,
 } from "./PrecisionTaskListParts.web";
+import { AgentFigure } from "./AgentFigure.web";
+import { AgentPortrait } from "./AgentPortrait.web";
 import { CloudMarkdownWithCanvases } from "./CloudCanvasEmbed.web";
 import {
   TaskCommentDock,
-  TaskDatesChip,
+  TaskDatesProperty,
   TaskDetailHeader,
   TaskMoreMenuItems,
-  TaskPersonChip,
+  TaskListProperty,
+  TaskPersonProperty,
   TaskPortrait,
+  TaskReviewAsk,
+  TaskReviewSeat,
   TaskSection,
   TaskSharedChip,
-  TaskStatusChip,
+  TaskStatusProperty,
   TaskTagsChip,
 } from "./PrecisionTaskDetailParts.web";
 import { TaskCommentComposer } from "./TaskCommentComposer.web";
@@ -136,6 +141,12 @@ import {
   StatusDot,
   Textarea,
   UnstyledAction,
+  DetailProperties,
+  ListAsk,
+  ListAskRow,
+  ListAsks,
+  ListAsksMore,
+  ListAvatar,
   ListBody,
   ListDetailPage,
   ListEmpty,
@@ -701,6 +712,8 @@ export function formatTaskDueDateLabel(
     isZh: boolean;
     dueHasTime?: boolean;
     isDone?: boolean;
+    /** Say a day within the next week by its name: 周一. */
+    weekday?: boolean;
     now?: Date;
   },
 ): FormattedDueDate | null {
@@ -765,6 +778,10 @@ export function formatTaskDueDateLabel(
     baseLabel = opts.isZh ? "明天" : "Tomorrow";
   } else if (diffDays === -1) {
     baseLabel = opts.isZh ? "昨天" : "Yesterday";
+  } else if (opts.weekday && diffDays > 1 && diffDays < 7) {
+    baseLabel = new Date(y, m, d).toLocaleDateString(opts.isZh ? "zh-CN" : "en-US", {
+      weekday: "short",
+    });
   } else if (y === now.getFullYear()) {
     baseLabel = opts.isZh
       ? `${m + 1}月${d}日`
@@ -900,6 +917,7 @@ export function CloudMultiListView({
   const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
   // The task has the list's room too (a foldable)
   const [groupBy, setGroupBy] = useState<TaskGroupByMode>("due_date");
+  const [allReviewsOpen, setAllReviewsOpen] = useState(false);
   const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>({
     done: true,
     canceled: true,
@@ -924,7 +942,11 @@ export function CloudMultiListView({
   // Images, videos and files going out with the comment being written (Cloud tasks)
   const commentFiles = useStagedTaskFiles(MAX_COMMENT_FILES, isZh);
   const clearCommentFiles = commentFiles.clear;
-  const [commentDraft, setCommentDraft] = useState("");
+  // What is being written, by task: it never goes along to another one
+  const [commentDrafts, setCommentDrafts] = useState<Record<string, string>>({});
+  const commentDraft = (selectedTaskId && commentDrafts[selectedTaskId]) || "";
+  const setCommentDraft = (taskId: string, next: string) =>
+    setCommentDrafts((prev) => ({ ...prev, [taskId]: next }));
   const [commentBusy, setCommentBusy] = useState(false);
   // A Bot @-mentioned in a comment that couldn't be handed the task
   const [commentMentionError, setCommentMentionError] = useState<string | null>(null);
@@ -1497,7 +1519,7 @@ export function CloudMultiListView({
         const created = await addItemComment("todo", task.id, { body: trimmed });
         setTaskComments((prev) => [...prev, created]);
       }
-      setCommentDraft("");
+      setCommentDraft(task.id, "");
       setCommentMentionError(null);
       setCommentMentionNotice(waitingBotsNotice(handedTo, isZh));
       // Each @-mentioned Bot is handed the task with this comment; it works on in the
@@ -1650,6 +1672,24 @@ export function CloudMultiListView({
     }
   };
 
+  // Pressed in the list or in the task, it is the same press; done again after more work, another
+  const approveKeyOf = (task: CloudTaskItem) => `task-approve:${task.id}:${task.updatedAt ?? ""}`;
+
+  /** 通过: done at once; the notice offers the way back, since the card moves on. */
+  const approveTask = async (task: CloudTaskItem) => {
+    if (!(await saveTaskStatus(task, "done"))) throw new Error("not saved");
+    // 还要改, then 通过 after all: who it would have gone to is no comment
+    if (/^@\S+\s*$/.test(commentDrafts[task.id] ?? "")) setCommentDraft(task.id, "");
+    showNotice(isZh ? `已通过「${task.title}」` : `Approved “${task.title}”`, {
+      id: `task-status-${task.id}`,
+      timeoutMs: 7000,
+      action: {
+        label: isZh ? "撤销" : "Undo",
+        run: () => void saveTaskStatus(task, "in-review"),
+      },
+    });
+  };
+
   /** Cancels at once; the notice offers the way back, since the row folds away. */
   const cancelTask = async (task: CloudTaskItem, scope?: TaskCancelScope) => {
     const before = task.status;
@@ -1701,7 +1741,7 @@ export function CloudMultiListView({
     const linkedAgent = (linkedConversationsByTaskRef.get(task.ref) ?? []).find(
       (link) => link.agent,
     )?.agent;
-    const names = [task.agentName, task.assigneeName]
+    const names = [task.agentName, task.workedOnBy, task.assigneeName]
       .map((name) => name?.trim().toLowerCase())
       .filter(Boolean);
     const agent =
@@ -1828,6 +1868,27 @@ export function CloudMultiListView({
         setDeletingId(null);
       }
     };
+    const commentAgents = withCloudBots(
+      onAssignTaskToBot ? (agents ?? []) : [],
+      !localTodo && !promotable ? cloudBots : [],
+    );
+    const reviewing = canEdit && waitsForMyReview(task.status, person);
+    const doneBy = person?.isAgent
+      ? ((agents ?? []).find((a) => a.name === person.name) ?? { name: person.name })
+      : null;
+    /** 还要改: what has to change is said in a comment, to whoever did it. */
+    const sendBack = () => {
+      const to = commentAgents.find((a) => a.name === doneBy?.name);
+      if (to) {
+        const mention = `@${resolveAgentHandle(to)}`;
+        if (!commentDraft.includes(mention)) setCommentDraft(task.id, `${mention} ${commentDraft}`);
+      } else {
+        void saveTaskStatus(task, "in-progress");
+      }
+      document
+        .querySelector<HTMLTextAreaElement>("[data-task-detail] [data-task-comment-box] textarea")
+        ?.focus();
+    };
     const setTags = (next: string[]) => {
       setEditTags(next);
       void onUpdateLocalTask?.(task.id, { tags: next });
@@ -1841,9 +1902,6 @@ export function CloudMultiListView({
         {confirmDeleteDialog}
         <TaskDetailHeader
           taskRef={task.ref}
-          onApprove={
-            canEdit && task.status === "in-review" ? () => saveTaskStatus(task, "done") : undefined
-          }
           onOpenChat={onOpenChat ? () => onOpenChat(task) : undefined}
           menu={
             canEdit || onDeleteLocalTask || onCloud ? (
@@ -1870,27 +1928,6 @@ export function CloudMultiListView({
                         shared: Boolean(task.publicToken),
                         busy: shareBusy,
                         onShare: () => void handleToggleTaskPublicShare(task),
-                      }
-                    : undefined
-                }
-                move={
-                  onCloud && onUpdateLocalTask && moveTargets.length > 1
-                    ? {
-                        value: task.teamId || "__personal__",
-                        targets: moveTargets,
-                        onMove: (value) =>
-                          void onUpdateLocalTask(task.id, {
-                            moveTo: value === "__personal__" ? null : value,
-                          }),
-                      }
-                    : undefined
-                }
-                moveToCloud={
-                  promotable && cloudTeamLists.length > 0
-                    ? {
-                        testId: `move-to-cloud-${task.ref}`,
-                        targets: cloudTeamLists.map((list) => ({ value: list.key, label: list.name })),
-                        onMove: (key) => onMoveToCloud?.(task, key),
                       }
                     : undefined
                 }
@@ -1924,7 +1961,6 @@ export function CloudMultiListView({
           <div className="mx-auto flex w-full max-w-[720px] flex-col gap-6 px-5 pt-5 pb-8">
             <div className="flex min-w-0 flex-col gap-3">
               <div className="flex min-w-0 flex-col gap-0.5">
-                <span className="text-[13px] tabular-nums text-muted-foreground">{task.ref}</span>
                 {canEdit && editingTitle ? (
                   <Input
                     size="lg"
@@ -1981,8 +2017,8 @@ export function CloudMultiListView({
                   </h3>
                 )}
               </div>
-              <div className="flex flex-wrap items-center gap-2" data-testid="task-detail-properties">
-                <TaskStatusChip
+              <DetailProperties testId="task-detail-properties">
+                <TaskStatusProperty
                   status={task.status}
                   label={
                     // As its row in the list says it
@@ -1992,8 +2028,38 @@ export function CloudMultiListView({
                   }
                 >
                   {canEdit ? renderTaskStatusItems(task) : undefined}
-                </TaskStatusChip>
-                <TaskDatesChip
+                </TaskStatusProperty>
+                <TaskPersonProperty
+                  isZh={isZh}
+                  members={promotable ? [] : memberList}
+                  assigneeId={task.assigneeId ?? null}
+                  assigneeName={
+                    task.assigneeId
+                      ? (memberList.find((m) => m.userId === task.assigneeId)?.name ??
+                        task.assigneeName ??
+                        null)
+                      : null
+                  }
+                  onAssign={
+                    onUpdateLocalTask
+                      ? (assigneeId) => void onUpdateLocalTask(task.id, { assigneeId })
+                      : undefined
+                  }
+                  agents={agents ?? []}
+                  agent={
+                    assignedAgent ??
+                    (agents ?? []).find((a) => person?.isAgent && a.name === person.name) ??
+                    null
+                  }
+                  agentName={task.agentName ?? (person?.isAgent ? person.name : null)}
+                  assigningAgentId={assigning?.taskId === task.id ? assigning.agentId : null}
+                  onHandToAgent={
+                    onAssignTaskToBot
+                      ? (agent) => void handleAssignToAgent(task, agent)
+                      : undefined
+                  }
+                />
+                <TaskDatesProperty
                   isZh={isZh}
                   disabled={!canEdit}
                   start={editStartDate || null}
@@ -2023,32 +2089,41 @@ export function CloudMultiListView({
                     });
                   }}
                 />
-                <TaskPersonChip
+                <TaskListProperty
                   isZh={isZh}
-                  members={promotable ? [] : memberList}
-                  assigneeId={task.assigneeId ?? null}
-                  assigneeName={
-                    task.assigneeId
-                      ? (memberList.find((m) => m.userId === task.assigneeId)?.name ??
-                        task.assigneeName ??
-                        null)
-                      : null
+                  name={
+                    lists.find((list) => list.key === task.listKey && list.key !== personalListKey)
+                      ?.name ??
+                    (promotable || localTodo || !isCloudPersonal
+                      ? t("tasks.personalLocal")
+                      : isZh
+                        ? "个人"
+                        : "Personal")
                   }
-                  onAssign={
-                    onUpdateLocalTask
-                      ? (assigneeId) => void onUpdateLocalTask(task.id, { assigneeId })
+                  move={
+                    onCloud && onUpdateLocalTask && moveTargets.length > 1
+                      ? {
+                          value: task.teamId || "__personal__",
+                          targets: moveTargets,
+                          onMove: (value) =>
+                            void onUpdateLocalTask(task.id, {
+                              moveTo: value === "__personal__" ? null : value,
+                            }),
+                        }
                       : undefined
                   }
-                  agents={agents ?? []}
-                  agent={assignedAgent}
-                  agentName={task.agentName ?? null}
-                  assigningAgentId={assigning?.taskId === task.id ? assigning.agentId : null}
-                  onHandToAgent={
-                    onAssignTaskToBot
-                      ? (agent) => void handleAssignToAgent(task, agent)
+                  moveToCloud={
+                    promotable && cloudTeamLists.length > 0
+                      ? {
+                          testId: `move-to-cloud-${task.ref}`,
+                          targets: cloudTeamLists.map((list) => ({ value: list.key, label: list.name })),
+                          onMove: (key) => onMoveToCloud?.(task, key),
+                        }
                       : undefined
                   }
                 />
+              </DetailProperties>
+              <div className="flex flex-wrap items-center gap-2 empty:hidden">
                 {canEdit || editTags.length > 0 ? (
                   <TaskTagsChip
                     key={task.id}
@@ -2307,15 +2382,12 @@ export function CloudMultiListView({
                 </div>
               </div>
             ) : editNotes.trim() ? (
-              <TaskSection
-                title={isZh ? "描述" : "Description"}
-                data-testid="task-detail-description"
-                action={
-                  canEdit ? (
+              <div data-testid="task-detail-description" className="group/desc relative min-w-0">
+                {canEdit ? (
                     <IconButton
                       variant="ghost"
                       size="icon-sm"
-                      className="-my-1 -mr-1.5 text-muted-foreground"
+                      className="absolute -top-1 -right-1.5 text-muted-foreground transition-opacity focus-visible:opacity-100 pointer-fine:opacity-0 pointer-fine:group-hover/desc:opacity-100"
                       onClick={() => setDescMode("edit")}
                       aria-label={isZh ? "编辑描述" : "Edit description"}
                       title={isZh ? "编辑描述" : "Edit description"}
@@ -2323,17 +2395,15 @@ export function CloudMultiListView({
                     >
                       <Pencil className="size-4" strokeWidth={1.8} />
                     </IconButton>
-                  ) : null
-                }
-              >
+                ) : null}
                 <CloudMarkdownWithCanvases
                   markdown={editNotes}
                   cloudWorkspace={cloudWorkspace}
                   isZh={isZh}
-                  className="coss-task-prose"
+                  className="coss-task-prose pr-7"
                   onOpenImage={openTaskTextImage}
                 />
-              </TaskSection>
+              </div>
             ) : canEdit ? (
               <UnstyledAction
                 onClick={() => setDescMode("edit")}
@@ -2506,7 +2576,7 @@ export function CloudMultiListView({
             {taskComments.length > 0 || commentMentionError || commentMentionNotice ? (
               <TaskSection title={isZh ? "进展" : "Progress"} data-task-comments>
                 {taskComments.length > 0 ? (
-                  <div className="flex flex-col gap-5">
+                  <div className="flex flex-col gap-2.5">
                     {taskComments.map((c) => {
                       const author = c.author_name || (isZh ? "我" : "Me");
                       const timeLabel = formatCommentTime(c.created_at, isZh);
@@ -2519,7 +2589,7 @@ export function CloudMultiListView({
                       return (
                         <div
                           key={c.id}
-                          className="group flex items-start gap-2.5"
+                          className="group flex items-start gap-2.5 rounded-[14px] border border-border px-3 py-2.5"
                         >
                           <TaskPortrait
                             agent={botAuthor}
@@ -2606,14 +2676,22 @@ export function CloudMultiListView({
 
         <TaskCommentDock>
           <TaskCommentComposer
+            seat={reviewing && doneBy ? <TaskReviewSeat agent={doneBy} /> : undefined}
+            ask={
+              reviewing ? (
+                <TaskReviewAsk
+                  title={doneBy ? undefined : isZh ? "做完了，看看行不行" : "Done. Does it look right?"}
+                  approveKey={approveKeyOf(task)}
+                  onApprove={() => approveTask(task)}
+                  onSendBack={() => sendBack()}
+                />
+              ) : undefined
+            }
             value={commentDraft}
-            onChange={setCommentDraft}
+            onChange={(next) => setCommentDraft(task.id, next)}
             onSubmit={() => void handleSubmitTaskComment(task)}
             busy={commentBusy}
-            agents={withCloudBots(
-              onAssignTaskToBot ? (agents ?? []) : [],
-              !localTodo && !promotable ? cloudBots : [],
-            )}
+            agents={commentAgents}
             members={commentMembers}
             isZh={isZh}
             files={
@@ -2630,12 +2708,20 @@ export function CloudMultiListView({
   };
 
   const searching = Boolean(effectiveQuery.trim());
+  // What waits for me stands over the list, once; a search shows them all alike
+  const reviews =
+    searching || !onUpdateLocalTask
+      ? []
+      : visibleTasks
+          .filter((item) => waitsForMyReview(item.status, personOnTask(item)))
+          .sort((a, b) => (b.updatedAt ?? "").localeCompare(a.updatedAt ?? ""));
+  const listed = reviews.length > 0 ? visibleTasks.filter((item) => !reviews.includes(item)) : visibleTasks;
   const groups = (
     groupBy === "due_date"
               ? ALL_DUE_DATE_BUCKETS.map((bucket) => ({
                   key: bucket,
                   label: dueDateBucketLabel(bucket, isZh),
-                  items: visibleTasks.filter(
+                  items: listed.filter(
                     (item) =>
                       classifyTaskDueDateBucket(
                         item,
@@ -2646,7 +2732,7 @@ export function CloudMultiListView({
               : TASK_STATUSES.map((statusKey) => ({
                   key: statusKey,
                   label: taskStatusLabel(statusKey, isZh),
-                  items: visibleTasks.filter((item) => item.status === statusKey),
+                  items: listed.filter((item) => item.status === statusKey),
                 }))
   ).filter((group) => group.items.length > 0);
 
@@ -2672,7 +2758,109 @@ export function CloudMultiListView({
     <ListEmpty testId="tasks-empty">{isZh ? "这里还没有任务" : "No tasks here yet"}</ListEmpty>
   );
 
-  const renderRow = (task: CloudTaskItem) => {
+  /** Who has it. An Agent types while a chat on this task is at work. */
+  const personPicture = (task: CloudTaskItem, person: TaskRowPerson) => {
+    if (!person.isAgent) {
+      return (
+        <ListAvatar size="sm">
+          <TaskPortrait name={person.name} className="size-full rounded-full text-xs" />
+        </ListAvatar>
+      );
+    }
+    const agent = (agents ?? []).find((a) => a.name === person.name) ?? { name: person.name };
+    const working =
+      task.status === "in-progress" &&
+      (linkedConversationsByTaskRef.get(task.ref) ?? []).some(
+        (link) => link.thread.status === "in-progress",
+      );
+    return (
+      <ListAvatar size="sm">
+        <AgentPortrait agent={agent} mood={working ? "thinking" : "static"} />
+      </ListAvatar>
+    );
+  };
+
+  const openTask = (task: CloudTaskItem) => {
+    setSelectedTaskId(task.id);
+    onSelectTask?.(task);
+  };
+
+  const renderReviews = () => {
+    const [first, ...others] = reviews;
+    if (!first) return null;
+    const shown = allReviewsOpen ? others : others.slice(0, 2);
+    const by = personOnTask(first);
+    const look = isZh ? "看看" : "Look";
+    return (
+      <ListAsks testId="tasks-waiting" label={isZh ? "等你审核" : "Waiting for your review"}>
+        <ListAsk
+          testId={`task-waiting-${first.ref}`}
+          who={
+            by?.isAgent
+              ? isZh
+                ? `${by.name} 做完了`
+                : `${by.name} is done`
+              : isZh
+                ? "做完了，等你审核"
+                : "Done, waiting for your review"
+          }
+          question={first.title}
+          choices={[
+            {
+              key: approveKeyOf(first),
+              label: isZh ? "通过" : "Approve",
+              onChoose: () => approveTask(first),
+              repeats: true,
+            },
+          ]}
+          open={look}
+          openToo
+          onOpen={() => openTask(first)}
+          failure={isZh ? "没有保存，打开任务再试" : "Not saved. Open the task to try again"}
+          figure={
+            by?.isAgent ? (
+              <AgentFigure
+                agent={(agents ?? []).find((a) => a.name === by.name) ?? { name: by.name }}
+                pose="done"
+              />
+            ) : null
+          }
+        />
+        {shown.map((task) => {
+          const person = personOnTask(task);
+          return (
+            <ListAskRow
+              key={task.id}
+              testId={`task-waiting-${task.ref}`}
+              picture={
+                person?.isAgent ? (
+                  personPicture(task, person)
+                ) : (
+                  <ListAvatar size="sm" plain>
+                    <TaskStatusIcon status={task.status} />
+                  </ListAvatar>
+                )
+              }
+              title={task.title}
+              meta={person?.isAgent ? `${task.ref} · ${person.name}` : task.ref}
+              open={look}
+              onOpen={() => openTask(task)}
+            />
+          );
+        })}
+        {others.length > 2 ? (
+          <ListAsksMore
+            testId="tasks-waiting-more"
+            count={others.length - 2}
+            open={allReviewsOpen}
+            onToggle={() => setAllReviewsOpen((open) => !open)}
+          />
+        ) : null}
+      </ListAsks>
+    );
+  };
+
+  const renderRow = (task: CloudTaskItem, groupLabel: string) => {
     const localTodo = hubTodoById.get(task.id) ?? null;
     const rowDue = localTodo?.due_date ?? task.dueDate ?? null;
     const ended = isTaskEnded(task.status);
@@ -2680,8 +2868,9 @@ export function CloudMultiListView({
       isZh,
       dueHasTime: localTodo?.due_has_time ?? task.dueHasTime,
       isDone: ended,
+      weekday: groupBy === "due_date" && groupLabel === dueDateBucketLabel("this_week", isZh),
     });
-    const meta = taskRowMeta(task.status, personOnTask(task), isZh);
+    const person = personOnTask(task);
     const statusLabel = taskStatusLabel(task.status, isZh);
     return (
       <ListRow
@@ -2704,22 +2893,36 @@ export function CloudMultiListView({
             </Badge>
           ) : null
         }
-        meta={meta ? `${task.ref} · ${meta}` : task.ref}
-        metaEnd={
-          due
-            ? {
-                label: due.label,
-                hint: rowDue ?? undefined,
-                tone: due.tone === "overdue" ? "danger" : "default",
-              }
-            : undefined
+        meta={
+          <>
+            {task.ref}
+            {/* Not what the group over it says */}
+            {due && due.label !== groupLabel ? (
+              <span
+                title={rowDue ?? undefined}
+                className={due.tone === "overdue" ? "text-danger" : undefined}
+              >
+                {" · "}
+                {due.label}
+              </span>
+            ) : null}
+          </>
+        }
+        trailing={
+          person && !person.isMe ? (
+            <span
+              role="img"
+              aria-label={taskRowMeta(task.status, person, isZh)}
+              title={taskRowMeta(task.status, person, isZh)}
+              className="flex shrink-0"
+            >
+              {personPicture(task, person)}
+            </span>
+          ) : undefined
         }
         ended={ended}
         active={selectedTask?.id === task.id}
-        onOpen={() => {
-          setSelectedTaskId(task.id);
-          onSelectTask?.(task);
-        }}
+        onOpen={() => openTask(task)}
       />
     );
   };
@@ -2775,8 +2978,8 @@ export function CloudMultiListView({
                 </ListHeaderAction>
               ) : null}
             </ListHeader>
-            <ListBody testId="tasks-list">
-              {groups.length === 0 ? emptyList : null}
+            <ListBody testId="tasks-list" top={renderReviews()}>
+              {groups.length === 0 && reviews.length === 0 ? emptyList : null}
               {groups.map((group) => {
                 // Only the ended ones fold: there is nothing left to do in them
                 const foldable = group.key === "done" || group.key === "canceled";
@@ -2791,7 +2994,7 @@ export function CloudMultiListView({
                       collapsed={collapsed}
                       onToggle={foldable ? () => toggleGroupCollapsed(group.key) : undefined}
                     />
-                    {collapsed ? null : group.items.map(renderRow)}
+                    {collapsed ? null : group.items.map((task) => renderRow(task, group.label))}
                   </React.Fragment>
                 );
               })}

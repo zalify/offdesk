@@ -2,6 +2,7 @@
 
 /** What waits for the person, over a list. The catalogue is in docs/STYLEGUIDE.md. */
 import * as React from "react";
+import { ChevronDown } from "lucide-react";
 import { cn } from "@/lib/cn";
 import { useI18n } from "@/lib/i18n";
 import { useOdkUiStore } from "@/lib/odkUiStore";
@@ -14,6 +15,8 @@ export interface AskChoice {
   key: string;
   label: string;
   onChoose: () => unknown;
+  /** It can be taken back, and then given again. */
+  repeats?: boolean;
 }
 
 /** The card around what waits: one `ListAsk` in full, then an `ListAskRow` for each of the others. */
@@ -49,7 +52,9 @@ export function ListAsk({
   detail,
   choices = [],
   open,
+  openToo = false,
   onOpen,
+  failure,
   figure,
 }: {
   testId?: string;
@@ -62,9 +67,13 @@ export function ListAsk({
   choices?: readonly AskChoice[];
   /** The button in place of answers: 去回答. */
   open: string;
+  /** Beside the answers too: it is something to look at first. */
+  openToo?: boolean;
   onOpen: () => void;
-  /** An `AgentFigure`; it brings its plate. */
-  figure: React.ReactNode;
+  /** Said when an answer didn't go through; pressing it opens it. */
+  failure?: string;
+  /** An `AgentFigure`; it brings its plate. None when no Agent is behind it. */
+  figure?: React.ReactNode;
 }) {
   const touch = usePageFrame().density === "touch";
   const { locale } = useI18n();
@@ -95,35 +104,42 @@ export function ListAsk({
           ) : null}
         </UnstyledAction>
         <div className="mt-2.5 flex w-full flex-wrap gap-1.5">
-          {choices.length > 0 ? (
-            choices.map((choice, index) => (
-              <NoticeBannerAction
-                key={choice.key}
-                actionKey={choice.key}
-                onAction={choice.onChoose}
-                variant={index === 0 ? "primary" : "outline"}
-                size={size}
-                disabled={running}
-                className="max-w-full"
-              >
-                <span className="block truncate">{choice.label}</span>
-              </NoticeBannerAction>
-            ))
-          ) : (
-            <Button variant="primary" size={size} onClick={onOpen}>
+          {choices.map((choice, index) => (
+            <NoticeBannerAction
+              key={choice.key}
+              actionKey={choice.key}
+              onAction={choice.onChoose}
+              disableWhenDone={!choice.repeats}
+              variant={index === 0 ? "primary" : "outline"}
+              size={size}
+              disabled={running}
+              className="max-w-full"
+            >
+              <span className="block truncate">{choice.label}</span>
+            </NoticeBannerAction>
+          ))}
+          {choices.length === 0 || openToo ? (
+            <Button
+              variant={choices.length === 0 ? "primary" : "outline"}
+              size={size}
+              onClick={onOpen}
+            >
               {open}
             </Button>
-          )}
+          ) : null}
         </div>
         {failed ? (
           <UnstyledAction onClick={onOpen} className="mt-1.5 text-left text-xs text-danger">
-            {locale === "zh-CN" ? "没发出去，打开对话再答" : "Not sent. Open the chat to answer"}
+            {failure ??
+              (locale === "zh-CN" ? "没发出去，打开对话再答" : "Not sent. Open the chat to answer")}
           </UnstyledAction>
         ) : null}
       </div>
-      <div aria-hidden="true" className={cn("flex shrink-0", touch ? "w-28" : "w-[88px]")}>
-        {figure}
-      </div>
+      {figure ? (
+        <div aria-hidden="true" className={cn("flex shrink-0", touch ? "w-28" : "w-[88px]")}>
+          {figure}
+        </div>
+      ) : null}
     </div>
   );
 }
@@ -167,5 +183,36 @@ export function ListAskRow({
         {open}
       </Button>
     </div>
+  );
+}
+
+/** The last line of the card when there are many: shows the others, and folds them again. */
+export function ListAsksMore({
+  testId,
+  count,
+  open,
+  onToggle,
+}: {
+  testId?: string;
+  /** How many it shows or folds. */
+  count: number;
+  open: boolean;
+  onToggle: () => void;
+}) {
+  const touch = usePageFrame().density === "touch";
+  const isZh = useI18n().locale === "zh-CN";
+  return (
+    <UnstyledAction
+      data-testid={testId}
+      aria-expanded={open}
+      onClick={onToggle}
+      className={cn(
+        "flex w-full items-center gap-1 pr-3 pl-3 text-left font-medium text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+        touch ? "h-11 text-[13px]" : "h-9 text-xs",
+      )}
+    >
+      <span>{open ? (isZh ? "收起" : "Show less") : isZh ? `还有 ${count} 个` : `${count} more`}</span>
+      <ChevronDown aria-hidden="true" className={cn("size-3.5 transition-transform", open && "rotate-180")} />
+    </UnstyledAction>
   );
 }
