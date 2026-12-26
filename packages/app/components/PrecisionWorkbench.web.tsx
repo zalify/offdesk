@@ -1054,6 +1054,7 @@ export function PrecisionWorkbench({
           machines={filesMachines ?? []}
           initialMachineId={opts.activeThread?.machineId ?? filesMachines?.[0]?.id}
           threads={threads ?? []}
+          threadLiveActivityById={threadLiveActivityById}
           hubConnected={hubConnected}
           isZh={isZh}
           folders={filesPinnedFolders}

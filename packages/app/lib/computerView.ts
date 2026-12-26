@@ -178,6 +178,30 @@ export function groupComputerTerminals({
   return groups;
 }
 
+/** The agents that live on a computer: who works now first, then who spoke last. */
+export function computerAgents({
+  machineId,
+  bots,
+  isWorking,
+}: {
+  machineId: string;
+  bots: readonly TerminalBot[];
+  isWorking: (terminalId: string) => boolean;
+}): { bot: TerminalBot; working: boolean }[] {
+  return bots
+    .filter((bot) => bot.machine_id === machineId && !bot.archived_at)
+    .map((bot) => ({
+      bot,
+      working: [bot.terminal_id, ...(bot.sessions ?? []).map((s) => s.terminal_id)].some(
+        (id) => Boolean(id) && isWorking(id),
+      ),
+    }))
+    .sort(
+      (a, b) =>
+        Number(b.working) - Number(a.working) || (b.bot.last_at ?? 0) - (a.bot.last_at ?? 0),
+    );
+}
+
 export function machineBrowsers(
   browsers: readonly AgentBrowserInfo[] | null | undefined,
   machineId: string,
@@ -236,17 +260,6 @@ export function summarizeResources(stats: ResourceStats): ComputerResourceSummar
 export function normalizeTerminalLaunchCwd(raw: string | null | undefined): string {
   const trimmed = raw?.trim();
   return trimmed ? trimmed : "~";
-}
-
-export type ComputerHealth = "ok" | "unknown" | "offline" | "memory" | "disk";
-
-/** The one thing about a computer worth a word in the list; `unknown` until it has reported. */
-export function computerHealth(online: boolean, stats: ResourceStats | null | undefined): ComputerHealth {
-  if (!online) return "offline";
-  if (!stats) return "unknown";
-  const { memoryPercent, diskPercent } = summarizeResources(stats);
-  if (diskPercent !== null && diskPercent >= 90) return "disk";
-  return memoryPercent >= 90 ? "memory" : "ok";
 }
 
 /** Optimistically insert a newly created terminal into the shared Hub snapshot cache. */

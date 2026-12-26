@@ -49,6 +49,7 @@ import {
   ListEmpty,
   ListHeader,
   ListHeaderAction,
+  ListHost,
   ListLink,
   ListLinks,
   ListPins,
@@ -328,6 +329,19 @@ function ExamplePage() {
               </ActionsItem>
             </ActionsMenu>
             <ListSectionHeading label="固定入口" />
+            <ListHost
+              title="Acme 的电脑"
+              meta="在线 · 2 个智能体在工作"
+              figures={["网站开发", "数据分析"].map((name) => (
+                <AgentFigure key={name} agent={{ name }} pose="working" />
+              ))}
+              meters={[
+                { label: "处理器", percent: 34 },
+                { label: "内存", percent: 61 },
+                { label: "磁盘", percent: 94, alert: "磁盘快满了" },
+              ]}
+              onOpen={() => {}}
+            />
             <ListLinks label="固定入口">
               <ListLink icon={<Folder />} title="文件" onOpen={() => {}} />
               <ListLink icon={<Table2 />} title="数据" value="3 个在运行" onOpen={() => {}} />

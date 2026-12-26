@@ -3034,6 +3034,7 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
 
       // What needs a person is said in the list
       await expect(page.getByTestId("computer-section-status")).toContainText("磁盘快满了");
+      await expect(page.getByTestId("computer-section-status")).toContainText("23%");
       await expect(page.getByTestId("computer-section-terminals")).toContainText("个在运行");
       // The page has the browser in its list: no floating button over it as well
       await expect(page.getByTestId("precision-browser-floating-pill")).toHaveCount(0);
@@ -3147,11 +3148,11 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
     await page.goto(`${baseUrl}/?token=layout-guard`, { waitUntil: "networkidle" });
     await page.getByTestId("precision-nav-files").click();
 
-    // One that has not reported yet is not called fine
-    await expect(page.getByTestId("computer-section-status")).toHaveText("状态和用量");
+    // One that has not reported yet says nothing of its memory
+    await expect(page.getByTestId("computer-section-status")).not.toContainText("%");
     await page.getByTestId("computer-machine").click();
     await page.getByRole("menuitemradio", { name: /Old-laptop/ }).click();
-    await expect(page.getByTestId("computer-machine")).toContainText("Old-laptop");
+    await expect(page.getByTestId("computer-section-status")).toContainText("Old-laptop");
     await expect(page.getByTestId("computer-section-status")).toContainText("离线");
     await expect(page.getByTestId("computer-new-terminal")).toBeDisabled();
     await page.getByTestId("computer-section-files").click();
