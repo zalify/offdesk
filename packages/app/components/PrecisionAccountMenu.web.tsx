@@ -12,6 +12,7 @@ import {
 import {
   ActionSheet,
   Badge,
+  Button,
   IconButton,
   ListCount,
   MenuPopoverPopup,
@@ -200,7 +201,9 @@ export function PrecisionAccountMenu({
   );
   const sideButton = cn("shrink-0 text-muted-foreground", touch && "mr-1");
 
-  const body = (
+  const createSpace = pick(() => setCreatingSpace(true));
+
+  const places = (
     <>
       {connection ? (
         <UnstyledAction
@@ -251,7 +254,7 @@ export function PrecisionAccountMenu({
       <div
         className={cn(
           "flex w-full flex-col",
-          // On the phone the whole sheet scrolls instead
+          // On the phone the sheet scrolls everything above its footer
           !touch && "max-h-[290px] overflow-y-auto overscroll-contain",
         )}
       >
@@ -310,85 +313,72 @@ export function PrecisionAccountMenu({
           );
         })}
       </div>
-      {onCreateSpace ? (
-        <UnstyledAction
-          onClick={pick(() => setCreatingSpace(true))}
-          data-testid="precision-switcher-new-space"
-          className={cn(rowClass, "text-foreground-secondary")}
-        >
-          <span className={iconSlot}>
-            <Plus size={iconSize} strokeWidth={1.8} />
-          </span>
-          <span>{isZh ? "新建空间" : "New space"}</span>
-        </UnstyledAction>
-      ) : null}
-
-      {onOpenSettings ? (
-        <>
-          <Separator className={touch ? "my-2" : "my-1.5"} />
-          {touch || uiUpdate.enabled || uiUpdate.readyToApply || uiUpdate.inProgress || uiUpdate.hasError ? (
-            <UnstyledAction
-              onClick={pick(uiUpdate.trigger)}
-              disabled={uiUpdate.inProgress}
-              title={uiUpdate.title}
-              data-testid="precision-menu-ota"
-              className={cn(rowClass, uiUpdate.readyToApply && "font-medium text-brand")}
-            >
-              <span className={iconSlot}>
-                <RefreshCw
-                  size={iconSize}
-                  strokeWidth={1.8}
-                  className={uiUpdate.inProgress ? "animate-spin" : undefined}
-                />
-              </span>
-              <span className="min-w-0 flex-1 truncate">
-                {uiUpdate.inProgress
-                  ? isZh
-                    ? "正在更新…"
-                    : "Updating…"
-                  : uiUpdate.readyToApply
-                    ? isZh
-                      ? "更新到新版本"
-                      : "Update to the new version"
-                    : uiUpdate.hasError
-                      ? isZh
-                        ? "更新失败，点击重试"
-                        : "Update failed, tap to retry"
-                      : uiUpdate.enabled
-                        ? isZh
-                          ? "检查界面更新"
-                          : "Check for UI update"
-                        : isZh
-                          ? "检查界面更新 / 刷新"
-                          : "Check for UI update / Reload"}
-              </span>
-            </UnstyledAction>
-          ) : null}
-          <UnstyledAction
-            onClick={pick(onOpenSettings)}
-            data-testid="precision-nav-settings"
-            className={rowClass}
-          >
-            <span className={iconSlot}>
-              <Settings size={iconSize} strokeWidth={1.8} />
-            </span>
-            <span className="min-w-0 flex-1">{isZh ? "设置" : "Settings"}</span>
-            {invited ? <span aria-hidden="true" className="size-2 rounded-full bg-brand" /> : null}
-          </UnstyledAction>
-          <UnstyledAction
-            onClick={pick(() => openFeedback("sidebar"))}
-            data-testid="precision-nav-feedback"
-            className={rowClass}
-          >
-            <span className={iconSlot}>
-              <MessageSquareWarning size={iconSize} strokeWidth={1.8} />
-            </span>
-            <span>{isZh ? "问题反馈" : "Report a problem"}</span>
-          </UnstyledAction>
-        </>
-      ) : null}
     </>
   );
+
+  const settingsRows = onOpenSettings ? (
+    <>
+      {touch || uiUpdate.enabled || uiUpdate.readyToApply || uiUpdate.inProgress || uiUpdate.hasError ? (
+        <UnstyledAction
+          onClick={pick(uiUpdate.trigger)}
+          disabled={uiUpdate.inProgress}
+          title={uiUpdate.title}
+          data-testid="precision-menu-ota"
+          className={cn(rowClass, uiUpdate.readyToApply && "font-medium text-brand")}
+        >
+          <span className={iconSlot}>
+            <RefreshCw
+              size={iconSize}
+              strokeWidth={1.8}
+              className={uiUpdate.inProgress ? "animate-spin" : undefined}
+            />
+          </span>
+          <span className="min-w-0 flex-1 truncate">
+            {uiUpdate.inProgress
+              ? isZh
+                ? "正在更新…"
+                : "Updating…"
+              : uiUpdate.readyToApply
+                ? isZh
+                  ? "更新到新版本"
+                  : "Update to the new version"
+                : uiUpdate.hasError
+                  ? isZh
+                    ? "更新失败，点击重试"
+                    : "Update failed, tap to retry"
+                  : uiUpdate.enabled
+                    ? isZh
+                      ? "检查界面更新"
+                      : "Check for UI update"
+                    : isZh
+                      ? "检查界面更新 / 刷新"
+                      : "Check for UI update / Reload"}
+          </span>
+        </UnstyledAction>
+      ) : null}
+      <UnstyledAction
+        onClick={pick(onOpenSettings)}
+        data-testid="precision-nav-settings"
+        className={rowClass}
+      >
+        <span className={iconSlot}>
+          <Settings size={iconSize} strokeWidth={1.8} />
+        </span>
+        <span className="min-w-0 flex-1">{isZh ? "设置" : "Settings"}</span>
+        {invited ? <span aria-hidden="true" className="size-2 rounded-full bg-brand" /> : null}
+      </UnstyledAction>
+      <UnstyledAction
+        onClick={pick(() => openFeedback("sidebar"))}
+        data-testid="precision-nav-feedback"
+        className={rowClass}
+      >
+        <span className={iconSlot}>
+          <MessageSquareWarning size={iconSize} strokeWidth={1.8} />
+        </span>
+        <span>{isZh ? "问题反馈" : "Report a problem"}</span>
+      </UnstyledAction>
+    </>
+  ) : null;
 
   return (
     <>
@@ -401,8 +391,28 @@ export function PrecisionAccountMenu({
             safeArea={safeArea}
             data-testid="precision-org-space-popover"
             aria-label={isZh ? "空间和设置" : "Spaces and settings"}
+            footer={
+              onCreateSpace || settingsRows ? (
+                <>
+                  {onCreateSpace ? (
+                    <Button
+                      variant="primary"
+                      size="xl"
+                      fullWidth
+                      onClick={createSpace}
+                      data-testid="precision-switcher-new-space"
+                      className="mb-1.5"
+                    >
+                      <Plus strokeWidth={2} />
+                      {isZh ? "新建空间" : "New space"}
+                    </Button>
+                  ) : null}
+                  {settingsRows}
+                </>
+              ) : undefined
+            }
           >
-            {body}
+            {places}
           </ActionSheet>
         </>
       ) : (
@@ -415,7 +425,25 @@ export function PrecisionAccountMenu({
             className="w-[256px]"
             data-testid="precision-org-space-popover"
           >
-            {body}
+            {places}
+            {onCreateSpace ? (
+              <UnstyledAction
+                onClick={createSpace}
+                data-testid="precision-switcher-new-space"
+                className={cn(rowClass, "text-foreground-secondary")}
+              >
+                <span className={iconSlot}>
+                  <Plus size={iconSize} strokeWidth={1.8} />
+                </span>
+                <span>{isZh ? "新建空间" : "New space"}</span>
+              </UnstyledAction>
+            ) : null}
+            {settingsRows ? (
+              <>
+                <Separator className="my-1.5" />
+                {settingsRows}
+              </>
+            ) : null}
           </MenuPopoverPopup>
         </Popover>
       )}

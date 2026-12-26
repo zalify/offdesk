@@ -245,6 +245,8 @@ export interface ActionSheetProps {
   onOpenChange: (open: boolean) => void;
   title?: React.ReactNode;
   description?: React.ReactNode;
+  /** Stays in view under the items, which scroll on their own above it. */
+  footer?: React.ReactNode;
   /** Off when the native app already keeps the page clear of the home indicator. */
   safeArea?: boolean;
   className?: string;
@@ -263,6 +265,7 @@ export function ActionSheet({
   onOpenChange,
   title,
   description,
+  footer,
   safeArea = true,
   className,
   children,
@@ -289,6 +292,15 @@ export function ActionSheet({
       >
         {children}
       </DrawerContent>
+      {footer ? (
+        <div
+          data-slot="action-sheet-footer"
+          // Two columns on a phone held sideways, or it leaves the items no room
+          className="grid shrink-0 grid-cols-1 items-center gap-x-2 border-t px-2.5 pt-2.5 [@media(max-height:480px)]:grid-cols-2"
+        >
+          {footer}
+        </div>
+      ) : null}
     </>
   );
   const shown = React.useRef(content);
