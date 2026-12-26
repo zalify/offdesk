@@ -91,7 +91,10 @@ describe("ListPane", () => {
     const beside = render(pane(false), FOLDABLE);
     expect(beside).toContain("w-[400px]");
     expect(beside).toContain('<nav id="navigation"');
+    expect(beside).toContain('data-testid="p-resizer"');
+    expect(render(pane(true), FOLDABLE)).not.toContain('data-testid="p-resizer"');
     expect(render(pane(false), PHONE)).toContain("flex-1");
+    expect(render(pane(false), PHONE)).not.toContain('data-testid="p-resizer"');
     expect(render(pane(true), PHONE)).toMatch(/class="[^"]* hidden[ "][^>]*[^>]*>清单/);
   });
 });
