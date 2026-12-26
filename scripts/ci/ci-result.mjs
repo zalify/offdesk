@@ -4,15 +4,17 @@ import { pathToFileURL } from 'node:url';
 // added to ci-result's `needs` must be added here too: an unknown one fails.
 export const JOB_SCOPE = {
   'site-check': 'site',
-  'rust-check': 'runtime',
-  'windows-check': 'runtime',
+  'rust-check': 'rust',
+  'windows-check': 'rust',
   'native-check': 'runtime',
   'frontend-build': 'runtime',
-  'layout-guard': 'runtime',
+  'layout-guard': 'frontend',
   'e2e-binaries': 'runtime',
   'e2e': 'runtime',
   'android-check': 'android',
 };
+
+export const SCOPE_KEYS = ['site', 'runtime', 'rust', 'frontend', 'android'];
 
 /** What is wrong with a run, one line per problem; empty when it passes.
  * `needs` is the `needs` context of the ci-result job. A job that does not
@@ -21,7 +23,7 @@ export const JOB_SCOPE = {
 export function problems(needs) {
   if (needs.changes?.result !== 'success') return [`changes: ${needs.changes?.result ?? 'missing'}, expected success`];
   const scope = needs.changes.outputs ?? {};
-  const invalid = ['site', 'runtime', 'android'].filter(key => !['true', 'false'].includes(scope[key]));
+  const invalid = SCOPE_KEYS.filter(key => !['true', 'false'].includes(scope[key]));
   if (invalid.length) return invalid.map(key => `changes: invalid ${key} scope ${JSON.stringify(scope[key])}`);
   const found = Object.keys(needs).filter(name => name !== 'changes' && !(name in JOB_SCOPE)).map(name => `${name}: not listed in scripts/ci/ci-result.mjs`);
   for (const [name, key] of Object.entries(JOB_SCOPE)) {

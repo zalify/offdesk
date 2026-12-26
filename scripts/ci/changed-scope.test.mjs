@@ -7,10 +7,10 @@ import { execFileSync } from 'node:child_process';
 import { changedPaths, diffRange, scopeFor, versionOnlyDiff, versionOnlyFiles } from './changed-scope.mjs';
 
 test('website, its dependencies and accompanying docs use the site suite only', () => {
-  assert.deepEqual(scopeFor(['site/src/pages/docs/mac.astro', 'site/worker.js', 'site/pnpm-lock.yaml', 'site/public/media/guide.webp', 'docs/testing/first-run.md', 'README.md']), {site:true,runtime:false,android:false});
+  assert.deepEqual(scopeFor(['site/src/pages/docs/mac.astro', 'site/worker.js', 'site/pnpm-lock.yaml', 'site/public/media/guide.webp', 'docs/testing/first-run.md', 'README.md']), {site:true,runtime:false,rust:false,frontend:false,android:false});
 });
 test('documentation alone needs no platform builds', () => {
-  assert.deepEqual(scopeFor(['README.zh-CN.md','docs/setup-lan.md','LICENSE']), {site:false,runtime:false,android:false});
+  assert.deepEqual(scopeFor(['README.zh-CN.md','docs/setup-lan.md','LICENSE']), {site:false,runtime:false,rust:false,frontend:false,android:false});
 });
 test('runtime, toolchain, test infrastructure and unknown paths keep full coverage', () => {
   for (const path of ['packages/app/app/index.tsx','crates/hub/src/main.rs','Cargo.lock','pnpm-lock.yaml','package.json','e2e/Dockerfile.runner','scripts/build.sh','new-root-file.txt','.github/workflows/ci.yml','scripts/ci/changed-scope.mjs','site/public/install','site/install.test.mjs']) {
@@ -18,8 +18,44 @@ test('runtime, toolchain, test infrastructure and unknown paths keep full covera
   }
 });
 test('mixed changes run both suites and directory-like names do not bypass CI', () => {
-  assert.deepEqual(scopeFor(['site/worker.js','crates/hub/src/main.rs']),{site:true,runtime:true,android:false});
+  assert.deepEqual(scopeFor(['site/worker.js','crates/hub/src/main.rs']),{site:true,runtime:true,rust:true,frontend:false,android:false});
   assert.equal(scopeFor(['docs-helper.ts','README.md.sh','site-backend/main.rs']).runtime,true);
+});
+test('pure-frontend PRs skip rust and windows checks while running frontend checks', () => {
+  for (const path of ['packages/app/components/TerminalWorkspace.web.tsx','packages/app/app/index.tsx','packages/shared/src/types.ts','package.json','pnpm-lock.yaml','pnpm-workspace.yaml','playwright.config.ts','tsconfig.json','vitest.config.ts','vendor/open-artifacts/src/index.ts']) {
+    const scope = scopeFor([path], 'pull_request');
+    assert.equal(scope.runtime, true, path);
+    assert.equal(scope.frontend, true, path);
+    assert.equal(scope.rust, false, path);
+  }
+  assert.deepEqual(
+    scopeFor(['packages/app/components/TerminalWorkspace.web.tsx', 'docs/setup-lan.md'], 'pull_request'),
+    { site: false, runtime: true, rust: false, frontend: true, android: false },
+  );
+});
+test('pure-Rust PRs skip layout-guard while running rust and runtime checks', () => {
+  for (const path of ['crates/hub/src/main.rs','crates/machine/src/pty.rs','Cargo.toml','Cargo.lock','packages/desktop/src-tauri/src/lib.rs','Dockerfile','Dockerfile.desktop','site/public/install','site/public/install.ps1','site/install.test.mjs']) {
+    const scope = scopeFor([path], 'pull_request');
+    assert.equal(scope.runtime, true, path);
+    assert.equal(scope.rust, true, path);
+    assert.equal(scope.frontend, false, path);
+  }
+  assert.deepEqual(
+    scopeFor(['crates/hub/src/main.rs', 'README.md'], 'pull_request'),
+    { site: false, runtime: true, rust: true, frontend: false, android: false },
+  );
+});
+test('mixed, E2E, CI-routing and unclassified runtime PRs run both rust and frontend checks', () => {
+  assert.deepEqual(
+    scopeFor(['crates/hub/src/main.rs', 'packages/app/components/TerminalWorkspace.web.tsx'], 'pull_request'),
+    { site: false, runtime: true, rust: true, frontend: true, android: false },
+  );
+  for (const path of ['e2e/tests/mobile-controls.spec.ts','.github/workflows/ci.yml','scripts/ci/changed-scope.mjs','scripts/build.sh','new-root-file.txt']) {
+    const scope = scopeFor([path], 'pull_request');
+    assert.equal(scope.runtime, true, path);
+    assert.equal(scope.rust, true, path);
+    assert.equal(scope.frontend, true, path);
+  }
 });
 test('pull requests run the Android check only for what it depends on', () => {
   for (const path of ['packages/desktop/src-tauri/src/secure.rs','packages/desktop/android-updater/src/main/java/Updater.kt','packages/desktop/package.json','crates/secure/src/lib.rs','crates/ui-updates/src/lib.rs','Cargo.toml','pnpm-lock.yaml','package.json','scripts/android-startup-smoke.py','scripts/ci/changed-scope.mjs','.github/workflows/ci.yml','packages/app/app/login.tsx','packages/app/app/_layout.tsx','packages/app/components/HubPickerPanel.tsx','packages/app/lib/secureTransport.ts','packages/app/lib/uiUpdates.ts']) {
@@ -58,15 +94,16 @@ test('a version-only diff is told apart from any other change', () => {
   assert.equal(versionOnlyDiff('--- a/Cargo.lock\n+++ b/Cargo.lock\n@@ -5 +5,2 @@\n-version = "1.0.1"\n+version = "1.0.2"\n-checksum = "aa"\n+checksum = "bb"\n'),false);
   assert.equal(versionOnlyDiff(''),false);
 });
-test('pushes and other events run the Android check with the runtime suite', () => {
-  assert.deepEqual(scopeFor(['packages/app/components/TerminalWorkspace.web.tsx'],'push'),{site:false,runtime:true,android:true});
-  assert.deepEqual(scopeFor(['docs/setup-lan.md'],'push'),{site:false,runtime:false,android:false});
+test('pushes and other events run all runtime scopes with the runtime suite', () => {
+  assert.deepEqual(scopeFor(['packages/app/components/TerminalWorkspace.web.tsx'],'push'),{site:false,runtime:true,rust:true,frontend:true,android:true});
+  assert.deepEqual(scopeFor(['crates/hub/src/main.rs'],'push'),{site:false,runtime:true,rust:true,frontend:true,android:true});
+  assert.deepEqual(scopeFor(['docs/setup-lan.md'],'push'),{site:false,runtime:false,rust:false,frontend:false,android:false});
 });
 test('the release mirror script runs the site checks, which test it, and full CI', () => {
-  assert.deepEqual(scopeFor(['scripts/mirror-release.mjs']), {site:true,runtime:true,android:false});
+  assert.deepEqual(scopeFor(['scripts/mirror-release.mjs']), {site:true,runtime:true,rust:true,frontend:true,android:false});
 });
 test('site deployment workflow runs site validation', () => {
-  assert.deepEqual(scopeFor(['.github/workflows/site.yml']), {site:true,runtime:false,android:false});
+  assert.deepEqual(scopeFor(['.github/workflows/site.yml']), {site:true,runtime:false,rust:false,frontend:false,android:false});
 });
 test('new branch and unknown event request full validation; malformed revisions fail', () => {
   assert.equal(changedPaths({before:'0'.repeat(40)},'push'),null);
@@ -95,7 +132,7 @@ test('PR diff excludes unrelated base-branch changes and preserves unusual filen
   r.git('checkout','-qb','docs-pr',fork);r.write('site/public/with space\nand newline.txt','asset');const head=r.commit();
   const paths=changedPaths({pull_request:{base:{sha:base},head:{sha:head}}},'pull_request',r.dir);
   assert.deepEqual(paths,['site/public/with space\nand newline.txt']);
-  assert.deepEqual(scopeFor(paths),{site:true,runtime:false,android:false});
+  assert.deepEqual(scopeFor(paths),{site:true,runtime:false,rust:false,frontend:false,android:false});
 });
 test('version-only files are read off the real diff', t => {
   const r=repository(t);
