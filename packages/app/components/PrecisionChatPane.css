@@ -4,7 +4,7 @@
   width: 100%;
   min-width: 0;
   max-width: 100%;
-  font-size: 0.875rem;
+  font-size: var(--odk-text-body);
   line-height: 1.65;
   color: rgb(var(--color-fg-0));
   overflow-wrap: anywhere;
@@ -34,19 +34,19 @@
 }
 
 .coss-chat-prose h1 {
-  font-size: 1.25rem;
+  font-size: calc(var(--odk-text-body) + 6px);
   margin: 18px 0 10px;
 }
 
 .coss-chat-prose h2 {
-  font-size: 1.0625rem;
+  font-size: calc(var(--odk-text-body) + 3px);
   margin: 18px 0 8px;
   padding-bottom: 4px;
   border-bottom: 1px solid rgb(var(--color-line-soft));
 }
 
 .coss-chat-prose h3 {
-  font-size: 0.9375rem;
+  font-size: calc(var(--odk-text-body) + 1px);
   margin: 14px 0 6px;
 }
 
@@ -129,7 +129,7 @@
 .coss-chat-prose table {
   border-collapse: separate;
   border-spacing: 0;
-  font-size: 0.8125rem;
+  font-size: var(--odk-text-sub);
   line-height: 1.65;
 }
 
@@ -168,7 +168,7 @@
 
 .coss-chat-prose code {
   font-family: var(--font-mono);
-  font-size: 0.8125rem;
+  font-size: var(--odk-text-sub);
   padding: 1px 5px;
   border-radius: 5px;
   background: rgb(var(--color-bg-3) / 0.55);
@@ -192,7 +192,7 @@
 .coss-chat-prose pre code {
   padding: 0;
   background: transparent;
-  font-size: 0.78125rem;
+  font-size: calc(var(--odk-text-sub) - 0.5px);
   line-height: 1.55;
   overflow-wrap: normal;
   word-break: normal;
@@ -364,7 +364,7 @@
 
 /* Task / comment detail density (smaller than chat bubbles) */
 .coss-task-prose {
-  font-size: 0.875rem;
+  font-size: var(--odk-text-body);
   line-height: 1.65;
 }
 
@@ -394,18 +394,18 @@
 }
 
 .coss-task-prose h1 {
-  font-size: 1.0625rem;
+  font-size: calc(var(--odk-text-body) + 3px);
   margin: 14px 0 8px;
 }
 
 .coss-task-prose h2 {
-  font-size: 0.9375rem;
+  font-size: calc(var(--odk-text-body) + 1px);
   margin: 14px 0 6px;
 }
 
 .coss-task-prose h3,
 .coss-task-prose h4 {
-  font-size: 0.90625rem;
+  font-size: calc(var(--odk-text-body) + 0.5px);
   margin: 12px 0 4px;
 }
 
@@ -460,7 +460,7 @@
 
 /* Comment bodies: compact, secondary tone */
 .coss-comment-prose {
-  font-size: 0.875rem;
+  font-size: var(--odk-text-body);
   line-height: 1.6;
   color: rgb(var(--color-fg-1, var(--color-fg-0)));
 }

@@ -656,13 +656,13 @@ export function TaskCommentDock({ children }: { children: React.ReactNode }) {
   );
 }
 
-/** Who did the task, at the comment box while it waits for the person's review. */
+/** Who did the task, in the comment box while it waits for the person's review. */
 export function TaskReviewSeat({ agent }: { agent: AgentPortraitAgent }) {
   const isZh = useI18n().locale === "zh-CN";
   return (
     <ComposerSeat
       testId="task-review-seat"
-      figure={<AgentFigure agent={agent} pose="done" className="rounded-t-xl rounded-b-none" />}
+      figure={<AgentFigure agent={agent} pose="done" className="rounded-t-[10px] rounded-b-none" />}
     >
       <span className="min-w-0 truncate font-semibold text-foreground">
         {isZh ? "做完了，看看行不行" : "Done. Does it look right?"}

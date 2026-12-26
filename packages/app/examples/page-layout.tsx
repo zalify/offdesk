@@ -464,18 +464,18 @@ function ExamplePage() {
               <p className="m-0 text-sm leading-relaxed">返回、展开、按钮大小都由组件决定。</p>
             </DetailBody>
             <ComposerDock>
-              <ComposerSeat
-                figure={
-                  <AgentFigure
-                    agent={{ name: "数据分析" }}
-                    pose={asking ? "asking" : "done"}
-                    className="rounded-t-xl rounded-b-none"
-                  />
-                }
-              >
-                <span className="font-semibold">{asking ? "问你一件事" : "做完了"}</span>
-              </ComposerSeat>
               <ComposerCard>
+                <ComposerSeat
+                  figure={
+                    <AgentFigure
+                      agent={{ name: "数据分析" }}
+                      pose={asking ? "asking" : "done"}
+                      className="rounded-t-[10px] rounded-b-none"
+                    />
+                  }
+                >
+                  <span className="font-semibold">{asking ? "问你一件事" : "做完了"}</span>
+                </ComposerSeat>
                 {asking ? (
                   <ComposerAsk title="退款要不要算进月报？">
                     <ComposerAskOptions>

@@ -184,7 +184,7 @@ import {
 } from "./PrecisionAgentIcon.web";
 import { PrecisionMcpErrorCard } from "./PrecisionMcpErrorCard.web";
 import { ConsultStatusPill } from "./ConsultStatusPill.web";
-import { SwarmStatusStrip } from "./SwarmStatusStrip.web";
+import { PrecisionChatHelpers, workingHelpers } from "./PrecisionChatHelpers.web";
 import { BotAskCard } from "./BotAskCard.web";
 import { BotImproveDialog } from "./BotImproveDialog.web";
 import {
@@ -1158,7 +1158,7 @@ const TranscriptMessageRow = React.memo(function TranscriptMessageRow({
         ) : null}
         {parsedAskDelivery ? (
           <div
-            className="flex max-w-[min(82%,600px)] flex-col gap-1.5 rounded-[16px_16px_5px_16px] bg-surface-hover px-3.5 py-2.5 text-sm leading-[1.55] text-foreground"
+            className="flex max-w-[min(82%,600px)] flex-col gap-1.5 rounded-[16px_16px_5px_16px] bg-surface-hover px-3.5 py-2.5 text-[length:var(--odk-text-body)] leading-[1.55] text-foreground"
             data-testid="precision-bot-ask-reply-bubble"
           >
             <div className="border-l-2 border-brand/50 pl-2 text-xs text-foreground-muted">
@@ -1181,7 +1181,7 @@ const TranscriptMessageRow = React.memo(function TranscriptMessageRow({
             ) : null}
           </div>
         ) : cleanText ? (
-          <div className="max-w-[min(82%,600px)] rounded-[16px_16px_5px_16px] bg-surface-hover px-3.5 py-2.5 text-sm leading-[1.55] text-foreground">
+          <div className="max-w-[min(82%,600px)] rounded-[16px_16px_5px_16px] bg-surface-hover px-3.5 py-2.5 text-[length:var(--odk-text-body)] leading-[1.55] text-foreground">
             <MarkdownBubble
               text={cleanText}
               knownDrafts={knownDraftRefs}
@@ -1327,7 +1327,7 @@ const FallbackMessageRow = React.memo(function FallbackMessageRow({
             <span>{senderName}</span>
           </div>
         ) : null}
-        <div className="max-w-[min(82%,600px)] rounded-[16px_16px_5px_16px] bg-surface-hover px-3.5 py-2.5 text-sm leading-[1.55] text-foreground">
+        <div className="max-w-[min(82%,600px)] rounded-[16px_16px_5px_16px] bg-surface-hover px-3.5 py-2.5 text-[length:var(--odk-text-body)] leading-[1.55] text-foreground">
           <MarkdownBubble
             text={cleanBody}
             knownDrafts={knownDraftRefs}
@@ -3138,6 +3138,7 @@ export function PrecisionChatPane({
         composerValue,
     ),
   );
+  const helpersAtWork = workingHelpers(swarmMembers) > 0;
   const seatState = useMemo((): ChatSeatState | null => {
     if (askedMessage || activeWaitingRequest) {
       const kind = askedMessage ? "question" : activeWaitingRequest?.kind;
@@ -3164,8 +3165,12 @@ export function PrecisionChatPane({
         startedAtMs: agentActivity.startedAtMs,
       };
     }
+    // Its own turn is over, theirs isn't
+    if (helpersAtWork) {
+      return { pose: "working", text: isZh ? "帮手还在做" : "Helpers are still at it" };
+    }
     return finished ? { pose: "done", text: isZh ? "做完了" : "Done" } : null;
-  }, [activeWaitingRequest, agentActivity, askedMessage, finished, isZh, working]);
+  }, [activeWaitingRequest, agentActivity, askedMessage, finished, helpersAtWork, isZh, working]);
 
   const mcpDiagnostic = useMemo(
     () => detectMcpDisconnectError(transcriptMessages, agentActivity?.sendError),
@@ -3350,8 +3355,6 @@ export function PrecisionChatPane({
         isZh={isZh}
       />
 
-      <SwarmStatusStrip members={swarmMembers} isZh={isZh} />
-
       <PrecisionChatComposer
         threadKey={threadKey}
         machineId={machineId}
@@ -3379,6 +3382,11 @@ export function PrecisionChatPane({
               agent={seatAgent}
               tool={seatTool}
               state={seatState}
+              helpers={
+                swarmMembers?.length ? (
+                  <PrecisionChatHelpers members={swarmMembers} isZh={isZh} />
+                ) : null
+              }
               action={stop}
               isZh={isZh}
             />

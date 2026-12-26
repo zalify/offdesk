@@ -10,6 +10,9 @@ import { Button } from "./controls";
 import { usePageFrame } from "./layout";
 import { NoticeBannerAction, UnstyledAction } from "./patterns";
 
+/** A button's text on the desktop, in step with the rows around it. */
+const SMALL = "text-[12.5px] sm:text-[12.5px]";
+
 export interface AskChoice {
   /** Where the tap is recorded (`runTrackedAction`): the request and the answer. */
   key: string;
@@ -92,7 +95,7 @@ export function ListAsk({
           <span
             className={cn(
               "line-clamp-3 w-full font-semibold leading-snug text-balance text-foreground [overflow-wrap:anywhere]",
-              touch ? "text-[15px]" : "text-sm",
+              touch ? "text-[15px]" : "text-[13px]",
             )}
           >
             {question}
@@ -113,7 +116,7 @@ export function ListAsk({
               variant={index === 0 ? "primary" : "outline"}
               size={size}
               disabled={running}
-              className="max-w-full"
+              className={cn("max-w-full", !touch && SMALL)}
             >
               <span className="block truncate">{choice.label}</span>
             </NoticeBannerAction>
@@ -122,6 +125,7 @@ export function ListAsk({
             <Button
               variant={choices.length === 0 ? "primary" : "outline"}
               size={size}
+              className={touch ? undefined : SMALL}
               onClick={onOpen}
             >
               {open}
@@ -170,16 +174,21 @@ export function ListAskRow({
         <span
           className={cn(
             "truncate font-medium text-foreground",
-            touch ? "text-[15px]" : "text-[13.5px]",
+            touch ? "text-[15px]" : "text-[12.5px]",
           )}
         >
           {title}
         </span>
-        <span className={cn("truncate text-muted-foreground", touch ? "text-[13px]" : "text-xs")}>
+        <span className={cn("truncate text-muted-foreground", touch ? "text-[13px]" : "text-[11.5px]")}>
           {meta}
         </span>
       </span>
-      <Button variant="outline" size={touch ? "default" : "sm"} onClick={onOpen}>
+      <Button
+        variant="outline"
+        size={touch ? "default" : "sm"}
+        className={touch ? undefined : SMALL}
+        onClick={onOpen}
+      >
         {open}
       </Button>
     </div>
@@ -208,7 +217,7 @@ export function ListAsksMore({
       onClick={onToggle}
       className={cn(
         "flex w-full items-center gap-1 pr-3 pl-3 text-left font-medium text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
-        touch ? "h-11 text-[13px]" : "h-9 text-xs",
+        touch ? "h-11 text-[13px]" : "h-9 text-[11.5px]",
       )}
     >
       <span>{open ? (isZh ? "收起" : "Show less") : isZh ? `还有 ${count} 个` : `${count} more`}</span>

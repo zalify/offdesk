@@ -1804,6 +1804,7 @@ export function PrecisionDesktopShell({
         className,
       )}
       data-testid="precision-desktop-shell"
+      data-density="dense"
       data-active-nav={activeNav}
       data-active-stage={shownStageTab}
     >

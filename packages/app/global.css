@@ -913,6 +913,11 @@
   50% { transform: translateY(-1.8px); }
 }
 
+@keyframes odkWorkingDot {
+  0%, 60%, 100% { transform: translateY(0); opacity: 0.45; }
+  30% { transform: translateY(-3px); opacity: 1; }
+}
+
 @keyframes odkFigureRise {
   from { transform: translateY(80%); }
 }
@@ -927,6 +932,18 @@
   70% {
     transform: scale(1.01) rotate(1.6deg);
   }
+}
+
+/* What is read and written in a chat or a task, and the lines about it; one step smaller on the
+   desktop, where a mouse is at hand and the screen is close. */
+:root {
+  --odk-text-body: 14px;
+  --odk-text-sub: 13px;
+}
+
+[data-density="dense"] {
+  --odk-text-body: 13px;
+  --odk-text-sub: 12px;
 }
 
 .odk-avatar-thinking .odk-avatar-head {
@@ -998,6 +1015,29 @@
   animation: odkAvatarIconWork 1.8s ease-in-out infinite;
 }
 
+/* At the end of a row somebody works on (ListWorking) */
+.odk-working-dots {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+
+.odk-working-dots > i {
+  width: 4px;
+  height: 4px;
+  border-radius: 9999px;
+  background: currentColor;
+  animation: odkWorkingDot 1.2s ease-in-out infinite;
+}
+
+.odk-working-dots > i:nth-child(2) {
+  animation-delay: 0.16s;
+}
+
+.odk-working-dots > i:nth-child(3) {
+  animation-delay: 0.32s;
+}
+
 .odk-avatar-img-approval {
   transform-origin: center bottom;
   will-change: transform;
@@ -1016,6 +1056,7 @@
   .odk-figure-bubble,
   .odk-figure-rise,
   .odk-avatar-img-thinking,
+  .odk-working-dots > i,
   .odk-avatar-img-approval {
     animation: none !important;
   }

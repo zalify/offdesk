@@ -91,6 +91,7 @@ import {
   Button,
   ComposerActions,
   ComposerCard,
+  ComposerField,
   ComposerDock,
   ComposerKeyHint,
   ComposerSendButton,
@@ -175,11 +176,11 @@ export interface PrecisionChatComposerProps {
     body: string,
   ) => Promise<void> | void;
   /**
-   * Who is at it, over the box: a `PrecisionChatSeat`. It gets the button that stops the turn,
+   * Who is at it, first in the box: a `PrecisionChatSeat`. It gets the button that stops the turn,
    * when there is one to stop.
    */
   renderSeat?: (stop: React.ReactNode) => React.ReactNode;
-  /** What waits for the person, on top of the box: a `ComposerAsk`. */
+  /** What waits for the person, over the text: a `ComposerAsk`. */
   ask?: React.ReactNode;
   attachNotice: string | null;
   onAttachNoticeChange: (next: string | null) => void;
@@ -1207,12 +1208,10 @@ export function PrecisionChatComposer({
         />
       ) : null,
     ) ?? null;
-  // One row only with nothing on top of it: a figure needs a straight edge to sit at
+  // One row until it is used, also under who is at it and what they ask
   const compact =
     isPhone &&
     !newThread &&
-    !seat &&
-    !ask &&
     !inUse &&
     !isDragging &&
     composerValue.length === 0 &&
@@ -1220,6 +1219,20 @@ export function PrecisionChatComposer({
   /** The placeholder says something the agent's name in the title doesn't. */
   const sleepy =
     Boolean(agentActivity?.waking) || Boolean(botSleepState && botSleepState !== "active");
+
+  const busy = Boolean(agentActivity?.busy);
+  /** Whom it goes to is said by the figure over it, or by the title. */
+  const shortPlaceholder = ask
+    ? isZh
+      ? "也可以直接写…"
+      : "Or write a reply…"
+    : busy
+      ? isZh
+        ? "先写下来，忙完就看…"
+        : "Write it now, read next…"
+      : isZh
+        ? "发消息…"
+        : "Message…";
 
   const composerPlaceholder = placeholder
     ? placeholder
@@ -1251,14 +1264,8 @@ export function PrecisionChatComposer({
             : isZh
               ? "上次唤醒失败，发消息将重新唤醒…"
               : "Previous wake failed — sending will retry wake…"
-          : agentActivity?.busy
-            ? targetLabel
-              ? isZh
-                ? `排队发送给 ${targetLabel}…`
-                : `Queue message for ${targetLabel}…`
-              : isZh
-                ? "排队发送消息…"
-                : "Queue message…"
+          : ask || busy
+            ? shortPlaceholder
             : targetLabel
               ? isZh
                 ? `给 ${targetLabel} 发消息…`
@@ -1367,7 +1374,6 @@ export function PrecisionChatComposer({
             </div>
           ) : null}
 
-          {seat}
           <ComposerCard
             ref={cardRef}
             compact={compact}
@@ -1384,6 +1390,7 @@ export function PrecisionChatComposer({
               if (dropped.length > 0) addFiles(dropped);
             }}
           >
+            {seat}
             {ask}
 
             {/* Staged Attachment Tray — crisp 56×56 squares, click to zoom with filename & size */}
@@ -1707,138 +1714,140 @@ export function PrecisionChatComposer({
               </div>
             ) : null}
 
-            {/* Multi-line adaptive textarea */}
-            <ComposerTextarea
-              ref={textareaRef}
-              data-testid={
-                newThread ? "agent-workspace-quick-input" : "precision-chat-composer"
-              }
-              autoFocus={autoFocus}
-              onHeightChange={() => onResizeRef.current?.()}
-              value={composerValue}
-              onChange={(e) => {
-                onComposerChange(e.target.value);
-                setCursorPos(e.target.selectionStart ?? e.target.value.length);
-              }}
-              onClick={(e) => {
-                setCursorPos(
-                  e.currentTarget.selectionStart ?? composerValue.length,
-                );
-              }}
-              onKeyUp={(e) => {
-                setCursorPos(
-                  e.currentTarget.selectionStart ?? composerValue.length,
-                );
-              }}
-              onCompositionStart={() => {
-                isComposingRef.current = true;
-                markImeCompositionStart();
-              }}
-              onCompositionEnd={() => {
-                isComposingRef.current = false;
-                markImeCompositionEnd();
-              }}
-              onBlur={() => {
-                isComposingRef.current = false;
-                clearImeCompositionState();
-              }}
-              onKeyDown={handleKeyDown}
-              onPaste={handlePaste}
-              compact={compact}
-              placeholder={compact && !sleepy ? (isZh ? "发消息…" : "Message…") : composerPlaceholder}
-              aria-label={
-                newThread
-                  ? isZh
-                    ? "开新话题"
-                    : "New thread"
-                  : isZh
-                    ? "发送消息"
-                    : "Send message"
-              }
-            />
+            <ComposerField compact={compact}>
+              {/* Multi-line adaptive textarea */}
+              <ComposerTextarea
+                ref={textareaRef}
+                data-testid={
+                  newThread ? "agent-workspace-quick-input" : "precision-chat-composer"
+                }
+                autoFocus={autoFocus}
+                onHeightChange={() => onResizeRef.current?.()}
+                value={composerValue}
+                onChange={(e) => {
+                  onComposerChange(e.target.value);
+                  setCursorPos(e.target.selectionStart ?? e.target.value.length);
+                }}
+                onClick={(e) => {
+                  setCursorPos(
+                    e.currentTarget.selectionStart ?? composerValue.length,
+                  );
+                }}
+                onKeyUp={(e) => {
+                  setCursorPos(
+                    e.currentTarget.selectionStart ?? composerValue.length,
+                  );
+                }}
+                onCompositionStart={() => {
+                  isComposingRef.current = true;
+                  markImeCompositionStart();
+                }}
+                onCompositionEnd={() => {
+                  isComposingRef.current = false;
+                  markImeCompositionEnd();
+                }}
+                onBlur={() => {
+                  isComposingRef.current = false;
+                  clearImeCompositionState();
+                }}
+                onKeyDown={handleKeyDown}
+                onPaste={handlePaste}
+                compact={compact}
+                placeholder={compact && !sleepy ? shortPlaceholder : composerPlaceholder}
+                aria-label={
+                  newThread
+                    ? isZh
+                      ? "开新话题"
+                      : "New thread"
+                    : isZh
+                      ? "发送消息"
+                      : "Send message"
+                }
+              />
 
-            {/* Bottom action bar (Coss UI ComposerActions) */}
-            <ComposerActions compact={compact}>
-              <div className="inline-flex min-w-0 flex-1 items-center gap-0.5">
-                {engineSpec ? (
-                  <PrecisionComposerControls
-                    spec={engineSpec}
-                    isZh={isZh}
-                    selectedModel={enginePrefs.model}
-                    selectedEffort={enginePrefs.effort}
-                    pendingModel={pendingModel}
-                    pendingEffort={pendingEffort}
-                    queuedNextTurn={Boolean(
-                      queuedSwitch.model || queuedSwitch.effort,
-                    )}
-                    sessionUsage={sessionUsage}
-                    busy={agentActivity?.busy}
-                    compact={compact}
-                    onAttachClick={() => fileInputRef.current?.click()}
-                    onSelectModel={handleSelectModel}
-                    onSelectEffort={handleSelectEffort}
-                    onRunSlashCommand={handleSlashCommand}
-                    tools={tools}
-                  />
-                ) : (
-                  <Button
-                    variant="ghost"
-                    size="icon-sm"
-                    className="size-8 shrink-0 rounded-full text-foreground-muted hover:bg-surface-hover/65 hover:text-foreground"
-                    data-testid="coss-composer-attach-btn"
-                    onClick={() => fileInputRef.current?.click()}
-                    aria-label={
-                      isZh
-                        ? "添加图片或文件附件"
-                        : "Attach images or files"
-                    }
-                    title={
-                      isZh
-                        ? "添加图片或文件附件"
-                        : "Attach images or files"
-                    }
-                  >
-                    <Paperclip size={15} strokeWidth={1.8} />
-                  </Button>
-                )}
-                {place}
-                {agents.length > 0 && !compact ? (
-                  <Button
-                    variant="ghost"
-                    size="icon-sm"
-                    className="size-8 shrink-0 rounded-full text-foreground-muted hover:bg-surface-hover/65 hover:text-foreground"
-                    data-testid="coss-composer-mention-btn"
-                    onClick={handleInsertAtTrigger}
-                    aria-label={isZh ? "提及或派活给智能体 (@)" : "Mention or dispatch agent (@)"}
-                    title={isZh ? "提及或派活给智能体 (@)" : "Mention or dispatch agent (@)"}
-                  >
-                    <AtSign size={15} strokeWidth={1.8} />
-                  </Button>
-                ) : null}
-              </div>
+              {/* Bottom action bar (Coss UI ComposerActions) */}
+              <ComposerActions compact={compact}>
+                <div className="inline-flex min-w-0 flex-1 items-center gap-0.5">
+                  {engineSpec ? (
+                    <PrecisionComposerControls
+                      spec={engineSpec}
+                      isZh={isZh}
+                      selectedModel={enginePrefs.model}
+                      selectedEffort={enginePrefs.effort}
+                      pendingModel={pendingModel}
+                      pendingEffort={pendingEffort}
+                      queuedNextTurn={Boolean(
+                        queuedSwitch.model || queuedSwitch.effort,
+                      )}
+                      sessionUsage={sessionUsage}
+                      busy={agentActivity?.busy}
+                      compact={compact}
+                      onAttachClick={() => fileInputRef.current?.click()}
+                      onSelectModel={handleSelectModel}
+                      onSelectEffort={handleSelectEffort}
+                      onRunSlashCommand={handleSlashCommand}
+                      tools={tools}
+                    />
+                  ) : (
+                    <Button
+                      variant="ghost"
+                      size="icon-sm"
+                      className="size-8 shrink-0 rounded-full text-foreground-muted hover:bg-surface-hover/65 hover:text-foreground"
+                      data-testid="coss-composer-attach-btn"
+                      onClick={() => fileInputRef.current?.click()}
+                      aria-label={
+                        isZh
+                          ? "添加图片或文件附件"
+                          : "Attach images or files"
+                      }
+                      title={
+                        isZh
+                          ? "添加图片或文件附件"
+                          : "Attach images or files"
+                      }
+                    >
+                      <Paperclip size={15} strokeWidth={1.8} />
+                    </Button>
+                  )}
+                  {place}
+                  {agents.length > 0 && !compact ? (
+                    <Button
+                      variant="ghost"
+                      size="icon-sm"
+                      className="size-8 shrink-0 rounded-full text-foreground-muted hover:bg-surface-hover/65 hover:text-foreground"
+                      data-testid="coss-composer-mention-btn"
+                      onClick={handleInsertAtTrigger}
+                      aria-label={isZh ? "提及或派活给智能体 (@)" : "Mention or dispatch agent (@)"}
+                      title={isZh ? "提及或派活给智能体 (@)" : "Mention or dispatch agent (@)"}
+                    >
+                      <AtSign size={15} strokeWidth={1.8} />
+                    </Button>
+                  ) : null}
+                </div>
 
-              <div className="inline-flex shrink-0 items-center gap-1">
-                {engineSpec && !compact && !newThread ? (
-                  <PrecisionComposerUsageTrigger
-                    spec={engineSpec}
+                <div className="inline-flex shrink-0 items-center gap-1">
+                  {engineSpec && !compact && !newThread ? (
+                    <PrecisionComposerUsageTrigger
+                      spec={engineSpec}
+                      isZh={isZh}
+                      selectedModel={enginePrefs.model}
+                      pendingModel={pendingModel}
+                      sessionUsage={sessionUsage}
+                      onRunSlashCommand={handleSlashCommand}
+                    />
+                  ) : null}
+                  <ComposerSendButton
                     isZh={isZh}
-                    selectedModel={enginePrefs.model}
-                    pendingModel={pendingModel}
-                    sessionUsage={sessionUsage}
-                    onRunSlashCommand={handleSlashCommand}
+                    sending={isSending}
+                    disabled={!canSend}
+                    onClick={handleSubmit}
+                    data-testid={
+                      newThread ? "agent-workspace-new-session" : "coss-composer-send-btn"
+                    }
                   />
-                ) : null}
-                <ComposerSendButton
-                  isZh={isZh}
-                  sending={isSending}
-                  disabled={!canSend}
-                  onClick={handleSubmit}
-                  data-testid={
-                    newThread ? "agent-workspace-new-session" : "coss-composer-send-btn"
-                  }
-                />
-              </div>
-            </ComposerActions>
+                </div>
+              </ComposerActions>
+            </ComposerField>
           </ComposerCard>
 
           <div

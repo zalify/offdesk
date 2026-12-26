@@ -1339,12 +1339,19 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
       const seat = page.getByTestId("precision-chat-seat");
       const card = page.locator('[data-slot="composer-card"]');
 
-      // It sits right on the box, which has a straight edge for it
+      // The list says in words who works; on the desktop it stands beside the chat
+      if (!screen.touch) {
+        await expect(page.getByTestId("message-row-term-11").getByTestId("list-working")).toHaveText("工作中");
+      }
+      // It is the first row in the box, which stays one row under it on a phone
       await expect(seat).toContainText("正在改首页导航");
       await expect(page.getByTestId("coss-composer-stop-btn")).toHaveText("停下");
-      await expect(card).not.toHaveAttribute("data-compact", "");
-      const seatBox = (await seat.boundingBox())!;
-      expect(Math.abs(seatBox.y + seatBox.height - (await card.boundingBox())!.y)).toBeLessThanOrEqual(1);
+      await expect(card.locator(seat)).toBeVisible();
+      expect((await seat.boundingBox())!.y - (await card.boundingBox())!.y).toBeLessThanOrEqual(1);
+      if (screen.name === "phone") {
+        await expect(card).toHaveAttribute("data-compact", "");
+        expect((await card.boundingBox())!.height).toBeLessThanOrEqual(98);
+      }
       await audit("working");
 
       // A step to allow says what it is

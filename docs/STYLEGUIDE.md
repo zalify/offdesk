@@ -71,7 +71,7 @@ A page is built from the named parts in `odk-ui/layout.tsx` and `odk-ui/actions.
 | `ListAsks`, `ListAsk`, `ListAskRow`, `ListAsksMore` | Over the rows, what waits for the person: one in full with its answers and an `AgentFigure`, others in a line, the rest behind 还有 N 个. An answer is offered only with what it is about; `openToo` when it is something to look at first |
 | `ListBody`, `ListSectionHeading` | The scrolling part, with those three in `top`; the line over a group, which folds it when it gets `onToggle` |
 | `ListSection` | A heading with its rows: folds, says what to do while `empty`, and keeps `unread` in sight while folded |
-| `ListRow` | One thing: `icon` or `picture`, `title`, `time`, `meta` (who and when, in a `metaTone`), `trailing` (a count, a state) |
+| `ListRow` | One thing: `icon` or `picture`, `title`, `time`, `meta` (who and when, in a `metaTone`), `trailing` (a count, a state). `working` (工作中) stands where `time` does, with three moving dots |
 | `ListTiles`, `ListTile` | In place of rows, for things told apart by how they look: two or more in a row, each a 4:3 `cover` with an `xs` `picture`, `title` and `meta` under it |
 | `ListAvatar` | A row's `picture`, `sm`, `md` or `lg`: a portrait; `text` with the tool's `mark` on the corner for a chat without an Agent; `plain` for an icon. It moves while it works (a portrait types at its desk, an icon breathes), and nothing goes round it |
 | `ListState`, `ListCount` | A word on how it is doing; how many are new (`quiet` on the rows of the message list) |
@@ -96,9 +96,9 @@ A page is built from the named parts in `odk-ui/layout.tsx` and `odk-ui/actions.
 | `DetailTabs` | The views of a side panel, in its `DetailBar`, with how many there are in one |
 | `ConfirmDialog`, `ConfirmDeleteDialog` | Asks once before something that can't be undone; the second one before deleting |
 | `useConfirmDelete` | The same dialog for a screen's delete buttons: `confirmDelete({ title, onDelete })` on press, `confirmDeleteDialog` rendered once. Everything that deletes saved data asks; `odk-ui-architecture.test.ts` checks |
-| `ComposerDock`, `ComposerCard` | Under a chat: where the box stands, and the box |
-| `ComposerSeat` | At the box's upper edge, right before `ComposerCard`: an `AgentFigure`, what it is doing, and one action (停下). Gone when there is nothing to say |
-| `ComposerAsk`, `ComposerAskOptions`, `ComposerAskOption` | First in `ComposerCard`: what waits for the person, answered by pressing one, by the buttons in its `footer`, or by writing. A long one scrolls between its title and `footer` |
+| `ComposerDock`, `ComposerCard`, `ComposerField` | Under a chat: where the box stands, the box, and in it the text with its buttons (`compact`: one row) |
+| `ComposerSeat` | First in `ComposerCard`, one row: an `AgentFigure`, what it is doing, and one action (停下). Gone when there is nothing to say |
+| `ComposerAsk`, `ComposerAskOptions`, `ComposerAskOption` | Over the text in `ComposerCard`: what waits for the person, answered by pressing one, by the buttons in its `footer`, or by writing. A long one scrolls between its title and `footer` |
 | `ComposerStart` | A page for something that isn't there yet (新对话): a question, a large `AgentFigure` on the box, and the choices under it |
 | `ComposerChoices`, `ComposerChoice`, `ComposerChoiceMore` | Under the box: pictures with names, one of them on (who gets it) |
 | `PhonePage` | A full page over a phone screen, for the few cases `ListDetailPage` doesn't cover |
@@ -107,6 +107,7 @@ A page is built from the named parts in `odk-ui/layout.tsx` and `odk-ui/actions.
 - **A task to review stands over the list and only there**, not in the groups below as well. Approving it takes one press, and the notice takes it back.
 - An Agent is an `AgentPortrait` in a row, and an `AgentFigure` where it sits at an edge (`working`, `asking`, `done`).
 - **What an Agent does now and asks is said at the composer**, once: not in the chat's bar and not as a card among the messages.
+- **Text is one step smaller on the desktop** than on a phone or foldable. The parts do it by themselves; text to read or write takes `var(--odk-text-body)`, lines about it `var(--odk-text-sub)` (`global.css`).
 - Pass icons bare (`<Plus />`): the part gives them their size.
 - See them all, on each end, on the dev server at `/examples/page-layout.html` (`packages/app/examples/page-layout.tsx`).
 - The chat's bar is `PrecisionLiveChatHeader` on every end; the shell only passes its `place`. A new chat action goes in its ⋯ once.
