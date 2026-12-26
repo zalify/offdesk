@@ -23,7 +23,6 @@ import {
   isCompactionSummaryMessage,
   linkifyTaskRefsInMarkdown,
   parseFileHrefPath,
-  parseWorkItemHref,
   renderSafeMarkdownHtml,
 } from "./PrecisionChatPane.web";
 import type { AgentRunRequest } from "@offdesk/shared";
@@ -146,7 +145,7 @@ describe("PrecisionChatPane helpers", () => {
     );
   });
 
-  it("only linkifies explicit odk://item/<n> protocol URIs and never falsely matches [Image #10] or bare #N", () => {
+  it("only linkifies explicit odk://item/<ref> protocol URIs and never falsely matches [Image #10] or bare #N", () => {
     expect(linkifyTaskRefsInMarkdown("[Image #10] [Image #11] 看看 #9")).toBe(
       "[Image #10] [Image #11] 看看 #9",
     );
@@ -156,9 +155,9 @@ describe("PrecisionChatPane helpers", () => {
     expect(
       linkifyTaskRefsInMarkdown("Keep `odk://item/9` in code and [方案](odk://item/9)"),
     ).toBe("Keep `odk://item/9` in code and [方案](odk://item/9)");
-    expect(parseWorkItemHref("odk://item/9")).toBe(9);
-    expect(parseWorkItemHref("odk-item://9")).toBe(9);
-    expect(parseWorkItemHref("https://example.com")).toBeNull();
+    expect(linkifyTaskRefsInMarkdown("见 odk://item/ODK-287。")).toBe(
+      "见 [ODK-287](odk://item/ODK-287)。",
+    );
   });
 
   it("linkifies explicit odk://draft/<id> URIs and known 8-char draft IDs (even in parentheses/backticks)", async () => {

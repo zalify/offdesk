@@ -501,10 +501,8 @@ export function PrecisionLiveBridge({
   const focusTask = useOdkUiStore((s) => s.focusTask);
   const focusedDocTarget = useOdkUiStore((s) => s.focusedDocTarget);
   const focusDoc = useOdkUiStore((s) => s.focusDoc);
-  const focusedWorkItemNumber = useOdkUiStore((s) => s.focusedWorkItemNumber);
-  const setFocusedWorkItemNumber = useOdkUiStore(
-    (s) => s.setFocusedWorkItemNumber,
-  );
+  const focusedWorkItem = useOdkUiStore((s) => s.focusedWorkItem);
+  const setFocusedWorkItem = useOdkUiStore((s) => s.setFocusedWorkItem);
   const newTaskOpen = useOdkUiStore((s) => s.newTaskOpen);
   const setNewTaskOpen = useOdkUiStore((s) => s.setNewTaskOpen);
   // Keep PrecisionNewTaskDialog lazy until first open, then stay mounted so closing
@@ -4712,8 +4710,8 @@ export function PrecisionLiveBridge({
                     });
                     onSelectStageTab("files");
                   }}
-                  onOpenWorkItem={(itemNumber) => {
-                    setFocusedWorkItemNumber(itemNumber);
+                  onOpenWorkItem={(link) => {
+                    setFocusedWorkItem(link);
                     onSelectStageTab("task");
                   }}
                   hubDrafts={hubDrafts}
@@ -5250,8 +5248,8 @@ export function PrecisionLiveBridge({
         onClearFocusedFile={() => setFocusedFileTarget(null)}
         focusedTaskTarget={focusedTaskTarget}
         focusedDocTarget={focusedDocTarget}
-        focusedWorkItemNumber={focusedWorkItemNumber}
-        onSelectWorkItemNumber={setFocusedWorkItemNumber}
+        focusedWorkItem={focusedWorkItem}
+        onSelectWorkItem={setFocusedWorkItem}
         taskDocData={activeTaskDocData}
         hubDrafts={hubDrafts}
         onDraftsChanged={setHubDrafts}

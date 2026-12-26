@@ -4,6 +4,7 @@ import type { ChatArtifactItem } from "@/lib/chatArtifacts";
 import type { OpenArtifactType } from "@/lib/openArtifactsApi";
 import type { AdoptAgentDialogState } from "@/components/PrecisionAdoptAgentDialog.web";
 import type { SettingsSection } from "@/lib/settingsSections";
+import type { WorkItemLink } from "@/lib/workItemLinks";
 import type { OutputsFilter } from "@/lib/outputsList";
 import { ORG_OVERVIEW_SCOPE_ID } from "@/lib/unifiedSpaces";
 import { reorderVisiblePinnedIds } from "@/lib/pinnedOrder";
@@ -254,7 +255,8 @@ export interface OdkUiState {
   focusedTaskTarget: FocusedTaskTarget | null;
   focusedDocTarget: FocusedDocTarget | null;
   focusedDossierTab: FocusedDossierTab | null;
-  focusedWorkItemNumber: number | null;
+  /** The task open in a conversation's side panel, as the link that opened it named it. */
+  focusedWorkItem: WorkItemLink | null;
   composerDraftsByThread: Record<string, string>;
   /**
    * Folded subtask rows in the conversation list, by the conversation that started them:
@@ -316,7 +318,7 @@ export interface OdkUiState {
   clearFocusedDoc: () => void;
   focusDossierTab: (tab: OdkDossierSubTab) => void;
   clearFocusedDossierTab: () => void;
-  setFocusedWorkItemNumber: (num: number | null) => void;
+  setFocusedWorkItem: (link: WorkItemLink | null) => void;
   setComposerDraft: (
     threadKey: string,
     next: string | ((prev: string) => string),
@@ -380,7 +382,7 @@ function createInitialDataState() {
     focusedTaskTarget: null as FocusedTaskTarget | null,
     focusedDocTarget: null as FocusedDocTarget | null,
     focusedDossierTab: null as FocusedDossierTab | null,
-    focusedWorkItemNumber: null as number | null,
+    focusedWorkItem: null as WorkItemLink | null,
     composerDraftsByThread: {} as Record<string, string>,
     subtaskGroupsExpanded: {} as Record<string, boolean>,
     foldedDoneThreadsShown: false,
@@ -661,12 +663,7 @@ export const useOdkUiStore = create<OdkUiState>((set, get) => ({
 
   clearFocusedDossierTab: () => set({ focusedDossierTab: null }),
 
-  setFocusedWorkItemNumber: (num) =>
-    set((state) =>
-      state.focusedWorkItemNumber === num
-        ? state
-        : { focusedWorkItemNumber: num },
-    ),
+  setFocusedWorkItem: (link) => set({ focusedWorkItem: link }),
 
   setComposerDraft: (threadKey, next) =>
     set((state) => {
@@ -748,7 +745,7 @@ export const useOdkUiStore = create<OdkUiState>((set, get) => ({
       focusedDocTarget: null,
       focusedDossierTab: null,
       chatArtifactRequest: null,
-      focusedWorkItemNumber: null,
+      focusedWorkItem: null,
       composerDraftsByThread: {},
       actionStates: {},
       newChatOpen: false,
