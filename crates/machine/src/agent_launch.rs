@@ -607,27 +607,22 @@ mod tests {
     #[test]
     fn merge_path_entries_deduplicates_and_prefers_login_shell_entries() {
         let root = std::env::temp_dir().join(format!("offdesk-merge-path-{}", std::process::id()));
+        let usr_bin = root.join("usr-bin");
+        let sys_bin = root.join("bin");
+        let opt_user_bin = root.join("opt-user-bin");
         let bun = root.join("bun-bin");
         let missing = root.join("missing-bin");
         std::fs::create_dir_all(&bun).unwrap();
 
-        let base = std::env::join_paths([Path::new("/usr/bin"), Path::new("/bin")]).unwrap();
-        let login = std::env::join_paths([Path::new("/opt/user/bin"), Path::new("/usr/bin")])
+        let base = std::env::join_paths([&usr_bin, &sys_bin]).unwrap();
+        let login = std::env::join_paths([&opt_user_bin, &usr_bin])
             .unwrap()
             .to_string_lossy()
             .into_owned();
         let merged = merge_path_entries(Some(&base), Some(&login), &[bun.clone(), missing])
             .expect("merged PATH");
         let parts: Vec<PathBuf> = std::env::split_paths(&merged).collect();
-        assert_eq!(
-            parts,
-            vec![
-                PathBuf::from("/opt/user/bin"),
-                PathBuf::from("/usr/bin"),
-                PathBuf::from("/bin"),
-                bun,
-            ]
-        );
+        assert_eq!(parts, vec![opt_user_bin, usr_bin, sys_bin, bun]);
         let _ = std::fs::remove_dir_all(&root);
     }
 }
