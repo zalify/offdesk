@@ -140,6 +140,20 @@ pub enum BotAction {
         #[arg(long)]
         json: bool,
     },
+    /// Restart a Terminal Bot in place under the same terminal_id (wakes if hibernated)
+    Restart {
+        /// Bot @handle or id
+        bot: String,
+        /// Force restart even if stuck in hibernating/waking state
+        #[arg(long)]
+        force: bool,
+        /// Clear the saved resume/conversation session ID and start a fresh conversation in place
+        #[arg(long)]
+        fresh: bool,
+        /// Machine-readable JSON on stdout
+        #[arg(long)]
+        json: bool,
+    },
     /// Fork an existing terminal session into a new independent Terminal Bot
     Fork {
         /// Terminal session id or unique prefix
@@ -551,6 +565,9 @@ pub async fn run(client: &HubClient, action: BotAction) -> Result<(), CliError> 
         BotAction::Show { bot, json } => super::terminal_bots::show(client, bot, json).await,
         BotAction::Archive { bot, force } => super::terminal_bots::archive(client, bot, force).await,
         BotAction::Restore { bot, json } => super::terminal_bots::restore(client, bot, json).await,
+        BotAction::Restart { bot, force, fresh, json } => {
+            super::terminal_bots::restart(client, bot, force, fresh, json).await
+        }
         BotAction::Fork {
             terminal_id,
             name,

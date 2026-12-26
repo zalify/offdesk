@@ -831,6 +831,49 @@ pub async fn restore(client: &HubClient, bot: String, json_out: bool) -> Result<
     Ok(())
 }
 
+pub async fn restart(
+    client: &HubClient,
+    bot: String,
+    force: bool,
+    fresh: bool,
+    json_out: bool,
+) -> Result<(), CliError> {
+    let target = target_bot(client, Some(&bot)).await?;
+    let path = format!("/terminal-bots/{}/restart", target.id);
+    let body = json!({
+        "force": force,
+        "fresh": fresh,
+    });
+    let raw: Value = client
+        .call_bot(
+            Method::POST,
+            &path,
+            Some(&body),
+            terminal_id_from_env().as_deref(),
+        )
+        .await?;
+    if json_out {
+        super::out_line(&super::json_pretty(&raw)?);
+        return Ok(());
+    }
+    let updated = raw
+        .get("bot")
+        .cloned()
+        .and_then(|v| from_value::<TerminalBot>(v).ok())
+        .unwrap_or(target);
+    let suffix = match (fresh, force) {
+        (true, true) => " (fresh session, forced)",
+        (true, false) => " (fresh session)",
+        (false, true) => " (forced)",
+        (false, false) => "",
+    };
+    super::out_line(&format!(
+        "Restarted Bot {} (@{}) in place{}.",
+        updated.name, updated.handle, suffix
+    ));
+    Ok(())
+}
+
 pub struct ForkBotArgs {
     pub terminal_id: String,
     pub name: String,

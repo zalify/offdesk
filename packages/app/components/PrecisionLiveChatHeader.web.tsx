@@ -6,6 +6,7 @@ import {
   Globe,
   MessageSquare,
   PanelRight,
+  RotateCcw,
   Settings,
   SlidersHorizontal,
   Sparkles,
@@ -76,6 +77,11 @@ export interface PrecisionLiveChatHeaderProps {
   onOpenBrowser?: () => void;
   /** Opens or toggles the right-side Bot quick-settings drawer (shown when an active Bot is focused). */
   onToggleBotSettings?: () => void;
+  /** In-place restart for the active Bot (preserves context by default). */
+  onRestartBot?: (
+    agent: PrecisionAgentMember,
+    opts?: { force?: boolean; fresh?: boolean },
+  ) => void;
   /** Shows several conversations side by side (wide desktop windows). */
   onOpenSideBySide?: () => void;
   /** Delete / close a plain conversation or a Bot clone session (confirmed via dialog). */
@@ -121,6 +127,7 @@ export function PrecisionLiveChatHeader({
   browserCount = 0,
   onOpenBrowser,
   onToggleBotSettings,
+  onRestartBot,
   onOpenSideBySide,
   onDeleteThread,
   onStartAgentThread,
@@ -141,7 +148,8 @@ export function PrecisionLiveChatHeader({
     touch ||
       (onOpenBrowser && browserCount > 0) ||
       onOpenSideBySide ||
-      (activeAgent && !phone && onToggleBotSettings),
+      (activeAgent && !phone && onToggleBotSettings) ||
+      (activeAgent && onRestartBot),
   );
 
   return (
@@ -254,6 +262,18 @@ export function PrecisionLiveChatHeader({
                     >
                       <Settings size={14} />
                       <span>{isZh ? "智能体设置" : "Agent settings"}</span>
+                    </MenuItem>
+                  ) : null}
+                  {activeAgent && onRestartBot ? (
+                    <MenuItem
+                      data-testid="precision-header-restart-bot-item"
+                      disabled={activeAgent.machineOnline === false}
+                      onClick={() => onRestartBot(activeAgent)}
+                    >
+                      <RotateCcw size={14} />
+                      <span className="flex-1">
+                        {isZh ? "原地重启智能体" : "Restart agent in place"}
+                      </span>
                     </MenuItem>
                   ) : null}
                   {hasViewItems ? <MenuSeparator /> : null}

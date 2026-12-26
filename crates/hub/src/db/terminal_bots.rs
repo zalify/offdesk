@@ -1030,6 +1030,37 @@ pub fn set_rewound_session(
     Ok(changed > 0)
 }
 
+/// Update a Bot's saved `resume_json` and clear `agent_session_ref` on both
+/// `terminal_bots` and its primary `terminal_sessions` row so the next wake
+/// starts a fresh conversation while preserving `cwd`, `engine`, model/effort
+/// flags, dossier, memory, group memberships, and `terminal_id`.
+pub fn clear_resume_session(
+    conn: &Connection,
+    bot_id: &str,
+    terminal_id: &str,
+    resume_json: &str,
+) -> rusqlite::Result<bool> {
+    let now = now_ms();
+    let changed = conn.execute(
+        "UPDATE terminal_bots
+         SET resume_json = ?1,
+             agent_session_ref = NULL,
+             updated_at = ?2
+         WHERE id = ?3 AND archived_at IS NULL",
+        params![resume_json, now, bot_id],
+    )?;
+    if !terminal_id.trim().is_empty() {
+        let _ = conn.execute(
+            "UPDATE terminal_sessions
+             SET resume_json = ?1,
+                 agent_session_ref = NULL
+             WHERE id = ?2 AND destroyed_at IS NULL",
+            params![resume_json, terminal_id],
+        );
+    }
+    Ok(changed > 0)
+}
+
 /// Persist updated runtime target when switching a Bot to a different coding agent.
 /// Updates `engine` and `resume_json` (clearing `resume_argv`), clears `agent_session_ref`
 /// so the old engine's session id is never reused for offline transcript reading, and sets
