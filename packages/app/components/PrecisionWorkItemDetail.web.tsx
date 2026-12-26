@@ -129,21 +129,31 @@ export function PrecisionWorkItemDetail({
     return items.find((it) => it.number === itemNumber) ?? null;
   }, [itemNumber, items]);
 
+  // Hub `GET /api/work-items/{id}` resolves both UUIDs and numeric item numbers (`537`),
+  // so fetch directly by `itemNumber` even when the cached `hubWorkItems` list hasn't
+  // refreshed yet (e.g. a task just dispatched to another Bot seconds ago).
+  const detailTargetId =
+    matchedItem?.id ?? (typeof itemNumber === "number" ? String(itemNumber) : "");
+
   const detailQuery = useQuery<WorkItemDetail, Error>(
     {
-      queryKey: odkQueryKeys.hubWorkItem(matchedItem?.id ?? ""),
-      queryFn: ({ signal }) => getWorkItem(matchedItem!.id, signal),
-      enabled: Boolean(matchedItem),
+      queryKey: odkQueryKeys.hubWorkItem(detailTargetId),
+      queryFn: ({ signal }) => getWorkItem(detailTargetId, signal),
+      enabled: Boolean(detailTargetId),
       refetchInterval: DETAIL_REFRESH_MS,
+      retry: false,
     },
     odkQueryClient,
   );
-  const detail = matchedItem ? (detailQuery.data ?? null) : null;
-  const detailLoading = detailQuery.isFetching;
+  const detail = detailTargetId ? (detailQuery.data ?? null) : null;
+  const detailLoading = detailQuery.isPending || detailQuery.isFetching;
   const queryError = listQuery.error ?? detailQuery.error ?? null;
+  const isNotFoundError =
+    detailQuery.error != null &&
+    /\b404\b|not found/i.test(detailQuery.error.message || "");
   const error =
     actionError ??
-    (queryError
+    (queryError && !isNotFoundError
       ? queryError.message ||
         (isZh ? "无法加载 Hub 任务" : "Failed to load Hub work items")
       : null);
@@ -181,7 +191,13 @@ export function PrecisionWorkItemDetail({
       }
     } finally {
       setAnsweringAskId(null);
-      await Promise.all([loadList(), loadDetail(ask.item_id ?? matchedItem?.id ?? "")]);
+      await Promise.all([
+        loadList(),
+        loadDetail(ask.item_id ?? detail?.id ?? detailTargetId),
+        ...(detailTargetId && ask.item_id && ask.item_id !== detailTargetId
+          ? [loadDetail(detailTargetId)]
+          : []),
+      ]);
     }
   };
 
@@ -205,7 +221,11 @@ export function PrecisionWorkItemDetail({
       }
       setReviewNote("");
       setActionError(null);
-      await Promise.all([loadList(), loadDetail(detail.id)]);
+      await Promise.all([
+        loadList(),
+        loadDetail(detail.id),
+        ...(detailTargetId && detailTargetId !== detail.id ? [loadDetail(detailTargetId)] : []),
+      ]);
     } catch (err) {
       setActionError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -220,7 +240,10 @@ export function PrecisionWorkItemDetail({
       await commentWorkItem(detail.id, commentDraft.trim());
       setCommentDraft("");
       setActionError(null);
-      await loadDetail(detail.id);
+      await Promise.all([
+        loadDetail(detail.id),
+        ...(detailTargetId && detailTargetId !== detail.id ? [loadDetail(detailTargetId)] : []),
+      ]);
     } catch (err) {
       setActionError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -291,7 +314,7 @@ export function PrecisionWorkItemDetail({
             size="icon-xs"
             onClick={() => {
               void loadList();
-              if (matchedItem) void loadDetail(matchedItem.id);
+              if (detailTargetId) void loadDetail(detailTargetId);
             }}
             title={isZh ? "刷新" : "Refresh"}
           >
