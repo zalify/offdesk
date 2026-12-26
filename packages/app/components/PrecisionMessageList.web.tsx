@@ -33,13 +33,14 @@ import {
   ListAsks,
   ListAvatar,
   ListBody,
-  ListCount,
   ListEmpty,
   ListLoading,
   ListNotice,
+  ListPinned,
   ListRow,
   ListSection,
   NameDialog,
+  usePageFrame,
   type ActionsAt,
   type AskChoice,
   type ListTone,
@@ -56,7 +57,7 @@ import {
   type ImInboxCustomFoldersState,
   type InboxFilter,
 } from "@/lib/imInboxFolders";
-import { formatInboxTime, type ImInboxRow } from "@/lib/imInboxModel";
+import { formatChatTime, type ImInboxRow } from "@/lib/imInboxModel";
 import { moveItemInList, resolvePinnedRowKey } from "@/lib/pinnedOrder";
 import { EMPTY_THREAD_FORKS, canBranch, canUnnest, doneThreadIds, type ThreadForkMap } from "@/lib/threadForks";
 import type { ThreadLiveActivity } from "@/lib/threadLiveActivity";
@@ -167,6 +168,7 @@ export function PrecisionMessageList({
 }: PrecisionMessageListProps) {
   const { locale } = useI18n();
   const isZh = locale === "zh-CN";
+  const touch = usePageFrame().density === "touch";
   const searching = query.trim().length > 0;
   const doneIds = useMemo(
     () => doneThreadIds(threadForks, activeThreadId, nowMs),
@@ -245,7 +247,7 @@ export function PrecisionMessageList({
         testId={`message-row-${row.id}`}
         picture={<RowPicture row={row} />}
         title={row.title}
-        time={formatInboxTime(row.lastActivityMs, nowMs, isZh) || undefined}
+        time={formatChatTime(row.lastActivityMs, nowMs, isZh) || undefined}
         working={workingLabel(row, isZh)}
         meta={
           row.author
@@ -253,13 +255,8 @@ export function PrecisionMessageList({
             : row.preview || row.statusLabel
         }
         metaTone={rowTone(row)}
-        metaEnd={
-          unread > 0 ? (
-            <ListCount quiet count={unread} label={unreadLabel(unread, isZh)} />
-          ) : row.taskRef ? (
-            { label: row.taskRef }
-          ) : undefined
-        }
+        metaEnd={row.taskRef ? { label: row.taskRef } : undefined}
+        unread={{ count: unread, label: unreadLabel(unread, isZh) }}
         hint={[row.title, row.subtitle].filter(Boolean).join(" · ")}
         active={active}
         marked={highlightedRowId === row.id || rowActions?.row.id === row.id}
@@ -284,11 +281,13 @@ export function PrecisionMessageList({
   const pinnedUnread = view.pins.filter((row) => unreadOf(row) > 0).length;
   const doneFolded = collapsedMap[DONE] ?? true;
   const narrowed = searching || filter !== "all";
+  // On the phone the pinned chats begin right under the bar; 只看未读 is in the tray pulled down
+  const showChips = !touch || filter !== "all" || folders.customFolders.folders.length > 0;
   const isEmpty = !showPinned && view.rows.length === 0 && view.done.length === 0;
 
   if (loading) {
     return (
-      <ListBody testId="message-list">
+      <ListBody testId="message-list" lined>
         <ListLoading />
       </ListBody>
     );
@@ -299,6 +298,7 @@ export function PrecisionMessageList({
       <ListBody
         ref={listRef}
         testId="message-list"
+        lined
         top={
           <>
             <OfflineNotice connection={connection} onOpenConnection={onOpenConnection} />
@@ -309,7 +309,7 @@ export function PrecisionMessageList({
                   threadLiveActivityById={threadLiveActivityById}
                   onOpen={open}
                 />
-                {all.length > 0 ? (
+                {all.length > 0 && showChips ? (
                   <FilterChips
                     testId="messages"
                     label={isZh ? "看哪些对话" : "Which chats"}
@@ -325,17 +325,16 @@ export function PrecisionMessageList({
       >
         {showPinned ? (
           <>
-            <ListSection
+            <ListPinned
               testId="message-section-__pinned__"
-              label={isZh ? "置顶" : "Pinned"}
               count={view.pins.length}
               unread={pinnedUnread}
               collapsed={pinnedCollapsed}
               onToggle={() => toggleCollapsed(PINNED, pinnedCollapsed)}
             >
               {view.pins.map(renderRow)}
-            </ListSection>
-            {view.rows.length > 0 ? (
+            </ListPinned>
+            {!touch && view.rows.length > 0 ? (
               <div className="mx-3 my-1.5 h-px shrink-0 bg-border/70" aria-hidden="true" />
             ) : null}
           </>

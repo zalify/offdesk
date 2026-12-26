@@ -750,6 +750,22 @@ const WEEKDAYS_ZH = ["周日", "周一", "周二", "周三", "周四", "周五",
 const WEEKDAYS_EN = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 const MONTHS_EN = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
+/**
+ * When a chat last had a message, as chat apps say it: the clock for today, then a day. It
+ * stays the same while it is looked at.
+ */
+export function formatChatTime(atMs: number, nowMs: number, isZh: boolean): string {
+  if (!Number.isFinite(atMs) || atMs <= 0) return "";
+  if (new Date(atMs).toDateString() !== new Date(nowMs).toDateString()) {
+    // Late at night yesterday is still 昨天, not 2 小时
+    return formatInboxTime(atMs, Math.max(nowMs, atMs + 6 * 3_600_000), isZh);
+  }
+  const at = new Date(atMs);
+  const minutes = String(at.getMinutes()).padStart(2, "0");
+  if (isZh) return `${String(at.getHours()).padStart(2, "0")}:${minutes}`;
+  return `${at.getHours() % 12 || 12}:${minutes} ${at.getHours() < 12 ? "AM" : "PM"}`;
+}
+
 /** When a row last moved: 刚刚, 3 分钟, 2 小时, 昨天, 周三, 12/3. */
 export function formatInboxTime(atMs: number, nowMs: number, isZh: boolean): string {
   if (!Number.isFinite(atMs) || atMs <= 0) return "";

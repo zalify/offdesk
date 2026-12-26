@@ -14,6 +14,7 @@ import {
   ArrowLeft,
   Check,
   ChevronDown,
+  Pin,
   ChevronRight,
   Loader2,
   Maximize2,
@@ -1354,11 +1355,20 @@ export function ListTile({
   );
 }
 
+/** Rows from edge to edge, with a line between them: see `ListBody`'s `lined`. */
+const ListLinedContext = React.createContext(false);
+
+function useListLined(): boolean {
+  const lined = React.useContext(ListLinedContext);
+  return usePageFrame().density === "touch" && lined;
+}
+
 /** The scrolling part of a list. */
 export function ListBody({
   ref,
   testId,
   top,
+  lined = false,
   children,
 }: {
   /** To scroll to a row. */
@@ -1366,24 +1376,31 @@ export function ListBody({
   testId?: string;
   /** Over the rows, and scrolls with them: `ListPins`, `ListAsks`, `FilterChips`. */
   top?: React.ReactNode;
+  /**
+   * For a list of chats on the phone and the foldable, the way chat apps have it: rows from edge
+   * to edge, larger, with a line between them that starts at the name. The desktop's stay as they are.
+   */
+  lined?: boolean;
   children?: React.ReactNode;
 }) {
   return (
-    <div
-      ref={ref}
-      role={top ? undefined : "list"}
-      data-testid={testId}
-      className="flex min-h-0 flex-1 flex-col overflow-x-hidden overflow-y-auto overscroll-contain pb-2"
-    >
-      {top}
-      {top ? (
-        <div role="list" className="flex shrink-0 flex-col">
-          {children}
-        </div>
-      ) : (
-        children
-      )}
-    </div>
+    <ListLinedContext.Provider value={lined}>
+      <div
+        ref={ref}
+        role={top ? undefined : "list"}
+        data-testid={testId}
+        className="flex min-h-0 flex-1 flex-col overflow-x-hidden overflow-y-auto overscroll-contain pb-2"
+      >
+        {top}
+        {top ? (
+          <div role="list" className="flex shrink-0 flex-col">
+            {children}
+          </div>
+        ) : (
+          children
+        )}
+      </div>
+    </ListLinedContext.Provider>
   );
 }
 
@@ -1397,18 +1414,16 @@ export function ListNotice(props: React.ComponentProps<typeof NoticeBanner>) {
   );
 }
 
-/** How many are new; nothing at 0. Red, or `quiet` in a list where most rows could have one. */
+/** How many are new; nothing at 0. */
 export function ListCount({
   count,
   small = false,
-  quiet = false,
   label,
   testId,
 }: {
   count: number;
   /** On the corner of an icon. */
   small?: boolean;
-  quiet?: boolean;
   /** For screen readers: 3 条未读. */
   label?: string;
   testId?: string;
@@ -1421,12 +1436,27 @@ export function ListCount({
       aria-label={label}
       className={cn(
         "inline-flex shrink-0 items-center justify-center rounded-full px-1 font-semibold leading-none tabular-nums",
-        quiet ? "bg-foreground text-background" : "bg-danger text-white",
+        "bg-danger text-white",
         small ? "h-4 min-w-4 text-[10px]" : "h-[18px] min-w-[18px] text-[11px]",
       )}
     >
       {count > 99 ? "99+" : count}
     </span>
+  );
+}
+
+/** On the corner of a row's picture: a dot for one new thing, a number for more. */
+function ListUnread({ count, label }: { count: number; label: string }) {
+  return count > 1 ? (
+    <span className="absolute -top-1.5 -right-1.5 flex">
+      <ListCount count={count} label={label} />
+    </span>
+  ) : (
+    <span
+      role="img"
+      aria-label={label}
+      className="absolute -top-1 -right-1 size-2.5 rounded-full bg-danger"
+    />
   );
 }
 
@@ -1611,10 +1641,91 @@ export function ListSection({
   );
 }
 
+/** Pins up to this many are as quick to see as to fold away. */
+const PINNED_FOLDS_FROM = 4;
+
+/**
+ * What the person keeps on top of a `lined` list: its rows on grey, and after them the row that
+ * folds them. In a list that isn't lined, a `ListSection` 置顶.
+ */
+export function ListPinned({
+  testId,
+  count,
+  unread,
+  collapsed,
+  onToggle,
+  children,
+}: {
+  /** The row that folds them is `<testId>-heading`. */
+  testId: string;
+  count: number;
+  /** How many of them have something new. */
+  unread: number;
+  collapsed: boolean;
+  onToggle: () => void;
+  children?: React.ReactNode;
+}) {
+  const { locale } = useI18n();
+  const isZh = locale === "zh-CN";
+  const label = isZh ? "置顶" : "Pinned";
+  if (!useListLined()) {
+    return (
+      <ListSection {...{ testId, label, count, unread, collapsed, onToggle }}>{children}</ListSection>
+    );
+  }
+  return (
+    <section
+      aria-label={label}
+      data-testid={testId}
+      data-collapsed={collapsed ? "" : undefined}
+      className="flex shrink-0 flex-col bg-muted"
+    >
+      {collapsed ? null : children}
+      {collapsed || count >= PINNED_FOLDS_FROM ? (
+        <UnstyledAction
+          data-testid={`${testId}-heading`}
+          aria-expanded={!collapsed}
+          onClick={onToggle}
+          className="flex h-12 w-full items-center gap-3 px-4 text-left text-sm text-muted-foreground transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring active:bg-accent"
+        >
+          <span aria-hidden="true" className="flex w-12 shrink-0 justify-center">
+            <Pin size={18} strokeWidth={1.7} />
+          </span>
+          <span className="min-w-0 flex-1 truncate">
+            {collapsed
+              ? isZh
+                ? `${count} 个置顶对话`
+                : `${count} pinned chats`
+              : isZh
+                ? "折叠置顶对话"
+                : "Fold pinned chats"}
+          </span>
+          {collapsed ? (
+            <ListCount
+              count={unread}
+              label={isZh ? `${unread} 条未读` : `${unread} unread`}
+              testId={`${testId}-heading-unread`}
+            />
+          ) : null}
+          <ChevronDown
+            aria-hidden="true"
+            size={18}
+            strokeWidth={1.7}
+            className={cn("shrink-0", !collapsed && "rotate-180")}
+          />
+        </UnstyledAction>
+      ) : null}
+    </section>
+  );
+}
+
 const AVATAR_SIZE = {
   touch: { xs: 26, sm: 36, md: 44, lg: 54 },
   dense: { xs: 22, sm: 28, md: 32, lg: 44 },
 } as const;
+
+/** In a `lined` list. */
+const LINED_AVATAR = 48;
 
 /** A folder's name short enough for a tile: "acme-shop" → "acme". */
 export function shortPlaceName(name: string): string {
@@ -1650,7 +1761,8 @@ export function ListAvatar({
   children?: React.ReactNode;
 }) {
   const { density } = usePageFrame();
-  const px = AVATAR_SIZE[density][size];
+  const lined = useListLined();
+  const px = lined && size === "md" ? LINED_AVATAR : AVATAR_SIZE[density][size];
   const box = { width: px, height: px, borderRadius: Math.round(px * 0.27) };
   if (text !== undefined) {
     const letters = shortPlaceName(text);
@@ -1729,6 +1841,7 @@ export function ListRow({
   metaEnd,
   trailing,
   action,
+  unread,
   hint,
   ended = false,
   active = false,
@@ -1762,6 +1875,8 @@ export function ListRow({
   trailing?: React.ReactNode;
   /** At the end of the row, a `Button` of its own: 恢复. */
   action?: React.ReactNode;
+  /** Something new in it, on the corner of its `picture`: a dot for one, else how many. */
+  unread?: { count: number; label: string };
   /** Shown on hover: what the row has no room for. */
   hint?: string;
   /** Nothing is left to do about it. */
@@ -1784,6 +1899,7 @@ export function ListRow({
   const { density, split } = usePageFrame();
   const { locale } = useI18n();
   const touch = density === "touch";
+  const lined = useListLined();
   const on = split && active;
   const press = useActionsPress(onOpen ?? (() => {}), onOpenActions);
   const Body = onOpen ? UnstyledAction : "div";
@@ -1799,8 +1915,8 @@ export function ListRow({
       onMouseLeave={onHoverEnd}
       className={cn(
         "group/listrow relative flex shrink-0 items-start transition-colors",
-        touch ? "mx-2 rounded-xl" : "mx-1.5 rounded-[10px]",
-        on ? "bg-card shadow-xs/5 ring-1 ring-border" : onOpen && "hover:bg-accent active:bg-accent",
+        lined ? "" : touch ? "mx-2 rounded-xl" : "mx-1.5 rounded-[10px]",
+        on ? (lined ? "bg-foreground/10" : "bg-card shadow-xs/5 ring-1 ring-border") : onOpen && "hover:bg-accent active:bg-accent",
         marked && !on && "bg-accent",
         onOpenActions && "select-none [-webkit-touch-callout:none]",
       )}
@@ -1819,7 +1935,9 @@ export function ListRow({
               ? "gap-3 py-[9px] pr-2.5 pl-1"
               : "gap-2.5 py-2 pr-2 pl-0.5"
             : picture
-              ? touch
+              ? lined
+                ? "gap-3 px-4 py-3"
+                : touch
                 ? "gap-3 px-2.5 py-[9px]"
                 : "gap-2.5 px-2 py-2"
               : touch
@@ -1828,7 +1946,14 @@ export function ListRow({
         )}
       >
         {control ? null : picture ? (
-          picture
+          unread && unread.count > 0 ? (
+            <span className="relative flex shrink-0">
+              {picture}
+              <ListUnread {...unread} />
+            </span>
+          ) : (
+            picture
+          )
         ) : icon ? (
           <span
             aria-hidden="true"
@@ -1847,8 +1972,8 @@ export function ListRow({
           <span className="flex min-w-0 items-center gap-1.5">
             <span
               className={cn(
-                "min-w-0 truncate font-medium leading-tight",
-                touch ? "text-[15px]" : "text-[12.5px]",
+                "min-w-0 truncate leading-tight",
+                lined ? "text-[17px]" : touch ? "text-[15px] font-medium" : "text-[12.5px] font-medium",
                 ended ? "text-muted-foreground line-through" : "text-foreground",
               )}
             >
@@ -1877,7 +2002,7 @@ export function ListRow({
                 "flex min-w-0 items-center gap-2 leading-tight",
                 // As tall with a `ListCount` as without
                 picture && "min-h-[18px]",
-                touch ? "text-[13px]" : "text-[11.5px]",
+                lined ? "text-sm" : touch ? "text-[13px]" : "text-[11.5px]",
                 LIST_TONE[metaTone],
               )}
             >
@@ -1906,6 +2031,9 @@ export function ListRow({
       </Body>
       {action ? (
         <span className={cn("flex shrink-0 self-center", touch ? "pr-2.5" : "pr-2")}>{action}</span>
+      ) : null}
+      {lined ? (
+        <span aria-hidden="true" className="absolute right-0 bottom-0 left-[76px] h-px bg-border" />
       ) : null}
       {more ? (
         <IconButton
@@ -2263,6 +2391,7 @@ const LOADING_ROWS = [
 /** In place of the rows while the list loads for the first time: rows without their words. */
 export function ListLoading() {
   const touch = usePageFrame().density === "touch";
+  const lined = useListLined();
   const { locale } = useI18n();
   return (
     <div
@@ -2277,12 +2406,19 @@ export function ListLoading() {
           aria-hidden="true"
           className={cn(
             "flex shrink-0 items-center",
-            touch ? "mx-2 gap-3 px-2.5 py-[9px]" : "mx-1.5 gap-2.5 px-2 py-2",
+            lined
+              ? "gap-3 px-4 py-3"
+              : touch
+                ? "mx-2 gap-3 px-2.5 py-[9px]"
+                : "mx-1.5 gap-2.5 px-2 py-2",
           )}
           // Fades out downwards: how many there will be isn't known
           style={{ opacity: 1 - i / (LOADING_ROWS.length + 2) }}
         >
-          <Skeleton className={cn("shrink-0", touch ? "size-10 rounded-[10px]" : "size-8 rounded-lg")} />
+          <Skeleton className={cn(
+              "shrink-0",
+              lined ? "size-12 rounded-[13px]" : touch ? "size-10 rounded-[10px]" : "size-8 rounded-lg",
+            )} />
           <span className={cn("flex min-w-0 flex-1 flex-col", touch ? "gap-2" : "gap-1.5")}>
             <Skeleton className={touch ? "h-3.5" : "h-3"} style={{ width: `${title}%` }} />
             <Skeleton className={touch ? "h-3" : "h-2.5"} style={{ width: `${meta}%` }} />

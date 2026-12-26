@@ -74,7 +74,7 @@ A page is built from the named parts in `odk-ui/layout.tsx` and `odk-ui/actions.
 | `ListRow` | One thing: `icon` or `picture`, `title`, `time`, `meta` (who and when, in a `metaTone`), `trailing` (a count, a state). `working` (工作中) stands where `time` does, with three moving dots |
 | `ListTiles`, `ListTile` | In place of rows, for things told apart by how they look: two or more in a row, each a 4:3 `cover` with an `xs` `picture`, `title` and `meta` under it |
 | `ListAvatar` | A row's `picture`, `sm`, `md` or `lg`: a portrait; `text` with the tool's `mark` on the corner for a chat without an Agent; `plain` for an icon. It moves while it works (a portrait types at its desk, an icon breathes), and nothing goes round it |
-| `ListState`, `ListCount` | A word on how it is doing; how many are new (`quiet` on the rows of the message list) |
+| `ListState`, `ListCount` | A word on how it is doing; how many are new; on a row with a `picture`, its `unread` instead |
 | `ActionsMenu` | What can be done with a row, written once: `onOpenActions` gives it a place, and it is a bottom sheet after a long press on touch, a menu after a right click or ⋯ on the desktop |
 | `ActionsItem`, `ActionsGroup`, `ActionsDivider` | An icon and a verb; more of them behind one line (移入分组); a line between kinds |
 | `NameDialog` | Asks for one name: a new group, a rename |
@@ -106,7 +106,7 @@ A page is built from the named parts in `odk-ui/layout.tsx` and `odk-ui/actions.
 | `FormName`, `FormText`, `FormTool`, `FormChoice` | In a `FormPage`: its name in one line, what else there is to say, something to add or switch on, one of a few |
 | `PhonePage` | A full page over a touch screen, for the few cases `ListDetailPage` and `FormPage` don't cover |
 
-- **The message list is one flat list by time.** An Agent's own chat has the Agent's name; a task has its own name, with who is on it before the last message and its number (OFF-240) at the end of that line; a plain chat has its folder's name as its picture. Pinned and waiting ones stay in the list too. Nothing is nested.
+- **The message list is one flat list by time.** An Agent's own chat has the Agent's name; a task has its own name, with who is on it before the last message and its number (OFF-240) at the end of that line; a plain chat has its folder's name as its picture. Pinned and waiting ones stay in the list too. Nothing is nested. On the phone and the foldable it is laid out as chat apps do (`ListBody lined`): rows from edge to edge with a line between them, what is new as a red dot on the picture, the time as a clock, and the pinned ones on grey at the top with a row that folds them (`ListPinned`).
 - **A task to review is a row like any other**, in its group, with 等你审核 after its number. It is approved on its own page, in one press, and the notice takes it back. Nothing stands over the task list.
 - An Agent is an `AgentPortrait` in a row, and an `AgentFigure` where it sits at an edge (`working`, `asking`, `done`).
 - **What an Agent does now and asks is said at the composer**, once: not in the chat's bar and not as a card among the messages.

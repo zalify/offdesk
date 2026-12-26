@@ -4075,6 +4075,72 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
     });
   }
 
+  for (const screen of [
+    { name: "phone", width: 360, height: 780, scheme: "light" },
+    { name: "phone", width: 360, height: 780, scheme: "dark" },
+    { name: "foldable", width: 800, height: 900, scheme: "light" },
+  ] as const) {
+    test(`Chats run from edge to edge, the pinned ones on top fold away: ${screen.name}, ${screen.scheme}`, async ({ browser }) => {
+      const context = await browser.newContext({
+        viewport: { width: screen.width, height: screen.height },
+        locale: "zh-CN",
+        colorScheme: screen.scheme,
+        hasTouch: true,
+        isMobile: true,
+        deviceScaleFactor: 2,
+      });
+      const page = await context.newPage();
+      await setupApiMocks(page);
+      // Agents in their chats, two with something new
+      const said = (terminal_id: string, last_text: string, more = {}) => ({
+        terminal_id, status: "idle", last_text, last_role: "agent", last_at: Date.now() - 600_000, ...more,
+      });
+      const talks = [
+        said("term-4", "分镜改好了，前三秒先出产品，再切到使用场景。", { unread: true }),
+        said("term-1", "旧组件都清理完了，一共删了 42 个文件。", { unread: true }),
+        said("term-5", "原因找到了：升级时旧文件先被删掉了。"),
+        said("term-9", "连接恢复了，认证超时改成自动重试。"),
+      ];
+      await page.route(/\/api\/(terminal-)?bots(\?|$)/, (route) =>
+        route.fulfill({ json: buildMockFixture().bots.map((bot, i) => ({ ...bot, ...talks[i] })) }),
+      );
+      const pinned = ["term-3", "term-4", "term-6", "term-8"];
+      await hideFeedbackHint(page, { "pinned.threads": JSON.stringify(pinned) });
+      await page.goto(`${baseUrl}/?token=layout-guard`, { waitUntil: "networkidle" });
+      const list = page.getByTestId("message-list");
+      const section = page.getByTestId("message-section-__pinned__");
+      const row = (id: string) => page.locator(`[data-testid="message-row-${id}"][role="listitem"]`);
+      const shot = async (state: string) => {
+        if (!process.env.LAYOUT_SHOTS) return;
+        await page.screenshot({ path: path.join(process.env.LAYOUT_SHOTS, `chats-${screen.name}-${screen.scheme}-${state}.png`) });
+      };
+      await expect(section.getByRole("listitem")).toHaveCount(pinned.length);
+      await shot("open");
+      const box = (await list.boundingBox())!;
+      for (const id of ["term-3", "term-1"]) {
+        const at = (await row(id).boundingBox())!;
+        expect(at.x).toBeCloseTo(box.x, 0);
+        expect(at.width).toBeCloseTo(await list.evaluate((el) => el.clientWidth), 0);
+        expect(at.height).toBeGreaterThanOrEqual(68);
+        expect(at.height).toBeLessThanOrEqual(76);
+      }
+      // The dot is on the picture's corner, inside the row
+      for (const id of ["term-4", "term-1"]) {
+        const dot = (await row(id).getByRole("img", { name: "1 条未读" }).boundingBox())!;
+        expect(dot.x + dot.width).toBeLessThanOrEqual(box.x + 76);
+        expect(dot.y).toBeGreaterThan((await row(id).boundingBox())!.y);
+      }
+      await page.getByTestId("message-section-__pinned__-heading").click();
+      await expect(section.getByRole("listitem")).toHaveCount(0);
+      await expect(page.getByTestId("message-section-__pinned__-heading-unread")).toHaveText("1");
+      await expect(section).toContainText("4 个置顶对话");
+      await shot("folded");
+      await page.getByTestId("message-section-__pinned__-heading").click();
+      await expect(section.getByRole("listitem")).toHaveCount(pinned.length);
+      await context.close();
+    });
+  }
+
   test("Task numbers that arrive after the message list leave its names and times alone", async ({ browser }) => {
     const context = await browser.newContext({
       viewport: { width: 390, height: 844 },

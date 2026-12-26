@@ -25,6 +25,7 @@ import {
   formatLastMessagePreview,
   splitTaskRef,
   humanizeImStatus,
+  formatChatTime,
   formatInboxTime,
   nextAttentionRowAfter,
 } from "./imInboxModel";
@@ -692,6 +693,20 @@ describe("chatName", () => {
     expect(name("t4", "claude --resume abc").title).toBe("支线会话");
     expect(name("t5", "zsh", false, null)).toEqual({ title: "", isTask: false });
     expect(name("t5", "升级依赖", false, null).title).toBe("升级依赖");
+  });
+});
+
+describe("formatChatTime", () => {
+  const now = new Date(2026, 11, 25, 0, 30).getTime();
+  const at = (day: number, h: number, m: number) => new Date(2026, 11, day, h, m).getTime();
+  it("is the clock for today and a day before that, just after midnight too", () => {
+    expect(formatChatTime(at(25, 0, 9), now, true)).toBe("00:09");
+    expect(formatChatTime(at(25, 0, 9), now, false)).toBe("12:09 AM");
+    expect(formatChatTime(at(24, 23, 50), now, true)).toBe("昨天");
+    expect(formatChatTime(at(24, 9, 0), now, true)).toBe("昨天");
+    expect(formatChatTime(at(23, 23, 50), now, true)).toBe("周三");
+    expect(formatChatTime(at(3, 9, 0), now, true)).toBe("12/3");
+    expect(formatChatTime(0, now, true)).toBe("");
   });
 });
 
