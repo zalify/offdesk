@@ -41,6 +41,7 @@ import { markTerminalThread } from "@/lib/terminalThreads";
 import { setAgentAvatarPref } from "@/lib/agentAvatarPrefs";
 import {
   assignLocalTaskRef,
+  createBotSession,
   createTerminal,
   destroyTerminal,
   getBootstrap,
@@ -51,6 +52,7 @@ import {
   listSpaces,
   listTodos,
   promoteLocalTaskRefApi,
+  promptBotSession,
   renameTerminal,
   requestControl,
   type DraftInfo,
@@ -879,6 +881,8 @@ export interface ChatLaunch {
   worktree?: boolean;
   model?: string;
   effort?: string;
+  /** `"structured"` starts a native headless `agent_session` (no PTY); `"pty"` (default) starts a PTY terminal. */
+  sessionMode?: "structured" | "pty";
   asAgent?: { name: string; handle?: string; role?: string; isManager?: boolean };
 }
 
@@ -926,6 +930,20 @@ export function resolveLaunchModelAndEffort(
     return { model: cleanModel, effort: undefined };
   }
   return { model: cleanModel, effort: cleanEffort };
+}
+
+/** Format `model_id` for a structured `agent_session` (`<model>::<effort>` when both set). */
+export function resolveStructuredLaunchModelId(
+  engine: string,
+  model?: string,
+  effort?: string,
+): string | undefined {
+  const resolved = resolveLaunchModelAndEffort(engine, model, effort);
+  if (!resolved.model || resolved.model === "default") return undefined;
+  if (resolved.effort && !resolved.model.includes("::")) {
+    return `${resolved.model}::${resolved.effort}`;
+  }
+  return resolved.model;
 }
 
 export function buildAgentSessionInitialPrompt(params: {
@@ -2378,6 +2396,72 @@ export function usePrecisionHubState({
         payload.model,
         payload.effort,
       );
+
+      if (payload.sessionMode === "structured") {
+        const structuredModelId = resolveStructuredLaunchModelId(
+          payload.engine,
+          payload.model,
+          payload.effort,
+        );
+        const title =
+          payload.asAgent?.name ||
+          sanitizeAgentStartLabel(payload.label) ||
+          payload.cwd.split("/").filter(Boolean).pop() ||
+          payload.engine;
+        const session = await createBotSession(payload.machineId, {
+          agent_kind: payload.engine,
+          cwd: payload.cwd,
+          title,
+          auto_run: true,
+          model_id: structuredModelId,
+          device_id: deviceId,
+          handle: payload.asAgent?.handle,
+          persistent: payload.asAgent ? true : undefined,
+        });
+        if (payload.model || payload.effort) {
+          writeThreadComposerPrefs(session.id, {
+            ...(payload.model ? { model: payload.model } : null),
+            ...(payload.effort ? { effort: payload.effort } : null),
+          });
+        }
+        const allocated =
+          taskRefStore.getBySessionId(session.id) ??
+          taskRefStore.allocate({
+            sessionId: session.id,
+            title: session.title || title,
+            cwd: session.cwd || payload.cwd,
+            machineId: session.machine_id || payload.machineId,
+            agentKind: session.agent_kind || payload.engine,
+            status: "in-progress",
+          });
+        protectSessionRecord(allocated);
+        setHubSnapshot((prev) =>
+          prev
+            ? {
+                ...prev,
+                agent_sessions: [
+                  {
+                    ...session,
+                    current_model_id:
+                      session.current_model_id ?? structuredModelId ?? null,
+                  },
+                  ...(prev.agent_sessions ?? []).filter(
+                    (s) => s.id !== session.id,
+                  ),
+                ],
+              }
+            : prev,
+        );
+        if (payload.prompt?.trim()) {
+          void promptBotSession(payload.machineId, session.id, {
+            text: payload.prompt.trim(),
+            device_id: deviceId,
+          }).catch(() => {});
+        }
+        setActiveThreadId(session.id);
+        return session.id;
+      }
+
       const started = await startAgentRun({
         machine_id: payload.machineId,
         agent: payload.engine,

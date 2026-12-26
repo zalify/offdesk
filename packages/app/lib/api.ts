@@ -1708,9 +1708,21 @@ export interface BotSessionInfo {
   auto_run: boolean;
   acp_session_id?: string | null;
   workspace_group_id?: string | null;
+  available_models?: Array<{
+    model_id: string;
+    name: string;
+    description?: string | null;
+  }>;
   current_model_id?: string | null;
   last_event_seq: number;
   created_at_ms: number;
+}
+
+export interface OpenAgentSessionTerminalResponse {
+  terminal_id: string;
+  machine_id: string;
+  agent_kind: BotAgentKind;
+  terminal?: TerminalInfo;
 }
 
 export interface BotEventEntry {
@@ -1735,6 +1747,9 @@ export const createBotSession = (
     auto_run?: boolean;
     model_id?: string;
     device_id?: string;
+    space_id?: string;
+    handle?: string;
+    persistent?: boolean;
   },
 ) =>
   request<BotSessionInfo>(
@@ -1753,6 +1768,40 @@ export const promptBotSession = (
     `/api/machines/${encodeURIComponent(machineId)}/agent-sessions/${encodeURIComponent(sessionId)}/prompt`,
     body,
   );
+
+export const setAgentSessionModel = (
+  sessionId: string,
+  modelId: string,
+  effort?: string,
+  deviceId?: string,
+) => {
+  const effectiveDeviceId = deviceId ?? (getDeviceId() || undefined);
+  return request<void>(
+    "POST",
+    `/api/agent-sessions/${encodeURIComponent(sessionId)}/model`,
+    {
+      model_id: modelId,
+      ...(effort?.trim() ? { effort: effort.trim() } : {}),
+      ...(effectiveDeviceId ? { device_id: effectiveDeviceId } : {}),
+    },
+  );
+};
+
+export const openAgentSessionTerminal = (
+  sessionId: string,
+  options?: { deviceId?: string; cols?: number; rows?: number },
+) => {
+  const effectiveDeviceId = options?.deviceId ?? (getDeviceId() || undefined);
+  return request<OpenAgentSessionTerminalResponse>(
+    "POST",
+    `/api/agent-sessions/${encodeURIComponent(sessionId)}/open-terminal`,
+    {
+      ...(effectiveDeviceId ? { device_id: effectiveDeviceId } : {}),
+      ...(options?.cols ? { cols: options.cols } : {}),
+      ...(options?.rows ? { rows: options.rows } : {}),
+    },
+  );
+};
 
 export const cancelBotSession = (
   machineId: string,

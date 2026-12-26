@@ -140,6 +140,8 @@ export interface PrecisionChatComposerProps {
   agentBrand?: ConversationAgentBrand;
   /** Bot hibernation lifecycle state when chatting with a Bot. */
   botSleepState?: BotSleepState | null;
+  /** Optional models advertised directly by a structured `agent_session`. */
+  sessionModels?: readonly { model_id: string; name: string }[] | null;
   sessionUsage?: SessionUsageSummary | null;
   agentActivity?: ChatAgentActivity;
   queuedPrompts: readonly ChatQueuedPrompt[];
@@ -273,6 +275,7 @@ export function PrecisionChatComposer({
   isZh,
   agentBrand = "terminal",
   botSleepState = null,
+  sessionModels = null,
   sessionUsage,
   agentActivity,
   queuedPrompts,
@@ -334,10 +337,16 @@ export function PrecisionChatComposer({
   const engineBrand = resolveComposerEngineBrand(agentBrand, sessionUsage?.model);
 
   const dynamicModels = useMemo(() => {
+    if (sessionModels && sessionModels.length > 0) {
+      return sessionModels.map((m) => ({
+        id: m.model_id,
+        label: m.name || m.model_id,
+      }));
+    }
     if (!machineAgents || machineAgents.length === 0) return null;
     const targetAgent = engineBrand === "gemini" ? "antigravity" : engineBrand;
     return machineAgents.find((a) => a.agent === targetAgent)?.models ?? null;
-  }, [engineBrand, machineAgents]);
+  }, [engineBrand, machineAgents, sessionModels]);
 
   const engineSpec = useMemo(() => {
     const spec = getComposerEngineSpec(

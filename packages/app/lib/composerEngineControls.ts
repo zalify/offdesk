@@ -250,6 +250,14 @@ export function splitModelEffort(rawModel: string | null | undefined): {
   effort: string | null;
 } {
   const raw = (rawModel ?? "").trim();
+  const colonIdx = raw.indexOf("::");
+  if (colonIdx > 0 && colonIdx + 2 < raw.length) {
+    const base = raw.slice(0, colonIdx).trim();
+    const eff = raw.slice(colonIdx + 2).trim().toLowerCase();
+    if (base && eff) {
+      return { modelId: base, effort: eff };
+    }
+  }
   const lower = raw.toLowerCase();
   for (const suffix of MODEL_EFFORT_SUFFIXES) {
     if (lower.endsWith(`-${suffix}`) && raw.length > suffix.length + 1) {

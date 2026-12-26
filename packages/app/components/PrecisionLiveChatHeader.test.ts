@@ -216,4 +216,20 @@ describe("Clone-as-Entity actions in chat header", () => {
       "precision-header-more-menu",
     ]);
   });
+
+  it("renders the icon-only Open in Terminal button for structured sessions with aria-label and title", () => {
+    const html = renderHeader({
+      onOpenSessionTerminal: () => {},
+    });
+    expect(ids(html)).toEqual([
+      "precision-header-open-terminal",
+      "precision-stage-expand",
+      "precision-header-more-menu",
+    ]);
+    for (const { attrs, text } of buttons(html)) {
+      expect(text).toBe("");
+      expect(attrs).toMatch(/aria-label="[^"]+"/);
+      expect(attrs).toMatch(/title="[^"]+"/);
+    }
+  });
 });

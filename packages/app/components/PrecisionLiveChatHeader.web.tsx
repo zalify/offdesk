@@ -31,11 +31,18 @@ import {
   type DeleteChatTarget,
 } from "./PrecisionDeleteChatDialog.web";
 import {
+  Button,
   DetailBar,
   DetailBarAction,
   DetailBarMenu,
   DetailPane,
   DetailTitle,
+  Dialog,
+  DialogBody,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
   MenuItem,
   MenuSeparator,
   SegmentedControl,
@@ -100,6 +107,127 @@ export interface PrecisionLiveChatHeaderProps {
    */
   mainView?: "terminal" | "chat" | "terminal-only";
   onSelectMainView?: (view: "terminal" | "chat") => void;
+  /**
+   * Structured `agent_session` -> PTY terminal takeover handler.
+   * Clicking the header or menu trigger ALWAYS opens a confirmation Dialog first
+   * before invoking this callback.
+   */
+  onOpenSessionTerminal?: (record: LocalAgentTaskRecord) => void | Promise<void>;
+  /** Optional engine session id (`acp_session_id`) shown in the Open-in-Terminal confirmation dialog. */
+  sessionAcpId?: string | null;
+  /** True while an Open-in-Terminal takeover request is in flight. */
+  openingSessionTerminal?: boolean;
+}
+
+/** Preview of the CLI resume command explained inside the Open-in-Terminal confirmation dialog. */
+export function openSessionTerminalCommandHint(
+  agentKind?: string | null,
+  acpSessionId?: string | null,
+): string {
+  const kind = (agentKind ?? "").trim().toLowerCase();
+  const sid = acpSessionId?.trim();
+  if (kind.includes("codex")) {
+    return sid ? `codex resume ${sid}` : "codex resume";
+  }
+  if (kind.includes("antigravity") || kind === "agy" || kind.includes("gemini")) {
+    return sid ? `agy --conversation ${sid}` : "agy --conversation";
+  }
+  return sid ? `claude --resume ${sid}` : "claude --resume";
+}
+
+export interface OpenSessionTerminalDialogProps {
+  target: LocalAgentTaskRecord | null;
+  acpSessionId?: string | null;
+  opening?: boolean;
+  isZh: boolean;
+  onClose: () => void;
+  onConfirm: (record: LocalAgentTaskRecord) => void;
+}
+
+/**
+ * Secondary confirmation dialog before popping a structured `agent_session` into
+ * a raw PTY terminal resuming the exact same conversation.
+ */
+export function OpenSessionTerminalDialog({
+  target,
+  acpSessionId,
+  opening = false,
+  isZh,
+  onClose,
+  onConfirm,
+}: OpenSessionTerminalDialogProps) {
+  const commandHint = target
+    ? openSessionTerminalCommandHint(target.agentKind, acpSessionId)
+    : "";
+
+  return (
+    <Dialog
+      open={Boolean(target)}
+      onOpenChange={(open) => {
+        if (!open && !opening) onClose();
+      }}
+      data-testid="open-session-terminal-dialog"
+      maxWidth="sm"
+    >
+      <DialogHeader>
+        <DialogTitle>
+          {isZh ? "在终端中接管此对话？" : "Open this conversation in a terminal?"}
+        </DialogTitle>
+        <DialogDescription>
+          {isZh
+            ? "将在目标机器上打开一个原生 PTY 终端并恢复当前对话上下文（claude --resume / codex resume / agy --conversation），方便执行需要直接交互的命令。"
+            : "This will open a raw PTY terminal on the machine resuming this conversation (claude --resume / codex resume / agy --conversation) for direct interactive control."}
+        </DialogDescription>
+      </DialogHeader>
+      <DialogBody>
+        {target ? (
+          <div className="flex flex-col gap-1.5 rounded-lg border border-border-outline bg-background px-3 py-2.5 text-xs">
+            <div className="text-foreground-muted">
+              {isZh ? "将执行的恢复命令" : "Resume command"}
+            </div>
+            <code
+              data-testid="open-session-terminal-command"
+              className="break-all font-mono text-[12px] text-foreground"
+            >
+              {commandHint}
+            </code>
+          </div>
+        ) : null}
+      </DialogBody>
+      <DialogFooter>
+        <Button
+          variant="outline"
+          size="sm"
+          disabled={opening}
+          data-testid="open-session-terminal-cancel"
+          onClick={onClose}
+        >
+          {isZh ? "取消" : "Cancel"}
+        </Button>
+        <Button
+          variant="primary"
+          size="sm"
+          disabled={opening || !target}
+          data-testid="open-session-terminal-confirm"
+          onClick={() => {
+            if (!target) return;
+            onConfirm(target);
+          }}
+        >
+          <Terminal size={13} />
+          <span>
+            {opening
+              ? isZh
+                ? "正在打开…"
+                : "Opening…"
+              : isZh
+                ? "确认在终端中打开"
+                : "Open in Terminal"}
+          </span>
+        </Button>
+      </DialogFooter>
+    </Dialog>
+  );
 }
 
 /**
@@ -134,6 +262,9 @@ export function PrecisionLiveChatHeader({
   onForkThreadToBot,
   mainView,
   onSelectMainView,
+  onOpenSessionTerminal,
+  sessionAcpId,
+  openingSessionTerminal = false,
 }: PrecisionLiveChatHeaderProps) {
   const { locale } = useI18n();
   const isZh = locale === "zh-CN";
@@ -141,11 +272,14 @@ export function PrecisionLiveChatHeader({
   // The panel stands beside the chat; on a phone it comes over it, on the view that was asked for
   const phone = Boolean(place.onBack);
   const [deleting, setDeleting] = useState<DeleteChatTarget | null>(null);
+  const [confirmOpenTerminal, setConfirmOpenTerminal] =
+    useState<LocalAgentTaskRecord | null>(null);
 
   const canAdopt = !activeAgent && Boolean(onAdoptThread);
   const canHandoff = !activeAgent && Boolean(onHandoffThread);
   const hasViewItems = Boolean(
     touch ||
+      Boolean(onOpenSessionTerminal) ||
       (onOpenBrowser && browserCount > 0) ||
       onOpenSideBySide ||
       (activeAgent && !phone && onToggleBotSettings) ||
@@ -191,6 +325,16 @@ export function PrecisionLiveChatHeader({
                     </SegmentedControlItem>
                   </SegmentedControl>
                 ) : null}
+                {!touch && activeThread && onOpenSessionTerminal ? (
+                  <DetailBarAction
+                    label={isZh ? "在终端中打开" : "Open in Terminal"}
+                    disabled={openingSessionTerminal}
+                    data-testid="precision-header-open-terminal"
+                    onClick={() => setConfirmOpenTerminal(activeThread)}
+                  >
+                    <Terminal />
+                  </DetailBarAction>
+                ) : null}
                 {!touch && activeAgent && onStartAgentThread ? (
                   <DetailBarAction
                     label={isZh ? "新建分身" : "New clone"}
@@ -229,6 +373,16 @@ export function PrecisionLiveChatHeader({
                     >
                       <Terminal size={14} />
                       <span>{isZh ? "打开终端" : "Open terminal"}</span>
+                    </MenuItem>
+                  ) : null}
+                  {onOpenSessionTerminal ? (
+                    <MenuItem
+                      data-testid="precision-header-open-terminal-item"
+                      disabled={openingSessionTerminal}
+                      onClick={() => setConfirmOpenTerminal(activeThread)}
+                    >
+                      <Terminal size={14} />
+                      <span>{isZh ? "在终端中打开" : "Open in Terminal"}</span>
                     </MenuItem>
                   ) : null}
                   {touch && activeAgent ? (
@@ -362,6 +516,17 @@ export function PrecisionLiveChatHeader({
         target={deleting}
         onClose={() => setDeleting(null)}
         onDelete={onDeleteThread}
+      />
+      <OpenSessionTerminalDialog
+        target={confirmOpenTerminal}
+        acpSessionId={sessionAcpId}
+        opening={openingSessionTerminal}
+        isZh={isZh}
+        onClose={() => setConfirmOpenTerminal(null)}
+        onConfirm={(record) => {
+          setConfirmOpenTerminal(null);
+          void onOpenSessionTerminal?.(record);
+        }}
       />
     </>
   );
