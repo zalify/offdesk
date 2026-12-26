@@ -1,7 +1,7 @@
 "use client";
 
 import * as React from "react";
-import { Search } from "lucide-react";
+import { Search, X } from "lucide-react";
 import {
   Button as CossButton,
   buttonVariants,
@@ -142,24 +142,81 @@ export const InputGroupInput = CossInputGroupInput;
 
 export interface SearchInputProps extends Omit<CossInputProps, "type"> {
   groupClassName?: string;
+  /** Called when the inline clear (`×`) button is clicked. Falls back to dispatching an empty `onChange`. */
+  onClear?: () => void;
+  /** Accessible label for the inline clear (`×`) button. */
+  clearLabel?: string;
 }
 
 /**
  * ODK SearchInput — standardized search field backed by official Coss UI
  * `InputGroup` + `InputGroupAddon` + `InputGroupInput`.
- * Replaces all hand-positioned `<Search className="absolute" /> + <Input />` hacks.
+ * Replaces all hand-positioned `<Search className="absolute" /> + <Input />` hacks
+ * and automatically renders an inline clear (`×`) button whenever the field has text.
  */
 export function SearchInput({
   size = "sm",
   groupClassName,
+  onClear,
+  clearLabel = "Clear search",
+  className,
   ...props
 }: SearchInputProps): React.ReactElement {
+  const inputRef = React.useRef<HTMLInputElement | null>(null);
+  const hasValue = typeof props.value === "string" && props.value.length > 0;
+  const canClear = hasValue && !props.disabled && Boolean(onClear || props.onChange);
+  const baseTestId = (props as Record<string, unknown>)["data-testid"];
+  const clearTestId =
+    typeof baseTestId === "string" && baseTestId.length > 0
+      ? `${baseTestId}-clear`
+      : undefined;
+
+  const handleClear = () => {
+    if (onClear) {
+      onClear();
+    } else if (props.onChange) {
+      const target = inputRef.current ?? ({ value: "" } as HTMLInputElement);
+      const synthetic = {
+        target: Object.assign(Object.create(target), { value: "" }),
+        currentTarget: Object.assign(Object.create(target), { value: "" }),
+        preventBaseUIHandler: () => {},
+      } as Parameters<NonNullable<SearchInputProps["onChange"]>>[0];
+      props.onChange(synthetic);
+    }
+    inputRef.current?.focus();
+  };
+
   return (
     <InputGroup className={groupClassName}>
       <CossInputGroupAddon align="inline-start" className="text-muted-foreground">
         <Search className="size-3.5" strokeWidth={1.8} />
       </CossInputGroupAddon>
-      <CossInputGroupInput type="search" size={size} {...props} />
+      <CossInputGroupInput
+        ref={inputRef}
+        type="search"
+        size={size}
+        className={cn(
+          "[&::-webkit-search-cancel-button]:appearance-none [&::-webkit-search-cancel-button]:hidden",
+          className,
+        )}
+        {...props}
+      />
+      {canClear ? (
+        <CossInputGroupAddon align="inline-end" className="pr-1">
+          <IconButton
+            type="button"
+            variant="ghost"
+            size="icon-xs"
+            aria-label={clearLabel}
+            data-testid={clearTestId}
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={handleClear}
+            className="size-6 rounded-full text-muted-foreground hover:text-foreground"
+          >
+            <X className="size-3.5" strokeWidth={2} />
+          </IconButton>
+        </CossInputGroupAddon>
+      ) : null}
     </InputGroup>
   );
 }

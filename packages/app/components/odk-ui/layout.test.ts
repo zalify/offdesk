@@ -259,3 +259,41 @@ describe("ListRowMenu", () => {
     expect(row()).toMatch(/text-danger[^>]*>昨天/);
   });
 });
+
+describe("ListHeader search controls", () => {
+  it("renders inline clear button and Cancel action when a search query is active", () => {
+    const html = render(
+      createElement(ListHeader, {
+        testId: "messages",
+        title: "消息",
+        search: {
+          label: "搜索对话、智能体",
+          query: "自动回复",
+          onQueryChange: noop,
+        },
+      }),
+      PHONE,
+    );
+    expect(html).toContain('data-testid="messages-search"');
+    expect(html).toContain('data-testid="messages-search-clear"');
+    expect(html).toContain('data-testid="messages-search-cancel"');
+    expect(html).toContain("取消");
+  });
+
+  it("hides the search field and clear controls when closed with empty query", () => {
+    const html = render(
+      createElement(ListHeader, {
+        testId: "messages",
+        title: "消息",
+        search: {
+          label: "搜索对话、智能体",
+          query: "",
+          onQueryChange: noop,
+        },
+      }),
+      PHONE,
+    );
+    expect(html).not.toContain('data-testid="messages-search-clear"');
+    expect(html).not.toContain('data-testid="messages-search-cancel"');
+  });
+});
