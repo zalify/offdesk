@@ -1554,6 +1554,8 @@ export function PrecisionWorkbench({
           onNewAgent={onNewAgent}
           onStartAgentThread={onStartAgentSession}
           agents={agents}
+          hubLoading={hubLoading}
+          spaces={spaces}
           threadLiveActivityById={threadLiveActivityById}
           threadForks={threadForks}
           unifiedSpaces={unifiedSpaces}
@@ -1568,7 +1570,10 @@ export function PrecisionWorkbench({
           activeSpaceId={activeSpaceId}
           onSelectSpace={onSelectSpace ? handleSelectSpace : undefined}
           onCreateSpace={onCreateSpace}
+          onMoveAgentToSpace={onMoveAgentToSpace}
           cloudSignedIn={cloudSignedIn}
+          onPromoteSpaceToCloud={onPromoteSpaceToCloud}
+          cloudTeamMembers={cloudTeamMembers}
           onSelectAgent={onSelectAgent}
           onAdoptThread={onAdoptThread}
           onForkThreadToBot={onForkThreadToBot}
