@@ -441,9 +441,10 @@ impl MachineManager {
 
     /// Persist an `AgentEvent::UserMessage` on `session_id` (advancing `last_event_seq` by 1)
     /// and broadcast it to live browser & SSE subscribers.
-    /// Must be called AFTER `ensure_structured_session_running` (which passes the pre-message
-    /// `initial_seq`) and BEFORE sending `HubToMachine::AgentSessionPrompt`, so the node's
-    /// echoed `UserMessage` lands at the exact same `seq` and is cleanly deduplicated.
+    /// Seeds `last_machine_agent_seq` at the pre-injection watermark and records the
+    /// prompt text in `hub_persisted_user_messages` so overlapping prompts never cause
+    /// machine replies to collide with Hub-allocated sequence numbers or duplicate
+    /// user bubbles.
     pub(crate) fn persist_and_broadcast_user_message(&self, user_id: &str, session_id: &str, text: &str) {
         let event = AgentEvent::UserMessage {
             text: text.to_string(),
@@ -457,6 +458,11 @@ impl MachineManager {
                 .ok()
                 .flatten()
                 .unwrap_or(0);
+            self.last_machine_agent_seq
+                .lock()
+                .unwrap()
+                .entry(session_id.to_string())
+                .or_insert(last_seq);
             let next_seq = last_seq + 1;
             if agent_sessions::insert_event(&conn, session_id, next_seq, &event_json).is_err() {
                 return;
@@ -464,6 +470,14 @@ impl MachineManager {
             let _ = agent_sessions::bump_last_event_seq(&conn, session_id, next_seq);
             next_seq
         };
+        {
+            let mut pending = self.hub_persisted_user_messages.lock().unwrap();
+            let queue = pending.entry(session_id.to_string()).or_default();
+            if queue.len() >= 64 {
+                queue.pop_front();
+            }
+            queue.push_back(text.to_string());
+        }
         if let Ok(event_value) = serde_json::to_value(&event) {
             let _ = self.agent_session_event_tx.send(AgentSessionLiveEvent::Event {
                 session_id: session_id.to_string(),

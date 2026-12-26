@@ -622,6 +622,15 @@ pub struct MachineManager {
     /// Derived Vault encryption key set once at Hub startup so background structured
     /// session resumes can resolve project Vault secrets alongside `OFFDESK_TERMINAL_ID`.
     vault_key: std::sync::OnceLock<[u8; 32]>,
+    /// Highest machine-assigned `AgentSessionEvent.seq` observed per structured
+    /// `session_id`. Kept separate from DB `last_event_seq` so Hub-synthesized
+    /// `persist_and_broadcast_user_message` writes never cause real machine
+    /// replies (`AgentMessageChunk`, `TurnEnded`, etc.) to collide and be dropped.
+    last_machine_agent_seq: Arc<std::sync::Mutex<HashMap<String, u64>>>,
+    /// FIFO queue of `UserMessage` texts pre-persisted by Hub per `session_id`,
+    /// used to suppress the node's echoed `AgentEvent::UserMessage` without
+    /// relying on fragile sequence-number collisions.
+    hub_persisted_user_messages: Arc<std::sync::Mutex<HashMap<String, VecDeque<String>>>>,
 }
 
 impl MachineManager {
@@ -735,6 +744,8 @@ impl MachineManager {
             agent_session_disconnect_grace: Arc::new(std::sync::Mutex::new(HashMap::new())),
             agent_session_disconnect_grace_duration: Duration::from_secs(60),
             vault_key: std::sync::OnceLock::new(),
+            last_machine_agent_seq: Arc::new(std::sync::Mutex::new(HashMap::new())),
+            hub_persisted_user_messages: Arc::new(std::sync::Mutex::new(HashMap::new())),
         }
     }
 
@@ -3070,6 +3081,33 @@ impl MachineManager {
     /// per-attach WS handler to forward `OpenAttach` / `CloseAttach` /
     /// `AttachInput` etc. without each variant needing its own helper.
     pub async fn send_to_machine(&self, machine_id: &str, msg: HubToMachine) -> Result<(), String> {
+        match &msg {
+            HubToMachine::AgentSessionStart {
+                session_id,
+                initial_seq,
+                ..
+            } => {
+                self.last_machine_agent_seq
+                    .lock()
+                    .unwrap()
+                    .insert(session_id.clone(), initial_seq.unwrap_or(0));
+                self.hub_persisted_user_messages
+                    .lock()
+                    .unwrap()
+                    .remove(session_id);
+            }
+            HubToMachine::AgentSessionKill { session_id } => {
+                self.last_machine_agent_seq
+                    .lock()
+                    .unwrap()
+                    .remove(session_id);
+                self.hub_persisted_user_messages
+                    .lock()
+                    .unwrap()
+                    .remove(session_id);
+            }
+            _ => {}
+        }
         let cmd_tx = {
             let machines = self.machines.lock().await;
             let Some(conn) = machines.get(machine_id) else {
@@ -4700,7 +4738,7 @@ impl MachineManager {
             }
             MachineToHub::AgentSessionEvent {
                 session_id,
-                seq,
+                seq: machine_seq,
                 event,
             } => {
                 let Ok(db_conn) = self.db.get() else {
@@ -4715,11 +4753,38 @@ impl MachineManager {
                         return;
                     }
                 };
-                // A resumed session restarts its seq at 1; events at or below
-                // the stored watermark are already in the log.
-                if seq <= row.last_event_seq.max(0) as u64 {
+                // Deduplicate machine replays using the machine's own sequence
+                // watermark (separate from DB `last_event_seq`, which Hub also
+                // advances when pre-persisting `UserMessage` events).
+                let is_replay = {
+                    let mut watermarks = self.last_machine_agent_seq.lock().unwrap();
+                    let floor = watermarks
+                        .entry(session_id.clone())
+                        .or_insert_with(|| row.last_event_seq.max(0) as u64);
+                    if machine_seq <= *floor {
+                        true
+                    } else {
+                        *floor = machine_seq;
+                        false
+                    }
+                };
+                if is_replay {
                     return;
                 }
+                // Suppress echoed `UserMessage` already persisted & broadcast by Hub.
+                if let offdesk_protocol::AgentEvent::UserMessage { text } = &event {
+                    let mut pending = self.hub_persisted_user_messages.lock().unwrap();
+                    if let Some(q) = pending.get_mut(&session_id) {
+                        if q.front().is_some_and(|queued| queued == text) {
+                            q.pop_front();
+                            if q.is_empty() {
+                                pending.remove(&session_id);
+                            }
+                            return;
+                        }
+                    }
+                }
+                let stored_seq = machine_seq.max((row.last_event_seq.max(0) as u64) + 1);
                 let event_json = match serde_json::to_string(&event) {
                     Ok(json) => json,
                     Err(e) => {
@@ -4727,21 +4792,26 @@ impl MachineManager {
                         return;
                     }
                 };
-                if let Err(e) =
-                    crate::db::agent_sessions::insert_event(&db_conn, &session_id, seq, &event_json)
-                {
+                if let Err(e) = crate::db::agent_sessions::insert_event(
+                    &db_conn,
+                    &session_id,
+                    stored_seq,
+                    &event_json,
+                ) {
                     tracing::warn!("Failed to persist agent session event: {}", e);
                     return;
                 }
-                if let Err(e) =
-                    crate::db::agent_sessions::bump_last_event_seq(&db_conn, &session_id, seq)
-                {
+                if let Err(e) = crate::db::agent_sessions::bump_last_event_seq(
+                    &db_conn,
+                    &session_id,
+                    stored_seq,
+                ) {
                     tracing::warn!("Failed to bump agent session event seq: {}", e);
                 }
                 if let Ok(event_value) = serde_json::to_value(&event) {
                     let _ = self.agent_session_event_tx.send(AgentSessionLiveEvent::Event {
                         session_id: session_id.clone(),
-                        seq,
+                        seq: stored_seq,
                         event: event_value,
                     });
                 }
@@ -4749,7 +4819,7 @@ impl MachineManager {
                     Some(row.user_id.clone()),
                     BrowserEvent::AgentSessionEvent {
                         session_id: session_id.clone(),
-                        seq,
+                        seq: stored_seq,
                         event: event.clone(),
                     },
                 );
@@ -4879,6 +4949,14 @@ impl MachineManager {
                 }
             }
             MachineToHub::AgentSessionExited { session_id, reason } => {
+                self.last_machine_agent_seq
+                    .lock()
+                    .unwrap()
+                    .remove(&session_id);
+                self.hub_persisted_user_messages
+                    .lock()
+                    .unwrap()
+                    .remove(&session_id);
                 tracing::info!(
                     session_id = %session_id,
                     reason = %reason,
@@ -10683,5 +10761,91 @@ mod tests {
             assert_eq!(evs.len(), 2);
             assert!(evs[1].1.contains(r#""type":"error""#));
         }
+    }
+
+    #[tokio::test]
+    async fn overlapping_hub_user_messages_never_drop_machine_agent_replies() {
+        let db = test_db();
+        let manager = MachineManager::new(db.clone());
+        {
+            let conn = db.get().unwrap();
+            crate::db::users::create_user(&conn, "u-seq", "test", "u-seq", "Seq", None, "admin").unwrap();
+            crate::db::machines::ensure_machine_for_user(
+                &conn,
+                "m-seq",
+                "u-seq",
+                "Mac",
+                Some("linux"),
+                Some("/tmp"),
+            )
+            .unwrap();
+            crate::db::agent_sessions::insert_session(
+                &conn,
+                "sess-seq",
+                "u-seq",
+                "m-seq",
+                offdesk_protocol::AgentKind::Antigravity,
+                "/tmp",
+                "Seq Test",
+                offdesk_protocol::AgentSessionStatus::Idle,
+                true,
+                None,
+                None,
+            )
+            .unwrap();
+        }
+
+        // Hub pre-persists TWO overlapping prompts before the machine finishes turn 1.
+        manager.persist_and_broadcast_user_message("u-seq", "sess-seq", "P1");
+        manager.persist_and_broadcast_user_message("u-seq", "sess-seq", "P2");
+
+        // Machine starts at seq=0 and streams Turn 1 then Turn 2 (echoing UserMessage).
+        for (seq, event) in [
+            (1, offdesk_protocol::AgentEvent::UserMessage { text: "P1".into() }),
+            (2, offdesk_protocol::AgentEvent::AgentMessageChunk { text: "REPLY_1".into() }),
+            (3, offdesk_protocol::AgentEvent::TurnEnded { stop_reason: "end_turn".into() }),
+            (4, offdesk_protocol::AgentEvent::UserMessage { text: "P2".into() }),
+            (5, offdesk_protocol::AgentEvent::AgentMessageChunk { text: "REPLY_2".into() }),
+            (6, offdesk_protocol::AgentEvent::TurnEnded { stop_reason: "end_turn".into() }),
+            // Simulate a reconnect replay of seq=5: must be deduplicated cleanly.
+            (5, offdesk_protocol::AgentEvent::AgentMessageChunk { text: "REPLY_2".into() }),
+        ] {
+            manager
+                .handle_machine_message(
+                    "m-seq",
+                    MachineToHub::AgentSessionEvent {
+                        session_id: "sess-seq".to_string(),
+                        seq,
+                        event,
+                    },
+                )
+                .await;
+        }
+
+        let conn = db.get().unwrap();
+        let evs = crate::db::agent_sessions::events_page(&conn, "sess-seq", 0, 20).unwrap();
+        let types_and_text: Vec<String> = evs
+            .iter()
+            .map(|(_, raw)| {
+                let v: serde_json::Value = serde_json::from_str(raw).unwrap();
+                format!(
+                    "{}:{}",
+                    v["type"].as_str().unwrap_or(""),
+                    v["text"].as_str().unwrap_or("")
+                )
+            })
+            .collect();
+        assert_eq!(
+            types_and_text,
+            vec![
+                "user_message:P1",
+                "user_message:P2",
+                "agent_message_chunk:REPLY_1",
+                "turn_ended:",
+                "agent_message_chunk:REPLY_2",
+                "turn_ended:",
+            ],
+            "overlapping prompts must preserve every assistant reply with zero duplicates"
+        );
     }
 }
