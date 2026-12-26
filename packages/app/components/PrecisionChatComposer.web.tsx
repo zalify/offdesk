@@ -171,6 +171,13 @@ export interface PrecisionChatComposerProps {
     agent: PrecisionAgentMember,
     body: string,
   ) => Promise<void> | void;
+  /**
+   * Who is at it, over the box: a `PrecisionChatSeat`. It gets the button that stops the turn,
+   * when there is one to stop.
+   */
+  renderSeat?: (stop: React.ReactNode) => React.ReactNode;
+  /** What waits for the person, on top of the box: a `ComposerAsk`. */
+  ask?: React.ReactNode;
   attachNotice: string | null;
   onAttachNoticeChange: (next: string | null) => void;
   onResize?: () => void;
@@ -264,6 +271,8 @@ export function PrecisionChatComposer({
   onSteerQueuedPrompt,
   onRemoveQueuedPrompt,
   onInterrupt,
+  renderSeat,
+  ask,
   composerValue,
   onComposerChange,
   onSend,
@@ -1166,9 +1175,23 @@ export function PrecisionChatComposer({
       document.removeEventListener("pointerdown", onPointerDown, true);
     };
   }, [isPhone]);
+  const seat =
+    renderSeat?.(
+      agentActivity?.busy && !agentActivity.waking && !isSending && onInterrupt ? (
+        <ComposerStopButton
+          isZh={isZh}
+          stopping={isStopping}
+          onClick={handleStopClick}
+          data-testid="coss-composer-stop-btn"
+        />
+      ) : null,
+    ) ?? null;
+  // One row only with nothing on top of it: a figure needs a straight edge to sit at
   const compact =
     isPhone &&
     !newThread &&
+    !seat &&
+    !ask &&
     !inUse &&
     !isDragging &&
     composerValue.length === 0 &&
@@ -1321,6 +1344,7 @@ export function PrecisionChatComposer({
             </div>
           ) : null}
 
+          {seat}
           <ComposerCard
             ref={cardRef}
             compact={compact}
@@ -1337,6 +1361,8 @@ export function PrecisionChatComposer({
               if (dropped.length > 0) addFiles(dropped);
             }}
           >
+            {ask}
+
             {/* Staged Attachment Tray — crisp 56×56 squares, click to zoom with filename & size */}
             {attachments.length > 0 ? (
               <div
@@ -1777,26 +1803,15 @@ export function PrecisionChatComposer({
                     onRunSlashCommand={handleSlashCommand}
                   />
                 ) : null}
-                {agentActivity?.busy && !agentActivity?.waking && onInterrupt ? (
-                  <ComposerStopButton
-                    isZh={isZh}
-                    stopping={isStopping}
-                    secondary={canSend}
-                    onClick={handleStopClick}
-                    data-testid="coss-composer-stop-btn"
-                  />
-                ) : null}
-                {!(agentActivity?.busy && !agentActivity?.waking && !isSending && onInterrupt && !canSend) ? (
-                  <ComposerSendButton
-                    isZh={isZh}
-                    sending={isSending}
-                    disabled={!canSend}
-                    onClick={handleSubmit}
-                    data-testid={
-                      newThread ? "agent-workspace-new-session" : "coss-composer-send-btn"
-                    }
-                  />
-                ) : null}
+                <ComposerSendButton
+                  isZh={isZh}
+                  sending={isSending}
+                  disabled={!canSend}
+                  onClick={handleSubmit}
+                  data-testid={
+                    newThread ? "agent-workspace-new-session" : "coss-composer-send-btn"
+                  }
+                />
               </div>
             </ComposerActions>
           </ComposerCard>

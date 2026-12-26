@@ -8,6 +8,9 @@ import {
   Badge,
   Button,
   Checkbox,
+  ComposerAsk,
+  ComposerAskOption,
+  ComposerAskOptions,
   Radio,
   RadioGroup,
 } from "@/components/odk-ui";
@@ -29,6 +32,8 @@ export interface PrecisionQuestionCardProps {
   ) => Promise<void> | void;
   /** Sends a clean bare Enter to unstick a TUI modal if the final Submit Enter was lost over Relay/5G. */
   onNudgeConfirm?: () => Promise<void> | void;
+  /** On top of the composer, whose card is around it: one question is answered by pressing an option. */
+  atComposer?: boolean;
   /** Override stall threshold (ms) before showing the fallback recovery bar. Defaults to 4_500. */
   nudgeDelayMs?: number;
 }
@@ -55,6 +60,7 @@ export function PrecisionQuestionCard({
   resolved = false,
   onSubmitQuestions,
   onNudgeConfirm,
+  atComposer = false,
   nudgeDelayMs = 4_500,
 }: PrecisionQuestionCardProps) {
   const { locale } = useI18n();
@@ -66,6 +72,7 @@ export function PrecisionQuestionCard({
     Record<string, string[]>
   >({});
   const isBatch = questions.length > 1;
+  const pressToAnswer = atComposer && !isBatch && !questions[0]?.multi_select;
   const allAnswered =
     resolved ||
     (questions.length > 0 &&
@@ -175,8 +182,58 @@ export function PrecisionQuestionCard({
     }
   };
 
-  return (
-    <div className="flex w-full min-w-0 flex-col gap-3 rounded-xl border border-border-outline bg-surface px-3.5 py-3 shadow-2xs">
+  if (pressToAnswer && !allAnswered && questions[0]) {
+    const [question] = questions;
+    return (
+      <ComposerAsk testId="chat-ask" title={question.question}>
+        <ComposerAskOptions>
+          {question.options.map((opt, index) => (
+            <ComposerAskOption
+              key={opt.label}
+              testId={`question-option-${index}`}
+              label={opt.label}
+              detail={opt.description ?? undefined}
+              onChoose={() =>
+                void onSubmitQuestions(
+                  messageId,
+                  [question],
+                  [{ selectedIndices: [index], label: opt.label }],
+                )
+              }
+            />
+          ))}
+        </ComposerAskOptions>
+      </ComposerAsk>
+    );
+  }
+
+  const submitAll =
+    isBatch && !allAnswered ? (
+        <div
+          className={cn(
+            "flex w-full items-center justify-between gap-2",
+            !atComposer && "border-t border-border-outline/70 pt-2.5",
+          )}
+        >
+          <span className="font-mono text-[11px] text-foreground-muted">
+            {isZh
+              ? `已选择 ${readyCount} / ${questions.length} 题`
+              : `${readyCount} / ${questions.length} selected`}
+          </span>
+          <Button
+            variant="default"
+            size="xs"
+            disabled={!canSubmitBatch}
+            onClick={handleSubmitAll}
+            data-testid="question-submit-all"
+          >
+            <Send size={11} />
+            <span>{isZh ? "提交全部回答" : "Submit answers"}</span>
+          </Button>
+        </div>
+    ) : null;
+  const body = (
+    <>
       {questions.map((q, qIdx) => {
         const qKey = `${messageId}:${qIdx}`;
         const chosen = answeredQuestions[qKey];
@@ -353,25 +410,7 @@ export function PrecisionQuestionCard({
         );
       })}
 
-      {isBatch && !allAnswered ? (
-        <div className="flex items-center justify-between gap-2 border-t border-border-outline/70 pt-2.5">
-          <span className="font-mono text-[11px] text-foreground-muted">
-            {isZh
-              ? `已选择 ${readyCount} / ${questions.length} 题`
-              : `${readyCount} / ${questions.length} selected`}
-          </span>
-          <Button
-            variant="default"
-            size="xs"
-            disabled={!canSubmitBatch}
-            onClick={handleSubmitAll}
-            data-testid="question-submit-all"
-          >
-            <Send size={11} />
-            <span>{isZh ? "提交全部回答" : "Submit answers"}</span>
-          </Button>
-        </div>
-      ) : null}
+      {atComposer ? null : submitAll}
 
       {waitingAfterSubmit && (showNudge || Boolean(deliveryError)) ? (
         <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border-outline/60 pt-2">
@@ -431,6 +470,15 @@ export function PrecisionQuestionCard({
           </div>
         </div>
       ) : null}
+    </>
+  );
+  return atComposer ? (
+    <ComposerAsk testId="chat-ask" footer={submitAll}>
+      {body}
+    </ComposerAsk>
+  ) : (
+    <div className="flex w-full min-w-0 flex-col gap-3 rounded-xl border border-border-outline bg-surface px-3.5 py-3 shadow-2xs">
+      {body}
     </div>
   );
 }

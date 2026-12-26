@@ -2,8 +2,10 @@ import type { AgentRunRequest } from "@offdesk/shared";
 import type { TerminalTranscriptMessage } from "./terminalTranscriptApi";
 
 export interface ApprovalPromptPreview {
+  /** What would be done, word for word; empty when only the terminal knows. */
   command: string;
-  detail?: string;
+  /** `command` is typed into a shell. */
+  isShell: boolean;
   isFolderTrust: boolean;
 }
 
@@ -24,77 +26,47 @@ function cleanToolText(toolName: string | undefined, text: string): string {
   return trimmed;
 }
 
+const SHELL_TOOL = /^(?:bash|shell|exec|exec_command|run_command|terminal)$/i;
+
+/** "Bash: pnpm test" → the command, and that it is one. */
+export function approvalStep(prompt: string): { command: string; isShell: boolean } {
+  const match = /^([A-Za-z_]+):\s*([\s\S]+)$/.exec(prompt.trim());
+  return match && SHELL_TOOL.test(match[1])
+    ? { command: match[2], isShell: true }
+    : { command: prompt.trim(), isShell: false };
+}
+
 /**
- * Resolve the command/prompt text and neutral context note for an interactive
- * approval card (`PrecisionConfirmCard`). Prefers the Hub-provided request
- * prompt, falls back to the most recent tool invocation in the transcript, and
- * finally to a clear localized message.
+ * What a waiting approval is about. The Hub's request says it for tools with hooks; for one read
+ * off the terminal it is the last tool call of this turn.
  */
 export function resolveApprovalPromptPreview(
   request: AgentRunRequest,
   transcriptMessages: readonly TerminalTranscriptMessage[],
-  isZh: boolean,
 ): ApprovalPromptPreview {
-  const isFolderTrust = request.source === "folder_trust";
-  const explicitPrompt = request.prompt?.trim();
-  if (explicitPrompt) {
-    return {
-      command: explicitPrompt,
-      detail: isFolderTrust
-        ? isZh
-          ? "代理需要你确认信任此工作目录后才能继续执行。"
-          : "The agent needs you to trust this workspace folder before continuing."
-        : undefined,
-      isFolderTrust,
-    };
+  if (request.source === "folder_trust") {
+    return { command: request.prompt?.trim() ?? "", isShell: false, isFolderTrust: true };
   }
+  if (request.prompt?.trim()) return { ...approvalStep(request.prompt), isFolderTrust: false };
 
-  if (isFolderTrust) {
-    return {
-      command: isZh
-        ? "Yes, I trust this folder"
-        : "Yes, I trust this folder",
-      detail: isZh
-        ? "代理正在终端中等待你确认信任当前工作目录。"
-        : "The agent is waiting in the terminal for folder trust confirmation.",
-      isFolderTrust: true,
-    };
-  }
-
-  // Look back from the tail of the transcript (before any newer user turn) for
-  // the tool call that triggered this terminal confirmation prompt.
   for (let i = transcriptMessages.length - 1; i >= 0; i--) {
     const msg = transcriptMessages[i];
     if (!msg) continue;
     if (msg.role === "user") break;
-    if (msg.role === "tool") {
-      const arg = cleanToolText(msg.tool_name, msg.text);
-      const formatted = msg.tool_name
-        ? arg
-          ? `${msg.tool_name}: ${arg}`
-          : msg.tool_name
-        : arg;
-      if (formatted) {
-        return {
-          command: formatted,
-          detail: isZh
-            ? "代理正在终端中等待你确认是否允许执行此操作。"
-            : "The agent is waiting in the terminal for your approval to run this action.",
-          isFolderTrust: false,
-        };
-      }
-    }
+    if (msg.role !== "tool") continue;
+    const arg = cleanToolText(msg.tool_name, msg.text);
+    const step = [msg.tool_name, arg].filter(Boolean).join(": ");
+    if (step) return { ...approvalStep(step), isFolderTrust: false };
   }
+  return { command: "", isShell: false, isFolderTrust: false };
+}
 
-  return {
-    command: isZh
-      ? "终端正在等待你确认是否继续执行操作"
-      : "Terminal is waiting for your approval to proceed",
-    detail: isZh
-      ? "你可以直接点击下方按钮确认或拒绝，也可以打开终端查看完整提示。"
-      : "Approve or decline below, or open the terminal to inspect the full prompt.",
-    isFolderTrust: false,
-  };
+/** The question an approval comes down to, the same in the list and in the chat. */
+export function approvalQuestion(preview: ApprovalPromptPreview, isZh: boolean): string {
+  if (preview.isFolderTrust) return isZh ? "要不要信任这个文件夹？" : "Trust this folder?";
+  if (!preview.command) return isZh ? "有一步操作等你允许" : "A step needs your OK";
+  if (preview.isShell) return isZh ? "要运行这条命令，可以吗？" : "OK to run this command?";
+  return isZh ? "要做这一步，可以吗？" : "OK to do this?";
 }
 
 const MCP_ERROR_PATTERNS: readonly RegExp[] = [

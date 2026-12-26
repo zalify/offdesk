@@ -22,6 +22,7 @@ import {
   type ChatArtifactItem,
 } from "@/lib/chatArtifacts";
 import { cn } from "@/lib/cn";
+import { formatInboxTime, splitTaskRef } from "@/lib/imInboxModel";
 import type { ChatArtifactRequest } from "@/lib/odkUiStore";
 import {
   CREATABLE_OPEN_ARTIFACT_TYPES,
@@ -64,9 +65,13 @@ export interface ChatOverview {
   agent: PrecisionAgentMember | null;
   /** The agent's conversations, this one included. */
   chats: readonly BotSessionTabItem[];
+  /** The ones that are over, folded away in the message list too. */
+  doneIds?: ReadonlySet<string>;
   threads: readonly LocalAgentTaskRecord[];
   origin: ThreadOrigin | null;
   parent: LocalAgentTaskRecord | null;
+  /** What the parent is called over its own chat. */
+  parentTitle: string | null;
   derived: readonly DerivedThreadNode[];
   steps: readonly TerminalPlanStep[];
   transcriptMessages: readonly TerminalTranscriptMessage[];
@@ -236,7 +241,7 @@ function OriginRow({
 }) {
   const { origin, parent } = overview;
   if (!origin || !parent) return null;
-  const title = cleanConversationTitle(parent.title);
+  const title = overview.parentTitle ?? cleanConversationTitle(parent.title);
   return (
     <NavRow
       data-testid="precision-thread-origin-open-parent"
@@ -303,6 +308,69 @@ function DerivedRows({
 function stepProgress(steps: readonly TerminalPlanStep[]): string | null {
   if (steps.length === 0) return null;
   return `${steps.filter((s) => s.status === "completed").length}/${steps.length}`;
+}
+
+/**
+ * On an agent's own chat: what else it is on, each in a chat of its own. Nothing without any; the
+ * finished ones are in the title's menu.
+ */
+export function ChatTasksMenu({ overview, isZh }: { overview: ChatOverview; isZh: boolean }) {
+  const { chats, threads, doneIds, thread } = overview;
+  const tasks = useMemo(() => {
+    const byId = new Map(threads.map((t) => [t.id, t]));
+    return orderAgentChats(
+      chats.filter(
+        (chat) =>
+          !chat.isPrimary &&
+          chat.terminalId !== thread.id &&
+          byId.has(chat.terminalId) &&
+          !doneIds?.has(chat.terminalId),
+      ),
+      threads,
+    ).map((chat) => ({
+      ...chat,
+      title: splitTaskRef(chat.label).title,
+      at: byId.get(chat.terminalId)?.updatedAt ?? 0,
+    }));
+  }, [chats, doneIds, thread.id, threads]);
+  if (tasks.length === 0) return null;
+  const count = isZh
+    ? `${tasks.length} 个任务`
+    : `${tasks.length} ${tasks.length === 1 ? "task" : "tasks"}`;
+  return (
+    <Menu>
+      <MenuTrigger
+        render={
+          <Button variant="outline" size="sm" data-testid="precision-chat-tasks" className="mr-1" />
+        }
+      >
+        {count}
+        <ChevronDown aria-hidden="true" />
+      </MenuTrigger>
+      <MenuPopup align="end" className="max-h-[min(420px,60dvh)] w-[260px] max-w-[calc(100vw-1rem)]">
+        {tasks.map((task) => (
+          <MenuItem
+            key={task.terminalId}
+            data-testid={`precision-chat-task-${task.terminalId}`}
+            onClick={() => overview.onOpenChat(task.terminalId)}
+          >
+            <span className="min-w-0 flex-1 truncate font-medium">{task.title}</span>
+            <span className="shrink-0 text-xs text-muted-foreground">
+              {task.tone === "run"
+                ? isZh
+                  ? "进行中"
+                  : "Working"
+                : task.tone === "wa"
+                  ? isZh
+                    ? "等你"
+                    : "Needs you"
+                  : formatInboxTime(task.at, Date.now(), isZh)}
+            </span>
+          </MenuItem>
+        ))}
+      </MenuPopup>
+    </Menu>
+  );
 }
 
 /** What opens from the chat's title: the agent's other chats, related ones and the outputs. */

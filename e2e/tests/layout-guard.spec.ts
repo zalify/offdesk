@@ -1123,7 +1123,7 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
       await expect(menu).toHaveCount(0);
       await expect(title).toContainText("手机统一路由器（A）");
       await title.tap();
-      await expect(menu).toContainText("来自 ODK重构");
+      await expect(menu).toContainText("来自 ODK开发");
       await expect(menu).toContainText("路由器单测补充");
       await audit("menu-subtask");
 
@@ -1139,7 +1139,7 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
 
       await title.tap();
       await menu.locator('[data-testid="precision-thread-origin-open-parent"]').tap();
-      await expect(title).toContainText("ODK重构");
+      await expect(title).toContainText("ODK开发");
 
       // 做到哪了 opens the panel on its summary
       await title.tap();
@@ -1284,6 +1284,120 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
     await expect(page.locator('[data-testid="chat-unified-content-viewer"]')).toBeVisible();
     await context.close();
   });
+
+  for (const screen of [
+    { name: "phone", width: 360, height: 740, touch: true },
+    { name: "foldable", width: 768, height: 960, touch: true },
+    { name: "desktop", width: 1280, height: 800, touch: false },
+  ]) {
+    test(`What an agent does and asks is at the composer, on ${screen.name}`, async ({ browser }) => {
+      const context = await browser.newContext({
+        viewport: { width: screen.width, height: screen.height },
+        hasTouch: screen.touch,
+        isMobile: screen.touch,
+        locale: "zh-CN",
+      });
+      const page = await context.newPage();
+      await setupApiMocks(page);
+      await hideFeedbackHint(page);
+      const now = Date.now();
+      const run = {
+        id: "run-seat", machine_id: "m1", terminal_id: "term-11", agent: "claude", cwd: "/tmp",
+        started_at_ms: now - 60_000, updated_at_ms: now,
+      };
+      const state = { run: { ...run, status: "working", progress: { done: 0, total: 0, current: "正在改首页导航" } } as Record<string, unknown> };
+      const messages: Record<string, unknown>[] = [
+        { id: "50:0", role: "agent", text: Array(14).fill("先把上一轮的结果放在这里。").join("\n\n"), at_ms: now - 55_000 },
+        { id: "100:0", role: "user", text: "把结账从头走一遍", at_ms: now - 50_000 },
+      ];
+      const answers: unknown[] = [];
+      await page.route("**/api/bootstrap*", (route) =>
+        route.fulfill({ json: { ...buildMockFixture().bootstrap, agent_runs: [state.run] } }),
+      );
+      await page.route(/\/terminals\/term-11\/(session-view|transcript|session)/, (route) => {
+        const url = new URL(route.request().url());
+        if (!url.pathname.endsWith("/transcript")) return route.fulfill({ status: 404, body: "" });
+        const after = parseInt(url.searchParams.get("after") ?? "0");
+        return route.fulfill({ json: { found: true, messages: messages.filter((m) => parseInt(String(m.id)) > after) } });
+      });
+      await page.route(/\/requests?\/|\/answer/, (route) => {
+        if (route.request().method() === "GET") return route.fallback();
+        answers.push(route.request().postDataJSON());
+        return route.fulfill({ json: { ok: true } });
+      });
+      const become = async (next: Record<string, unknown>) => {
+        state.run = { ...run, updated_at_ms: Date.now(), ...next };
+        await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+      };
+      const audit = async (name: string) => {
+        await page.waitForTimeout(500);
+        if (process.env.LAYOUT_SHOTS) {
+          await page.screenshot({ path: path.join(process.env.LAYOUT_SHOTS, `seat-${name}-${screen.name}.png`) });
+        }
+        expect(await auditLayout(page, `${screen.name}/seat-${name}`)).toEqual([]);
+      };
+      await page.goto(`${baseUrl}/?token=layout-guard`, { waitUntil: "networkidle" });
+      await page.getByTestId("message-row-term-11").click();
+      const seat = page.getByTestId("precision-chat-seat");
+      const card = page.locator('[data-slot="composer-card"]');
+
+      // It sits right on the box, which has a straight edge for it
+      await expect(seat).toContainText("正在改首页导航");
+      await expect(page.getByTestId("coss-composer-stop-btn")).toHaveText("停下");
+      await expect(card).not.toHaveAttribute("data-compact", "");
+      const seatBox = (await seat.boundingBox())!;
+      expect(Math.abs(seatBox.y + seatBox.height - (await card.boundingBox())!.y)).toBeLessThanOrEqual(1);
+      await audit("working");
+
+      // A step to allow says what it is
+      await become({
+        status: "waiting",
+        request: { id: "rq-1", kind: "approval", prompt: "Bash: pnpm up --latest", options: [], source: "hooks", created_at_ms: now },
+      });
+      await expect(seat).toHaveText("等你允许");
+      const approval = page.getByTestId("chat-pending-approval");
+      await expect(approval).toContainText("要运行这条命令，可以吗？");
+      await expect(page.getByTestId("chat-approval-command")).toHaveText("pnpm up --latest");
+      await expect(card.locator(approval)).toBeVisible();
+      // It takes room from the messages without covering the latest one
+      expect(await distanceFromBottom(page)).toBeLessThanOrEqual(1);
+      await audit("approval");
+
+      // Many questions scroll; the button that sends the answers stays in view
+      messages.push({
+        id: "200:0", role: "tool", tool_name: "AskUserQuestion", text: "AskUserQuestion", at_ms: Date.now(),
+        questions: [1, 2, 3].map((n) => ({
+          question: `第 ${n} 个问题`,
+          multi_select: n === 1,
+          options: ["甲", "乙", "丙", "丁"].map((label) => ({ label, description: "选它会怎样" })),
+        })),
+      });
+      await become({ status: "waiting" });
+      const ask = page.getByTestId("chat-ask");
+      await expect(ask).toContainText("第 1 个问题");
+      await expect(seat).toHaveText("问你一件事");
+      await expect(page.getByTestId("question-submit-all")).toBeInViewport();
+      await expect(page.getByTestId("precision-chat-composer")).toBeInViewport();
+      expect(await distanceFromBottom(page)).toBeLessThanOrEqual(1);
+      expect((await ask.boundingBox())!.height).toBeLessThanOrEqual(screen.height * 0.45 + 1);
+      await audit("questions");
+
+      // Going on settles it. The end is said to whoever saw the work, until they write
+      messages.push({ id: "300:0", role: "agent", text: "走完了，都正常。", at_ms: Date.now() });
+      await become({ status: "working", progress: { done: 0, total: 0, current: "正在收尾" } });
+      await expect(ask).toHaveCount(0);
+      await expect(seat).toContainText("正在收尾");
+      await become({ status: "idle" });
+      await expect(seat).toHaveText("做完了");
+      await audit("done");
+      // What was asked goes back among the messages; the reply under it is what you see
+      await expect(page.getByText("走完了，都正常。")).toBeInViewport({ ratio: 1 });
+      expect(await distanceFromBottom(page)).toBeLessThanOrEqual(1);
+      await page.getByTestId("precision-chat-composer").fill("好");
+      await expect(seat).toHaveCount(0);
+      await context.close();
+    });
+  }
 
   test("Phone composer is one row until it is used, and its placeholder never wraps", async ({ browser }) => {
     const context = await browser.newContext({ viewport: { width: 360, height: 740 }, hasTouch: true, isMobile: true, locale: "en-US" });
@@ -2297,7 +2411,7 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
     // Beside the list the header is the title, 展开 and ⋯, so the title keeps its room
     await page.locator('[data-testid="message-row-term-2"] button').click();
     const chatTitle = page.locator('[data-testid="precision-chat-title"]');
-    await expect(chatTitle).toContainText("ODK重构");
+    await expect(chatTitle).toContainText("ODK开发");
     const headerText = page.locator('[data-testid="precision-header-thread-title"]').first();
     expect(await headerText.evaluate((el) => el.scrollWidth > el.clientWidth + 1)).toBe(false);
     for (const [open, label] of [
@@ -2883,7 +2997,7 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
     await chatTitle.click();
     await titleMenu.locator('[data-testid="precision-thread-origin-open-parent"]').click();
     // Back in the conversation it came from, the menu lists everything that came from it
-    await expect(chatTitle).toContainText("ODK重构");
+    await expect(chatTitle).toContainText("ODK开发");
     await chatTitle.click();
     await expect(titleMenu.locator('[data-testid="precision-derived-threads-list"]')).toBeVisible();
     await page.waitForTimeout(300);

@@ -89,10 +89,14 @@ A page is built from the named parts in `odk-ui/layout.tsx` and `odk-ui/actions.
 | `DetailTabs` | The views of a side panel, in its `DetailBar`, with how many there are in one |
 | `ConfirmDialog`, `ConfirmDeleteDialog` | Asks once before something that can't be undone; the second one before deleting |
 | `useConfirmDelete` | The same dialog for a screen's delete buttons: `confirmDelete({ title, onDelete })` on press, `confirmDeleteDialog` rendered once. Everything that deletes saved data asks; `odk-ui-architecture.test.ts` checks |
+| `ComposerDock`, `ComposerCard` | Under a chat: where the box stands, and the box |
+| `ComposerSeat` | At the box's upper edge, right before `ComposerCard`: an `AgentFigure`, what it is doing, and one action (停下). Gone when there is nothing to say |
+| `ComposerAsk`, `ComposerAskOptions`, `ComposerAskOption` | First in `ComposerCard`: what waits for the person, answered by pressing one, by the buttons in its `footer`, or by writing. A long one scrolls between its title and `footer` |
 | `PhonePage` | A full page over a phone screen, for the few cases `ListDetailPage` doesn't cover |
 
 - **The message list is one flat list by time.** An Agent's own chat has the Agent's name; a task has its own name, with who is on it before the last message and its number (OFF-240) at the end of that line; a plain chat has its folder's name as its picture. Pinned and waiting ones stay in the list too. Nothing is nested.
 - An Agent is an `AgentPortrait` in a row, and an `AgentFigure` where it sits at an edge (`working`, `asking`, `done`).
+- **What an Agent does now and asks is said at the composer**, once: not in the chat's bar and not as a card among the messages.
 - Pass icons bare (`<Plus />`): the part gives them their size.
 - See them all, on each end, on the dev server at `/examples/page-layout.html` (`packages/app/examples/page-layout.tsx`).
 - The chat's bar is `PrecisionLiveChatHeader` on every end; the shell only passes its `place`. A new chat action goes in its ⋯ once.

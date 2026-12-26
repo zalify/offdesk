@@ -161,7 +161,9 @@ function computeDueBadge(
   };
 }
 
-function resolvePrimaryThreadIdForAgent(agent: PrecisionAgentMember): string {
+export function resolvePrimaryThreadIdForAgent(
+  agent: Pick<PrecisionAgentMember, "id" | "terminalId" | "sessionIds">,
+): string {
   const tid = agent.terminalId?.trim();
   if (tid) return tid;
   const firstSession = agent.sessionIds?.find((sid) => Boolean(sid?.trim()));
@@ -238,6 +240,42 @@ export function splitTaskRef(title: string): { title: string; ref: string | null
   const tail = TRAILING_REF_RE.exec(title);
   if (tail) return { title: title.slice(0, tail.index), ref: tail[1] };
   return { title, ref: null };
+}
+
+/**
+ * What a conversation is called, the same in the list and over the chat. An agent's own chat has
+ * the agent's name; a task has its own, with its number apart; a chat without an agent keeps its
+ * title, which is empty when it is only a command or a path.
+ */
+export function chatName({
+  thread,
+  agent,
+  isPrimary,
+  isZh,
+}: {
+  thread: Pick<LocalAgentTaskRecord, "id" | "title">;
+  agent: Pick<PrecisionAgentMember, "name" | "sessionTaskRefs"> | null;
+  /** It is the agent's own chat. */
+  isPrimary: boolean;
+  isZh: boolean;
+}): { title: string; taskRef?: string; isTask: boolean } {
+  const cleaned = cleanSingleLine(cleanConversationTitle(thread.title));
+  const agentName = cleanSingleLine(agent?.name);
+  if (!agentName) {
+    return { title: isRawCliOrPathTitle(cleaned) ? "" : cleaned, isTask: false };
+  }
+  const generic =
+    !cleaned ||
+    isRawCliOrPathTitle(cleaned) ||
+    GENERIC_THREAD_TITLES.has(cleaned.toLowerCase());
+  const named = generic ? { title: "", ref: null } : splitTaskRef(cleaned);
+  const taskRef = cleanSingleLine(agent?.sessionTaskRefs?.[thread.id]) || named.ref || undefined;
+  if (isPrimary && !taskRef) return { title: agentName, isTask: false };
+  return {
+    title: named.title || (isPrimary ? agentName : taskRef || (isZh ? "支线会话" : "Sub-chat")),
+    taskRef,
+    isTask: true,
+  };
 }
 
 /** With nothing said yet: what runs there and in which folder, which beats a bare "Ready". */
@@ -357,25 +395,11 @@ export function buildImInboxRows(params: {
       ? Math.max(1, standsForAgent ? (agent?.waitingCount ?? 1) : 1)
       : 0;
 
-    const rawCleanedTitle = cleanSingleLine(cleanConversationTitle(thread.title));
-    const isRawCliOrPath = isRawCliOrPathTitle(rawCleanedTitle);
-    const isGenericTitle =
-      !rawCleanedTitle ||
-      isRawCliOrPath ||
-      GENERIC_THREAD_TITLES.has(rawCleanedTitle.toLowerCase());
-
     const agentName = cleanSingleLine(agent?.name);
     const agentRole = cleanSingleLine(agent?.role);
-    const named = isGenericTitle ? { title: "", ref: null } : splitTaskRef(rawCleanedTitle);
-    const taskRef =
-      cleanSingleLine(agent?.sessionTaskRefs?.[id]) || (agentName && named.ref) || undefined;
-    const isTask = Boolean(agentName && (taskRef || !isPrimaryForAgent));
-    const title = agentName
-      ? isTask
-        ? named.title ||
-          (isPrimaryForAgent ? agentName : taskRef || (isZh ? "支线会话" : "Sub-chat"))
-        : agentName
-      : (!isRawCliOrPath ? rawCleanedTitle : "") || thread.ref || rawCleanedTitle || id;
+    const name = chatName({ thread, agent, isPrimary: isPrimaryForAgent, isZh });
+    const { taskRef, isTask } = name;
+    const title = name.title || thread.ref || cleanSingleLine(thread.title) || id;
 
     let subtitle: string | undefined;
     if (agentName && !sameText(agentName, title)) {

@@ -18,6 +18,7 @@ import {
 } from "@/lib/precisionLiveDerivations";
 import type { TerminalBot } from "@/lib/terminalBotsApi";
 import {
+  chatName,
   buildImInboxRows,
   computeImInboxCounts,
   filterImInboxRows,
@@ -671,6 +672,26 @@ describe("nextAttentionRowAfter", () => {
     }
     expect(visited).toEqual(["t-pin-unread", "t-other-unread", "t-approval", "t-pin-unread"]);
     expect(nextAttentionRowAfter(rows.filter((r) => r.id === "t-idle"), null)).toBeNull();
+  });
+});
+
+describe("chatName", () => {
+  const agent = { name: "网站开发", sessionTaskRefs: { t2: "OFF-241" } };
+  const name = (id: string, title: string, isPrimary = false, who: typeof agent | null = agent) =>
+    chatName({ thread: { id, title }, agent: who, isPrimary, isZh: true });
+
+  it("gives an agent's own chat the agent's name", () => {
+    expect(name("t1", "随便什么标题", true)).toEqual({ title: "网站开发", isTask: false });
+  });
+  it("keeps a task's number apart from its name", () => {
+    expect(name("t2", "首页改版")).toMatchObject({ title: "首页改版", taskRef: "OFF-241" });
+    expect(name("t3", "OFF-242 结账流程")).toMatchObject({ title: "结账流程", taskRef: "OFF-242" });
+  });
+  it("falls back for a chat that has no name of its own", () => {
+    expect(name("t2", "claude --resume abc").title).toBe("OFF-241");
+    expect(name("t4", "claude --resume abc").title).toBe("支线会话");
+    expect(name("t5", "zsh", false, null)).toEqual({ title: "", isTask: false });
+    expect(name("t5", "升级依赖", false, null).title).toBe("升级依赖");
   });
 });
 

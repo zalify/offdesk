@@ -1,7 +1,8 @@
 import * as React from "react";
-import { ArrowUp, Loader2, Square } from "lucide-react";
+import { ArrowUp, Loader2 } from "lucide-react";
 import { cn } from "@/lib/cn";
 import { Button, Textarea, type TextareaProps } from "./controls";
+import { UnstyledAction } from "./patterns";
 
 /**
  * ODK Composer — the one message box for talking to an Agent. The chat page and
@@ -28,6 +29,124 @@ export const ComposerDock = React.forwardRef<
   />
 ));
 ComposerDock.displayName = "ComposerDock";
+
+/**
+ * Who the chat is with, at the composer's upper edge while there is something to say: an
+ * `AgentFigure` on its plate, what it is doing, and what can be done about it. Goes right before
+ * the `ComposerCard`.
+ */
+export function ComposerSeat({
+  testId,
+  figure,
+  action,
+  children,
+}: {
+  testId?: string;
+  figure: React.ReactNode;
+  /** One small button at the end: 停下. */
+  action?: React.ReactNode;
+  children: React.ReactNode;
+}): React.ReactElement {
+  return (
+    <div data-testid={testId} className="-mb-1.5 flex min-w-0 items-end gap-2.5 px-3.5">
+      <span aria-hidden="true" className="flex h-13 w-17 shrink-0">
+        {figure}
+      </span>
+      <div className="flex h-11 min-w-0 flex-1 items-center gap-2 text-[13.5px]">
+        <div className="flex min-w-0 flex-1 items-center gap-2">{children}</div>
+        {action}
+      </div>
+    </div>
+  );
+}
+
+/**
+ * What waits for the person, on top of the box in the same `ComposerCard`: it is answered here, or
+ * by writing something else. A long one scrolls between its title and `footer`, so the box and the
+ * buttons stay in view.
+ */
+export function ComposerAsk({
+  testId,
+  title,
+  detail,
+  footer,
+  children,
+}: {
+  testId?: string;
+  title?: React.ReactNode;
+  /** More about it, under the title. */
+  detail?: React.ReactNode;
+  /** The buttons that answer it. */
+  footer?: React.ReactNode;
+  children?: React.ReactNode;
+}): React.ReactElement {
+  return (
+    <section
+      data-testid={testId}
+      aria-live="polite"
+      className="flex max-h-[45dvh] min-w-0 flex-col gap-2.5 rounded-t-[15px] border-b border-border bg-muted/50 py-3.5"
+    >
+      {title ? (
+        <h3 className="shrink-0 px-3.5 text-[14.5px] font-semibold leading-snug text-foreground [overflow-wrap:anywhere]">
+          {title}
+        </h3>
+      ) : null}
+      {detail ? (
+        <p className="shrink-0 px-3.5 text-[13px] leading-normal text-muted-foreground [overflow-wrap:anywhere]">
+          {detail}
+        </p>
+      ) : null}
+      {children ? (
+        <div className="flex min-h-0 flex-col gap-2.5 overflow-y-auto overscroll-contain px-3.5">
+          {children}
+        </div>
+      ) : null}
+      {footer ? <div className="flex shrink-0 flex-wrap items-center gap-2 px-3.5">{footer}</div> : null}
+    </section>
+  );
+}
+
+/** Answers side by side where they fit; pressing one gives it. */
+export function ComposerAskOptions({ children }: { children: React.ReactNode }): React.ReactElement {
+  return (
+    <div className="grid shrink-0 grid-cols-[repeat(auto-fit,minmax(min(144px,100%),1fr))] gap-2">
+      {children}
+    </div>
+  );
+}
+
+export function ComposerAskOption({
+  testId,
+  label,
+  detail,
+  disabled,
+  onChoose,
+}: {
+  testId?: string;
+  label: string;
+  /** What it means. */
+  detail?: string;
+  disabled?: boolean;
+  onChoose: () => void;
+}): React.ReactElement {
+  return (
+    <UnstyledAction
+      data-testid={testId}
+      disabled={disabled}
+      onClick={onChoose}
+      className="flex min-h-11 min-w-0 flex-col justify-center rounded-[10px] border border-border bg-card px-3 py-2 text-left shadow-xs/5 transition-colors hover:border-foreground/25 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring active:bg-accent disabled:opacity-60"
+    >
+      <span className="text-[13.5px] font-semibold leading-snug text-foreground [overflow-wrap:anywhere]">
+        {label}
+      </span>
+      {detail ? (
+        <span className="mt-0.5 text-xs leading-snug text-muted-foreground [overflow-wrap:anywhere]">
+          {detail}
+        </span>
+      ) : null}
+    </UnstyledAction>
+  );
+}
 
 export interface ComposerCardProps extends React.HTMLAttributes<HTMLDivElement> {
   ref?: React.Ref<HTMLDivElement>;
@@ -171,38 +290,28 @@ export function ComposerSendButton({
   );
 }
 
-/** Stops the running turn; it stands where the send button is, and looks like it. */
+/** Stops the running turn, at the end of the `ComposerSeat`. */
 export function ComposerStopButton({
   isZh,
   stopping = false,
-  secondary = false,
   onClick,
   "data-testid": testId,
 }: {
   isZh: boolean;
   stopping?: boolean;
-  /** Beside a send button that is ready to be pressed. */
-  secondary?: boolean;
   onClick: () => void;
   "data-testid"?: string;
 }): React.ReactElement {
-  const label = stopping ? (isZh ? "停止中…" : "Stopping…") : isZh ? "停止" : "Stop";
   return (
     <Button
-      variant={secondary ? "outline" : "default"}
-      size="icon-sm"
-      className="shrink-0 rounded-full"
+      variant="outline"
+      size="sm"
+      className="shrink-0"
       data-testid={testId}
       disabled={stopping}
       onClick={onClick}
-      aria-label={label}
-      title={stopping ? label : `${label} (Esc)`}
     >
-      {stopping ? (
-        <Loader2 size={14} className="animate-spin" />
-      ) : (
-        <Square className="size-3 fill-current opacity-100" />
-      )}
+      {stopping ? (isZh ? "正在停下…" : "Stopping…") : isZh ? "停下" : "Stop"}
     </Button>
   );
 }

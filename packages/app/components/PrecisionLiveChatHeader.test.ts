@@ -107,6 +107,37 @@ describe("PrecisionLiveChatHeader (OFF-221, ODK-272)", () => {
     },
   );
 
+  it("lists an agent's tasks on its own chat only, without the finished ones", () => {
+    const threads = ["term-221", "t-a", "t-b", "t-done"].map((id) => ({ ...thread, id }));
+    const chats = threads.map(({ id }) => ({
+      terminalId: id,
+      label: `OFF-1 ${id}`,
+      isPrimary: id === "term-221",
+    }));
+    const overview = {
+      thread,
+      agent,
+      chats,
+      threads,
+      doneIds: new Set(["t-done"]),
+    } as unknown as PrecisionLiveChatHeaderProps["overview"];
+    const own = chatHeading({ thread: { ...thread, title: "claude" }, agent, isZh: true });
+    expect(own.isPrimary).toBe(true);
+    const html = renderHeader({ ...desktop, heading: own, overview });
+    expect(html).toContain('data-testid="precision-chat-tasks"');
+    expect(html).toContain("2 个任务");
+    expect(
+      renderHeader({ ...desktop, heading: { ...own, isPrimary: false }, overview }),
+    ).not.toContain('data-testid="precision-chat-tasks"');
+    expect(
+      renderHeader({
+        ...desktop,
+        heading: own,
+        overview: { ...overview!, chats: overview!.chats.slice(0, 1) },
+      }),
+    ).not.toContain('data-testid="precision-chat-tasks"');
+  });
+
   it("keeps only what is used all the time out of the ⋯ menu", () => {
     expect(ids(renderHeader(desktop))).toEqual([
       "precision-main-view-chat",

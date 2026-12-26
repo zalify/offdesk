@@ -21,7 +21,7 @@ import type {
   PrecisionAgentMember,
   PrecisionStageTab,
 } from "./PrecisionDesktopShell.web";
-import type { ChatOverview } from "./PrecisionChatSummary.web";
+import { ChatTasksMenu, type ChatOverview } from "./PrecisionChatSummary.web";
 import { PrecisionChatTitle } from "./PrecisionChatTitle.web";
 import { ChatMenuItems } from "./PrecisionChatMenuItems.web";
 import {
@@ -151,6 +151,9 @@ export function PrecisionLiveChatHeader({
           <DetailBar
             actions={
               <>
+                {heading?.isPrimary && overview ? (
+                  <ChatTasksMenu overview={overview} isZh={isZh} />
+                ) : null}
                 {activeThread && mainView && mainView !== "terminal-only" && onSelectMainView ? (
                   <SegmentedControl
                     size="sm"
