@@ -1541,6 +1541,26 @@ pub struct SessionUsageSummary {
     pub rate_limit_reset_at: Option<i64>,
 }
 
+/// Live execution state of one Antigravity Swarm worker, parsed from
+/// `<brain>/<root_id>/.system_generated/swarm/members.json`.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum SwarmMemberState {
+    Working,
+    Idle,
+    Stopped,
+}
+
+/// One non-coordinator Antigravity Swarm worker attached to a session.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SwarmMemberInfo {
+    pub name: String,
+    pub conversation_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    pub state: SwarmMemberState,
+}
+
 /// A run's conversation as the hub serves it (`GET /api/agent-runs/{id}/messages`).
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 pub struct AgentConversation {
@@ -1559,6 +1579,9 @@ pub struct AgentConversation {
     /// a read with `after`, or a node that can't read them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub has_earlier: Option<bool>,
+    /// Active / observed Antigravity Swarm workers for this session, if any.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub swarm_members: Vec<SwarmMemberInfo>,
 }
 
 /// A message for a running agent (`POST /api/agent-runs/{id}/message`): typed into its
@@ -3906,6 +3929,9 @@ pub enum MachineToHub {
         /// See `AgentConversation::has_earlier`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         has_earlier: Option<bool>,
+        /// Active / observed Antigravity Swarm workers for this session, if any.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        swarm_members: Vec<SwarmMemberInfo>,
     },
     #[serde(rename = "agent_transcript_error")]
     AgentTranscriptError { request_id: String, error: String },
@@ -3935,6 +3961,8 @@ pub enum MachineToHub {
         reset: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         usage: Option<SessionUsageSummary>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        swarm_members: Vec<SwarmMemberInfo>,
     },
     /// The end of a `RunRoutine`: `output` is the final answer (at most 16 KB) or, when
     /// `ok` is false, why it failed.
@@ -4477,6 +4505,8 @@ pub enum BrowserEvent {
         reset: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         usage: Option<SessionUsageSummary>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        swarm_members: Vec<SwarmMemberInfo>,
     },
     /// Live Second Brain (`offdesk consult`) status capsule update for an active conversation.
     #[serde(rename = "consult_progress")]
@@ -4553,6 +4583,8 @@ pub struct BrowserTranscriptDelta {
     pub reset: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub usage: Option<SessionUsageSummary>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub swarm_members: Vec<SwarmMemberInfo>,
 }
 
 /// Magic byte at the head of every per-attach binary frame. Originally
@@ -6670,6 +6702,7 @@ mod login_command_tests {
             found: true,
             reset: true,
             usage: Some(usage.clone()),
+            swarm_members: vec![],
         };
         let wire = serde_json::to_value(&delta).unwrap();
         assert_eq!(wire["type"], "agent_transcript_delta");
@@ -6685,7 +6718,8 @@ mod login_command_tests {
                 found: true,
                 reset: true,
                 usage: Some(u),
-            } if terminal_id == "term-1" && messages == vec![msg.clone()] && u == usage
+                swarm_members,
+            } if terminal_id == "term-1" && messages == vec![msg.clone()] && u == usage && swarm_members.is_empty()
         ));
 
         // Older nodes omit `reset` and `usage`
@@ -6704,7 +6738,8 @@ mod login_command_tests {
                 found: true,
                 reset: false,
                 usage: None,
-            } if terminal_id == "term-legacy" && messages.is_empty()
+                swarm_members,
+            } if terminal_id == "term-legacy" && messages.is_empty() && swarm_members.is_empty()
         ));
 
         // Wire payload omitting `found` defaults `found` to true
@@ -6731,6 +6766,7 @@ mod login_command_tests {
             messages: vec![msg.clone()],
             reset: false,
             usage: Some(usage.clone()),
+            swarm_members: vec![],
         };
         let evt_wire = serde_json::to_value(&evt).unwrap();
         assert_eq!(evt_wire["type"], "agent_transcript_delta");
@@ -6747,7 +6783,8 @@ mod login_command_tests {
                 messages,
                 reset: false,
                 usage: Some(u),
-            } if machine_id == "m-1" && terminal_id == "term-1" && messages == vec![msg.clone()] && u == usage
+                swarm_members,
+            } if machine_id == "m-1" && terminal_id == "term-1" && messages == vec![msg.clone()] && u == usage && swarm_members.is_empty()
         ));
 
         // BrowserTranscriptDelta backward compatibility
@@ -6758,6 +6795,7 @@ mod login_command_tests {
             found: true,
             reset: false,
             usage: Some(usage),
+            swarm_members: vec![],
         };
         let btd_wire = serde_json::to_value(&btd).unwrap();
         assert_eq!(btd_wire["type"], "transcript_delta");

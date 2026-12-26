@@ -146,6 +146,7 @@ import { tryOpenInAppCloudLink } from "@/lib/cloudDeepLinks";
 import { cn } from "@/lib/cn";
 import {
   parseBotAskDeliveryMessage,
+  type SwarmMemberInfo,
   type TerminalTranscriptMessage,
   type TerminalTranscriptQuestion,
 } from "@/lib/terminalTranscriptApi";
@@ -183,6 +184,7 @@ import {
 } from "./PrecisionAgentIcon.web";
 import { PrecisionMcpErrorCard } from "./PrecisionMcpErrorCard.web";
 import { ConsultStatusPill } from "./ConsultStatusPill.web";
+import { SwarmStatusStrip } from "./SwarmStatusStrip.web";
 import { BotAskCard } from "./BotAskCard.web";
 import { BotImproveDialog } from "./BotImproveDialog.web";
 import {
@@ -1350,6 +1352,7 @@ export interface PrecisionChatPaneProps {
   isLoadingTranscript: boolean;
   agentActivity?: ChatAgentActivity;
   sessionUsage?: SessionUsageSummary | null;
+  swarmMembers?: readonly SwarmMemberInfo[];
   queuedPrompts?: readonly ChatQueuedPrompt[];
   onSteerQueuedPrompt?: (id: string, body: string) => void;
   onRemoveQueuedPrompt?: (id: string) => void;
@@ -1475,6 +1478,7 @@ export function PrecisionChatPane({
   onLoadEarlierMessages,
   agentActivity,
   sessionUsage,
+  swarmMembers,
   queuedPrompts = [],
   onSteerQueuedPrompt,
   onRemoveQueuedPrompt,
@@ -3427,6 +3431,8 @@ export function PrecisionChatPane({
         botId={activeAgentId}
         isZh={isZh}
       />
+
+      <SwarmStatusStrip members={swarmMembers} isZh={isZh} />
 
       <PrecisionChatComposer
         threadKey={threadKey}

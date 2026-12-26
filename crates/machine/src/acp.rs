@@ -425,8 +425,8 @@ impl AcpManager {
         }
 
         let argv = resolve_agent_command(&self.overrides, agent_kind);
-        let spawn = tokio::process::Command::new(&argv[0])
-            .args(&argv[1..])
+        let mut cmd = tokio::process::Command::new(&argv[0]);
+        cmd.args(&argv[1..])
             .current_dir(&cwd)
             // A node started from inside a Claude Code terminal would leak
             // these into the adapter, whose nested-session guard then refuses
@@ -436,8 +436,11 @@ impl AcpManager {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
-            .kill_on_drop(true)
-            .spawn();
+            .kill_on_drop(true);
+        if agent_kind == AgentKind::Antigravity {
+            cmd.env("AGY_CLI_DISABLE_AUTO_UPDATE", "true");
+        }
+        let spawn = cmd.spawn();
 
         let mut child = match spawn {
             Ok(child) => child,

@@ -1983,6 +1983,7 @@ mod tests {
                     found: true,
                     reset: false,
                     usage: Some(usage.clone()),
+                    swarm_members: vec![],
                 },
             )
             .await;

@@ -201,6 +201,17 @@ pub fn antigravity_hook_signal(event: &str, _input: &Value) -> Option<AgentSigna
     }
 }
 
+/// The no-op stdout reply an Antigravity hook prints when it has no payload to inject.
+/// `PreToolUse` must emit empty stdout (`None`): any JSON — even `{}` — overrides
+/// Antigravity's built-in permission reviewer.
+pub fn antigravity_hook_noop_stdout(event: &str) -> Option<&'static str> {
+    if event == "PreToolUse" {
+        None
+    } else {
+        Some("{}")
+    }
+}
+
 /// The pane this process runs in, if it's inside tmux: (`$TMUX_PANE`, the socket from `$TMUX`).
 fn tmux_pane() -> Option<(String, String)> {
     let pane = std::env::var("TMUX_PANE").ok().filter(|p| !p.is_empty())?;
@@ -326,8 +337,11 @@ pub fn hook(agent: &str, event: &str, args: &[String], preferred_name: Option<&s
         }
     }
     if run_agent == RunAgent::Antigravity {
-        // Antigravity hooks must return a JSON object on stdout.
-        println!("{{}}");
+        // Antigravity hooks expect JSON on stdout EXCEPT `PreToolUse`, where any JSON
+        // (even `{}`) overrides agy's own permission reviewer.
+        if let Some(stdout) = antigravity_hook_noop_stdout(event) {
+            println!("{stdout}");
+        }
     }
 }
 
@@ -1352,6 +1366,9 @@ mod tests {
         assert_eq!(antigravity_hook_signal("PostToolUse", &json!({})), Some(AgentSignal::Working));
         assert_eq!(antigravity_hook_signal("Stop", &json!({})), Some(AgentSignal::Idle));
         assert_eq!(antigravity_hook_signal("PreToolUse", &json!({})), None);
+        assert_eq!(antigravity_hook_noop_stdout("PreToolUse"), None);
+        assert_eq!(antigravity_hook_noop_stdout("PostToolUse"), Some("{}"));
+        assert_eq!(antigravity_hook_noop_stdout("Stop"), Some("{}"));
 
         let exe = Path::new("/Users/a/.local/bin/offdesk");
         let original = r#"{

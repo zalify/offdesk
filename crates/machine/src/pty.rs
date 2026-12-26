@@ -1803,6 +1803,21 @@ impl PtyManager {
         })
     }
 
+    /// Whether an Antigravity terminal's resolved Swarm `members.json` currently
+    /// reports at least one worker in `working` state (reads cached transcript path,
+    /// zero `/proc` walks).
+    pub fn has_active_agy_swarm_workers(&self, terminal_id: &str) -> bool {
+        let path = {
+            let cache = self.transcript_cache.lock().unwrap();
+            cache.get(terminal_id).and_then(|c| {
+                (c.format == Some(crate::agent_transcript::Format::Antigravity))
+                    .then(|| c.path.clone())
+                    .flatten()
+            })
+        };
+        path.is_some_and(|p| crate::agent_transcript::has_active_agy_swarm_workers(&p))
+    }
+
     pub fn locate_agent_transcript(
         &self,
         id: &str,
@@ -2633,18 +2648,20 @@ impl PtyManager {
             .map(crate::pty_daemon::has_active_non_benign_children)
             .unwrap_or(false);
 
-        // Locate transcript file (if any) for mtime silence + active history check.
-        let transcript_path = shell_pid
-            .and_then(|pid| {
-                crate::agent_transcript::locate_with_hint(
-                    pid,
-                    Some(stored_info.title.as_str()),
-                    &processes,
-                )
-            })
-            .map(|(_, path)| path);
-        let (transcript_mtime_ms, has_active_transcript_history) = match &transcript_path {
-            Some(path) => {
+        // Locate transcript file (if any) for mtime silence + active history + Swarm check.
+        let transcript = shell_pid.and_then(|pid| {
+            crate::agent_transcript::locate_with_hint(
+                pid,
+                Some(stored_info.title.as_str()),
+                &processes,
+            )
+        });
+        let swarm_workers_active = transcript.as_ref().is_some_and(|(fmt, path)| {
+            *fmt == crate::agent_transcript::Format::Antigravity
+                && crate::agent_transcript::has_active_agy_swarm_workers(path)
+        });
+        let (transcript_mtime_ms, has_active_transcript_history) = match &transcript {
+            Some((_, path)) => {
                 let meta = std::fs::metadata(path).ok();
                 let mtime = meta
                     .as_ref()
@@ -2674,6 +2691,7 @@ impl PtyManager {
             transcript_mtime_ms,
             attention,
             agent_working,
+            swarm_workers_active,
             has_non_benign_children,
             cpu_percent,
             has_resume_command: resume.is_some(),
@@ -3136,6 +3154,7 @@ pub struct HibernatePreFlightInput {
     pub transcript_mtime_ms: Option<i64>,
     pub attention: Option<offdesk_protocol::TerminalAttention>,
     pub agent_working: bool,
+    pub swarm_workers_active: bool,
     pub has_non_benign_children: bool,
     pub cpu_percent: Option<f64>,
     pub has_resume_command: bool,
@@ -3165,6 +3184,9 @@ pub fn check_hibernate_preflight(input: &HibernatePreFlightInput) -> Result<(), 
     }
     if input.agent_working {
         return Err("agent_working");
+    }
+    if input.swarm_workers_active {
+        return Err("swarm_workers_active");
     }
     if input.has_non_benign_children {
         return Err("active_child_process");
@@ -5095,6 +5117,7 @@ mod tests {
             transcript_mtime_ms: Some(1_000_000 - HIBERNATE_MIN_PTY_QUIET_MS - 1),
             attention: None,
             agent_working: false,
+            swarm_workers_active: false,
             has_non_benign_children: false,
             cpu_percent: Some(0.2),
             has_resume_command: true,
@@ -5133,6 +5156,17 @@ mod tests {
         let mut working = base.clone();
         working.agent_working = true;
         assert_eq!(check_hibernate_preflight(&working), Err("agent_working"));
+
+        // Active Antigravity Swarm workers -> rejected when require_idle = true,
+        // allowed on explicit manual hibernate (require_idle = false)
+        let mut swarm_busy = base.clone();
+        swarm_busy.swarm_workers_active = true;
+        assert_eq!(
+            check_hibernate_preflight(&swarm_busy),
+            Err("swarm_workers_active")
+        );
+        swarm_busy.require_idle = false;
+        assert_eq!(check_hibernate_preflight(&swarm_busy), Ok(()));
 
         // Non-benign child -> rejected
         let mut child = base.clone();

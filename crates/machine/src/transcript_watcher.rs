@@ -20,7 +20,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
 
-use offdesk_protocol::{AgentMessage, MachineToHub, SessionUsageSummary};
+use offdesk_protocol::{AgentMessage, MachineToHub, SessionUsageSummary, SwarmMemberInfo};
 
 use crate::agent_transcript::{self, Format, MAX_MESSAGES};
 use crate::pty::PtyManager;
@@ -115,6 +115,9 @@ pub enum WatcherCommand {
     Invalidate { terminal_id: String },
 }
 
+/// Minimum interval between `swarm/members.json` polls when a transcript file is quiet.
+const SWARM_MEMBERS_POLL_INTERVAL: Duration = Duration::from_secs(1);
+
 /// Per-terminal tailing state cached by `TranscriptWatcher`.
 #[derive(Debug, Clone)]
 pub struct WatchedTerminal {
@@ -136,6 +139,10 @@ pub struct WatchedTerminal {
     pub pending_reset: bool,
     /// Highest Antigravity `step_index` observed so far, to detect manual `/rewind`.
     pub last_agy_step: Option<u64>,
+    /// Last observed Swarm worker snapshot for Antigravity sessions.
+    pub last_swarm_members: Vec<SwarmMemberInfo>,
+    /// Last time `swarm/members.json` was polled for this entry.
+    pub last_swarm_checked_at: Option<Instant>,
 }
 
 impl WatchedTerminal {
@@ -152,6 +159,8 @@ impl WatchedTerminal {
             total_bytes_read: 0,
             pending_reset: false,
             last_agy_step: None,
+            last_swarm_members: Vec::new(),
+            last_swarm_checked_at: None,
         }
     }
 
@@ -163,6 +172,8 @@ impl WatchedTerminal {
         self.last_seen_len = 0;
         self.last_resolved_at = None;
         self.last_agy_step = None;
+        self.last_swarm_members.clear();
+        self.last_swarm_checked_at = None;
     }
 }
 
@@ -173,6 +184,7 @@ pub struct TranscriptDelta {
     pub messages: Vec<AgentMessage>,
     pub reset: bool,
     pub usage: Option<SessionUsageSummary>,
+    pub swarm_members: Vec<SwarmMemberInfo>,
 }
 
 impl TranscriptDelta {
@@ -183,6 +195,7 @@ impl TranscriptDelta {
             found: true,
             reset: self.reset,
             usage: self.usage,
+            swarm_members: self.swarm_members,
         }
     }
 }
@@ -244,6 +257,8 @@ impl TranscriptWatcher {
                 total_bytes_read: 0,
                 pending_reset: false,
                 last_agy_step: None,
+                last_swarm_members: Vec::new(),
+                last_swarm_checked_at: None,
             },
         );
         Ok(())
@@ -331,25 +346,29 @@ impl TranscriptWatcher {
                 entry.last_resolved_at = Some(Instant::now());
 
                 if let Ok(checked) = read {
+                    entry.last_swarm_members = checked.swarm_members.clone();
+                    entry.last_swarm_checked_at = Some(Instant::now());
                     return MachineToHub::AgentTranscriptDelta {
                         terminal_id: terminal_id.to_string(),
                         messages: checked.messages,
                         found: true,
                         reset: checked.reset,
                         usage: checked.usage,
+                        swarm_members: checked.swarm_members,
                     };
                 }
             }
         }
 
         // Offline fallback (e.g. hibernated terminal) or no agent transcript yet.
-        match pty.agent_transcript_with_usage(terminal_id, after, MAX_MESSAGES) {
-            Ok(Some((messages, usage))) => MachineToHub::AgentTranscriptDelta {
+        match pty.agent_transcript_page(terminal_id, after, None, MAX_MESSAGES) {
+            Ok(Some(checked)) => MachineToHub::AgentTranscriptDelta {
                 terminal_id: terminal_id.to_string(),
-                messages,
+                messages: checked.messages,
                 found: true,
-                reset: false,
-                usage,
+                reset: checked.reset,
+                usage: checked.usage,
+                swarm_members: checked.swarm_members,
             },
             _ => MachineToHub::AgentTranscriptDelta {
                 terminal_id: terminal_id.to_string(),
@@ -357,12 +376,14 @@ impl TranscriptWatcher {
                 found: false,
                 reset: false,
                 usage: None,
+                swarm_members: Vec::new(),
             },
         }
     }
 
     /// Poll a single watched terminal using ONLY `std::fs::metadata(&path)` first.
-    /// Returns `None` with 0 bytes read when inode and length are unchanged.
+    /// Returns `None` with 0 bytes read when inode and length are unchanged (except
+    /// throttled 1s `swarm/members.json` updates for Antigravity Swarm sessions).
     pub fn poll_terminal(&mut self, terminal_id: &str) -> Option<TranscriptDelta> {
         let entry = self.entries.get_mut(terminal_id)?;
         let (Some(format), Some(path)) = (entry.format, entry.path.clone()) else {
@@ -382,8 +403,39 @@ impl TranscriptWatcher {
         let inode = file_inode(&meta);
         let len = meta.len();
 
+        let poll_swarm = |entry: &mut WatchedTerminal, force: bool| -> (Vec<SwarmMemberInfo>, bool) {
+            if format != Format::Antigravity {
+                return (Vec::new(), false);
+            }
+            let now = Instant::now();
+            if !force
+                && entry
+                    .last_swarm_checked_at
+                    .is_some_and(|at| now.saturating_duration_since(at) < SWARM_MEMBERS_POLL_INTERVAL)
+            {
+                return (entry.last_swarm_members.clone(), false);
+            }
+            entry.last_swarm_checked_at = Some(now);
+            let latest = agent_transcript::read_agy_swarm_members(&path).unwrap_or_default();
+            let changed = latest != entry.last_swarm_members;
+            if changed {
+                entry.last_swarm_members = latest.clone();
+            }
+            (latest, changed)
+        };
+
         // Fast path: completely unchanged -> 0 bytes read, 0 JSON parsed!
         if inode == entry.inode && len == entry.last_seen_len {
+            let (swarm_members, swarm_changed) = poll_swarm(entry, false);
+            if swarm_changed && !swarm_members.is_empty() {
+                return Some(TranscriptDelta {
+                    terminal_id: entry.terminal_id.clone(),
+                    messages: Vec::new(),
+                    reset: false,
+                    usage: None,
+                    swarm_members,
+                });
+            }
             return None;
         }
 
@@ -396,11 +448,13 @@ impl TranscriptWatcher {
                 Ok(res) => {
                     entry.byte_offset = res.next_offset;
                     entry.total_bytes_read = entry.total_bytes_read.saturating_add(res.bytes_read);
+                    let (swarm_members, _) = poll_swarm(entry, true);
                     return Some(TranscriptDelta {
                         terminal_id: entry.terminal_id.clone(),
                         messages: res.messages,
                         reset: true,
                         usage: res.usage,
+                        swarm_members,
                     });
                 }
                 Err(_) => {
@@ -442,11 +496,13 @@ impl TranscriptWatcher {
                         entry.last_agy_step = full.max_agy_step;
                         entry.total_bytes_read =
                             entry.total_bytes_read.saturating_add(full.bytes_read);
+                        let (swarm_members, _) = poll_swarm(entry, true);
                         return Some(TranscriptDelta {
                             terminal_id: entry.terminal_id.clone(),
                             messages: full.messages,
                             reset: true,
                             usage: full.usage,
+                            swarm_members,
                         });
                     }
                 }
@@ -469,7 +525,8 @@ impl TranscriptWatcher {
                         res.next_offset
                     };
                 entry.total_bytes_read = entry.total_bytes_read.saturating_add(res.bytes_read);
-                if res.messages.is_empty() && res.usage.is_none() {
+                let (swarm_members, swarm_changed) = poll_swarm(entry, false);
+                if res.messages.is_empty() && res.usage.is_none() && !(swarm_changed && !swarm_members.is_empty()) {
                     None
                 } else {
                     Some(TranscriptDelta {
@@ -477,6 +534,7 @@ impl TranscriptWatcher {
                         messages: res.messages,
                         reset: false,
                         usage: res.usage,
+                        swarm_members,
                     })
                 }
             }
@@ -668,11 +726,19 @@ impl TranscriptWatcher {
                 entry.byte_offset = res.next_offset;
                 entry.last_agy_step = res.max_agy_step;
                 entry.total_bytes_read = entry.total_bytes_read.saturating_add(res.bytes_read);
+                let swarm_members = if fmt == Format::Antigravity {
+                    agent_transcript::read_agy_swarm_members(&path).unwrap_or_default()
+                } else {
+                    Vec::new()
+                };
+                entry.last_swarm_members = swarm_members.clone();
+                entry.last_swarm_checked_at = Some(now);
                 return Some(TranscriptDelta {
                     terminal_id: tid.to_string(),
                     messages: res.messages,
                     reset: true,
                     usage: res.usage,
+                    swarm_members,
                 });
             }
             None
@@ -693,12 +759,20 @@ impl TranscriptWatcher {
                 entry.byte_offset = res.next_offset;
                 entry.last_agy_step = res.max_agy_step;
                 entry.total_bytes_read = entry.total_bytes_read.saturating_add(res.bytes_read);
-                if !res.messages.is_empty() || res.usage.is_some() {
+                let swarm_members = if fmt == Format::Antigravity {
+                    agent_transcript::read_agy_swarm_members(&path).unwrap_or_default()
+                } else {
+                    Vec::new()
+                };
+                entry.last_swarm_members = swarm_members.clone();
+                entry.last_swarm_checked_at = Some(now);
+                if !res.messages.is_empty() || res.usage.is_some() || !swarm_members.is_empty() {
                     return Some(TranscriptDelta {
                         terminal_id: tid.to_string(),
                         messages: res.messages,
                         reset: true,
                         usage: res.usage,
+                        swarm_members,
                     });
                 }
             } else {

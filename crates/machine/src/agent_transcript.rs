@@ -6,18 +6,21 @@
 //!
 //! Message ids are "<byte offset of the line>:<block>", so they only grow as the agent
 //! appends, and `after` reads from that line on instead of the whole file.
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::{OnceLock, RwLock};
 
 use offdesk_protocol::{
-    AgentMessage, AgentMessageRole, LastSaid, PlanStatus, PlanStep, SessionUsageSummary, TranscriptQuestion,
-    TranscriptQuestionOption,
+    AgentMessage, AgentMessageRole, LastSaid, PlanStatus, PlanStep, SessionUsageSummary,
+    SwarmMemberInfo, SwarmMemberState, TranscriptQuestion, TranscriptQuestionOption,
 };
 use serde_json::Value;
 
 use crate::codex_title::{find_named_descendants, open_files, Process};
+
+/// Maximum `swarm/members.json` file size we will read from disk (256 KiB, matching Orca).
+const MAX_SWARM_MEMBERS_BYTES: u64 = 256 * 1024;
 
 /// The most read from the end of a file when there's no `after`.
 const TAIL_BYTES: u64 = 4 * 1024 * 1024;
@@ -63,13 +66,62 @@ pub fn locate_with_hint(
     {
         return Some((Format::Codex, path));
     }
-    if let [pid] = find_named_descendants(processes, pane_pid, "agy").as_slice() {
-        let files = open_files(*pid);
+    for pid in ordered_agy_pids(processes, pane_pid) {
+        let files = open_files(pid);
         if let Some(path) = agy_transcript_from_files(&files).filter(|p| p.is_file()) {
             return Some((Format::Antigravity, path));
         }
     }
     None
+}
+
+fn is_agy_process_name(name: &str) -> bool {
+    matches!(name, "agy" | "agy.exe")
+}
+
+/// Rank all `agy` descendants of `pane_pid` so the Swarm root / coordinator `agy`
+/// process comes first:
+/// 1. Processes with no other `agy` ancestor between them and `pane_pid`
+/// 2. Shallowest parent-hop depth from `pane_pid`
+/// 3. Oldest process (`start_time`, lowest non-zero preferred)
+/// 4. Lowest PID (deterministic tie-breaker)
+pub(crate) fn ordered_agy_pids(processes: &[Process], pane_pid: u32) -> Vec<u32> {
+    let mut pids = find_named_descendants(processes, pane_pid, "agy");
+    if pids.len() <= 1 {
+        return pids;
+    }
+    let by_pid: HashMap<u32, &Process> = processes.iter().map(|p| (p.pid, p)).collect();
+    let rank = |pid: u32| -> (bool, usize, u8, u64, u32) {
+        let mut cur = pid;
+        let mut depth = 0usize;
+        let mut has_agy_ancestor = false;
+        let mut visited = HashSet::new();
+        while cur != pane_pid && visited.insert(cur) {
+            let Some(parent) = by_pid.get(&cur).and_then(|p| p.parent) else {
+                depth = usize::MAX;
+                break;
+            };
+            depth = depth.saturating_add(1);
+            if parent != pane_pid
+                && by_pid
+                    .get(&parent)
+                    .is_some_and(|p| is_agy_process_name(&p.name))
+            {
+                has_agy_ancestor = true;
+            }
+            cur = parent;
+        }
+        let start = by_pid.get(&pid).map(|p| p.start_time).unwrap_or(0);
+        let start_missing = u8::from(start == 0);
+        (has_agy_ancestor, depth, start_missing, start, pid)
+    };
+    pids.sort_by_key(|&pid| rank(pid));
+    pids
+}
+
+/// Pick the single shallowest / oldest root `agy` descendant under `pane_pid`.
+pub(crate) fn pick_root_agy_pid(processes: &[Process], pane_pid: u32) -> Option<u32> {
+    ordered_agy_pids(processes, pane_pid).into_iter().next()
 }
 
 /// Prefer Antigravity's untruncated `transcript_full.jsonl` when present, falling back to
@@ -83,16 +135,233 @@ pub(crate) fn agy_transcript_in_logs_dir(logs_dir: &Path) -> PathBuf {
     logs_dir.join("transcript.jsonl")
 }
 
-/// Resolve an Antigravity CLI transcript file from a process's open presence lock
-/// (`.../antigravity-cli/presence/<uuid>.lock`) or, when no presence lock is open,
-/// its open conversation SQLite handle (`.../antigravity-cli/conversations/<uuid>.db{,-wal,-shm}`),
-/// mapping to `.../antigravity-cli/brain/<uuid>/.system_generated/logs/transcript_full.jsonl`
-/// (falling back to `transcript.jsonl` when `transcript_full.jsonl` is absent).
-pub(crate) fn agy_transcript_from_files(files: &[PathBuf]) -> Option<PathBuf> {
-    let mut from_presence: Option<PathBuf> = None;
-    let mut presence_ambiguous = false;
-    let mut from_conversations: Option<PathBuf> = None;
-    let mut conversations_ambiguous = false;
+/// Given an Antigravity transcript path
+/// `.../brain/<root_id>/.system_generated/logs/transcript[_full].jsonl`,
+/// return the sibling `.../brain/<root_id>/.system_generated/swarm/members.json` path.
+pub(crate) fn agy_swarm_members_path(transcript_path: &Path) -> Option<PathBuf> {
+    let logs_dir = transcript_path.parent()?;
+    if logs_dir.file_name().and_then(|s| s.to_str()) != Some("logs") {
+        return None;
+    }
+    let system_generated = logs_dir.parent()?;
+    if system_generated.file_name().and_then(|s| s.to_str()) != Some(".system_generated") {
+        return None;
+    }
+    Some(system_generated.join("swarm").join("members.json"))
+}
+
+fn read_swarm_members_json(members_path: &Path) -> Option<serde_json::Map<String, Value>> {
+    let meta = std::fs::metadata(members_path).ok()?;
+    if !meta.is_file() || meta.len() > MAX_SWARM_MEMBERS_BYTES {
+        return None;
+    }
+    let text = std::fs::read_to_string(members_path).ok()?;
+    let Value::Object(mut root) = serde_json::from_str::<Value>(&text).ok()? else {
+        return None;
+    };
+    match root.remove("members")? {
+        Value::Object(map) => Some(map),
+        _ => None,
+    }
+}
+
+/// Parse non-coordinator Swarm workers from a `swarm/members.json` file (capped at 256 KiB),
+/// mirroring Orca's `readSwarmMembersFile` state classification:
+/// - `stopped`: `killed == true` OR `phase`/`desired_state` in `["KILLED", "STOPPED"]`
+/// - `idle`: `wake_mode` (lowercased) in `["mentions", "anything", "all", "any"]`
+/// - `working`: otherwise
+pub(crate) fn read_agy_swarm_members_file(members_path: &Path) -> Option<Vec<SwarmMemberInfo>> {
+    let members_map = read_swarm_members_json(members_path)?;
+    let mut members = Vec::with_capacity(members_map.len());
+
+    for (name, raw) in members_map {
+        let Some(obj) = raw.as_object() else {
+            continue;
+        };
+        if name == "coordinator"
+            || obj
+                .get("role")
+                .and_then(Value::as_str)
+                .is_some_and(|r| r == "coordinator")
+        {
+            continue;
+        }
+        let Some(conversation_id) = obj
+            .get("conversation_id")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        else {
+            continue;
+        };
+        let killed = obj.get("killed").and_then(Value::as_bool).unwrap_or(false);
+        let phase = obj
+            .get("phase")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_ascii_uppercase();
+        let desired = obj
+            .get("desired_state")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_ascii_uppercase();
+        let wake_mode = obj
+            .get("wake_mode")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        let state = if killed
+            || matches!(phase.as_str(), "KILLED" | "STOPPED")
+            || matches!(desired.as_str(), "KILLED" | "STOPPED")
+        {
+            SwarmMemberState::Stopped
+        } else if matches!(
+            wake_mode.as_str(),
+            "mentions" | "anything" | "all" | "any"
+        ) {
+            SwarmMemberState::Idle
+        } else {
+            SwarmMemberState::Working
+        };
+        let non_empty_str = |key: &str| {
+            obj.get(key)
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+        };
+        let model = non_empty_str("applied_model")
+            .or_else(|| non_empty_str("model"))
+            .or_else(|| non_empty_str("desired_model"));
+
+        members.push(SwarmMemberInfo {
+            name,
+            conversation_id: conversation_id.to_string(),
+            model,
+            state,
+        });
+    }
+
+    members.sort_by(|a, b| {
+        let rank = |s: SwarmMemberState| match s {
+            SwarmMemberState::Working => 0u8,
+            SwarmMemberState::Idle => 1u8,
+            SwarmMemberState::Stopped => 2u8,
+        };
+        rank(a.state).cmp(&rank(b.state)).then_with(|| a.name.cmp(&b.name))
+    });
+    Some(members)
+}
+
+/// Read Swarm workers associated with an Antigravity transcript path.
+/// Returns `None` when no valid `swarm/members.json` exists alongside the transcript.
+pub fn read_agy_swarm_members(transcript_path: &Path) -> Option<Vec<SwarmMemberInfo>> {
+    let members_path = agy_swarm_members_path(transcript_path)?;
+    read_agy_swarm_members_file(&members_path)
+}
+
+/// Whether the Antigravity session at `transcript_path` currently has at least one
+/// Swarm worker actively in `Working` state.
+pub fn has_active_agy_swarm_workers(transcript_path: &Path) -> bool {
+    read_agy_swarm_members(transcript_path)
+        .is_some_and(|members| members.iter().any(|m| m.state == SwarmMemberState::Working))
+}
+
+/// Disambiguate multiple open Antigravity conversation UUIDs using Swarm's
+/// `<root>/brain/<uuid>/.system_generated/swarm/members.json` metadata.
+///
+/// In Swarm mode, a single `agy` process holds presence locks and SQLite DBs open
+/// for both the coordinator and every spawned worker. The coordinator's brain
+/// directory contains `.system_generated/swarm/members.json` listing the coordinator
+/// and/or its workers.
+fn disambiguate_agy_swarm_root(
+    candidates: &[(PathBuf, String)],
+    all_open_ids: &HashSet<String>,
+) -> Option<(PathBuf, String)> {
+    let mut strong_matches: Vec<(PathBuf, String)> = Vec::new();
+    let mut weak_matches: Vec<(PathBuf, String)> = Vec::new();
+
+    let push_unique = |list: &mut Vec<(PathBuf, String)>, item: (PathBuf, String)| {
+        if !list.contains(&item) {
+            list.push(item);
+        }
+    };
+
+    for (root_dir, id) in candidates {
+        let members_path = root_dir
+            .join("brain")
+            .join(id)
+            .join(".system_generated")
+            .join("swarm")
+            .join("members.json");
+        let Some(members_map) = read_swarm_members_json(&members_path) else {
+            continue;
+        };
+
+        let mut explicit_coordinator: Option<String> = None;
+        let mut lists_other_open_candidate = false;
+        let mut has_any_member_id = false;
+
+        for (name, raw) in &members_map {
+            let Some(obj) = raw.as_object() else {
+                continue;
+            };
+            let is_coordinator = name == "coordinator"
+                || obj
+                    .get("role")
+                    .and_then(Value::as_str)
+                    .is_some_and(|r| r == "coordinator");
+            let conv_id = obj
+                .get("conversation_id")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty() && uuid::Uuid::parse_str(s).is_ok());
+
+            if let Some(cid) = conv_id {
+                has_any_member_id = true;
+                if is_coordinator {
+                    explicit_coordinator = Some(cid.to_string());
+                } else if cid != id && all_open_ids.contains(cid) {
+                    lists_other_open_candidate = true;
+                }
+            }
+        }
+
+        if let Some(coord_id) = explicit_coordinator {
+            if lists_other_open_candidate || coord_id == *id || all_open_ids.contains(&coord_id) {
+                push_unique(&mut strong_matches, (root_dir.clone(), coord_id));
+            } else {
+                push_unique(&mut weak_matches, (root_dir.clone(), coord_id));
+            }
+        } else if lists_other_open_candidate {
+            push_unique(&mut strong_matches, (root_dir.clone(), id.clone()));
+        } else if has_any_member_id || !members_map.is_empty() {
+            push_unique(&mut weak_matches, (root_dir.clone(), id.clone()));
+        }
+    }
+
+    if strong_matches.len() == 1 {
+        return strong_matches.into_iter().next();
+    }
+    if strong_matches.is_empty() && weak_matches.len() == 1 {
+        return weak_matches.into_iter().next();
+    }
+    None
+}
+
+/// Resolve an Antigravity CLI `(antigravity_cli_root, conversation_uuid)` pair from a
+/// process's open presence locks (`.../antigravity-cli/presence/<uuid>.lock`) or, when no
+/// presence lock is open, its open conversation SQLite handles
+/// (`.../antigravity-cli/conversations/<uuid>.db{,-wal,-shm}`).
+///
+/// When multiple conversation UUIDs are open simultaneously (standard in Antigravity Swarm
+/// mode where the coordinator process holds both its own and worker files open), consults
+/// `<root>/brain/<uuid>/.system_generated/swarm/members.json` to identify the Swarm root
+/// coordinator unambiguously.
+pub(crate) fn agy_conversation_root_from_files(files: &[PathBuf]) -> Option<(PathBuf, String)> {
+    let mut from_presence: Vec<(PathBuf, String)> = Vec::new();
+    let mut from_conversations: Vec<(PathBuf, String)> = Vec::new();
+    let mut all_open_ids: HashSet<String> = HashSet::new();
 
     for path in files {
         let Some(name) = path.file_name().and_then(|s| s.to_str()) else {
@@ -130,40 +399,48 @@ pub(crate) fn agy_transcript_from_files(files: &[PathBuf]) -> Option<PathBuf> {
         if uuid::Uuid::parse_str(id).is_err() {
             continue;
         }
-        let logs_dir = root_dir
-            .join("brain")
-            .join(id)
-            .join(".system_generated")
-            .join("logs");
-        let transcript = agy_transcript_in_logs_dir(&logs_dir);
 
-        if is_presence {
-            if let Some(existing) = &from_presence {
-                if existing != &transcript {
-                    presence_ambiguous = true;
-                }
-            } else {
-                from_presence = Some(transcript);
-            }
-        } else if let Some(existing) = &from_conversations {
-            if existing != &transcript {
-                conversations_ambiguous = true;
-            }
+        all_open_ids.insert(id.to_string());
+        let candidate = (root_dir.to_path_buf(), id.to_string());
+        let list = if is_presence {
+            &mut from_presence
         } else {
-            from_conversations = Some(transcript);
+            &mut from_conversations
+        };
+        if !list.contains(&candidate) {
+            list.push(candidate);
         }
     }
 
-    if presence_ambiguous {
-        return None;
+    let candidates = if !from_presence.is_empty() {
+        from_presence
+    } else {
+        from_conversations
+    };
+
+    match candidates.len() {
+        0 => None,
+        1 => candidates.into_iter().next(),
+        _ => disambiguate_agy_swarm_root(&candidates, &all_open_ids),
     }
-    if from_presence.is_some() {
-        return from_presence;
-    }
-    if conversations_ambiguous {
-        return None;
-    }
-    from_conversations
+}
+
+/// Resolve an Antigravity CLI transcript file from a process's open presence lock
+/// (`.../antigravity-cli/presence/<uuid>.lock`) or, when no presence lock is open,
+/// its open conversation SQLite handle (`.../antigravity-cli/conversations/<uuid>.db{,-wal,-shm}`),
+/// mapping to `.../antigravity-cli/brain/<uuid>/.system_generated/logs/transcript_full.jsonl`
+/// (falling back to `transcript.jsonl` when `transcript_full.jsonl` is absent).
+///
+/// Supports Swarm mode where multiple presence/conversation files are open by
+/// disambiguating to the Swarm coordinator via `swarm/members.json`.
+pub(crate) fn agy_transcript_from_files(files: &[PathBuf]) -> Option<PathBuf> {
+    let (root_dir, id) = agy_conversation_root_from_files(files)?;
+    let logs_dir = root_dir
+        .join("brain")
+        .join(&id)
+        .join(".system_generated")
+        .join("logs");
+    Some(agy_transcript_in_logs_dir(&logs_dir))
 }
 
 pub(crate) fn claude_home() -> Option<PathBuf> {
@@ -664,6 +941,8 @@ pub struct CheckedTranscriptRead {
     pub reset: bool,
     /// Whether the file goes on before the first of `messages` (`AgentConversation::has_earlier`).
     pub has_earlier: Option<bool>,
+    /// Observed Antigravity Swarm workers for this session (empty for non-Swarm sessions).
+    pub swarm_members: Vec<SwarmMemberInfo>,
 }
 
 /// The last `limit` messages before `before`, for reading back through a conversation.
@@ -686,6 +965,7 @@ pub fn read_before(
             usage: None,
             reset: true,
             has_earlier: None,
+            swarm_members: Vec::new(),
         });
     };
     let mut end = offset;
@@ -719,6 +999,7 @@ pub fn read_before(
                 usage: None,
                 reset: false,
                 has_earlier: Some(cut > 0 || start > 0),
+                swarm_members: Vec::new(),
             });
         }
         if widest {
@@ -833,11 +1114,17 @@ pub fn read_with_usage_checked(
         messages.drain(..messages.len() - limit);
         has_earlier = Some(true);
     }
+    let swarm_members = if format == Format::Antigravity {
+        read_agy_swarm_members(path).unwrap_or_default()
+    } else {
+        Vec::new()
+    };
     Ok(CheckedTranscriptRead {
         messages,
         usage,
         reset,
         has_earlier,
+        swarm_members,
     })
 }
 
@@ -2916,5 +3203,281 @@ mod tests {
         let parsed = parse_with_usage_filtered(Format::Antigravity, &bytes, 0, false, &[cut]);
         let texts: Vec<_> = parsed.messages.iter().map(|m| m.text.as_str()).collect();
         assert_eq!(texts, vec!["ALPHA", "Reply A"]);
+    }
+
+    #[test]
+    fn multi_agy_process_tree_picks_shallowest_oldest_root_process() {
+        let mk = |pid: u32, parent: Option<u32>, name: &str, start_time: u64| Process {
+            pid,
+            parent,
+            name: name.to_string(),
+            cmd: Vec::new(),
+            cwd: None,
+            start_time,
+        };
+
+        // Case 1: Multiple sibling agy processes at different depths under pane shell.
+        // Shallowest (depth 1) beats deeper (depth 2), even if deeper had earlier pid.
+        let procs = vec![
+            mk(100, Some(1), "zsh", 10),
+            mk(101, Some(100), "sh", 20),
+            mk(102, Some(101), "agy", 150), // depth 2
+            mk(200, Some(100), "agy", 200), // depth 1 (root coordinator)
+        ];
+        assert_eq!(pick_root_agy_pid(&procs, 100), Some(200));
+        assert_eq!(ordered_agy_pids(&procs, 100), vec![200, 102]);
+
+        // Case 2: Multiple agy processes at the same depth -> oldest start_time wins.
+        let siblings = vec![
+            mk(100, Some(1), "zsh", 10),
+            mk(300, Some(100), "agy", 500), // spawned later
+            mk(301, Some(100), "agy", 120), // oldest coordinator
+            mk(302, Some(100), "agy", 250), // worker
+        ];
+        assert_eq!(pick_root_agy_pid(&siblings, 100), Some(301));
+        assert_eq!(ordered_agy_pids(&siblings, 100), vec![301, 302, 300]);
+
+        // Case 3: Nested agy under agy -> parent agy is picked (nested boundary stops descent).
+        let nested = vec![
+            mk(100, Some(1), "zsh", 10),
+            mk(400, Some(100), "agy", 100),
+            mk(401, Some(400), "agy", 200),
+        ];
+        assert_eq!(pick_root_agy_pid(&nested, 100), Some(400));
+    }
+
+    #[test]
+    fn agy_swarm_multiple_open_files_disambiguate_to_coordinator_transcript() {
+        let base = std::env::temp_dir().join(format!(
+            "offdesk-agy-swarm-disambig-{}",
+            uuid::Uuid::new_v4()
+        ));
+        let root = base.join("antigravity-cli");
+        let coord_id = "11111111-2222-4333-8444-555555555555";
+        let worker_a = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee";
+        let worker_b = "99999999-8888-4777-8666-555555555555";
+
+        // Create coordinator transcript + swarm/members.json listing coordinator & workers.
+        let coord_logs = root
+            .join("brain")
+            .join(coord_id)
+            .join(".system_generated")
+            .join("logs");
+        let coord_swarm = root
+            .join("brain")
+            .join(coord_id)
+            .join(".system_generated")
+            .join("swarm");
+        std::fs::create_dir_all(&coord_logs).unwrap();
+        std::fs::create_dir_all(&coord_swarm).unwrap();
+        let coord_full = coord_logs.join("transcript_full.jsonl");
+        std::fs::write(&coord_full, "{}\n").unwrap();
+        std::fs::write(
+            coord_swarm.join("members.json"),
+            serde_json::json!({
+                "members": {
+                    "coordinator": {
+                        "conversation_id": coord_id,
+                        "role": "coordinator",
+                        "phase": "RUNNING"
+                    },
+                    "worker-a": {
+                        "conversation_id": worker_a,
+                        "role": "worker",
+                        "phase": "RUNNING"
+                    },
+                    "worker-b": {
+                        "conversation_id": worker_b,
+                        "role": "worker",
+                        "wake_mode": "mentions"
+                    }
+                }
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        // Worker has its own transcript, no swarm/members.json.
+        let worker_logs = root
+            .join("brain")
+            .join(worker_a)
+            .join(".system_generated")
+            .join("logs");
+        std::fs::create_dir_all(&worker_logs).unwrap();
+        std::fs::write(worker_logs.join("transcript_full.jsonl"), "{}\n").unwrap();
+
+        let lock_coord = root.join("presence").join(format!("{coord_id}.lock"));
+        let lock_worker_a = root.join("presence").join(format!("{worker_a}.lock"));
+        let lock_worker_b = root.join("presence").join(format!("{worker_b}.lock"));
+
+        // Regardless of FD order, presence locks resolve unambiguously to coordinator.
+        assert_eq!(
+            agy_transcript_from_files(&[lock_worker_a.clone(), lock_coord.clone(), lock_worker_b.clone()]),
+            Some(coord_full.clone())
+        );
+
+        // Same for conversations/*.db fallback when no presence locks are open.
+        let db_coord = root.join("conversations").join(format!("{coord_id}.db"));
+        let db_worker_a = root.join("conversations").join(format!("{worker_a}.db-wal"));
+        assert_eq!(
+            agy_transcript_from_files(&[db_worker_a, db_coord]),
+            Some(coord_full.clone())
+        );
+
+        // Also works when members.json omits the coordinator entry itself and only lists workers.
+        std::fs::write(
+            coord_swarm.join("members.json"),
+            serde_json::json!({
+                "members": {
+                    "worker-a": {
+                        "conversation_id": worker_a,
+                        "phase": "RUNNING"
+                    }
+                }
+            })
+            .to_string(),
+        )
+        .unwrap();
+        assert_eq!(
+            agy_transcript_from_files(&[lock_worker_a, lock_coord]),
+            Some(coord_full)
+        );
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn read_agy_swarm_members_classifies_states_models_and_active_flag() {
+        let base = std::env::temp_dir().join(format!(
+            "offdesk-agy-swarm-members-{}",
+            uuid::Uuid::new_v4()
+        ));
+        let root_id = "11111111-2222-4333-8444-555555555555";
+        let logs = base
+            .join("brain")
+            .join(root_id)
+            .join(".system_generated")
+            .join("logs");
+        let swarm = base
+            .join("brain")
+            .join(root_id)
+            .join(".system_generated")
+            .join("swarm");
+        std::fs::create_dir_all(&logs).unwrap();
+        std::fs::create_dir_all(&swarm).unwrap();
+        let transcript = logs.join("transcript_full.jsonl");
+        std::fs::write(&transcript, "{}\n").unwrap();
+
+        // Missing members.json -> None & not active.
+        assert_eq!(read_agy_swarm_members(&transcript), None);
+        assert!(!has_active_agy_swarm_workers(&transcript));
+
+        // Full mix of coordinator + working + idle + stopped workers.
+        std::fs::write(
+            swarm.join("members.json"),
+            serde_json::json!({
+                "members": {
+                    "coordinator": {
+                        "conversation_id": root_id,
+                        "role": "coordinator",
+                        "phase": "RUNNING"
+                    },
+                    "lead": {
+                        "conversation_id": "coord-alias",
+                        "role": "coordinator",
+                        "phase": "RUNNING"
+                    },
+                    "coder": {
+                        "conversation_id": "w-1",
+                        "role": "worker",
+                        "phase": "RUNNING",
+                        "wake_mode": "working",
+                        "applied_model": "gemini-3-pro",
+                        "model": "fallback-model"
+                    },
+                    "reviewer": {
+                        "conversation_id": "w-2",
+                        "phase": "RUNNING",
+                        "wake_mode": "mentions",
+                        "model": "claude-opus-4-6"
+                    },
+                    "hunter": {
+                        "conversation_id": "w-3",
+                        "phase": "RUNNING",
+                        "wake_mode": "ANYTHING",
+                        "desired_model": "gpt-5"
+                    },
+                    "killed-flag": {
+                        "conversation_id": "w-4",
+                        "phase": "RUNNING",
+                        "killed": true
+                    },
+                    "phase-stopped": {
+                        "conversation_id": "w-5",
+                        "phase": "STOPPED"
+                    },
+                    "desired-killed": {
+                        "conversation_id": "w-6",
+                        "desired_state": "killed"
+                    },
+                    "missing-id": {
+                        "phase": "RUNNING"
+                    }
+                }
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        let members = read_agy_swarm_members(&transcript).expect("members parsed");
+        assert!(has_active_agy_swarm_workers(&transcript));
+        assert_eq!(members.len(), 6);
+        // Sorted by state (working, idle, stopped) then name.
+        assert_eq!(members[0].name, "coder");
+        assert_eq!(members[0].state, SwarmMemberState::Working);
+        assert_eq!(members[0].model.as_deref(), Some("gemini-3-pro"));
+
+        assert_eq!(members[1].name, "hunter");
+        assert_eq!(members[1].state, SwarmMemberState::Idle);
+        assert_eq!(members[1].model.as_deref(), Some("gpt-5"));
+
+        assert_eq!(members[2].name, "reviewer");
+        assert_eq!(members[2].state, SwarmMemberState::Idle);
+        assert_eq!(members[2].model.as_deref(), Some("claude-opus-4-6"));
+
+        assert_eq!(members[3].name, "desired-killed");
+        assert_eq!(members[3].state, SwarmMemberState::Stopped);
+        assert_eq!(members[4].name, "killed-flag");
+        assert_eq!(members[4].state, SwarmMemberState::Stopped);
+        assert_eq!(members[5].name, "phase-stopped");
+        assert_eq!(members[5].state, SwarmMemberState::Stopped);
+
+        // When all workers are idle or stopped, has_active_agy_swarm_workers is false.
+        std::fs::write(
+            swarm.join("members.json"),
+            serde_json::json!({
+                "members": {
+                    "reviewer": {
+                        "conversation_id": "w-2",
+                        "phase": "RUNNING",
+                        "wake_mode": "all"
+                    },
+                    "done-worker": {
+                        "conversation_id": "w-4",
+                        "killed": true
+                    }
+                }
+            })
+            .to_string(),
+        )
+        .unwrap();
+        assert!(!has_active_agy_swarm_workers(&transcript));
+
+        // Oversized (> 256 KiB) file is safely rejected.
+        let huge = format!(r#"{{"members":{{"big":"{}"}}}}"#, "x".repeat(300 * 1024));
+        std::fs::write(swarm.join("members.json"), huge).unwrap();
+        assert_eq!(read_agy_swarm_members(&transcript), None);
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

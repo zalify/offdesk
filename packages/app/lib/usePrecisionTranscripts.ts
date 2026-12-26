@@ -40,6 +40,7 @@ import {
   parseOffsetId,
   shouldPruneOptimisticMessage,
   typedPromptShape,
+  type SwarmMemberInfo,
   type TerminalTranscriptMessage,
   type TerminalTranscriptQuestion,
 } from "@/lib/terminalTranscriptApi";
@@ -927,6 +928,9 @@ export function usePrecisionTranscripts({
   const [usageByThread, setUsageByThread] = useState<
     Record<string, SessionUsageSummary>
   >({});
+  const [swarmMembersByThread, setSwarmMembersByThread] = useState<
+    Record<string, SwarmMemberInfo[]>
+  >({});
   const [answeredQuestions, setAnsweredQuestions] = useState<
     Record<string, string>
   >({});
@@ -1138,6 +1142,13 @@ export function usePrecisionTranscripts({
             isIncremental: !event.reset,
             hasNewMessages: event.messages.length > 0,
           }),
+        }));
+      }
+      if (event.swarm_members && event.swarm_members.length > 0) {
+        const nextMembers = event.swarm_members;
+        setSwarmMembersByThread((prev) => ({
+          ...prev,
+          [terminalId]: nextMembers,
         }));
       }
 
@@ -1527,6 +1538,20 @@ export function usePrecisionTranscripts({
               hasNewMessages,
             }),
           }));
+        }
+        if (res.swarm_members && res.swarm_members.length > 0) {
+          const nextMembers = res.swarm_members;
+          setSwarmMembersByThread((prev) => ({
+            ...prev,
+            [thread.id]: nextMembers,
+          }));
+        } else if (!after && res.found) {
+          setSwarmMembersByThread((prev) => {
+            if (!(thread.id in prev)) return prev;
+            const next = { ...prev };
+            delete next[thread.id];
+            return next;
+          });
         }
         // Only messages after the loaded tail are new. Opening a conversation
         // loads its history, and that alone mustn't move it in the list (OFF-177).
@@ -3104,6 +3129,7 @@ export function usePrecisionTranscripts({
     sendingByThread,
     interruptedAtByThread,
     usageByThread,
+    swarmMembersByThread,
     answeredQuestions,
     answeredQuestionAt,
     questionErrorByMsgId,
