@@ -3981,6 +3981,42 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
     });
   }
 
+  test("Task numbers that arrive after the message list leave its names and times alone", async ({ browser }) => {
+    const context = await browser.newContext({
+      viewport: { width: 390, height: 844 },
+      locale: "zh-CN",
+      hasTouch: true,
+      isMobile: true,
+    });
+    const page = await context.newPage();
+    await setupApiMocks(page);
+    await hideFeedbackHint(page);
+    // The Hub keeps the title a conversation had when it got its number
+    await page.route("**/api/local-task-refs", (route) =>
+      route.fulfill({ json: buildMockFixture().localTaskRefs.map((ref) => ({ ...ref, title: "✳ Claude Code" })) }),
+    );
+    // Asked for again once the computers are known, here well after the list is in
+    let answer = () => {};
+    const held = new Promise<void>((resolve) => (answer = resolve));
+    await page.route("**/api/machines", async (route) => {
+      await held;
+      await route.fallback();
+    });
+    const rows = page.locator('[data-testid^="message-row-"][role="listitem"]');
+    await page.goto(`${baseUrl}/?token=layout-guard`, { waitUntil: "domcontentloaded" });
+    await expect(rows.first()).toBeVisible();
+    await page.waitForTimeout(500);
+    const before = await rows.allInnerTexts();
+    expect(before.filter((text) => text.includes("刚刚")).length).toBeLessThan(2);
+
+    const late = page.waitForResponse("**/api/local-task-refs");
+    answer();
+    await late;
+    await page.waitForTimeout(500);
+    expect(await rows.allInnerTexts()).toEqual(before);
+    await context.close();
+  });
+
   for (const viewport of [
     { width: 390, height: 844 },
     { width: 800, height: 900 },

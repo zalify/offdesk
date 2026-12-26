@@ -141,7 +141,7 @@ describe('createLocalTaskRefStore', () => {
     expect(store.getBySessionId('sess-lookup')?.cloudBinding).toEqual(binding)
   })
 
-  it('promotes a local ODK ref to cloud and updates timestamp', () => {
+  it('promotes a local ODK ref to cloud', () => {
     let clock = 10_000
     const store = createLocalTaskRefStore({
       storage: createMemoryStorage(),
@@ -169,7 +169,7 @@ describe('createLocalTaskRefStore', () => {
       cloudRef: 'OFF-201',
       taskId: 'cloud-task-201',
     })
-    expect(promoted?.updatedAt).toBeGreaterThan(created.updatedAt)
+    expect(promoted?.updatedAt).toBe(created.updatedAt)
 
     expect(
       store.promoteToCloud('ODK-999', {
@@ -212,6 +212,28 @@ describe('createLocalTaskRefStore', () => {
     expect(updated2?.cwd).toBe('/b')
 
     expect(store.update('nonexistent', { status: 'done' })).toBeUndefined()
+  })
+
+  it('keeps the time of the last message when anything else changes', () => {
+    let clock = 5_000
+    const store = createLocalTaskRefStore({
+      storage: createMemoryStorage(),
+      now: () => (clock += 100),
+    })
+    const { updatedAt } = store.allocate({
+      sessionId: 'sess-t',
+      title: 'Old title',
+      cwd: '/a',
+      machineId: 'm1',
+      agentKind: 'claude',
+    })
+
+    expect(store.update('sess-t', { title: 'New title', status: 'done' })?.updatedAt).toBe(updatedAt)
+    const bound = store.promoteToCloud('ODK-1', { listKey: 'OFF', cloudRef: 'OFF-1', taskId: 't1' })
+    expect(bound?.updatedAt).toBe(updatedAt)
+
+    // A message says when it was
+    expect(store.update('sess-t', { updatedAt: 9_000 })?.updatedAt).toBe(9_000)
   })
 
   it('does not recycle ODK sequence numbers after remove', () => {

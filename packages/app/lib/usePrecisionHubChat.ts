@@ -446,8 +446,10 @@ export async function probeHubMachines(
 }
 
 /**
- * Fetches `GET /api/local-task-refs` and puts the Hub's titles and Cloud bindings on the
- * conversations already in `LocalTaskRefStore`. It adds none: the Hub keeps a number for
+ * Fetches `GET /api/local-task-refs` and puts the Hub's Cloud bindings on the
+ * conversations already in `LocalTaskRefStore`. Its titles are from when each number was
+ * given out ("Claude Code", a folder), so they only name a conversation that has no name.
+ * It adds none: the Hub keeps a number for
  * every session it ever had, and which of them are conversations (with their folder, agent
  * and times) only the Hub's snapshot says.
  * Best-effort and non-fatal if the Hub is offline or predates `/api/local-task-refs`.
@@ -494,7 +496,7 @@ export async function syncLocalTaskRefsFromHub(
     for (const rec of records) {
       const local = store.getBySessionId(rec.session_id);
       if (!local) continue;
-      if (rec.title && rec.title !== local.title) {
+      if (rec.title && !local.title.trim()) {
         store.update(rec.session_id, { title: rec.title });
         synced += 1;
       }
