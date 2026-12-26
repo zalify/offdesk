@@ -265,9 +265,9 @@ export interface OdkUiState {
   actionStates: Record<string, OdkActionState>;
 
   // ── Global Dialogs & Overlays ─────────────────────────────────────────
+  /** The 新对话 page is in place of the open chat. */
   newChatOpen: boolean;
-  newChatDefaultAgent: boolean;
-  newChatDefaultCwd: string | null;
+  newAgentOpen: boolean;
   newTaskOpen: boolean;
   connectionDialogOpen: boolean;
   /** The phone panel beside the chat: opened or closed by hand, or `null` (first run decides). */
@@ -327,9 +327,8 @@ export interface OdkUiState {
   runTrackedAction: (key: string, run: () => unknown) => Promise<void>;
   clearActionState: (key: string) => void;
 
-  openNewChatDialog: (opts?: { asAgent?: boolean; cwd?: string | null }) => void;
-  closeNewChatDialog: () => void;
   setNewChatOpen: (open: boolean) => void;
+  setNewAgentOpen: (open: boolean) => void;
   setNewTaskOpen: (open: boolean) => void;
   setConnectionDialogOpen: (open: boolean) => void;
   setPhonePanelOpen: (open: boolean) => void;
@@ -384,8 +383,7 @@ function createInitialDataState() {
     foldedDoneThreadsShown: false,
     actionStates: {} as Record<string, OdkActionState>,
     newChatOpen: false,
-    newChatDefaultAgent: false,
-    newChatDefaultCwd: null as string | null,
+    newAgentOpen: false,
     newTaskOpen: false,
     connectionDialogOpen: false,
     phonePanelOpen: null as boolean | null,
@@ -694,30 +692,11 @@ export const useOdkUiStore = create<OdkUiState>((set, get) => ({
   setFoldedDoneThreadsShown: (shown) =>
     set((state) => (state.foldedDoneThreadsShown === shown ? state : { foldedDoneThreadsShown: shown })),
 
-  openNewChatDialog: (opts) =>
-    set({
-      newChatDefaultAgent: Boolean(opts?.asAgent),
-      newChatDefaultCwd: opts?.cwd ?? null,
-      newChatOpen: true,
-    }),
-
-  closeNewChatDialog: () =>
-    set({
-      newChatOpen: false,
-      newChatDefaultAgent: false,
-      newChatDefaultCwd: null,
-    }),
-
   setNewChatOpen: (open) =>
-    set((state) =>
-      open
-        ? { newChatOpen: true }
-        : {
-            newChatOpen: false,
-            newChatDefaultAgent: state.newChatDefaultAgent,
-            newChatDefaultCwd: null,
-          },
-    ),
+    set((state) => (state.newChatOpen === open ? state : { newChatOpen: open })),
+
+  setNewAgentOpen: (open) =>
+    set((state) => (state.newAgentOpen === open ? state : { newAgentOpen: open })),
 
   setNewTaskOpen: (open) =>
     set((state) =>
@@ -769,8 +748,7 @@ export const useOdkUiStore = create<OdkUiState>((set, get) => ({
       composerDraftsByThread: {},
       actionStates: {},
       newChatOpen: false,
-      newChatDefaultAgent: false,
-      newChatDefaultCwd: null,
+      newAgentOpen: false,
       newTaskOpen: false,
       connectionDialogOpen: false,
       phonePanelOpen: null,

@@ -1,0 +1,430 @@
+import { useMemo, useState } from "react";
+import { useQuery } from "@tanstack/react-query";
+import { Check, ChevronDown, FolderPlus, Folder, GitBranch, Laptop } from "lucide-react";
+import type { LocalAgentTaskRecord } from "@offdesk/shared";
+import {
+  Button,
+  ComposerChoice,
+  ComposerChoiceMore,
+  ComposerChoices,
+  ComposerStart,
+  DetailBar,
+  DetailPane,
+  ListAvatar,
+  Menu,
+  MenuCheckboxItem,
+  MenuGroup,
+  MenuGroupLabel,
+  MenuItem,
+  MenuPopup,
+  MenuSeparator,
+  MenuTrigger,
+  NameDialog,
+  type DetailPlace,
+} from "@/components/odk-ui";
+import {
+  agentStartEngine,
+  newThreadComposerKey,
+  readThreadComposerPrefs,
+  startOptionsFromPrefs,
+  type ThreadComposerPrefs,
+} from "@/lib/composerEngineControls";
+import { errorDetail } from "@/lib/api";
+import {
+  folderName,
+  lastNewChatTool,
+  newChatFolders,
+  newChatTitle,
+  newChatTools,
+  type NewChatTool,
+} from "@/lib/newChat";
+import { useOdkUiStore } from "@/lib/odkUiStore";
+import { listMachineAgents } from "@/lib/terminalBotsApi";
+import { AgentFigure } from "./AgentFigure.web";
+import { AgentPortrait } from "./AgentPortrait.web";
+import { PrecisionChatComposer, type ChatQueuedPrompt } from "./PrecisionChatComposer.web";
+import type { PrecisionAgentMember } from "./PrecisionDesktopShell.web";
+import type { NewChatMachineOption } from "./PrecisionNewAgentDialog.web";
+
+const NO_QUEUED_PROMPTS: readonly ChatQueuedPrompt[] = [];
+/** The message being written, whoever it goes to. */
+const DRAFT_KEY = "new:chat";
+/** Rows of who it can go to before 更多: two on a phone. */
+const SHOWN_AGENTS = 8;
+
+export interface NewChatStart {
+  machineId: string;
+  tool: NewChatTool;
+  cwd: string;
+  worktree: boolean;
+  prompt: string;
+  title?: string;
+  model?: string;
+  effort?: string;
+}
+
+/**
+ * 新对话: write, and it starts. It goes straight to a tool in the last folder, unless an Agent is
+ * picked under the box; an Agent has its own tool and folder.
+ */
+export function PrecisionNewChatPage({
+  place,
+  agents,
+  spaceId,
+  spaceNameById,
+  chats,
+  machines,
+  defaultMachineId,
+  onStart,
+  onStartWithAgent,
+  isZh,
+}: {
+  place: DetailPlace;
+  agents: readonly PrecisionAgentMember[];
+  /** Its Agents come first. */
+  spaceId: string | null;
+  spaceNameById?: Readonly<Record<string, string>>;
+  chats: readonly LocalAgentTaskRecord[];
+  machines: readonly NewChatMachineOption[];
+  defaultMachineId: string | null;
+  onStart: (start: NewChatStart) => Promise<void>;
+  onStartWithAgent: (
+    agent: PrecisionAgentMember,
+    options: ThreadComposerPrefs & { initialPrompt: string; title?: string },
+  ) => Promise<void>;
+  isZh: boolean;
+}) {
+  const draft = useOdkUiStore((s) => s.composerDraftsByThread[DRAFT_KEY]) ?? "";
+  const setDraft = useOdkUiStore((s) => s.setComposerDraft);
+  const [agentId, setAgentId] = useState<string | null>(null);
+  const [allShown, setAllShown] = useState(false);
+  const [pickedTool, setPickedTool] = useState<NewChatTool | null>(null);
+  const [pickedMachine, setPickedMachine] = useState<string | null>(null);
+  const [pickedFolder, setPickedFolder] = useState<string | null>(null);
+  const [worktree, setWorktree] = useState(false);
+  const [namingFolder, setNamingFolder] = useState(false);
+  const [starting, setStarting] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [attachNotice, setAttachNotice] = useState<string | null>(null);
+
+  const known = (id: string | null) => (machines.some((m) => m.id === id) ? id : null);
+  const machineId = known(pickedMachine) ?? known(defaultMachineId) ?? machines[0]?.id ?? "";
+  const { data: installed } = useQuery({
+    queryKey: ["offdesk", "machine-agents", machineId],
+    queryFn: ({ signal }) => listMachineAgents(machineId, signal),
+    enabled: Boolean(machineId),
+    staleTime: 120_000,
+    retry: 1,
+  });
+  const agentChatIds = useMemo(
+    () => new Set(agents.flatMap((a) => [a.terminalId, ...(a.sessionIds ?? [])])),
+    [agents],
+  );
+  const lastTool = useMemo(() => lastNewChatTool(chats, agentChatIds), [agentChatIds, chats]);
+  const folders = useMemo(() => newChatFolders(chats, machineId), [chats, machineId]);
+  const tools = newChatTools(installed);
+  const tool =
+    [pickedTool, lastTool].find((id) => tools.some((t) => t.id === id)) ?? tools[0].id;
+  const cwd = pickedFolder ?? folders[0] ?? "~";
+
+  const sortedAgents = useMemo(
+    () => [
+      ...agents.filter((a) => a.spaceId === spaceId),
+      ...agents.filter((a) => a.spaceId !== spaceId),
+    ],
+    [agents, spaceId],
+  );
+  const agent = agents.find((a) => a.id === agentId) ?? null;
+  const folds = !allShown && sortedAgents.length > SHOWN_AGENTS + 1;
+  const shownAgents = folds ? sortedAgents.slice(0, SHOWN_AGENTS) : sortedAgents;
+  const prefsKey = agent
+    ? newThreadComposerKey(agent.id, agent.engine)
+    : newThreadComposerKey("direct", tool);
+
+  const pick = (id: string | null) => {
+    setAgentId(id);
+    // What went wrong was with who it went to before
+    setError(null);
+  };
+
+  const start = async (to: PrecisionAgentMember | null, text: string): Promise<boolean> => {
+    if (starting) return false;
+    if (!to && !machineId) {
+      setError(isZh ? "没有连接电脑" : "No computer is connected");
+      return false;
+    }
+    setStarting(true);
+    setError(null);
+    // The words as typed, without the attachments' lines
+    const title = newChatTitle(draft || text);
+    try {
+      if (to) {
+        await onStartWithAgent(to, {
+          initialPrompt: text,
+          title,
+          ...startOptionsFromPrefs(
+            readThreadComposerPrefs(newThreadComposerKey(to.id, to.engine)),
+          ),
+        });
+      } else {
+        await onStart({
+          machineId,
+          tool,
+          cwd,
+          worktree,
+          prompt: text,
+          title,
+          ...startOptionsFromPrefs(readThreadComposerPrefs(prefsKey)),
+        });
+      }
+      // Starting takes a moment: keep what was typed meanwhile
+      setDraft(DRAFT_KEY, (prev) => (prev === draft ? "" : prev));
+      return true;
+    } catch (err) {
+      const detail = errorDetail(err);
+      if (to) setDraft(DRAFT_KEY, (prev) => prev || draft);
+      setError(isZh ? `没能开始：${detail}` : `Couldn't start: ${detail}`);
+      return false;
+    } finally {
+      setStarting(false);
+    }
+  };
+
+  return (
+    <div
+      data-testid="precision-new-chat"
+      className="flex h-full min-h-0 flex-col bg-surface text-foreground"
+    >
+      <DetailPane {...place}>
+        <DetailBar>
+          <span className="min-w-0 truncate text-[15px] font-semibold text-foreground">
+            {isZh ? "新对话" : "New chat"}
+          </span>
+        </DetailBar>
+      </DetailPane>
+      <ComposerStart
+        title={isZh ? "今天要做什么？" : "What should we work on?"}
+        figure={
+          <AgentFigure
+            key={agent?.id ?? tool}
+            agent={agent}
+            tool={tool}
+            className="rounded-t-[22px] rounded-b-none"
+          />
+        }
+        composer={
+          <PrecisionChatComposer
+            newThread
+            threadKey={`new:${agent?.machineId || machineId}`}
+            prefsKey={prefsKey}
+            machineId={agent?.machineId || machineId}
+            displayRef={agent?.name ?? ""}
+            placeholder={
+              agent
+                ? isZh
+                  ? `给${agent.name}发消息`
+                  : `Message ${agent.name}`
+                : agents.length > 0
+                  ? isZh
+                    ? "直接说，不用选人"
+                    : "Just say it, no need to pick anyone"
+                  : isZh
+                    ? "直接说"
+                    : "Just say it"
+            }
+            isZh={isZh}
+            agentBrand={agent ? agentStartEngine(agent.engine) : tool}
+            agentActivity={{ busy: false, phase: "idle", sending: starting, sendError: error }}
+            queuedPrompts={NO_QUEUED_PROMPTS}
+            composerValue={draft}
+            onComposerChange={(next) => {
+              setDraft(DRAFT_KEY, next);
+              setError(null);
+            }}
+            onSend={(text) => start(agent, text)}
+            agents={agents}
+            activeAgentId={agent?.id ?? null}
+            currentSpaceId={spaceId}
+            spaceNameById={spaceNameById}
+            onDispatchToAgent={(to, body) => void start(to, body)}
+            tools={
+              agent
+                ? undefined
+                : { value: tool, options: tools, onChange: (id) => setPickedTool(id as NewChatTool) }
+            }
+            place={
+              agent ? null : (
+                <PlaceMenu
+                  cwd={cwd}
+                  folders={folders}
+                  machines={machines}
+                  machineId={machineId}
+                  worktree={worktree}
+                  onFolder={setPickedFolder}
+                  onOtherFolder={() => setNamingFolder(true)}
+                  onMachine={(id) => {
+                    setPickedMachine(id);
+                    setPickedFolder(null);
+                  }}
+                  onWorktree={setWorktree}
+                  isZh={isZh}
+                />
+              )
+            }
+            attachNotice={attachNotice}
+            onAttachNoticeChange={setAttachNotice}
+            dockClassName="pt-0 sm:pt-0"
+            autoFocus={place.density === "dense"}
+          />
+        }
+      >
+        {agents.length > 0 ? (
+          <ComposerChoices label={isZh ? "交给谁" : "Who gets it"}>
+            <ComposerChoice
+              testId="new-chat-to-direct"
+              label={isZh ? "直接聊" : "Just chat"}
+              picture={
+                <ListAvatar>
+                  <AgentFigure tool={tool} />
+                </ListAvatar>
+              }
+              chosen={!agent}
+              onChoose={() => pick(null)}
+            />
+            {shownAgents.map((item) => (
+              <ComposerChoice
+                key={item.id}
+                testId={`new-chat-to-${item.id}`}
+                label={item.name}
+                picture={
+                  <ListAvatar>
+                    <AgentPortrait agent={item} />
+                  </ListAvatar>
+                }
+                chosen={item.id === agent?.id}
+                onChoose={() => pick(item.id)}
+              />
+            ))}
+            {folds ? (
+              <ComposerChoiceMore
+                label={isZh ? "更多" : "More"}
+                onMore={() => setAllShown(true)}
+              />
+            ) : null}
+          </ComposerChoices>
+        ) : null}
+      </ComposerStart>
+      <NameDialog
+        testId="new-chat-folder"
+        title={isZh ? "其他文件夹" : "Another folder"}
+        label={isZh ? "文件夹路径" : "Folder path"}
+        placeholder="~/projects/shop"
+        value={cwd === "~" ? "" : cwd}
+        action={isZh ? "用这个" : "Use it"}
+        open={namingFolder}
+        onClose={() => setNamingFolder(false)}
+        onSubmit={(path) => {
+          setPickedFolder(path.trim() || null);
+          setNamingFolder(false);
+        }}
+      />
+    </div>
+  );
+}
+
+/** Where it runs: a folder, on which computer, and whether apart from what is there. */
+function PlaceMenu({
+  cwd,
+  folders,
+  machines,
+  machineId,
+  worktree,
+  onFolder,
+  onOtherFolder,
+  onMachine,
+  onWorktree,
+  isZh,
+}: {
+  cwd: string;
+  folders: readonly string[];
+  machines: readonly NewChatMachineOption[];
+  machineId: string;
+  worktree: boolean;
+  onFolder: (cwd: string) => void;
+  onOtherFolder: () => void;
+  onMachine: (id: string) => void;
+  onWorktree: (next: boolean) => void;
+  isZh: boolean;
+}) {
+  const shown = folders.includes(cwd) ? folders : [cwd, ...folders];
+  const Icon = worktree ? GitBranch : Folder;
+  return (
+    <Menu>
+      <MenuTrigger
+        render={
+          <Button
+            variant="ghost"
+            size="sm"
+            data-testid="new-chat-place"
+            aria-label={isZh ? `在哪做：${cwd}` : `Where: ${cwd}`}
+            title={cwd}
+            className="min-w-0 max-w-[140px] shrink"
+          />
+        }
+      >
+        <Icon aria-hidden="true" />
+        <span className="min-w-0 truncate">{folderName(cwd, isZh)}</span>
+        <ChevronDown aria-hidden="true" className="size-3 opacity-60" />
+      </MenuTrigger>
+      <MenuPopup align="start" className="max-h-[min(440px,60dvh)] w-[280px] max-w-[calc(100vw-1rem)]">
+        <MenuGroup>
+          <MenuGroupLabel>{isZh ? "文件夹" : "Folder"}</MenuGroupLabel>
+          {shown.map((path) => (
+            <MenuItem key={path} title={path} onClick={() => onFolder(path)}>
+              <Folder aria-hidden="true" />
+              <span className="shrink-0">{folderName(path, isZh)}</span>
+              <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground">{path}</span>
+              {path === cwd ? <Check aria-hidden="true" /> : null}
+            </MenuItem>
+          ))}
+          <MenuItem data-testid="new-chat-other-folder" onClick={onOtherFolder}>
+            <FolderPlus aria-hidden="true" />
+            {isZh ? "其他文件夹…" : "Another folder…"}
+          </MenuItem>
+        </MenuGroup>
+        {machines.length > 1 ? (
+          <>
+            <MenuSeparator />
+            <MenuGroup>
+              <MenuGroupLabel>{isZh ? "电脑" : "Computer"}</MenuGroupLabel>
+              {machines.map((m) => (
+                <MenuItem
+                  key={m.id}
+                  disabled={!m.online}
+                  data-testid={`new-chat-machine-${m.id}`}
+                  onClick={() => onMachine(m.id)}
+                >
+                  <Laptop aria-hidden="true" />
+                  <span className="min-w-0 flex-1 truncate">{m.name}</span>
+                  {m.id === machineId ? (
+                    <Check aria-hidden="true" />
+                  ) : m.online ? null : (
+                    <span className="text-xs text-muted-foreground">{isZh ? "离线" : "Offline"}</span>
+                  )}
+                </MenuItem>
+              ))}
+            </MenuGroup>
+          </>
+        ) : null}
+        <MenuSeparator />
+        <MenuCheckboxItem
+          checked={worktree}
+          onCheckedChange={onWorktree}
+          data-testid="new-chat-worktree"
+        >
+          {isZh ? "单独开一份代码来改" : "Work in a separate copy"}
+        </MenuCheckboxItem>
+      </MenuPopup>
+    </Menu>
+  );
+}

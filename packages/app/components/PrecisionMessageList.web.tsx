@@ -577,7 +577,8 @@ function agentOnlyRow(agent: PrecisionAgentMember): ImInboxRow {
   };
 }
 
-const toolOf = (thread: LocalAgentTaskRecord | undefined) =>
+/** The tool a chat runs on. */
+export const chatToolOf = (thread: LocalAgentTaskRecord | undefined) =>
   resolveConversationAgent({ agentKind: thread?.agentKind, title: thread?.title });
 
 /** An agent is its figure; a chat without one is its project, with the tool's mark on the corner. */
@@ -607,7 +608,7 @@ function RowPicture({
       </ListAvatar>
     );
   }
-  const logo = <ConversationAgentLogo agent={toolOf(row.thread)} size={18} />;
+  const logo = <ConversationAgentLogo agent={chatToolOf(row.thread)} size={18} />;
   return row.project ? (
     <ListAvatar size={size} working={working} text={row.project} mark={logo} />
   ) : (
@@ -646,7 +647,7 @@ function WaitingCard({
   });
   const first = asks.find((ask) => ask.row.agent || ask.choices.length > 0);
   const others = asks.filter((ask) => ask !== first);
-  const whoOf = (row: ImInboxRow) => row.agent?.name ?? runtimeName(toolOf(row.thread), isZh);
+  const whoOf = (row: ImInboxRow) => row.agent?.name ?? runtimeName(chatToolOf(row.thread), isZh);
   const wants = { approval: "等你允许", question: "问你", other: "等你" };
   const wantsEn = { approval: "needs your OK", question: "asks", other: "needs you" };
   return (
@@ -661,7 +662,7 @@ function WaitingCard({
           open={first.asks === "question" ? (isZh ? "去回答" : "Answer") : isZh ? "看看" : "Look"}
           onOpen={() => onOpen(first.row)}
           figure={
-            <AgentFigure agent={first.row.agent} tool={toolOf(first.row.thread)} pose="asking" />
+            <AgentFigure agent={first.row.agent} tool={chatToolOf(first.row.thread)} pose="asking" />
           }
         />
       ) : null}

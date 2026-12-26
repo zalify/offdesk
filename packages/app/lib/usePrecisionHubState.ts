@@ -99,7 +99,6 @@ import { getDossier } from "@/lib/botDossierApi";
 import type { AdoptAgentDialogState } from "@/components/PrecisionAdoptAgentDialog.web";
 import { resolveConversationAgent } from "@/components/PrecisionAgentIcon.web";
 import type { PrecisionAgentMember } from "@/components/PrecisionDesktopShell.web";
-import type { NewChatSubmitPayload } from "@/components/PrecisionNewChatDialog.web";
 
 export interface LiveHubThreadItem {
   id: string;
@@ -850,6 +849,20 @@ function stripDisallowedPromptControls(text: string): string {
     .replace(/\r\n?/g, "\n")
     .replace(/[\x00-\x08\x0b-\x1f\x7f]/g, "")
     .trim();
+}
+
+/** A conversation to start; `asAgent` makes a new Agent of it. */
+export interface ChatLaunch {
+  machineId: string;
+  engine: "claude" | "codex" | "antigravity";
+  cwd: string;
+  label?: string;
+  /** The first message. */
+  prompt?: string;
+  worktree?: boolean;
+  model?: string;
+  effort?: string;
+  asAgent?: { name: string; handle?: string; role?: string; isManager?: boolean };
 }
 
 function sanitizeAgentStartLabel(text?: string | null): string | undefined {
@@ -2335,7 +2348,7 @@ export function usePrecisionHubState({
   );
 
   const launchNewChat = useCallback(
-    async (payload: NewChatSubmitPayload) => {
+    async (payload: ChatLaunch) => {
       const deviceId = getDeviceId();
       try {
         await requestControl(payload.machineId, deviceId);
@@ -2352,7 +2365,8 @@ export function usePrecisionHubState({
         machine_id: payload.machineId,
         agent: payload.engine,
         cwd: payload.cwd,
-        label: payload.asAgent?.name || payload.label,
+        label: payload.asAgent?.name || sanitizeAgentStartLabel(payload.label),
+        prompt: payload.prompt,
         device_id: deviceId,
         bot: Boolean(payload.asAgent),
         permission_mode: "auto",
@@ -2442,6 +2456,7 @@ export function usePrecisionHubState({
       }
 
       setActiveThreadId(term.id);
+      return term.id;
     },
     [setActiveThreadId, syncFromRealHub, taskRefStore],
   );

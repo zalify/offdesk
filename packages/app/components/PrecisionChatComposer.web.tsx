@@ -66,6 +66,7 @@ import {
   PrecisionComposerControls,
   PrecisionComposerUsageTrigger,
   useIsMobileViewport,
+  type ComposerToolChoice,
 } from "./PrecisionComposerControls.web";
 import {
   chooseChatUploadChunkBytes,
@@ -187,6 +188,13 @@ export interface PrecisionChatComposerProps {
    * are no session commands.
    */
   newThread?: boolean;
+  /** Where the model choice is kept, when not under `threadKey`. */
+  prefsKey?: string;
+  /** With `newThread`: the tools it can run in, chosen with the model. */
+  tools?: ComposerToolChoice;
+  /** With `newThread`: where it runs, a button beside the model. */
+  place?: React.ReactNode;
+  placeholder?: string;
   /** A line under the box saying what sending does, where key hints would crowd it. */
   hint?: React.ReactNode;
   autoFocus?: boolean;
@@ -289,6 +297,10 @@ export function PrecisionChatComposer({
   onAttachNoticeChange,
   onResize,
   newThread = false,
+  prefsKey = threadKey,
+  tools,
+  place,
+  placeholder,
   hint,
   autoFocus,
   dockClassName,
@@ -307,7 +319,7 @@ export function PrecisionChatComposer({
   );
   const [stopping, setStopping] = useState(false);
   const [enginePrefs, setEnginePrefs] = useState(() =>
-    readThreadComposerPrefs(threadKey),
+    readThreadComposerPrefs(prefsKey),
   );
   const { data: machineAgents } = useQuery({
     queryKey: ["offdesk", "machine-agents", machineId],
@@ -358,17 +370,17 @@ export function PrecisionChatComposer({
 
   // The saved choice comes from the Hub, which can answer after this mounts
   useEffect(
-    () => subscribeThreadComposerPrefs(() => setEnginePrefs(readThreadComposerPrefs(threadKey))),
-    [threadKey],
+    () => subscribeThreadComposerPrefs(() => setEnginePrefs(readThreadComposerPrefs(prefsKey))),
+    [prefsKey],
   );
 
   useEffect(() => {
-    setEnginePrefs(readThreadComposerPrefs(threadKey));
+    setEnginePrefs(readThreadComposerPrefs(prefsKey));
     setPendingModel(null);
     setPendingEffort(null);
     setQueuedSwitch({});
     setInlineConfirmCmd(null);
-  }, [threadKey]);
+  }, [prefsKey]);
 
   // Clear pending model indicator once live sessionUsage catches up
   useEffect(() => {
@@ -415,7 +427,7 @@ export function PrecisionChatComposer({
       if (newThread) {
         // Nothing runs yet: keep it for the start, at the model's own effort
         setEnginePrefs(
-          writeThreadComposerPrefs(threadKey, { model: modelId, effort: undefined }),
+          writeThreadComposerPrefs(prefsKey, { model: modelId, effort: undefined }),
         );
         return;
       }
@@ -425,7 +437,7 @@ export function PrecisionChatComposer({
         formatShortModelLabel(modelId) ||
         modelId;
       if (agentActivity?.busy) {
-        const next = writeThreadComposerPrefs(threadKey, { model: modelId });
+        const next = writeThreadComposerPrefs(prefsKey, { model: modelId });
         setEnginePrefs(next);
         setPendingModel(modelId);
         setQueuedSwitch((prev) => ({ ...prev, model: { id: modelId, command } }));
@@ -447,7 +459,7 @@ export function PrecisionChatComposer({
           onAttachNoticeChange(null);
           return;
         }
-        const next = writeThreadComposerPrefs(threadKey, { model: modelId });
+        const next = writeThreadComposerPrefs(prefsKey, { model: modelId });
         setEnginePrefs(next);
         onAttachNoticeChange(
           isZh ? `已发送切换模型：${label}` : `Switching model: ${label}`,
@@ -463,7 +475,7 @@ export function PrecisionChatComposer({
       onAttachNoticeChange,
       onSend,
       onSwitchModel,
-      threadKey,
+      prefsKey,
     ],
   );
 
@@ -471,14 +483,14 @@ export function PrecisionChatComposer({
     (effortId: string) => {
       if (!engineSpec) return;
       if (newThread) {
-        setEnginePrefs(writeThreadComposerPrefs(threadKey, { effort: effortId }));
+        setEnginePrefs(writeThreadComposerPrefs(prefsKey, { effort: effortId }));
         return;
       }
       const command = engineSpec.formatEffortCommand(effortId);
       const label =
         engineSpec.efforts.find((e) => e.id === effortId)?.label || effortId;
       if (agentActivity?.busy) {
-        const next = writeThreadComposerPrefs(threadKey, { effort: effortId });
+        const next = writeThreadComposerPrefs(prefsKey, { effort: effortId });
         setEnginePrefs(next);
         setPendingEffort(effortId);
         setQueuedSwitch((prev) => ({
@@ -503,7 +515,7 @@ export function PrecisionChatComposer({
           onAttachNoticeChange(null);
           return;
         }
-        const next = writeThreadComposerPrefs(threadKey, { effort: effortId });
+        const next = writeThreadComposerPrefs(prefsKey, { effort: effortId });
         setEnginePrefs(next);
         onAttachNoticeChange(
           isZh ? `已发送思考强度：${label}` : `Setting effort: ${label}`,
@@ -519,7 +531,7 @@ export function PrecisionChatComposer({
       onAttachNoticeChange,
       onSend,
       onSwitchEffort,
-      threadKey,
+      prefsKey,
     ],
   );
 
@@ -1200,7 +1212,9 @@ export function PrecisionChatComposer({
   const sleepy =
     Boolean(agentActivity?.waking) || Boolean(botSleepState && botSleepState !== "active");
 
-  const composerPlaceholder = newThread
+  const composerPlaceholder = placeholder
+    ? placeholder
+    : newThread
     ? isZh
       ? `给 ${targetLabel} 开新话题…`
       : `New thread with ${targetLabel}…`
@@ -1531,7 +1545,7 @@ export function PrecisionChatComposer({
             {showInlineMention ? (
               <div
                 data-testid="composer-inline-mention-menu"
-                className="mx-2 mt-2 flex max-h-[240px] flex-col gap-0.5 overflow-y-auto rounded-xl border border-border-outline bg-popover p-1.5 shadow-md"
+                className="mx-2 mt-2 flex max-h-[min(240px,45cqh)] flex-col gap-0.5 overflow-y-auto rounded-xl border border-border-outline bg-popover p-1.5 shadow-md"
               >
                 <div className="flex items-center justify-between gap-2 px-2 py-1 text-[11px] text-foreground-muted">
                   <span>
@@ -1755,6 +1769,7 @@ export function PrecisionChatComposer({
                     onSelectModel={handleSelectModel}
                     onSelectEffort={handleSelectEffort}
                     onRunSlashCommand={handleSlashCommand}
+                    tools={tools}
                   />
                 ) : (
                   <Button
@@ -1777,6 +1792,7 @@ export function PrecisionChatComposer({
                     <Paperclip size={15} strokeWidth={1.8} />
                   </Button>
                 )}
+                {place}
                 {agents.length > 0 && !compact ? (
                   <Button
                     variant="ghost"
@@ -1793,7 +1809,7 @@ export function PrecisionChatComposer({
               </div>
 
               <div className="inline-flex shrink-0 items-center gap-1">
-                {engineSpec && !compact ? (
+                {engineSpec && !compact && !newThread ? (
                   <PrecisionComposerUsageTrigger
                     spec={engineSpec}
                     isZh={isZh}

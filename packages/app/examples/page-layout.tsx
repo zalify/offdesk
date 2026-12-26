@@ -7,6 +7,9 @@ import { useState } from "react";
 import { createRoot } from "react-dom/client";
 import { Bot, FileText, Folder, FolderInput, MessageSquare, Pencil, Plus, Table2, Trash2 } from "lucide-react";
 import {
+  AppSheet,
+  AppSidebar,
+  SidebarGlance,
   ActionsDivider,
   ActionsGroup,
   ActionsItem,
@@ -16,9 +19,12 @@ import {
   ComposerAskOption,
   ComposerAskOptions,
   ComposerCard,
+  ComposerChoice,
+  ComposerChoices,
   ComposerDock,
   ComposerSeat,
   ComposerSendButton,
+  ComposerStart,
   ComposerTextarea,
   ConfirmDeleteDialog,
   DetailBar,
@@ -125,6 +131,8 @@ function ExamplePage() {
   const [unfolded, setUnfolded] = useState(false);
   const [draft, setDraft] = useState("");
   const [asking, setAsking] = useState(true);
+  const [starting, setStarting] = useState(false);
+  const [to, setTo] = useState("网站开发");
   const pin = (name: string) => ({
     id: name,
     title: name,
@@ -143,7 +151,10 @@ function ExamplePage() {
     <ListDetailPage
       label="示例"
       placeholder="选一个，在这里看内容"
-      onCloseDetail={() => setOpenId(null)}
+      onCloseDetail={() => {
+        setOpenId(null);
+        setStarting(false);
+      }}
       list={
         <>
           <ListHeader
@@ -161,7 +172,7 @@ function ExamplePage() {
             }
             search={{ label: "搜索", query, onQueryChange: setQuery }}
           >
-            <ListHeaderAction label="新建">
+            <ListHeaderAction label="新建" onClick={() => setStarting(true)}>
               <Plus />
             </ListHeaderAction>
           </ListHeader>
@@ -224,7 +235,10 @@ function ExamplePage() {
                 title={item.title}
                 meta={item.meta}
                 active={item.id === openId}
-                onOpen={() => setOpenId(item.id)}
+                onOpen={() => {
+                  setOpenId(item.id);
+                  setStarting(false);
+                }}
               />
             ))}
             <ListSection
@@ -295,7 +309,53 @@ function ExamplePage() {
         </>
       }
       detail={
-        open && panel ? (
+        starting ? (
+          <>
+            <DetailBar>
+              <DetailTitle value="新对话" />
+            </DetailBar>
+            <ComposerStart
+              title="今天要做什么？"
+              figure={
+                <AgentFigure
+                  key={to}
+                  agent={{ name: to }}
+                  className="rounded-t-[22px] rounded-b-none"
+                />
+              }
+              composer={
+                <ComposerDock>
+                  <ComposerCard>
+                    <ComposerTextarea
+                      value={draft}
+                      onChange={(event) => setDraft(event.target.value)}
+                      placeholder={`给${to}发消息`}
+                    />
+                    <ComposerActions className="justify-end">
+                      <ComposerSendButton isZh disabled={!draft} onClick={() => setDraft("")} />
+                    </ComposerActions>
+                  </ComposerCard>
+                </ComposerDock>
+              }
+            >
+              <ComposerChoices label="交给谁">
+                {["网站开发", "写作", "测试", "设计", "客服", "数据分析"].map((name) => (
+                  <ComposerChoice
+                    key={name}
+                    label={name}
+                    picture={
+                      <ListAvatar>
+                        <AgentPortrait agent={{ name }} />
+                      </ListAvatar>
+                    }
+                    chosen={name === to}
+                    onChoose={() => setTo(name)}
+                  />
+                ))}
+              </ComposerChoices>
+            </ComposerStart>
+          </>
+        ) : open && panel ? (
           <DetailPane density={density} onClose={() => setPanel(null)}>
             <DetailBar>
               <DetailTabs
@@ -397,6 +457,63 @@ function ExamplePage() {
   );
 }
 
+/** The desktop's sidebar: folded, or open with the chats in it. */
+function ExampleDesktop() {
+  const [folded, setFolded] = useState(true);
+  const [page, setPage] = useState<"chat" | "doc">("doc");
+  return (
+    <>
+      <AppSidebar
+        label="主导航"
+        folded={folded}
+        onFoldedChange={setFolded}
+        account={<Avatar />}
+        create={{ label: "新对话", shortcut: "⌘N", onCreate: () => {} }}
+        items={[
+          { id: "chat", label: "消息", icon: <MessageSquare />, count: 2, countLabel: "2 个对话有新消息" },
+          { id: "doc", label: "产出", icon: <FileText /> },
+        ]}
+        value={page}
+        onSelect={setPage}
+        glances={
+          <div className="flex flex-col items-center gap-[7px] pt-3">
+            <SidebarGlance
+              label="12 月月报，退款要不要算进月报？"
+              asking
+              picture={<AgentFigure agent={{ name: "数据分析" }} pose="asking" />}
+              onOpen={() => {}}
+            />
+            <SidebarGlance
+              label="首页改版，正在改导航"
+              picture={<AgentFigure agent={{ name: "网站开发" }} pose="working" />}
+              onOpen={() => {}}
+            />
+          </div>
+        }
+        computer={{ name: "Acme 的电脑", online: true }}
+        settings={{ label: "设置", current: false, onOpen: () => {} }}
+      >
+        <ListBody>
+          <ListRow
+            picture={
+              <ListAvatar>
+                <AgentPortrait agent={{ name: "网站开发" }} />
+              </ListAvatar>
+            }
+            title="首页改版"
+            meta="正在改导航"
+            metaTone="live"
+            onOpen={() => {}}
+          />
+        </ListBody>
+      </AppSidebar>
+      <AppSheet>
+        <ExamplePage />
+      </AppSheet>
+    </>
+  );
+}
+
 function Examples() {
   const [end, setEnd] = useState<keyof typeof FRAMES>(() =>
     window.innerWidth < 680 ? "phone" : window.innerWidth <= 1024 ? "foldable" : "desktop",
@@ -415,7 +532,7 @@ function Examples() {
         className={`flex min-h-0 max-w-full flex-1 overflow-hidden rounded-xl border border-border ${width}`}
       >
         <PageFrameProvider key={end} frame={frame}>
-          <ExamplePage />
+          {end === "desktop" ? <ExampleDesktop /> : <ExamplePage />}
         </PageFrameProvider>
       </div>
     </main>

@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from "react";
 import {
   Check,
+  ChevronDown,
   MessageSquareWarning,
   Pencil,
   Plus,
@@ -33,10 +34,10 @@ import type { PrecisionAgentMember } from "./PrecisionDesktopShell.web";
 export interface PrecisionAccountMenuProps {
   /**
    * `sheet` slides up from the bottom (phone), `popover` opens beside the tile (foldable),
-   * `rail` is the same for the desktop rail, and `named` shows the space's name in place
-   * of the tile, for a column that isn't the message list.
+   * `rail` is the same for the desktop's folded sidebar, and `named` has the space's name
+   * beside the tile, for the open one.
    */
-  variant: "sheet" | "popover" | "rail";
+  variant: "sheet" | "popover" | "rail" | "named";
   orgName?: string | null;
   orgLogo?: string | null;
   unifiedSpaces: readonly UnifiedSpace[];
@@ -138,7 +139,7 @@ export function PrecisionAccountMenu({
       size="md"
       initial
       className={cn(
-        variant === "rail" && "size-8 text-[13px]",
+        (variant === "rail" || variant === "named") && "size-8 text-[13px]",
         (variant === "sheet" || variant === "popover") && "size-[30px] text-[13px]",
       )}
     />
@@ -153,20 +154,33 @@ export function PrecisionAccountMenu({
       }
       title={shownName}
       onClick={touch ? () => setOpen(true) : undefined}
-      className="relative flex size-10 shrink-0 items-center justify-center rounded-xl transition-opacity hover:opacity-85 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+      className={cn(
+        "relative flex h-10 shrink-0 items-center rounded-xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+        variant === "named"
+          ? "w-full min-w-0 gap-2.5 pr-2 pl-1 text-left transition-colors hover:bg-accent"
+          : "w-10 justify-center transition-opacity hover:opacity-85",
+      )}
     >
       {tile}
+      {variant === "named" ? (
+        <>
+          <span className="min-w-0 flex-1 truncate text-sm font-semibold text-foreground">
+            {shownName}
+          </span>
+          <ChevronDown size={15} strokeWidth={1.9} className="shrink-0 text-muted-foreground" />
+        </>
+      ) : null}
       {connection && !connection.online ? (
         <span
           aria-hidden="true"
           data-testid="precision-menu-offline-dot"
-          className="absolute right-0.5 bottom-0.5 size-2.5 rounded-full bg-danger ring-2 ring-background"
+          className={cn("absolute bottom-0.5 size-2.5 rounded-full bg-danger ring-2 ring-background", variant === "named" ? "left-7" : "right-0.5")}
         />
       ) : invited || uiUpdate.readyToApply ? (
         <span
           aria-hidden="true"
           data-testid="precision-nav-settings-dot"
-          className="absolute top-0.5 right-0.5 size-2 rounded-full bg-brand ring-2 ring-background"
+          className={cn("absolute top-0.5 size-2 rounded-full bg-brand ring-2 ring-background", variant === "named" ? "left-[30px]" : "right-0.5")}
         />
       ) : null}
     </UnstyledAction>

@@ -38,6 +38,7 @@ export const HUB_PREF_KEYS: readonly string[] = [
   "offdesk:keybar-layout:v1",
   "offdesk:prefix-bindings",
   "offdesk:sidebar-hover-switch",
+  "offdesk:sidebar-open",
   "offdesk:bot-group-order",
   "odk:im-inbox-custom-folders:v1",
   "odk:im-inbox-collapsed:v1",

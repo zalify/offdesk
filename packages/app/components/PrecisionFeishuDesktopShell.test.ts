@@ -111,7 +111,7 @@ describe("PrecisionDesktopShell Feishu 3-column mode", () => {
       }),
     );
 
-    expect(html).toContain('data-testid="precision-feishu-rail"');
+    expect(html).toContain('data-testid="precision-sidebar"');
     expect(html).toContain('data-testid="precision-nav-chat"');
     expect(html).toContain('data-testid="message-pins"');
     expect(html).toContain('data-testid="messages-filter-unread"');
@@ -169,7 +169,7 @@ describe("PrecisionDesktopShell Feishu 3-column mode", () => {
     expect(html).toContain('data-testid="precision-message-column"');
     expect(html).toContain('data-testid="precision-org-space-trigger"');
     expect(html).toContain('data-testid="precision-cmdk-trigger"');
-    expect(html).toContain('data-testid="messages-create"');
+    expect(html).toContain('data-testid="messages-more"');
     expect(html).toContain('data-testid="message-list"');
     // All Bot primary, Bot sub-session, and regular chats are present in the unified stream
     expect(html).toContain('data-testid="message-row-term-ops-main"');
@@ -252,7 +252,7 @@ describe("PrecisionDesktopShell Feishu 3-column mode", () => {
         }),
       }),
     );
-    expect(botsHtml).toContain('data-testid="precision-feishu-rail"');
+    expect(botsHtml).toContain('data-testid="precision-sidebar"');
     // Merged Messages + Team keeps Column 2 alongside Manage Team / Ops view
     expect(botsHtml).toContain('data-testid="precision-message-column"');
     expect(botsHtml).toContain("运营助手");
@@ -270,7 +270,7 @@ describe("PrecisionDesktopShell Feishu 3-column mode", () => {
           }),
         }),
       );
-      expect(fullWidthHtml).toContain('data-testid="precision-feishu-rail"');
+      expect(fullWidthHtml).toContain('data-testid="precision-sidebar"');
       expect(fullWidthHtml).not.toContain(
         'data-testid="precision-message-column"',
       );

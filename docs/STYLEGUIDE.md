@@ -60,6 +60,9 @@ A page is built from the named parts in `odk-ui/layout.tsx` and `odk-ui/actions.
 | Part | What it is |
 | --- | --- |
 | `ListDetailPage` | A list and what is picked in it: beside it on the foldable and the desktop, a full page over it on a phone |
+| `AppSidebar` | The desktop's way around: the space, the one thing to start, the pages, the computer and settings. Folded it is a column of icons with their names on hover; open it says the names and holds the chats |
+| `SidebarGlance` | In the folded sidebar while the chats are out of sight: who works or waits, as an `AgentFigure` |
+| `AppSheet` | The page beside an `AppSidebar`, as one sheet with an edge |
 | `ListPane` | Only the list's side of that, where the shell itself holds what is open (the chats); `hidden` keeps its scroll and search |
 | `ListHeader` | The one row over the list: avatar (or `onBack`, for a list opened from another), name (or a menu), search, then `ListHeaderAction`s with + last |
 | `ListTitleMenu` | The page's name as a menu, in `ListHeader`'s `title`: which computer, which list |
@@ -92,6 +95,8 @@ A page is built from the named parts in `odk-ui/layout.tsx` and `odk-ui/actions.
 | `ComposerDock`, `ComposerCard` | Under a chat: where the box stands, and the box |
 | `ComposerSeat` | At the box's upper edge, right before `ComposerCard`: an `AgentFigure`, what it is doing, and one action (停下). Gone when there is nothing to say |
 | `ComposerAsk`, `ComposerAskOptions`, `ComposerAskOption` | First in `ComposerCard`: what waits for the person, answered by pressing one, by the buttons in its `footer`, or by writing. A long one scrolls between its title and `footer` |
+| `ComposerStart` | A page for something that isn't there yet (新对话): a question, a large `AgentFigure` on the box, and the choices under it |
+| `ComposerChoices`, `ComposerChoice`, `ComposerChoiceMore` | Under the box: pictures with names, one of them on (who gets it) |
 | `PhonePage` | A full page over a phone screen, for the few cases `ListDetailPage` doesn't cover |
 
 - **The message list is one flat list by time.** An Agent's own chat has the Agent's name; a task has its own name, with who is on it before the last message and its number (OFF-240) at the end of that line; a plain chat has its folder's name as its picture. Pinned and waiting ones stay in the list too. Nothing is nested.

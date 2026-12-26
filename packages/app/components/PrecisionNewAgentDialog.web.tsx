@@ -44,7 +44,7 @@ import {
   SelectableCard,
 } from "@/components/odk-ui";
 
-export type NewChatEngine = "antigravity" | "claude" | "codex";
+export type NewAgentEngine = "antigravity" | "claude" | "codex";
 
 export interface NewChatMachineOption {
   id: string;
@@ -52,36 +52,31 @@ export interface NewChatMachineOption {
   online: boolean;
 }
 
-export interface NewChatSubmitPayload {
+export interface NewAgentPayload {
   machineId: string;
-  engine: NewChatEngine;
+  engine: NewAgentEngine;
   cwd: string;
-  label?: string;
   worktree?: boolean;
   model?: string;
   effort?: string;
-  asAgent?: {
-    name: string;
-    handle?: string;
-    role?: string;
-    isManager?: boolean;
-  };
+  name: string;
+  handle?: string;
+  role?: string;
+  isManager?: boolean;
 }
 
-export interface PrecisionNewChatDialogProps {
+export interface PrecisionNewAgentDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   machines: readonly NewChatMachineOption[];
   recentCwds: readonly string[];
   defaultMachineId?: string | null;
   defaultCwd?: string | null;
-  /** When true, pre-checks "Pin as Agent" on dialog open (e.g. from the Agents bar `+` button). */
-  defaultPinAsAgent?: boolean;
-  onLaunch: (payload: NewChatSubmitPayload) => Promise<void>;
+  onLaunch: (payload: NewAgentPayload) => Promise<void>;
 }
 
 const ENGINE_OPTIONS: readonly {
-  id: NewChatEngine;
+  id: NewAgentEngine;
   label: string;
   hint: string;
 }[] = [
@@ -90,16 +85,15 @@ const ENGINE_OPTIONS: readonly {
   { id: "codex", label: "Codex", hint: "OpenAI CLI" },
 ];
 
-export function PrecisionNewChatDialog({
+export function PrecisionNewAgentDialog({
   open,
   onOpenChange,
   machines,
   recentCwds,
   defaultMachineId,
   defaultCwd,
-  defaultPinAsAgent = false,
   onLaunch,
-}: PrecisionNewChatDialogProps) {
+}: PrecisionNewAgentDialogProps) {
   const { locale } = useI18n();
   const isZh = locale === "zh-CN";
 
@@ -114,11 +108,9 @@ export function PrecisionNewChatDialog({
     defaultMachineId || selectableMachines[0]?.id || "",
   );
   const modelUsage = useMachineModelUsage(open);
-  const [engine, setEngine] = useState<NewChatEngine>("antigravity");
+  const [engine, setEngine] = useState<NewAgentEngine>("antigravity");
   const [cwd, setCwd] = useState<string>(defaultCwd || recentCwds[0] || "~");
-  const [label, setLabel] = useState<string>("");
   const [worktree, setWorktree] = useState<boolean>(false);
-  const [createAsAgent, setCreateAsAgent] = useState<boolean>(false);
   const [agentName, setAgentName] = useState<string>("");
   const [agentHandle, setAgentHandle] = useState<string>("");
   const [agentHandleDirty, setAgentHandleDirty] = useState<boolean>(false);
@@ -129,7 +121,7 @@ export function PrecisionNewChatDialog({
   const [loadingAgents, setLoadingAgents] = useState<boolean>(false);
   const [selectedModel, setSelectedModel] = useState<string>("");
   const [selectedEffort, setSelectedEffort] = useState<string>("");
-  const [upgradingCli, setUpgradingCli] = useState<NewChatEngine | null>(null);
+  const [upgradingCli, setUpgradingCli] = useState<NewAgentEngine | null>(null);
   const [cliUpgradeNotice, setCliUpgradeNotice] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
@@ -144,9 +136,7 @@ export function PrecisionNewChatDialog({
     if (!justOpened) return;
     setError(null);
     setSubmitting(false);
-    setLabel("");
     setWorktree(false);
-    setCreateAsAgent(Boolean(defaultPinAsAgent));
     setAgentName("");
     setAgentHandle("");
     setAgentHandleDirty(false);
@@ -159,7 +149,7 @@ export function PrecisionNewChatDialog({
         : selectableMachines[0]?.id) || "";
     setMachineId(nextMachine);
     setCwd(defaultCwd || recentCwds[0] || "~");
-  }, [defaultCwd, defaultMachineId, defaultPinAsAgent, open, recentCwds, selectableMachines]);
+  }, [defaultCwd, defaultMachineId, open, recentCwds, selectableMachines]);
 
   // Query installed agent CLIs on the selected machine
   useEffect(() => {
@@ -172,7 +162,7 @@ export function PrecisionNewChatDialog({
         setInstalledAgents(list);
         if (list.length > 0 && !list.some((a) => a.agent === engine)) {
           const supported = list.filter(
-            (a): a is InstalledAgent & { agent: NewChatEngine } =>
+            (a): a is InstalledAgent & { agent: NewAgentEngine } =>
               a.agent === "antigravity" ||
               a.agent === "claude" ||
               a.agent === "codex",
@@ -281,8 +271,8 @@ export function PrecisionNewChatDialog({
     !submitting &&
     Boolean(machineId.trim()) &&
     Boolean(cwd.trim()) &&
-    (!createAsAgent ||
-      (Boolean(agentName.trim()) && isValidCompactAgentHandle(agentHandle)));
+    Boolean(agentName.trim()) &&
+    isValidCompactAgentHandle(agentHandle);
 
   const handleSubmit = async () => {
     if (!canSubmit) return;
@@ -293,18 +283,13 @@ export function PrecisionNewChatDialog({
         machineId: machineId.trim(),
         engine,
         cwd: cwd.trim(),
-        label: label.trim() || undefined,
         worktree: worktree || undefined,
         model: selectedModel || undefined,
         effort: selectedEffort || undefined,
-        asAgent: createAsAgent
-          ? {
-              name: agentName.trim(),
-              handle: normalizeCompactAgentHandle(agentHandle) || undefined,
-              role: agentRole.trim() || undefined,
-              isManager: agentIsManager || undefined,
-            }
-          : undefined,
+        name: agentName.trim(),
+        handle: normalizeCompactAgentHandle(agentHandle) || undefined,
+        role: agentRole.trim() || undefined,
+        isManager: agentIsManager || undefined,
       });
       onOpenChange(false);
     } catch (err) {
@@ -312,8 +297,8 @@ export function PrecisionNewChatDialog({
         err instanceof Error
           ? err.message
           : isZh
-            ? "启动对话失败，请检查目标机器是否在线"
-            : "Failed to start conversation",
+            ? "没能创建，看看电脑是不是在线"
+            : "Couldn't create it. Is the computer online?",
       );
     } finally {
       setSubmitting(false);
@@ -326,36 +311,91 @@ export function PrecisionNewChatDialog({
       onOpenChange={(next) => {
         if (!submitting) onOpenChange(next);
       }}
-      data-testid="precision-new-chat-dialog"
+      data-testid="precision-new-agent-dialog"
       maxWidth="md"
     >
       <DialogHeader>
         <DialogTitle>
-          {createAsAgent
-            ? isZh
-              ? "新建智能体"
-              : "New Agent"
-            : isZh
-              ? "发起新对话"
-              : "New chat"}
+          {isZh ? "新建智能体" : "New agent"}
         </DialogTitle>
         <DialogDescription>
           {isZh
-            ? "选择目标机器、工作目录和引擎，直接在远端拉起真实会话并进入对话模式。"
-            : "Pick a machine, working directory, and engine to launch a live session in chat mode."}
+            ? "它长期负责一件事，有自己的名字、文件夹和工具。"
+            : "It looks after one thing for good, with its own name, folder and tool."}
         </DialogDescription>
       </DialogHeader>
 
       <DialogBody>
+        <div className="flex flex-col gap-2 rounded-xl bg-background p-3">
+          <div className="grid grid-cols-1 gap-2 sm:grid-cols-[minmax(0,1fr)_148px]">
+            <Input
+              size="sm"
+              value={agentName}
+              onChange={(e) => {
+                const next = e.target.value;
+                setAgentName(next);
+                if (!agentHandleDirty) {
+                  setAgentHandle(suggestCompactAgentHandle(next));
+                }
+              }}
+              placeholder={isZh ? "名称（例如：前端架构师）" : "Agent name"}
+            />
+            <div className="relative">
+              <span
+                aria-hidden="true"
+                className="pointer-events-none absolute top-1/2 left-2.5 z-10 -translate-y-1/2 font-mono text-xs text-foreground-muted"
+              >
+                @
+              </span>
+              <Input
+                size="sm"
+                maxLength={MAX_AGENT_HANDLE_LENGTH}
+                value={agentHandle}
+                onChange={(e) => {
+                  setAgentHandleDirty(true);
+                  setAgentHandle(normalizeCompactAgentHandle(e.target.value));
+                }}
+                placeholder={isZh ? "短代号≤6位" : "handle ≤6"}
+                className="pl-6 font-mono text-xs"
+                data-testid="new-agent-handle-input"
+              />
+            </div>
+          </div>
+          <div className="text-[11px] text-foreground-muted">
+            {isZh
+              ? "短代号必填（1–6 位小写字母或数字，如 @odk / @sales），用于在侧边栏精简展示。"
+              : "Required 1–6 char handle (a–z, 0–9, e.g. @odk) shown compactly in the sidebar."}
+          </div>
+          <Input
+            size="sm"
+            value={agentRole}
+            onChange={(e) => setAgentRole(e.target.value)}
+            placeholder={isZh ? "职责简介（可选）" : "Role summary (optional)"}
+          />
+          <label className="flex cursor-pointer items-center gap-2 pt-0.5 text-xs text-foreground">
+            <Checkbox
+              checked={agentIsManager}
+              onCheckedChange={(checked) => setAgentIsManager(checked === true)}
+              data-testid="new-agent-manager-checkbox"
+            />
+            <Crown size={12} className="shrink-0 text-amber-500" />
+            <span>
+              {isZh
+                ? "设为默认空间管理者（Manager）"
+                : "Set as Space Manager"}
+            </span>
+          </label>
+        </div>
+
         {/* Machine selector */}
         <div className="flex flex-col gap-1.5">
           <label className="flex items-center gap-1.5 text-xs font-medium text-foreground-secondary">
             <Laptop size={13} strokeWidth={1.8} />
-            <span>{isZh ? "运行机器" : "Machine"}</span>
+            <span>{isZh ? "电脑" : "Computer"}</span>
           </label>
           {selectableMachines.length === 0 ? (
             <div className="rounded-lg bg-background px-3 py-2 text-xs text-foreground-muted">
-              {isZh ? "暂无在线机器，将创建本地草稿会话" : "No online machines detected"}
+              {isZh ? "没有在线的电脑" : "No computer is online"}
             </div>
           ) : (
             <div className="flex flex-wrap gap-1.5">
@@ -478,7 +518,7 @@ export function PrecisionNewChatDialog({
                   if (typeof val === "string") setSelectedModel(val);
                 }}
               >
-                <SelectTrigger size="sm" data-testid="new-chat-model-select">
+                <SelectTrigger size="sm" data-testid="new-agent-model-select">
                   <SelectValue
                     placeholder={isZh ? "选择模型" : "Select model"}
                   >
@@ -511,7 +551,7 @@ export function PrecisionNewChatDialog({
                     if (typeof val === "string") setSelectedEffort(val);
                   }}
                 >
-                  <SelectTrigger size="sm" data-testid="new-chat-effort-select">
+                  <SelectTrigger size="sm" data-testid="new-agent-effort-select">
                     <SelectValue
                       placeholder={isZh ? "选择强度" : "Select effort"}
                     >
@@ -547,7 +587,7 @@ export function PrecisionNewChatDialog({
             onChange={(e) => setCwd(e.target.value)}
             onKeyDown={(e) => {
               if (isImeComposingEvent(e)) return;
-              if (e.key === "Enter" && !createAsAgent) {
+              if (e.key === "Enter") {
                 e.preventDefault();
                 void handleSubmit();
               }
@@ -574,117 +614,20 @@ export function PrecisionNewChatDialog({
           ) : null}
         </div>
 
-        {/* Optional title + toggles */}
-        <div className="flex flex-col gap-2">
-          <Input
-            size="sm"
-            value={label}
-            onChange={(e) => setLabel(e.target.value)}
-            placeholder={
-              isZh
-                ? "对话标题（可选，默认按目录自动命名）"
-                : "Conversation title (optional)"
-            }
-          />
-
-          <div className="flex flex-wrap items-center gap-2 pt-0.5">
-            <ActionChip
-              active={createAsAgent}
-              onClick={() => setCreateAsAgent((v) => !v)}
-              className="h-7 rounded-lg px-2.5 text-xs"
-            >
-              <Sparkles
-                size={13}
-                strokeWidth={1.8}
-                className={createAsAgent ? "text-brand" : undefined}
-              />
-              <span>{isZh ? "设为常驻智能体" : "Pin as Agent"}</span>
-            </ActionChip>
-
-            <ActionChip
-              active={worktree}
-              onClick={() => setWorktree((v) => !v)}
-              className="h-7 rounded-lg px-2.5 text-xs"
-            >
-              <GitBranch
-                size={13}
-                strokeWidth={1.8}
-                className={worktree ? "text-brand" : undefined}
-              />
-              <span>{isZh ? "独立 Git Worktree" : "Isolated Git Worktree"}</span>
-            </ActionChip>
-          </div>
-        </div>
-
-        {/* Extra Agent fields when createAsAgent is toggled */}
-        {createAsAgent ? (
-          <div className="flex flex-col gap-2 rounded-xl bg-background p-3">
-            <div className="flex items-center justify-between">
-              <span className="text-xs font-semibold text-foreground">
-                {isZh ? "智能体身份信息" : "Agent identity"}
-              </span>
-              <Badge variant="neutral">{isZh ? "固定在智能体列表" : "Pinned in Agents"}</Badge>
-            </div>
-            <div className="grid grid-cols-1 gap-2 sm:grid-cols-[minmax(0,1fr)_148px]">
-              <Input
-                size="sm"
-                value={agentName}
-                onChange={(e) => {
-                  const next = e.target.value;
-                  setAgentName(next);
-                  if (!agentHandleDirty) {
-                    setAgentHandle(suggestCompactAgentHandle(next));
-                  }
-                }}
-                placeholder={isZh ? "名称（例如：前端架构师）" : "Agent name"}
-              />
-              <div className="relative">
-                <span
-                  aria-hidden="true"
-                  className="pointer-events-none absolute top-1/2 left-2.5 z-10 -translate-y-1/2 font-mono text-xs text-foreground-muted"
-                >
-                  @
-                </span>
-                <Input
-                  size="sm"
-                  maxLength={MAX_AGENT_HANDLE_LENGTH}
-                  value={agentHandle}
-                  onChange={(e) => {
-                    setAgentHandleDirty(true);
-                    setAgentHandle(normalizeCompactAgentHandle(e.target.value));
-                  }}
-                  placeholder={isZh ? "短代号≤6位" : "handle ≤6"}
-                  className="pl-6 font-mono text-xs"
-                  data-testid="new-agent-handle-input"
-                />
-              </div>
-            </div>
-            <div className="text-[11px] text-foreground-muted">
-              {isZh
-                ? "短代号必填（1–6 位小写字母或数字，如 @odk / @sales），用于在侧边栏精简展示。"
-                : "Required 1–6 char handle (a–z, 0–9, e.g. @odk) shown compactly in the sidebar."}
-            </div>
-            <Input
-              size="sm"
-              value={agentRole}
-              onChange={(e) => setAgentRole(e.target.value)}
-              placeholder={isZh ? "职责简介（可选）" : "Role summary (optional)"}
+        <div className="flex">
+          <ActionChip
+            active={worktree}
+            onClick={() => setWorktree((v) => !v)}
+            className="h-7 rounded-lg px-2.5 text-xs"
+          >
+            <GitBranch
+              size={13}
+              strokeWidth={1.8}
+              className={worktree ? "text-brand" : undefined}
             />
-            <label className="flex cursor-pointer items-center gap-2 pt-0.5 text-xs text-foreground">
-              <Checkbox
-                checked={agentIsManager}
-                onCheckedChange={(checked) => setAgentIsManager(checked === true)}
-                data-testid="new-agent-manager-checkbox"
-              />
-              <Crown size={12} className="shrink-0 text-amber-500" />
-              <span>
-                {isZh
-                  ? "设为默认空间管理者（Manager）"
-                  : "Set as Space Manager"}
-              </span>
-            </label>
-          </div>
-        ) : null}
+            <span>{isZh ? "单独开一份代码来改" : "Work in a separate copy"}</span>
+          </ActionChip>
+        </div>
 
         {error ? (
           <div className="rounded-lg bg-danger/10 px-3 py-2 text-xs text-danger">
@@ -707,22 +650,16 @@ export function PrecisionNewChatDialog({
           size="sm"
           disabled={!canSubmit}
           onClick={() => void handleSubmit()}
-          data-testid="precision-new-chat-submit"
+          data-testid="precision-new-agent-submit"
         >
           {submitting ? (
             <>
               <Loader2 size={13} className="animate-spin" />
-              <span>{isZh ? "正在启动…" : "Starting…"}</span>
+              <span>{isZh ? "正在创建…" : "Creating…"}</span>
             </>
           ) : (
             <span>
-              {createAsAgent
-                ? isZh
-                  ? "创建并启动智能体"
-                  : "Create & Start Agent"
-                : isZh
-                  ? "启动新对话"
-                  : "Start chat"}
+              {isZh ? "创建" : "Create"}
             </span>
           )}
         </Button>
@@ -731,4 +668,4 @@ export function PrecisionNewChatDialog({
   );
 }
 
-export default PrecisionNewChatDialog;
+export default PrecisionNewAgentDialog;

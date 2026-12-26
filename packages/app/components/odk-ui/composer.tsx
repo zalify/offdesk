@@ -1,5 +1,5 @@
 import * as React from "react";
-import { ArrowUp, Loader2 } from "lucide-react";
+import { ArrowUp, ChevronDown, Loader2 } from "lucide-react";
 import { cn } from "@/lib/cn";
 import { Button, Textarea, type TextareaProps } from "./controls";
 import { UnstyledAction } from "./patterns";
@@ -57,6 +57,127 @@ export function ComposerSeat({
         {action}
       </div>
     </div>
+  );
+}
+
+/**
+ * Around the composer of something that isn't there yet: what to say, who it goes to (a large
+ * `AgentFigure` at the box's edge), the box, and below it other choices. Each of them scrolls into
+ * view on a small screen; over the keyboard only the box and what is above it stay.
+ */
+export function ComposerStart({
+  testId,
+  title,
+  figure,
+  composer,
+  children,
+}: {
+  testId?: string;
+  title: string;
+  figure: React.ReactNode;
+  /** A `ComposerDock`. */
+  composer: React.ReactNode;
+  children?: React.ReactNode;
+}): React.ReactElement {
+  return (
+    // Sized by the room it has (a keyboard, a low window): the plate gets smaller, then the
+    // choices go. The box is always in view, over the plate when it grows.
+    <div
+      data-testid={testId}
+      className="flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain [container:start/size]"
+    >
+      <div className="mt-auto flex shrink-0 flex-col pt-6 pb-[max(12px,6vh)] sm:mb-auto [@container_start_(max-height:460px)]:pt-4 [@container_start_(max-height:460px)]:pb-0">
+        <h2 className="mb-4 px-4 text-center text-[22px] leading-tight font-semibold tracking-tight text-balance text-foreground [@container_start_(max-height:460px)]:mb-3">
+          {title}
+        </h2>
+        <div
+          aria-hidden="true"
+          className="mx-auto h-[126px] w-[164px] shrink-0 [@container_start_(max-height:460px)]:h-[84px] [@container_start_(max-height:460px)]:w-[110px]"
+        >
+          {figure}
+        </div>
+        <div className="sticky bottom-0 z-1">{composer}</div>
+        <div className="[@container_start_(max-height:420px)]:hidden">{children}</div>
+      </div>
+    </div>
+  );
+}
+
+/** Pictures with names, one of them chosen: who gets it. */
+export function ComposerChoices({
+  label,
+  children,
+}: {
+  label: string;
+  children: React.ReactNode;
+}): React.ReactElement {
+  return (
+    <div className="@container mx-auto w-full max-w-[780px]">
+      <div
+        role="radiogroup"
+        aria-label={label}
+        className="grid grid-cols-5 gap-x-1 gap-y-1.5 px-3 pt-2 @[480px]:flex @[480px]:flex-wrap @[480px]:justify-center @[480px]:px-5"
+      >
+        {children}
+      </div>
+    </div>
+  );
+}
+
+export function ComposerChoice({
+  testId,
+  label,
+  picture,
+  chosen,
+  onChoose,
+}: {
+  testId?: string;
+  label: string;
+  /** 40px square. */
+  picture: React.ReactNode;
+  chosen: boolean;
+  onChoose: () => void;
+}): React.ReactElement {
+  return (
+    <UnstyledAction
+      role="radio"
+      aria-checked={chosen}
+      data-testid={testId}
+      title={label}
+      onClick={onChoose}
+      className={cn(
+        "flex min-w-0 flex-col items-center gap-1 rounded-xl border-[1.5px] px-0.5 pt-1.5 pb-1 text-xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring @[480px]:w-[72px]",
+        chosen
+          ? "border-foreground text-foreground"
+          : "border-transparent text-muted-foreground hover:bg-muted/60 hover:text-foreground",
+      )}
+    >
+      <span aria-hidden="true" className="flex size-10 shrink-0 items-center justify-center">
+        {picture}
+      </span>
+      <span className="w-full truncate text-center leading-[1.4]">{label}</span>
+    </UnstyledAction>
+  );
+}
+
+/** After a few choices, the rest of them. */
+export function ComposerChoiceMore({
+  label,
+  onMore,
+}: {
+  label: string;
+  onMore: () => void;
+}): React.ReactElement {
+  return (
+    <UnstyledAction
+      onClick={onMore}
+      className="flex min-w-0 flex-col items-center gap-1 rounded-xl border-[1.5px] border-transparent px-0.5 pt-1.5 pb-1 text-xs text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring @[480px]:w-[72px]"
+    >
+      <span aria-hidden="true" className="flex size-10 items-center justify-center rounded-[11px] bg-muted">
+        <ChevronDown className="size-4" />
+      </span>
+      <span className="leading-[1.4]">{label}</span>
+    </UnstyledAction>
   );
 }
 
