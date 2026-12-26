@@ -15,12 +15,19 @@ pub(crate) enum PromptTarget {
         machine_id: String,
         sleep_state: BotSleepState,
     },
+    /// Native structured `agent_sessions` row (bound to a Bot or standalone structured chat).
+    StructuredSession {
+        machine_id: String,
+        session_id: String,
+    },
 }
 
 impl PromptTarget {
     pub(crate) fn machine_id(&self) -> &str {
         match self {
-            Self::Live { machine_id } | Self::SleepingBot { machine_id, .. } => machine_id,
+            Self::Live { machine_id }
+            | Self::SleepingBot { machine_id, .. }
+            | Self::StructuredSession { machine_id, .. } => machine_id,
         }
     }
 }
@@ -157,6 +164,16 @@ impl MachineManager {
                 sleep_state,
             });
         }
+        if let Ok(conn) = self.db.get() {
+            if let Ok(Some(sess)) = crate::db::agent_sessions::find_session(&conn, terminal_id) {
+                if sess.user_id == user_id {
+                    return Some(PromptTarget::StructuredSession {
+                        machine_id: sess.machine_id,
+                        session_id: sess.id,
+                    });
+                }
+            }
+        }
         self.find_user_terminal(user_id, terminal_id)
             .await
             .map(|t| PromptTarget::Live {
@@ -228,6 +245,30 @@ impl MachineManager {
             .ok_or(AnswerError::NotFound)?;
 
         let machine_id = target.machine_id().to_string();
+        if let PromptTarget::StructuredSession { session_id, .. } = target {
+            if !self.user_can_access_machine(owner, &machine_id).await {
+                return Err(AnswerError::Unavailable("The machine is offline"));
+            }
+            self.deliver_to_structured_session(owner, &session_id, formatted_body, None)
+                .await
+                .map_err(|err| match err {
+                    crate::machine_manager::StructuredModeError::NotFound(_) => {
+                        AnswerError::NotFound
+                    }
+                    crate::machine_manager::StructuredModeError::BadRequest(_) => {
+                        AnswerError::BadRequest("Invalid structured prompt request")
+                    }
+                    crate::machine_manager::StructuredModeError::Conflict(_) => {
+                        AnswerError::Unavailable("The machine is offline")
+                    }
+                    crate::machine_manager::StructuredModeError::Internal(_) => {
+                        AnswerError::Internal
+                    }
+                })?;
+            let conn = self.db.get().map_err(|_| AnswerError::Internal)?;
+            return db_queue::get_snapshot(&conn, owner, terminal_id)
+                .map_err(|_| AnswerError::Internal);
+        }
         if let PromptTarget::SleepingBot { sleep_state, .. } = target {
             if !self.user_can_access_machine(owner, &machine_id).await {
                 return Err(AnswerError::Unavailable("The machine is offline"));
@@ -450,6 +491,33 @@ impl MachineManager {
         let device = device_id.filter(|d| !d.is_empty());
 
         let live_machine_id = match target {
+            PromptTarget::StructuredSession {
+                machine_id,
+                session_id,
+            } => {
+                if !self.user_can_access_machine(owner, &machine_id).await {
+                    return Err(AnswerError::Unavailable("The machine is offline"));
+                }
+                self.deliver_to_structured_session(owner, &session_id, formatted_body, None)
+                    .await
+                    .map_err(|err| match err {
+                        crate::machine_manager::StructuredModeError::NotFound(_) => {
+                            AnswerError::NotFound
+                        }
+                        crate::machine_manager::StructuredModeError::BadRequest(_) => {
+                            AnswerError::BadRequest("Invalid structured prompt request")
+                        }
+                        crate::machine_manager::StructuredModeError::Conflict(_) => {
+                            AnswerError::Unavailable("The machine is offline")
+                        }
+                        crate::machine_manager::StructuredModeError::Internal(_) => {
+                            AnswerError::Internal
+                        }
+                    })?;
+                let conn = self.db.get().map_err(|_| AnswerError::Internal)?;
+                return db_queue::get_snapshot(&conn, owner, terminal_id)
+                    .map_err(|_| AnswerError::Internal);
+            }
             PromptTarget::Live { machine_id } => {
                 if !self.user_can_access_machine(owner, &machine_id).await {
                     return Err(AnswerError::Unavailable("The machine is offline"));
