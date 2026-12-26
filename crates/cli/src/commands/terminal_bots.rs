@@ -211,6 +211,9 @@ pub struct TerminalBot {
     /// Absent from older hubs.
     #[serde(default)]
     pub is_manager: bool,
+    /// Optional stored default engine from the Hub (`claude`, `codex`, `antigravity`).
+    #[serde(default)]
+    pub engine: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -1203,6 +1206,174 @@ pub async fn set(client: &HubClient, args: SetBotArgs) -> Result<(), CliError> {
     Ok(())
 }
 
+// --- bot model / engine inspection & switching ------------------------------------------
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct BotRuntimeInfoResp {
+    #[serde(default)]
+    pub engine: Option<String>,
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub sleep_state: Option<String>,
+    #[serde(default)]
+    pub installed_agents: Vec<offdesk_protocol::InstalledAgent>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct SwitchBotModelResp {
+    #[serde(default)]
+    status: String,
+    #[serde(default)]
+    previous_engine: Option<String>,
+    #[serde(default)]
+    target_engine: String,
+    #[serde(default)]
+    model: Option<String>,
+    #[serde(default)]
+    effort: Option<String>,
+    #[serde(default)]
+    cross_engine: bool,
+    #[serde(default)]
+    carried_messages: usize,
+    #[serde(default)]
+    message: String,
+}
+
+pub struct BotModelArgs {
+    pub model: Option<String>,
+    pub engine: Option<String>,
+    pub effort: Option<String>,
+    pub bot: Option<String>,
+    pub list: bool,
+    pub carry_context: bool,
+    pub json: bool,
+}
+
+pub async fn fetch_bot_runtime_info(
+    client: &HubClient,
+    bot_id: &str,
+    terminal_id: Option<&str>,
+) -> Result<BotRuntimeInfoResp, CliError> {
+    let path = format!("/terminal-bots/{bot_id}/model");
+    client
+        .call_bot(Method::GET, &path, None, terminal_id)
+        .await
+}
+
+pub async fn model(client: &HubClient, args: BotModelArgs) -> Result<(), CliError> {
+    let target = target_bot(client, args.bot.as_deref()).await?;
+    let terminal = terminal_id_from_env();
+    let inspect_only =
+        args.list || (args.model.is_none() && args.engine.is_none() && args.effort.is_none());
+
+    if inspect_only {
+        let path = format!("/terminal-bots/{}/model", target.id);
+        let raw: Value = client
+            .call_bot(Method::GET, &path, None, terminal.as_deref())
+            .await?;
+        if args.json {
+            super::out_line(&super::json_pretty(&raw)?);
+            return Ok(());
+        }
+        let info: BotRuntimeInfoResp = from_value(raw)?;
+        super::out_line(&format!("{} (@{})", target.name, target.handle));
+        super::out_line(&format!(
+            "  Engine:  {}",
+            info.engine.as_deref().unwrap_or("(unknown)")
+        ));
+        super::out_line(&format!(
+            "  Model:   {}",
+            info.model.as_deref().unwrap_or("(unknown)")
+        ));
+        if let Some(state) = info.sleep_state.as_deref() {
+            super::out_line(&format!("  State:   {state}"));
+        }
+        if info.installed_agents.is_empty() {
+            super::out_line("  Available engines/models: (none reported by machine)");
+        } else {
+            super::out_line("  Available engines & models:");
+            for ag in &info.installed_agents {
+                let ver = ag
+                    .version
+                    .as_deref()
+                    .map(|v| format!(" ({v})"))
+                    .unwrap_or_default();
+                super::out_line(&format!("    - {}{ver}", ag.agent.as_str()));
+                for opt in &ag.models {
+                    let eff = if opt.efforts.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" [effort: {}]", opt.efforts.join(", "))
+                    };
+                    super::out_line(&format!("        {}  ({}){eff}", opt.id, opt.label));
+                }
+            }
+        }
+        return Ok(());
+    }
+
+    let mut body = serde_json::Map::new();
+    if let Some(ref eng) = args.engine {
+        let normalized = match eng.trim().to_ascii_lowercase().as_str() {
+            "agy" => "antigravity".to_string(),
+            other => other.to_string(),
+        };
+        body.insert("engine".into(), json!(normalized));
+    }
+    if let Some(ref m) = args.model {
+        body.insert("model".into(), json!(m.trim()));
+    }
+    if let Some(ref e) = args.effort {
+        body.insert("effort".into(), json!(e.trim().to_ascii_lowercase()));
+    }
+    body.insert("carry_context".into(), json!(args.carry_context));
+
+    let path = format!("/terminal-bots/{}/model", target.id);
+    let raw: Value = client
+        .call_bot(
+            Method::POST,
+            &path,
+            Some(&Value::Object(body)),
+            terminal.as_deref(),
+        )
+        .await?;
+    if args.json {
+        super::out_line(&super::json_pretty(&raw)?);
+        return Ok(());
+    }
+    let resp: SwitchBotModelResp = from_value(raw)?;
+    if !resp.message.is_empty() {
+        super::out_line(&resp.message);
+    } else {
+        let transition = if resp.cross_engine {
+            format!(
+                "{} -> {}",
+                resp.previous_engine.as_deref().unwrap_or("unknown"),
+                resp.target_engine
+            )
+        } else {
+            resp.target_engine.clone()
+        };
+        let extra = match (&resp.model, &resp.effort) {
+            (Some(m), Some(e)) => format!(" ({m}, effort={e})"),
+            (Some(m), None) => format!(" ({m})"),
+            (None, Some(e)) => format!(" (effort={e})"),
+            (None, None) => String::new(),
+        };
+        let carried = if resp.carried_messages > 0 {
+            format!(", carried {} messages", resp.carried_messages)
+        } else {
+            String::new()
+        };
+        super::out_line(&format!(
+            "[{}] {transition}{extra}{carried}",
+            resp.status
+        ));
+    }
+    Ok(())
+}
+
 // --- ledger -----------------------------------------------------------------------------
 
 async fn bot_names(client: &HubClient) -> HashMap<String, String> {
@@ -1497,6 +1668,7 @@ mod tests {
             due_label: None,
             status_text: None,
             is_manager: false,
+            engine: None,
         }
     }
 

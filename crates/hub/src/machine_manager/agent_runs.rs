@@ -524,11 +524,15 @@ impl MachineManager {
         let terminal_ready_for_delivery =
             self.terminal_ready_for_prompt_delivery(&db, terminal_id);
         self.announce_runs(user_id.clone(), &db, result, terminal_id);
+        drop(db);
         if let Some(uid) = user_id.as_deref() {
             for todo in todo_changed {
                 self.publish_todo_updated(uid, todo);
             }
             if queue_dispatch && terminal_ready_for_delivery {
+                if self.flush_pending_bot_model_switch(terminal_id).await {
+                    return;
+                }
                 self.try_dispatch_next_queued_prompt(uid, machine_id, terminal_id)
                     .await;
                 // Also a safe moment to tell a Bot what the owner answered

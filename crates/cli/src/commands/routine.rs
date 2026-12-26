@@ -571,6 +571,7 @@ mod tests {
             due_label: None,
             status_text: None,
             is_manager: false,
+            engine: None,
         };
         let all = vec![bot("aaaa1111", "probe"), bot("aaaa2222", "mate")];
         assert_eq!(pick_bot("@probe", &all).unwrap().id, "aaaa1111");

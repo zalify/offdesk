@@ -4506,16 +4506,32 @@ mod tests {
             Commands::Item { action: ItemAction::List { requested: true, .. } }
         ));
         assert!(matches!(
-            parse(&["bot", "spawn", "--name", "Dev", "--role", "worker", "--worktree", "--engine", "codex"]).unwrap().command,
-            Commands::Bot { action: commands::bots::BotAction::Spawn { ref name, worktree: true, ref engine, manager: false, .. } }
-                if name == "Dev" && engine == "codex"
+            parse(&["bot", "spawn", "--name", "Dev", "--role", "worker", "--worktree", "--engine", "codex", "--model", "gpt-6.3-astra", "--effort", "high"]).unwrap().command,
+            Commands::Bot { action: commands::bots::BotAction::Spawn { ref name, worktree: true, ref engine, ref model, ref effort, manager: false, .. } }
+                if name == "Dev"
+                    && engine.as_deref() == Some("codex")
+                    && model.as_deref() == Some("gpt-6.3-astra")
+                    && effort.as_deref() == Some("high")
         ));
         assert!(matches!(
             parse(&["bot", "spawn", "--name", "Boss", "--manager", "--dir", "/w"]).unwrap().command,
-            Commands::Bot { action: commands::bots::BotAction::Spawn { manager: true, engine: ref e, .. } } if e == "claude"
+            Commands::Bot { action: commands::bots::BotAction::Spawn { manager: true, engine: None, model: None, effort: None, .. } }
         ));
         assert!(parse(&["bot", "spawn", "--name", "X", "--engine", "gpt"]).is_err());
+        assert!(parse(&["bot", "spawn", "--name", "X", "--effort", "turbo"]).is_err());
         assert!(parse(&["bot", "spawn"]).is_err(), "--name is required");
+        assert!(matches!(
+            parse(&["bot", "model", "--list"]).unwrap().command,
+            Commands::Bot { action: commands::bots::BotAction::Model { list: true, model: None, engine: None, effort: None, .. } }
+        ));
+        assert!(matches!(
+            parse(&["bot", "model", "gpt-6.3-astra", "--engine", "codex", "--effort", "high"]).unwrap().command,
+            Commands::Bot { action: commands::bots::BotAction::Model { ref model, ref engine, ref effort, no_carry_context: false, .. } }
+                if model.as_deref() == Some("gpt-6.3-astra")
+                    && engine.as_deref() == Some("codex")
+                    && effort.as_deref() == Some("high")
+        ));
+        assert!(parse(&["bot", "model", "--effort", "invalid"]).is_err());
     }
 
     #[test]

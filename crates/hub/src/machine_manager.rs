@@ -16,8 +16,8 @@ mod terminal_reload;
 pub use terminal_reload::ReloadError;
 pub use agent_runs::{AnswerError, StartError, START_TIMEOUT};
 pub use bot_hibernation::{
-    HibernateError, SwitchRuntimeError, SwitchRuntimeRequest,
-    SwitchTerminalRuntimeRequest, WakeError,
+    BotRuntimeInfo, HibernateError, SwitchBotModelRequest,
+    SwitchRuntimeError, SwitchRuntimeRequest, SwitchTerminalRuntimeRequest, WakeError,
 };
 use offdesk_protocol::{
     AgentBrowserController, AgentBrowserHandoff, AgentBrowserInfo, AgentBrowserInputEvent,
@@ -583,6 +583,16 @@ pub struct MachineManager {
     /// Pending temporary per-terminal runtime switches keyed by `terminal_id`, flushed on `TerminalPromptReady`.
     pending_terminal_switches:
         Arc<std::sync::Mutex<HashMap<String, bot_hibernation::PendingTerminalSwitch>>>,
+    /// Pending Bot model/effort or cross-engine switches queued while the Bot is mid-turn,
+    /// keyed by `terminal_id` and flushed on `AgentSignal::Idle`.
+    pending_bot_model_switches:
+        Arc<std::sync::Mutex<HashMap<String, bot_hibernation::PendingBotModelSwitch>>>,
+    /// Control slash commands (`/model ...`, `/effort ...`) queued to run immediately after
+    /// `TerminalPromptReady` following a cross-engine runtime switch or wake, keyed by `terminal_id`.
+    pending_post_wake_controls: Arc<std::sync::Mutex<HashMap<String, Vec<String>>>>,
+    /// Non-blocking channel executing deferred cross-engine Bot runtime switches off the WS read loop.
+    deferred_runtime_switch_tx:
+        std::sync::OnceLock<mpsc::UnboundedSender<bot_hibernation::PendingBotModelSwitch>>,
     /// `POST …/terminals/{id}/reload` callers waiting for `TerminalWoke` / `TerminalWakeError`,
     /// keyed by `terminal_id`.
     reload_wake_waiters:
@@ -705,6 +715,9 @@ impl MachineManager {
             hibernate_waiters: Arc::new(std::sync::Mutex::new(HashMap::new())),
             sub_session_states: Arc::new(std::sync::Mutex::new(HashMap::new())),
             pending_terminal_switches: Arc::new(std::sync::Mutex::new(HashMap::new())),
+            pending_bot_model_switches: Arc::new(std::sync::Mutex::new(HashMap::new())),
+            pending_post_wake_controls: Arc::new(std::sync::Mutex::new(HashMap::new())),
+            deferred_runtime_switch_tx: std::sync::OnceLock::new(),
             reload_wake_waiters: Arc::new(std::sync::Mutex::new(HashMap::new())),
             wake_timeout: bot_hibernation::DEFAULT_WAKE_TIMEOUT,
             hibernate_timeout: bot_hibernation::DEFAULT_HIBERNATE_TIMEOUT,
