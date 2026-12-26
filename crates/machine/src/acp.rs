@@ -25,9 +25,26 @@ use tokio::sync::mpsc;
 /// claude-code-acp's session/new boots a full Claude Code process (~57s
 /// measured), and a first-ever npx run also downloads the package.
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(150);
+/// Default idle auto-release timeout for persistent `agy acp` sessions (15 min).
+/// When Idle with no active Swarm workers or pending permissions for this long,
+/// the `agy acp` child process is gracefully closed to reclaim RAM while
+/// keeping `acp_session_id` ready for transparent `session/resume` on the next
+/// prompt.
+const DEFAULT_AGY_IDLE_RELEASE_TIMEOUT: Duration = Duration::from_secs(15 * 60);
+/// Grace window after closing stdin on idle auto-release before force-killing.
+const IDLE_RELEASE_EXIT_GRACE: Duration = Duration::from_secs(2);
 /// tool_call_update content is serialized into the event; cap it so a chatty
 /// tool can't flood the hub's event log.
 const TOOL_CALL_CONTENT_CAP: usize = 8 * 1024;
+
+fn default_agy_idle_release_timeout() -> Duration {
+    std::env::var("OFFDESK_AGY_IDLE_RELEASE_SECS")
+        .ok()
+        .and_then(|raw| raw.trim().parse::<u64>().ok())
+        .filter(|&secs| secs > 0)
+        .map(Duration::from_secs)
+        .unwrap_or(DEFAULT_AGY_IDLE_RELEASE_TIMEOUT)
+}
 
 /// Default spawn commands per agent kind. Every entry is an argv vector —
 /// agents are never spawned through a shell.
@@ -87,7 +104,9 @@ pub fn resolve_agent_command(
         .cloned()
         .expect("every agent kind has a default command");
     if !argv[0].contains('/') && !on_path(&argv[0]) {
-        if let Some(found) = well_known_binary(&argv[0]) {
+        if let Some(found) = crate::headless_agent::find_binary(&argv[0])
+            .or_else(|| well_known_binary(&argv[0]))
+        {
             argv[0] = found;
         }
     }
@@ -106,6 +125,7 @@ fn well_known_binary(name: &str) -> Option<String> {
     let home = std::env::var_os("HOME")?;
     let home = std::path::PathBuf::from(home);
     let candidates: &[&str] = match name {
+        "agy" => &[".local/bin/agy", ".gemini/bin/agy"],
         "kimi" => &[".kimi-code/bin/kimi"],
         "grok" => &[".grok/bin/grok"],
         "claude" => &[".local/bin/claude"],
@@ -137,12 +157,23 @@ pub(crate) enum SessionCommand {
 }
 
 /// Everything the session actor reacts to: hub commands, child stdout lines,
-/// child exit, and handshake watchdogs.
+/// child exit, handshake watchdogs, idle auto-release ticks, and Swarm updates.
 enum ActorMsg {
     Command(SessionCommand),
-    Line(String),
-    Eof(String),
-    HandshakeTimeout(u64),
+    Line {
+        generation: u64,
+        line: String,
+    },
+    Eof {
+        generation: u64,
+        reason: String,
+    },
+    HandshakeTimeout {
+        generation: u64,
+        rpc_id: u64,
+    },
+    IdleCheck(u64),
+    SwarmUpdate(crate::agy_acp_swarm::SwarmSnapshot),
 }
 
 /// Maximum number of agent session messages buffered in memory while the
@@ -254,6 +285,8 @@ pub struct AcpManager {
     sessions: std::sync::Mutex<HashMap<String, AcpSessionHandle>>,
     outbound: mpsc::Sender<MachineToHub>,
     broker: Option<Arc<tokio::sync::Mutex<AcpOutboundBroker>>>,
+    agy_idle_release_timeout: Duration,
+    agy_swarm_config: crate::agy_acp_swarm::SwarmObserverConfig,
 }
 
 impl AcpManager {
@@ -263,7 +296,20 @@ impl AcpManager {
             sessions: std::sync::Mutex::new(HashMap::new()),
             outbound,
             broker: None,
+            agy_idle_release_timeout: default_agy_idle_release_timeout(),
+            agy_swarm_config: crate::agy_acp_swarm::SwarmObserverConfig::default(),
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_antigravity_test_config(
+        mut self,
+        idle_release_timeout: Duration,
+        swarm_config: crate::agy_acp_swarm::SwarmObserverConfig,
+    ) -> Self {
+        self.agy_idle_release_timeout = idle_release_timeout;
+        self.agy_swarm_config = swarm_config;
+        self
     }
 
     /// Create a persistent `AcpManager` whose outbound events are buffered in
@@ -306,6 +352,8 @@ impl AcpManager {
             sessions: std::sync::Mutex::new(HashMap::new()),
             outbound: tx,
             broker: Some(broker),
+            agy_idle_release_timeout: default_agy_idle_release_timeout(),
+            agy_swarm_config: crate::agy_acp_swarm::SwarmObserverConfig::default(),
         })
     }
 
@@ -394,13 +442,24 @@ impl AcpManager {
         // directory is never shell-expanded, so expand it here.
         let cwd = crate::hub_conn::expand_tilde(&cwd);
 
-        // Fast path: when local `claude`, `codex`, or `agy` CLI is installed and no
-        // explicit `acp_agents` override is configured, use the direct driver
-        // (persistent bidirectional `stream-json` for Claude, `codex app-server`
-        // for Codex, headless stream-JSON for Antigravity).
-        if let Some(binary) =
-            crate::headless_agent::resolve_direct_binary(&self.overrides, agent_kind)
+        // Fast path: when local `claude` or `codex` CLI is installed and no
+        // explicit `acp_agents` override is configured, use the direct persistent
+        // driver (bidirectional `stream-json` for Claude, `codex app-server` for
+        // Codex). Standard `AgentKind::Antigravity` sessions always route to the
+        // native persistent `agy acp` client below; only Linux bubblewrap-sandboxed
+        // embedded Antigravity sessions stay on the per-turn bwrap runner.
+        let direct_binary = if agent_kind == AgentKind::Antigravity
+            && sandbox.as_ref().is_some_and(|s| s.use_bwrap)
         {
+            if self.overrides.contains_key("antigravity") || self.overrides.contains_key("agy") {
+                None
+            } else {
+                crate::headless_agent::find_binary("agy")
+            }
+        } else {
+            crate::headless_agent::resolve_direct_binary(&self.overrides, agent_kind)
+        };
+        if let Some(binary) = direct_binary {
             let handle = match agent_kind {
                 AgentKind::Claude => crate::claude_stream_json::spawn_claude_stream_json_session(
                     session_id.clone(),
@@ -454,34 +513,37 @@ impl AcpManager {
         }
 
         let argv = resolve_agent_command(&self.overrides, agent_kind);
-        let mut cmd = tokio::process::Command::new(&argv[0]);
-        cmd.args(&argv[1..])
-            .current_dir(&cwd)
-            // A node started from inside a Claude Code terminal would leak
-            // these into the adapter, whose nested-session guard then refuses
-            // to launch claude. The agents we host are not nested sessions.
-            .env_remove("CLAUDECODE")
-            .env_remove("CLAUDE_CODE_ENTRYPOINT")
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .kill_on_drop(true);
-        if agent_kind == AgentKind::Antigravity {
-            cmd.env("AGY_CLI_DISABLE_AUTO_UPDATE", "true");
-        }
-        let spawn = cmd.spawn();
+        let (cmd_tx, cmd_rx) = mpsc::channel::<SessionCommand>(64);
+        let (actor_tx, actor_rx) = mpsc::channel::<ActorMsg>(256);
+        let ended = Arc::new(AtomicBool::new(false));
 
-        let mut child = match spawn {
-            Ok(child) => child,
+        let process = match spawn_acp_child(
+            &session_id,
+            agent_kind,
+            &argv,
+            &cwd,
+            &env_vars,
+            1,
+            actor_tx.clone(),
+        ) {
+            Ok(proc) => proc,
             Err(error) => {
                 tracing::error!(
                     session_id = %session_id,
                     command = ?argv,
                     "failed to spawn agent: {error}"
                 );
-                self.emit_event(&session_id, 1, AgentEvent::Error {
-                    message: crate::headless_agent::spawn_error_message(&argv.join(" "), &cwd, &error),
-                })
+                self.emit_event(
+                    &session_id,
+                    initial_seq.saturating_add(1),
+                    AgentEvent::Error {
+                        message: crate::headless_agent::spawn_error_message(
+                            &argv.join(" "),
+                            &cwd,
+                            &error,
+                        ),
+                    },
+                )
                 .await;
                 let _ = self
                     .outbound
@@ -505,13 +567,6 @@ impl AcpManager {
             }
         };
 
-        let stdin = child.stdin.take().expect("stdin was piped");
-        let stdout = child.stdout.take().expect("stdout was piped");
-
-        let (cmd_tx, cmd_rx) = mpsc::channel::<SessionCommand>(64);
-        let (actor_tx, actor_rx) = mpsc::channel::<ActorMsg>(256);
-        let ended = Arc::new(AtomicBool::new(false));
-
         // Bridge hub commands into the actor's single event loop.
         {
             let actor_tx = actor_tx.clone();
@@ -525,40 +580,22 @@ impl AcpManager {
             });
         }
 
-        // Reader: child stdout → actor. ndjson, one JSON-RPC message per line.
-        {
-            let actor_tx = actor_tx.clone();
-            tokio::spawn(async move {
-                let mut lines = BufReader::new(stdout).lines();
-                loop {
-                    match lines.next_line().await {
-                        Ok(Some(line)) => {
-                            if actor_tx.send(ActorMsg::Line(line)).await.is_err() {
-                                return;
-                            }
-                        }
-                        Ok(None) => {
-                            let _ = actor_tx
-                                .send(ActorMsg::Eof("agent process closed stdout".to_string()))
-                                .await;
-                            return;
-                        }
-                        Err(error) => {
-                            let _ = actor_tx
-                                .send(ActorMsg::Eof(format!("stdout read failed: {error}")))
-                                .await;
-                            return;
-                        }
-                    }
-                }
-            });
-        }
+        let idle_release_timeout = if agent_kind == AgentKind::Antigravity {
+            Some(self.agy_idle_release_timeout)
+        } else {
+            None
+        };
 
         let actor = SessionActor {
             session_id: session_id.clone(),
+            agent_kind,
+            spawn_argv: argv,
             cwd,
+            env_vars,
+            system_prompt_extra,
+            system_prompt_applied: resume_acp_session_id.is_some(),
             auto_run,
-            seq: 0,
+            seq: initial_seq,
             acp_session_id: None,
             resume_acp_session_id,
             suppress_updates: false,
@@ -567,14 +604,29 @@ impl AcpManager {
             queued_commands: std::collections::VecDeque::new(),
             pending: HashMap::new(),
             next_rpc_id: 1,
+            supports_load_session: false,
+            supports_session_resume: false,
+            supports_agy_system_prompt_meta: false,
+            advertised_auth_methods: Vec::new(),
+            authenticated: false,
             available_models: Vec::new(),
             current_model_id: None,
+            desired_model_id: requested_model_id.clone(),
             supports_models: false,
             requested_model_id,
             flush_after_set_model: false,
             modes: None,
-            stdin,
-            child,
+            current_status: AgentSessionStatus::Starting,
+            idle_since: None,
+            idle_release_timeout,
+            idle_timer_seq: 0,
+            idle_released: false,
+            reopening: false,
+            next_generation: 2,
+            process: Some(process),
+            swarm_observer: None,
+            swarm_observer_config: self.agy_swarm_config.clone(),
+            swarm_has_active_workers: false,
             outbound: self.outbound.clone(),
             self_tx: actor_tx,
             ended: ended.clone(),
@@ -691,12 +743,99 @@ impl AcpManager {
     }
 }
 
+/// One running ACP child process owned by [`SessionActor`].
+struct ChildProcess {
+    generation: u64,
+    stdin: ChildStdin,
+    child: Child,
+}
+
+fn spawn_acp_child(
+    session_id: &str,
+    agent_kind: AgentKind,
+    argv: &[String],
+    cwd: &str,
+    env_vars: &HashMap<String, String>,
+    generation: u64,
+    actor_tx: mpsc::Sender<ActorMsg>,
+) -> std::io::Result<ChildProcess> {
+    let mut cmd = tokio::process::Command::new(&argv[0]);
+    cmd.args(&argv[1..])
+        .current_dir(cwd)
+        // A node started from inside a Claude Code terminal would leak
+        // these into the adapter, whose nested-session guard then refuses
+        // to launch claude. The agents we host are not nested sessions.
+        .env_remove("CLAUDECODE")
+        .env_remove("CLAUDE_CODE_ENTRYPOINT")
+        .env("OFFDESK_BOT_SESSION_ID", session_id)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .kill_on_drop(true);
+    for (k, v) in env_vars {
+        cmd.env(k, v);
+    }
+    if agent_kind == AgentKind::Antigravity {
+        cmd.env("AGY_CLI_DISABLE_AUTO_UPDATE", "true");
+    }
+    let mut child = cmd.spawn()?;
+    let stdin = child.stdin.take().expect("stdin was piped");
+    let stdout = child.stdout.take().expect("stdout was piped");
+
+    // Reader: child stdout → actor. ndjson, one JSON-RPC message per line.
+    tokio::spawn(async move {
+        let mut lines = BufReader::new(stdout).lines();
+        loop {
+            match lines.next_line().await {
+                Ok(Some(line)) => {
+                    if actor_tx
+                        .send(ActorMsg::Line { generation, line })
+                        .await
+                        .is_err()
+                    {
+                        return;
+                    }
+                }
+                Ok(None) => {
+                    let _ = actor_tx
+                        .send(ActorMsg::Eof {
+                            generation,
+                            reason: "agent process closed stdout".to_string(),
+                        })
+                        .await;
+                    return;
+                }
+                Err(error) => {
+                    let _ = actor_tx
+                        .send(ActorMsg::Eof {
+                            generation,
+                            reason: format!("stdout read failed: {error}"),
+                        })
+                        .await;
+                    return;
+                }
+            }
+        }
+    });
+
+    Ok(ChildProcess {
+        generation,
+        stdin,
+        child,
+    })
+}
+
 /// What an in-flight JSON-RPC request is waiting for.
 #[derive(Debug, PartialEq)]
 enum PendingRpc {
     Initialize,
+    Authenticate,
     SessionNew,
     SessionLoad,
+    SessionResume {
+        session_id: String,
+        is_idle_reopen: bool,
+    },
     Prompt,
     /// session/set_model; carries the requested model so the success path can
     /// report it as current.
@@ -710,9 +849,17 @@ const MAX_QUEUED_COMMANDS: usize = 16;
 
 struct SessionActor {
     session_id: String,
+    agent_kind: AgentKind,
+    spawn_argv: Vec<String>,
     /// Working directory the agent was spawned with; ACP wants it back in
-    /// session/new and session/load params.
+    /// session/new, session/load, and session/resume params.
     cwd: String,
+    env_vars: HashMap<String, String>,
+    system_prompt_extra: Option<String>,
+    /// True once `system_prompt_extra` has been delivered (via `session/new`
+    /// `_meta` or prepended on the first prompt) or when resuming an existing
+    /// session that already has its system context.
+    system_prompt_applied: bool,
     auto_run: bool,
     /// Per-session monotonic event sequence, machine-assigned, starts at 1.
     seq: u64,
@@ -725,29 +872,54 @@ struct SessionActor {
     failed: bool,
     /// Parked session/request_permission: (request_id string, JSON-RPC id).
     pending_question: Option<(String, Value)>,
-    /// Commands received before the ACP session was ready, in arrival order.
+    /// Commands received before the ACP session was ready (or while reopening
+    /// from idle auto-release), in arrival order.
     queued_commands: std::collections::VecDeque<SessionCommand>,
     pending: HashMap<u64, PendingRpc>,
     next_rpc_id: u64,
-    /// Model state reported by session/new (or session/load). Normalized from
-    /// either ACP shape: the standard `models` key (claude/codex/grok) or
-    /// kimi's `configOptions` select whose category is "model".
+    /// Capabilities advertised by `initialize`.
+    supports_load_session: bool,
+    supports_session_resume: bool,
+    supports_agy_system_prompt_meta: bool,
+    advertised_auth_methods: Vec<String>,
+    authenticated: bool,
+    /// Model state reported by session/new (or session/load / session/resume).
+    /// Normalized from either ACP shape: the standard `models` key
+    /// (claude/codex/grok/agy) or `configOptions` select whose category is "model".
     available_models: Vec<AgentModelInfo>,
     current_model_id: Option<String>,
+    /// Desired model preserved across idle auto-release so a transparently
+    /// resumed `agy acp` process re-applies it if its default differs.
+    desired_model_id: Option<String>,
     /// False until the agent surfaces any model info; SetModel commands are
     /// rejected locally with an Error event while this is false.
     supports_models: bool,
-    /// Create-time model: applied via session/set_model right after the
-    /// session is ready, before queued prompts are flushed.
+    /// Create-time (or idle-reopen) model: applied via session/set_model right
+    /// after the session is ready, before queued prompts are flushed.
     requested_model_id: Option<String>,
-    /// Queued commands flush after the create-time set_model answers, so the
-    /// first prompt runs on the requested model.
+    /// Queued commands flush after the set_model answers, so the first prompt
+    /// runs on the requested model.
     flush_after_set_model: bool,
     /// Modes the agent advertised (ACP `modes` key). Parsed and stashed for a
     /// future mode UI; deliberately not surfaced yet.
     modes: Option<Value>,
-    stdin: ChildStdin,
-    child: Child,
+    current_status: AgentSessionStatus,
+    /// When this Antigravity session last entered `Idle` with no active Swarm
+    /// workers; cleared while working, waiting on a question, or Swarm-active.
+    idle_since: Option<tokio::time::Instant>,
+    idle_release_timeout: Option<Duration>,
+    idle_timer_seq: u64,
+    /// True while the `agy acp` child was gracefully closed on idle timeout
+    /// and the actor is parked waiting for the next Prompt to resume it.
+    idle_released: bool,
+    /// True while transparently respawning + calling `session/resume` after
+    /// an idle auto-release.
+    reopening: bool,
+    next_generation: u64,
+    process: Option<ChildProcess>,
+    swarm_observer: Option<crate::agy_acp_swarm::AgySwarmObserver>,
+    swarm_observer_config: crate::agy_acp_swarm::SwarmObserverConfig,
+    swarm_has_active_workers: bool,
     outbound: mpsc::Sender<MachineToHub>,
     self_tx: mpsc::Sender<ActorMsg>,
     ended: Arc<AtomicBool>,
@@ -759,19 +931,42 @@ impl SessionActor {
         while let Some(msg) = rx.recv().await {
             match msg {
                 ActorMsg::Command(cmd) => self.handle_command(cmd).await,
-                ActorMsg::Line(line) => self.handle_line(&line).await,
-                ActorMsg::Eof(reason) => {
-                    self.on_eof(reason).await;
-                    break;
+                ActorMsg::Line { generation, line } => {
+                    if self.is_current_generation(generation) {
+                        self.handle_line(&line).await;
+                    }
                 }
-                ActorMsg::HandshakeTimeout(id) => self.on_handshake_timeout(id).await,
+                ActorMsg::Eof { generation, reason } => {
+                    if self.is_current_generation(generation) {
+                        self.on_eof(reason).await;
+                        break;
+                    }
+                }
+                ActorMsg::HandshakeTimeout { generation, rpc_id } => {
+                    if self.is_current_generation(generation) {
+                        self.on_handshake_timeout(rpc_id).await;
+                    }
+                }
+                ActorMsg::IdleCheck(timer_seq) => self.on_idle_check(timer_seq).await,
+                ActorMsg::SwarmUpdate(snapshot) => self.on_swarm_update(snapshot).await,
             }
             if self.ended.load(Ordering::Acquire) {
                 break;
             }
         }
+        self.stop_swarm_observer();
         // Never leave the agent running past its session.
-        let _ = self.child.kill().await;
+        if let Some(mut proc) = self.process.take() {
+            let _ = proc.child.kill().await;
+        }
+    }
+
+    fn is_current_generation(&self, generation: u64) -> bool {
+        self.process.as_ref().map(|p| p.generation) == Some(generation)
+    }
+
+    fn current_generation(&self) -> u64 {
+        self.process.as_ref().map(|p| p.generation).unwrap_or(0)
     }
 
     /// Kick off the ACP handshake.
@@ -788,12 +983,15 @@ impl SessionActor {
     }
 
     async fn write_message(&mut self, value: &Value) {
+        let Some(proc) = self.process.as_mut() else {
+            return;
+        };
         let mut line = serde_json::to_vec(value).expect("JSON-RPC messages serialize");
         line.push(b'\n');
-        if let Err(error) = self.stdin.write_all(&line).await {
+        if let Err(error) = proc.stdin.write_all(&line).await {
             tracing::warn!(session_id = %self.session_id, "agent stdin write failed: {error}");
         } else {
-            let _ = self.stdin.flush().await;
+            let _ = proc.stdin.flush().await;
         }
     }
 
@@ -801,8 +999,15 @@ impl SessionActor {
         let id = self.next_rpc_id;
         self.next_rpc_id += 1;
         // Handshake steps fail the session if the agent never answers.
-        let needs_watchdog =
-            matches!(kind, PendingRpc::Initialize | PendingRpc::SessionNew | PendingRpc::SessionLoad);
+        let needs_watchdog = matches!(
+            kind,
+            PendingRpc::Initialize
+                | PendingRpc::Authenticate
+                | PendingRpc::SessionNew
+                | PendingRpc::SessionLoad
+                | PendingRpc::SessionResume { .. }
+        );
+        let generation = self.current_generation();
         self.pending.insert(id, kind);
         self.write_message(&json!({
             "jsonrpc": "2.0",
@@ -816,7 +1021,12 @@ impl SessionActor {
             let self_tx = self.self_tx.clone();
             tokio::spawn(async move {
                 tokio::time::sleep(HANDSHAKE_TIMEOUT).await;
-                let _ = self_tx.send(ActorMsg::HandshakeTimeout(id)).await;
+                let _ = self_tx
+                    .send(ActorMsg::HandshakeTimeout {
+                        generation,
+                        rpc_id: id,
+                    })
+                    .await;
             });
         }
     }
@@ -831,10 +1041,60 @@ impl SessionActor {
     }
 
     async fn handle_command(&mut self, cmd: SessionCommand) {
-        // Kill always applies immediately — even mid-handshake.
+        // Kill always applies immediately — even mid-handshake or while idle-released.
         if matches!(cmd, SessionCommand::Kill) {
             self.queued_commands.clear();
-            self.kill_child().await;
+            self.stop_swarm_observer();
+            if self.process.is_some() {
+                self.kill_child().await;
+            } else {
+                self.on_eof("session closed".to_string()).await;
+            }
+            return;
+        }
+        if self.idle_released {
+            match cmd {
+                SessionCommand::Prompt { .. } => {
+                    self.queued_commands.push_back(cmd);
+                    self.respawn_for_resume().await;
+                }
+                SessionCommand::SetModel { model_id } => {
+                    if !self.supports_models {
+                        self.emit_event(AgentEvent::Error {
+                            message: "this agent does not support model switching".to_string(),
+                        })
+                        .await;
+                        return;
+                    }
+                    self.desired_model_id = Some(model_id.clone());
+                    self.current_model_id = Some(model_id.clone());
+                    let _ = self
+                        .outbound
+                        .send(MachineToHub::AgentSessionUpdate {
+                            session_id: self.session_id.clone(),
+                            status: None,
+                            title: None,
+                            acp_session_id: None,
+                            available_models: None,
+                            current_model_id: Some(model_id),
+                        })
+                        .await;
+                }
+                SessionCommand::Answer { .. } | SessionCommand::Cancel | SessionCommand::Kill => {}
+            }
+            return;
+        }
+        if self.reopening {
+            if self.queued_commands.len() >= MAX_QUEUED_COMMANDS {
+                self.emit_event(AgentEvent::Error {
+                    message: format!(
+                        "agent session is resuming and its command queue is full ({MAX_QUEUED_COMMANDS})"
+                    ),
+                })
+                .await;
+            } else {
+                self.queued_commands.push_back(cmd);
+            }
             return;
         }
         if self.acp_session_id.is_some() {
@@ -861,8 +1121,8 @@ impl SessionActor {
         match cmd {
             SessionCommand::Prompt {
                 text,
-                system_prompt_delta: _,
-            } => self.handle_prompt(text).await,
+                system_prompt_delta,
+            } => self.handle_prompt(text, system_prompt_delta).await,
             SessionCommand::Answer {
                 request_id,
                 option_id,
@@ -880,8 +1140,8 @@ impl SessionActor {
     }
 
     /// Run the commands that arrived while the handshake was in flight, in
-    /// order. Called once the ACP session exists (session/new or session/load
-    /// completed).
+    /// order. Called once the ACP session exists (session/new, session/load,
+    /// or session/resume completed).
     async fn flush_queued_commands(&mut self) {
         while let Some(cmd) = self.queued_commands.pop_front() {
             self.execute_command(cmd).await;
@@ -899,24 +1159,50 @@ impl SessionActor {
             }))
             .await;
         }
-        let _ = self.child.kill().await;
+        if let Some(proc) = self.process.as_mut() {
+            let _ = proc.child.kill().await;
+        }
     }
 
-    async fn handle_prompt(&mut self, text: String) {
+    async fn handle_prompt(&mut self, text: String, system_prompt_delta: Option<String>) {
         let acp_session_id = self
             .acp_session_id
             .clone()
             .expect("execute_command only runs once the ACP session exists");
+        let wire_text = if !self.system_prompt_applied {
+            self.system_prompt_applied = true;
+            crate::headless_agent::compose_antigravity_prompt(
+                &text,
+                true,
+                self.system_prompt_extra.as_deref(),
+                system_prompt_delta.as_deref(),
+                None,
+            )
+        } else if system_prompt_delta
+            .as_deref()
+            .map(str::trim)
+            .is_some_and(|s| !s.is_empty())
+        {
+            crate::headless_agent::compose_antigravity_prompt(
+                &text,
+                false,
+                None,
+                system_prompt_delta.as_deref(),
+                None,
+            )
+        } else {
+            text.clone()
+        };
         // Echo of the prompt: the event log is the full transcript.
-        self.emit_event(AgentEvent::UserMessage { text: text.clone() })
-            .await;
+        self.emit_event(AgentEvent::UserMessage { text }).await;
+        self.clear_idle_timer();
         self.send_status(AgentSessionStatus::Working).await;
         self.send_request(
             PendingRpc::Prompt,
             "session/prompt",
             json!({
                 "sessionId": acp_session_id,
-                "prompt": [{"type": "text", "text": text}],
+                "prompt": [{"type": "text", "text": wire_text}],
             }),
         )
         .await;
@@ -1146,6 +1432,7 @@ impl SessionActor {
             })
             .collect();
         self.pending_question = Some((request_id.clone(), rpc_id));
+        self.clear_idle_timer();
         self.emit_event(AgentEvent::Question {
             request_id,
             prompt,
@@ -1160,24 +1447,45 @@ impl SessionActor {
             return;
         };
         if let Some(error) = message.get("error") {
+            let code = error.get("code").and_then(Value::as_i64);
             let text = error
                 .get("message")
                 .and_then(Value::as_str)
                 .unwrap_or("unknown JSON-RPC error")
                 .to_string();
-            self.handle_rpc_error(kind, text).await;
+            self.handle_rpc_error(kind, code, text).await;
             return;
         }
         let result = message.get("result").cloned().unwrap_or(Value::Null);
         match kind {
-            PendingRpc::Initialize => self.start_acp_session().await,
+            PendingRpc::Initialize => {
+                self.adopt_initialize_capabilities(&result);
+                self.start_acp_session().await;
+            }
+            PendingRpc::Authenticate => {
+                self.start_acp_session().await;
+            }
             PendingRpc::SessionNew => {
                 self.suppress_updates = false;
+                let was_reopening = self.reopening;
+                self.reopening = false;
                 self.acp_session_id = result
                     .get("sessionId")
                     .and_then(Value::as_str)
                     .map(str::to_string);
                 self.adopt_session_config(&result, true);
+                if self.desired_model_id.is_none() {
+                    self.desired_model_id = self.current_model_id.clone();
+                } else if was_reopening {
+                    if let Some(desired) = self.desired_model_id.clone() {
+                        if self.supports_models
+                            && self.current_model_id.as_deref() != Some(desired.as_str())
+                        {
+                            self.requested_model_id = Some(desired);
+                        }
+                    }
+                }
+                self.current_status = AgentSessionStatus::Idle;
                 let _ = self
                     .outbound
                     .send(MachineToHub::AgentSessionUpdate {
@@ -1189,16 +1497,72 @@ impl SessionActor {
                         current_model_id: self.current_model_id.clone(),
                     })
                     .await;
+                self.start_swarm_observer();
                 self.apply_requested_model_then_flush().await;
+                self.maybe_arm_idle_timer();
             }
             PendingRpc::SessionLoad => {
                 self.suppress_updates = false;
+                self.reopening = false;
+                self.system_prompt_applied = true;
                 // The load succeeded, so the resumed id is the live ACP
                 // session id again.
                 self.acp_session_id = self.resume_acp_session_id.clone();
                 self.adopt_session_config(&result, false);
+                if self.desired_model_id.is_none() {
+                    self.desired_model_id = self.current_model_id.clone();
+                }
                 self.send_status(AgentSessionStatus::Idle).await;
+                self.start_swarm_observer();
                 self.apply_requested_model_then_flush().await;
+                self.maybe_arm_idle_timer();
+            }
+            PendingRpc::SessionResume {
+                session_id: resumed_id,
+                is_idle_reopen,
+            } => {
+                self.suppress_updates = false;
+                self.reopening = false;
+                self.system_prompt_applied = true;
+                self.acp_session_id = result
+                    .get("sessionId")
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+                    .or(Some(resumed_id));
+                self.adopt_session_config(&result, false);
+                if is_idle_reopen {
+                    if let Some(desired) = self.desired_model_id.clone() {
+                        if self.supports_models
+                            && self.current_model_id.as_deref() != Some(desired.as_str())
+                        {
+                            self.requested_model_id = Some(desired);
+                        }
+                    }
+                    self.current_status = AgentSessionStatus::Idle;
+                    self.start_swarm_observer();
+                    self.apply_requested_model_then_flush().await;
+                    self.maybe_arm_idle_timer();
+                } else {
+                    if self.desired_model_id.is_none() {
+                        self.desired_model_id = self.current_model_id.clone();
+                    }
+                    self.current_status = AgentSessionStatus::Idle;
+                    let _ = self
+                        .outbound
+                        .send(MachineToHub::AgentSessionUpdate {
+                            session_id: self.session_id.clone(),
+                            status: Some(AgentSessionStatus::Idle),
+                            title: None,
+                            acp_session_id: self.acp_session_id.clone(),
+                            available_models: (!self.available_models.is_empty())
+                                .then(|| self.available_models.clone()),
+                            current_model_id: self.current_model_id.clone(),
+                        })
+                        .await;
+                    self.start_swarm_observer();
+                    self.apply_requested_model_then_flush().await;
+                    self.maybe_arm_idle_timer();
+                }
             }
             PendingRpc::Prompt => {
                 let stop_reason = result
@@ -1213,9 +1577,11 @@ impl SessionActor {
                     AgentSessionStatus::Idle
                 };
                 self.send_status(status).await;
+                self.maybe_arm_idle_timer();
             }
             PendingRpc::SetModel { model_id } => {
                 self.current_model_id = Some(model_id.clone());
+                self.desired_model_id = Some(model_id.clone());
                 let _ = self
                     .outbound
                     .send(MachineToHub::AgentSessionUpdate {
@@ -1231,27 +1597,53 @@ impl SessionActor {
                     self.flush_after_set_model = false;
                     self.flush_queued_commands().await;
                 }
+                self.maybe_arm_idle_timer();
             }
         }
     }
 
-    async fn handle_rpc_error(&mut self, kind: PendingRpc, text: String) {
+    async fn handle_rpc_error(&mut self, kind: PendingRpc, code: Option<i64>, text: String) {
+        // ACP auth-required (-32000): authenticate once with an advertised
+        // method (preferring Antigravity's `oauth-personal`) and retry.
+        if code == Some(-32000)
+            && !self.authenticated
+            && matches!(
+                kind,
+                PendingRpc::SessionNew
+                    | PendingRpc::SessionLoad
+                    | PendingRpc::SessionResume { .. }
+            )
+        {
+            if let Some(method_id) = self.pick_auth_method() {
+                self.authenticated = true;
+                self.suppress_updates = false;
+                self.send_request(
+                    PendingRpc::Authenticate,
+                    "authenticate",
+                    json!({ "methodId": method_id }),
+                )
+                .await;
+                return;
+            }
+        }
         match kind {
-            PendingRpc::SessionLoad => {
+            PendingRpc::SessionLoad | PendingRpc::SessionResume { .. } => {
                 // The agent no longer has that history: start fresh and say so.
                 self.suppress_updates = false;
+                self.resume_acp_session_id = None;
                 self.emit_event(AgentEvent::Error {
                     message: format!("session history was not restored: {text}"),
                 })
                 .await;
                 self.start_acp_session_fresh().await;
             }
-            PendingRpc::Initialize | PendingRpc::SessionNew => {
+            PendingRpc::Initialize | PendingRpc::Authenticate | PendingRpc::SessionNew => {
                 self.fail(format!("ACP handshake failed: {text}")).await;
             }
             PendingRpc::Prompt => {
                 self.emit_event(AgentEvent::Error { message: text }).await;
                 self.send_status(AgentSessionStatus::Idle).await;
+                self.maybe_arm_idle_timer();
             }
             PendingRpc::SetModel { model_id } => {
                 // A refused model switch must not fail the session.
@@ -1263,37 +1655,311 @@ impl SessionActor {
                     self.flush_after_set_model = false;
                     self.flush_queued_commands().await;
                 }
+                self.maybe_arm_idle_timer();
             }
         }
     }
 
-    /// Handshake succeeded: resume via session/load when asked to, else
-    /// session/new.
+    fn adopt_initialize_capabilities(&mut self, result: &Value) {
+        let caps = result.get("agentCapabilities");
+        self.supports_load_session = caps
+            .and_then(|c| c.get("loadSession"))
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        self.supports_session_resume = caps
+            .and_then(|c| c.get("sessionCapabilities"))
+            .and_then(|sc| sc.get("resume"))
+            .is_some_and(|v| !v.is_null());
+        self.supports_agy_system_prompt_meta = caps
+            .and_then(|c| c.get("_meta"))
+            .and_then(|m| m.get("antigravity"))
+            .and_then(|a| a.get("systemPrompt"))
+            .and_then(|sp| sp.get("append"))
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        self.advertised_auth_methods = result
+            .get("authMethods")
+            .and_then(Value::as_array)
+            .map(|methods| {
+                methods
+                    .iter()
+                    .filter_map(|m| m.get("id").and_then(Value::as_str).map(str::to_string))
+                    .collect()
+            })
+            .unwrap_or_default();
+    }
+
+    fn pick_auth_method(&self) -> Option<String> {
+        if self
+            .advertised_auth_methods
+            .iter()
+            .any(|id| id == "oauth-personal")
+        {
+            return Some("oauth-personal".to_string());
+        }
+        self.advertised_auth_methods.first().cloned()
+    }
+
+    /// Handshake succeeded: resume via `session/resume` (preferred for
+    /// Antigravity so history is not replayed) or `session/load`, else
+    /// `session/new`.
     async fn start_acp_session(&mut self) {
         if let Some(acp_session_id) = self.resume_acp_session_id.clone() {
-            self.suppress_updates = true;
-            self.send_request(
-                PendingRpc::SessionLoad,
-                "session/load",
-                json!({
-                    "sessionId": acp_session_id,
-                    "cwd": self.cwd,
-                    "mcpServers": [],
-                }),
-            )
-            .await;
+            let prefer_resume = self.supports_session_resume
+                && (self.agent_kind == AgentKind::Antigravity || !self.supports_load_session);
+            if prefer_resume {
+                self.suppress_updates = false;
+                self.send_request(
+                    PendingRpc::SessionResume {
+                        session_id: acp_session_id.clone(),
+                        is_idle_reopen: self.reopening,
+                    },
+                    "session/resume",
+                    json!({
+                        "sessionId": acp_session_id,
+                        "cwd": self.cwd,
+                        "mcpServers": [],
+                    }),
+                )
+                .await;
+            } else {
+                self.suppress_updates = true;
+                self.send_request(
+                    PendingRpc::SessionLoad,
+                    "session/load",
+                    json!({
+                        "sessionId": acp_session_id,
+                        "cwd": self.cwd,
+                        "mcpServers": [],
+                    }),
+                )
+                .await;
+            }
         } else {
             self.start_acp_session_fresh().await;
         }
     }
 
     async fn start_acp_session_fresh(&mut self) {
-        self.send_request(
-            PendingRpc::SessionNew,
-            "session/new",
-            json!({"cwd": self.cwd, "mcpServers": []}),
-        )
-        .await;
+        let mut params = json!({"cwd": self.cwd, "mcpServers": []});
+        if self.agent_kind == AgentKind::Antigravity && self.supports_agy_system_prompt_meta {
+            if let Some(extra) = self
+                .system_prompt_extra
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                params["_meta"] = json!({
+                    "antigravity": {
+                        "systemPrompt": {
+                            "append": extra,
+                        }
+                    }
+                });
+                self.system_prompt_applied = true;
+            }
+        }
+        self.send_request(PendingRpc::SessionNew, "session/new", params)
+            .await;
+    }
+
+    fn start_swarm_observer(&mut self) {
+        if self.agent_kind != AgentKind::Antigravity {
+            return;
+        }
+        let Some(acp_session_id) = self.acp_session_id.clone() else {
+            return;
+        };
+        self.stop_swarm_observer();
+        let (tx, mut rx) = mpsc::channel(32);
+        let Some(observer) = crate::agy_acp_swarm::AgySwarmObserver::spawn(
+            &acp_session_id,
+            self.swarm_observer_config.clone(),
+            tx,
+        ) else {
+            return;
+        };
+        self.swarm_has_active_workers = observer.has_active_workers();
+        self.swarm_observer = Some(observer);
+        let self_tx = self.self_tx.clone();
+        tokio::spawn(async move {
+            while let Some(snapshot) = rx.recv().await {
+                if self_tx.send(ActorMsg::SwarmUpdate(snapshot)).await.is_err() {
+                    break;
+                }
+            }
+        });
+    }
+
+    fn stop_swarm_observer(&mut self) {
+        if let Some(observer) = self.swarm_observer.take() {
+            observer.stop();
+        }
+        self.swarm_has_active_workers = false;
+    }
+
+    fn has_active_swarm_workers_fresh(&mut self) -> bool {
+        if let Some(observer) = self.swarm_observer.as_ref() {
+            let active = observer.has_active_workers_fresh();
+            self.swarm_has_active_workers = active;
+            active
+        } else {
+            self.swarm_has_active_workers
+        }
+    }
+
+    async fn on_swarm_update(&mut self, snapshot: crate::agy_acp_swarm::SwarmSnapshot) {
+        self.swarm_has_active_workers = snapshot.has_active_workers;
+        self.emit_event(crate::agy_acp_swarm::swarm_plan_event(&snapshot.members))
+            .await;
+        if snapshot.has_active_workers {
+            self.clear_idle_timer();
+        } else {
+            self.maybe_arm_idle_timer();
+        }
+    }
+
+    fn clear_idle_timer(&mut self) {
+        self.idle_since = None;
+        self.idle_timer_seq = self.idle_timer_seq.wrapping_add(1);
+    }
+
+    fn maybe_arm_idle_timer(&mut self) {
+        if self.agent_kind != AgentKind::Antigravity {
+            return;
+        }
+        let Some(timeout) = self.idle_release_timeout else {
+            return;
+        };
+        if self.process.is_none()
+            || self.idle_released
+            || self.reopening
+            || self.current_status != AgentSessionStatus::Idle
+            || self.pending_question.is_some()
+            || !self.pending.is_empty()
+            || !self.queued_commands.is_empty()
+            || self.acp_session_id.is_none()
+        {
+            return;
+        }
+        if self.swarm_has_active_workers {
+            self.clear_idle_timer();
+            return;
+        }
+        let since = self.idle_since.get_or_insert_with(tokio::time::Instant::now);
+        let remaining = timeout.saturating_sub(since.elapsed());
+        self.schedule_idle_check(remaining);
+    }
+
+    fn schedule_idle_check(&mut self, delay: Duration) {
+        self.idle_timer_seq = self.idle_timer_seq.wrapping_add(1);
+        let timer_seq = self.idle_timer_seq;
+        let self_tx = self.self_tx.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(delay).await;
+            let _ = self_tx.send(ActorMsg::IdleCheck(timer_seq)).await;
+        });
+    }
+
+    async fn on_idle_check(&mut self, timer_seq: u64) {
+        if timer_seq != self.idle_timer_seq {
+            return;
+        }
+        if self.agent_kind != AgentKind::Antigravity {
+            return;
+        }
+        let Some(timeout) = self.idle_release_timeout else {
+            return;
+        };
+        if self.process.is_none()
+            || self.idle_released
+            || self.reopening
+            || self.current_status != AgentSessionStatus::Idle
+            || self.pending_question.is_some()
+            || !self.pending.is_empty()
+            || !self.queued_commands.is_empty()
+            || self.acp_session_id.is_none()
+        {
+            return;
+        }
+        // Authoritative Swarm check right before releasing: NEVER idle-release
+        // while any Swarm worker is actively working.
+        if self.has_active_swarm_workers_fresh() {
+            self.idle_since = None;
+            self.schedule_idle_check(timeout);
+            return;
+        }
+        let since = self.idle_since.get_or_insert_with(tokio::time::Instant::now);
+        let elapsed = since.elapsed();
+        if elapsed < timeout {
+            self.schedule_idle_check(timeout - elapsed);
+            return;
+        }
+        self.release_idle_child();
+    }
+
+    fn release_idle_child(&mut self) {
+        let Some(proc) = self.process.take() else {
+            return;
+        };
+        tracing::info!(
+            session_id = %self.session_id,
+            acp_session_id = ?self.acp_session_id,
+            generation = proc.generation,
+            "Idle-releasing Antigravity ACP child process"
+        );
+        self.stop_swarm_observer();
+        self.idle_released = true;
+        self.clear_idle_timer();
+        let ChildProcess {
+            stdin, mut child, ..
+        } = proc;
+        drop(stdin);
+        tokio::spawn(async move {
+            if tokio::time::timeout(IDLE_RELEASE_EXIT_GRACE, child.wait())
+                .await
+                .is_err()
+            {
+                let _ = child.kill().await;
+                let _ = child.wait().await;
+            }
+        });
+    }
+
+    async fn respawn_for_resume(&mut self) {
+        self.idle_released = false;
+        self.reopening = true;
+        self.clear_idle_timer();
+        self.pending.clear();
+        self.authenticated = false;
+        self.resume_acp_session_id = self.acp_session_id.clone();
+
+        let generation = self.next_generation;
+        self.next_generation += 1;
+        match spawn_acp_child(
+            &self.session_id,
+            self.agent_kind,
+            &self.spawn_argv,
+            &self.cwd,
+            &self.env_vars,
+            generation,
+            self.self_tx.clone(),
+        ) {
+            Ok(proc) => {
+                self.process = Some(proc);
+                self.begin().await;
+            }
+            Err(error) => {
+                self.reopening = false;
+                let msg = crate::headless_agent::spawn_error_message(
+                    &self.spawn_argv.join(" "),
+                    &self.cwd,
+                    &error,
+                );
+                self.fail(msg).await;
+                self.on_eof("respawn failed".to_string()).await;
+            }
+        }
     }
 
     async fn on_handshake_timeout(&mut self, id: u64) {
@@ -1310,25 +1976,30 @@ impl SessionActor {
             return;
         }
         self.failed = true;
+        self.stop_swarm_observer();
+        self.clear_idle_timer();
         // The queued commands die with the session; this Error event is the
         // one notice the queue gets.
         self.queued_commands.clear();
         tracing::error!(session_id = %self.session_id, "{message}");
         self.emit_event(AgentEvent::Error { message }).await;
         self.send_status(AgentSessionStatus::Error).await;
-        let _ = self.child.kill().await;
+        if let Some(proc) = self.process.as_mut() {
+            let _ = proc.child.kill().await;
+        }
     }
 
     async fn on_eof(&mut self, reason: String) {
         if self.ended.swap(true, Ordering::AcqRel) {
             return;
         }
+        self.stop_swarm_observer();
+        self.clear_idle_timer();
         self.queued_commands.clear();
         let status = self
-            .child
-            .try_wait()
-            .ok()
-            .flatten()
+            .process
+            .as_mut()
+            .and_then(|proc| proc.child.try_wait().ok().flatten())
             .map(|status| format!(" ({status})"))
             .unwrap_or_default();
         let _ = self
@@ -1352,7 +2023,8 @@ impl SessionActor {
             .await;
     }
 
-    async fn send_status(&self, status: AgentSessionStatus) {
+    async fn send_status(&mut self, status: AgentSessionStatus) {
+        self.current_status = status;
         let _ = self
             .outbound
             .send(MachineToHub::AgentSessionUpdate {
@@ -2393,5 +3065,612 @@ mod tests {
             MachineToHub::AgentSessionEvent { seq: 40, event: AgentEvent::AgentMessageChunk { text }, .. }
             if text == "Second blip"
         ));
+    }
+
+    /// Write a self-contained mock `agy acp` Python script into `dir` that:
+    /// - Speaks Antigravity ACP JSON-RPC (`initialize`, `authenticate`,
+    ///   `session/new`, `session/resume`, `session/set_model`, `session/prompt`,
+    ///   `session/cancel`).
+    /// - Persists sessions across process respawns in `state_path`.
+    /// - Appends every received RPC + PID + `AGY_CLI_DISABLE_AUTO_UPDATE` env
+    ///   to `log_path`.
+    /// - Echoes `pid=<pid> model=<model> prompt=<text>` in `agent_message_chunk`.
+    fn write_mock_agy_acp_script(dir: &std::path::Path) -> Option<PathBuf> {
+        let python3_available = std::process::Command::new("python3")
+            .arg("-V")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false);
+        if !python3_available {
+            return None;
+        }
+        let script_path = dir.join("mock-agy-acp.py");
+        let script = r#"#!/usr/bin/env python3
+import json
+import os
+import sys
+
+STATE_PATH = os.environ["MOCK_AGY_STATE"]
+LOG_PATH = os.environ["MOCK_AGY_LOG"]
+REQUIRE_AUTH = os.environ.get("MOCK_AGY_REQUIRE_AUTH") == "1"
+ADVERTISE_META = os.environ.get("MOCK_AGY_META", "1") == "1"
+RESET_MODEL_ON_RESUME = os.environ.get("MOCK_AGY_RESET_MODEL_ON_RESUME", "1") == "1"
+
+MODELS = [
+    {"modelId": "gemini-3.8-flash-high", "name": "Gemini 3.8 Flash (High)"},
+    {"modelId": "gemini-3.1-pro-high", "name": "Gemini 3.1 Pro (High)"},
+]
+
+pid = os.getpid()
+authenticated = not REQUIRE_AUTH
+
+def log_event(entry):
+    entry["pid"] = pid
+    entry["disable_auto_update"] = os.environ.get("AGY_CLI_DISABLE_AUTO_UPDATE")
+    with open(LOG_PATH, "a", encoding="utf-8") as fh:
+        fh.write(json.dumps(entry) + "\n")
+
+def load_state():
+    if os.path.exists(STATE_PATH):
+        with open(STATE_PATH, "r", encoding="utf-8") as fh:
+            return json.load(fh)
+    return {"counter": 0, "sessions": {}}
+
+def save_state(state):
+    tmp = STATE_PATH + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as fh:
+        json.dump(state, fh)
+    os.replace(tmp, STATE_PATH)
+
+def send(msg):
+    sys.stdout.write(json.dumps(msg) + "\n")
+    sys.stdout.flush()
+
+def respond(req_id, result):
+    send({"jsonrpc": "2.0", "id": req_id, "result": result})
+
+def respond_error(req_id, code, message):
+    send({"jsonrpc": "2.0", "id": req_id, "error": {"code": code, "message": message}})
+
+log_event({"event": "spawn", "argv": sys.argv[1:]})
+
+for raw in sys.stdin:
+    line = raw.strip()
+    if not line:
+        continue
+    msg = json.loads(line)
+    method = msg.get("method")
+    req_id = msg.get("id")
+    params = msg.get("params") or {}
+    log_event({"method": method, "params": params})
+
+    if method == "initialize":
+        caps = {
+            "loadSession": True,
+            "sessionCapabilities": {"resume": {}},
+        }
+        if ADVERTISE_META:
+            caps["_meta"] = {"antigravity": {"systemPrompt": {"append": True}}}
+        respond(req_id, {
+            "protocolVersion": 1,
+            "agentCapabilities": caps,
+            "authMethods": [
+                {"id": "oauth-personal", "name": "Log in with Google"},
+            ],
+        })
+    elif method == "authenticate":
+        authenticated = True
+        respond(req_id, {})
+    elif method == "session/new":
+        if not authenticated:
+            respond_error(req_id, -32000, "Authentication required")
+            continue
+        state = load_state()
+        state["counter"] += 1
+        sid = f"agy-conv-{state['counter']}"
+        state["sessions"][sid] = {"model": "gemini-3.8-flash-high"}
+        save_state(state)
+        respond(req_id, {
+            "sessionId": sid,
+            "models": {
+                "currentModelId": "gemini-3.8-flash-high",
+                "availableModels": MODELS,
+            },
+        })
+    elif method == "session/resume":
+        if not authenticated:
+            respond_error(req_id, -32000, "Authentication required")
+            continue
+        sid = params.get("sessionId")
+        state = load_state()
+        if sid not in state["sessions"]:
+            respond_error(req_id, -32002, f"Session not found: {sid}")
+            continue
+        reported_model = (
+            "gemini-3.8-flash-high"
+            if RESET_MODEL_ON_RESUME
+            else state["sessions"][sid]["model"]
+        )
+        state["sessions"][sid]["model"] = reported_model
+        save_state(state)
+        respond(req_id, {
+            "sessionId": sid,
+            "models": {
+                "currentModelId": reported_model,
+                "availableModels": MODELS,
+            },
+        })
+    elif method == "session/set_model":
+        sid = params.get("sessionId")
+        model_id = params.get("modelId")
+        state = load_state()
+        if sid not in state["sessions"]:
+            respond_error(req_id, -32602, "unknown session")
+            continue
+        state["sessions"][sid]["model"] = model_id
+        save_state(state)
+        respond(req_id, {})
+    elif method == "session/prompt":
+        sid = params.get("sessionId")
+        state = load_state()
+        if sid not in state["sessions"]:
+            respond_error(req_id, -32602, "unknown session")
+            continue
+        text = "".join(
+            b.get("text", "")
+            for b in params.get("prompt", [])
+            if b.get("type") == "text"
+        )
+        model_id = state["sessions"][sid]["model"]
+        send({
+            "jsonrpc": "2.0",
+            "method": "session/update",
+            "params": {
+                "sessionId": sid,
+                "update": {
+                    "sessionUpdate": "agent_message_chunk",
+                    "content": {
+                        "type": "text",
+                        "text": f"pid={pid} model={model_id} prompt={text}",
+                    },
+                },
+            },
+        })
+        respond(req_id, {"stopReason": "end_turn"})
+    elif method == "session/cancel":
+        continue
+    elif req_id is not None:
+        respond_error(req_id, -32601, f"method not found: {method}")
+"#;
+        std::fs::write(&script_path, script).ok()?;
+        Some(script_path)
+    }
+
+    fn read_mock_log(path: &std::path::Path) -> Vec<Value> {
+        let Ok(raw) = std::fs::read_to_string(path) else {
+            return Vec::new();
+        };
+        raw.lines()
+            .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+            .collect()
+    }
+
+    #[test]
+    fn antigravity_routes_to_persistent_acp_not_headless() {
+        // Standard Antigravity sessions must never take the one-shot headless path.
+        assert!(
+            crate::headless_agent::resolve_direct_binary(&HashMap::new(), AgentKind::Antigravity)
+                .is_none()
+        );
+        let cmd = resolve_agent_command(&HashMap::new(), AgentKind::Antigravity);
+        assert_eq!(cmd.len(), 2);
+        assert_eq!(cmd[1], "acp");
+        assert!(
+            cmd[0] == "agy" || cmd[0].ends_with("/agy") || cmd[0].ends_with("\\agy.exe"),
+            "unexpected resolved agy command: {cmd:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn antigravity_acp_warm_multi_turn_set_model_and_auth_reuses_same_process() {
+        let root = std::env::temp_dir().join(format!("offdesk-agy-warm-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let Some(script) = write_mock_agy_acp_script(&root) else {
+            let _ = std::fs::remove_dir_all(&root);
+            return;
+        };
+        let state_path = root.join("state.json");
+        let log_path = root.join("rpc.jsonl");
+        let brain_dir = root.join("brain");
+
+        let (tx, mut rx) = mpsc::channel(256);
+        let overrides = HashMap::from([(
+            "antigravity".to_string(),
+            vec!["python3".to_string(), script.to_string_lossy().into_owned()],
+        )]);
+        let manager = AcpManager::new(overrides, tx).with_antigravity_test_config(
+            Duration::from_secs(60),
+            crate::agy_acp_swarm::SwarmObserverConfig {
+                brain_dir: Some(brain_dir),
+                active_poll_interval: Duration::from_millis(20),
+                idle_poll_interval: Duration::from_millis(50),
+            },
+        );
+
+        let env_vars = HashMap::from([
+            ("MOCK_AGY_STATE".to_string(), state_path.to_string_lossy().into_owned()),
+            ("MOCK_AGY_LOG".to_string(), log_path.to_string_lossy().into_owned()),
+            ("MOCK_AGY_REQUIRE_AUTH".to_string(), "1".to_string()),
+        ]);
+
+        manager
+            .start_session(
+                "agy-warm".to_string(),
+                AgentKind::Antigravity,
+                root.to_string_lossy().into_owned(),
+                true,
+                None,
+                Some("gemini-3.1-pro-high".to_string()),
+                0,
+                env_vars,
+                Some("SOUL instructions".to_string()),
+                None,
+            )
+            .await;
+
+        manager.prompt("agy-warm", "turn one".to_string(), None).await;
+        let msgs1 = collect_until(&mut rx, is_turn_ended).await;
+        let reply1 = events_of(&msgs1)
+            .into_iter()
+            .find_map(|(_, ev)| match ev {
+                AgentEvent::AgentMessageChunk { text } => Some(text.clone()),
+                _ => None,
+            })
+            .expect("turn 1 reply");
+        assert!(
+            reply1.contains("model=gemini-3.1-pro-high") && reply1.contains("prompt=turn one"),
+            "unexpected turn 1 reply: {reply1}"
+        );
+
+        manager.prompt("agy-warm", "turn two".to_string(), None).await;
+        let msgs2 = collect_until(&mut rx, is_turn_ended).await;
+        let reply2 = events_of(&msgs2)
+            .into_iter()
+            .find_map(|(_, ev)| match ev {
+                AgentEvent::AgentMessageChunk { text } => Some(text.clone()),
+                _ => None,
+            })
+            .expect("turn 2 reply");
+        assert!(
+            reply2.contains("model=gemini-3.1-pro-high") && reply2.contains("prompt=turn two"),
+            "unexpected turn 2 reply: {reply2}"
+        );
+
+        // Extract PIDs from both replies and verify the exact same warm process served both turns.
+        let pid1 = reply1.split_whitespace().next().unwrap();
+        let pid2 = reply2.split_whitespace().next().unwrap();
+        assert_eq!(pid1, pid2, "multi-turn prompts must reuse the same warm agy acp process");
+
+        let log = read_mock_log(&log_path);
+        let spawns: Vec<&Value> = log
+            .iter()
+            .filter(|e| e.get("event").and_then(Value::as_str) == Some("spawn"))
+            .collect();
+        assert_eq!(spawns.len(), 1, "expected exactly one warm process spawn");
+        assert_eq!(
+            spawns[0].get("disable_auto_update").and_then(Value::as_str),
+            Some("true"),
+            "AGY_CLI_DISABLE_AUTO_UPDATE=true must be set"
+        );
+        assert!(
+            log.iter().any(|e| e.get("method").and_then(Value::as_str) == Some("authenticate")),
+            "auth-required (-32000) must trigger authenticate RPC"
+        );
+        let session_new = log
+            .iter()
+            .rfind(|e| e.get("method").and_then(Value::as_str) == Some("session/new"))
+            .expect("session/new logged");
+        assert_eq!(
+            session_new
+                .pointer("/params/_meta/antigravity/systemPrompt/append")
+                .and_then(Value::as_str),
+            Some("SOUL instructions")
+        );
+
+        manager.kill("agy-warm").await;
+        collect_until(&mut rx, |m| matches!(m, MachineToHub::AgentSessionExited { .. })).await;
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn antigravity_acp_swarm_blocks_idle_release_and_resumes_after_idle() {
+        let root = std::env::temp_dir().join(format!("offdesk-agy-idle-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let Some(script) = write_mock_agy_acp_script(&root) else {
+            let _ = std::fs::remove_dir_all(&root);
+            return;
+        };
+        let state_path = root.join("state.json");
+        let log_path = root.join("rpc.jsonl");
+        let brain_dir = root.join("brain");
+
+        let (tx, mut rx) = mpsc::channel(256);
+        let overrides = HashMap::from([(
+            "antigravity".to_string(),
+            vec!["python3".to_string(), script.to_string_lossy().into_owned()],
+        )]);
+        let manager = AcpManager::new(overrides, tx).with_antigravity_test_config(
+            Duration::from_millis(60),
+            crate::agy_acp_swarm::SwarmObserverConfig {
+                brain_dir: Some(brain_dir.clone()),
+                active_poll_interval: Duration::from_millis(15),
+                idle_poll_interval: Duration::from_millis(20),
+            },
+        );
+
+        let env_vars = HashMap::from([
+            ("MOCK_AGY_STATE".to_string(), state_path.to_string_lossy().into_owned()),
+            ("MOCK_AGY_LOG".to_string(), log_path.to_string_lossy().into_owned()),
+            ("MOCK_AGY_RESET_MODEL_ON_RESUME".to_string(), "1".to_string()),
+        ]);
+
+        // Pre-create active Swarm worker for `agy-conv-1` before start so there
+        // is zero chance of idle release racing the first turn.
+        let members_path = brain_dir
+            .join("agy-conv-1")
+            .join(".system_generated")
+            .join("swarm")
+            .join("members.json");
+        std::fs::create_dir_all(members_path.parent().unwrap()).unwrap();
+        std::fs::write(
+            &members_path,
+            serde_json::to_vec_pretty(&json!({
+                "members": {
+                    "coordinator": { "conversation_id": "agy-conv-1", "role": "coordinator" },
+                    "worker-1": {
+                        "conversation_id": "22222222-2222-3333-4444-555555555555",
+                        "applied_model": "gemini-3.8-flash",
+                        "phase": "RUNNING"
+                    }
+                }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        manager
+            .start_session(
+                "agy-swarm".to_string(),
+                AgentKind::Antigravity,
+                root.to_string_lossy().into_owned(),
+                true,
+                None,
+                Some("gemini-3.1-pro-high".to_string()),
+                0,
+                env_vars,
+                None,
+                None,
+            )
+            .await;
+
+        // Wait for initial ready + active Swarm Plan event.
+        let mut saw_ready = false;
+        let mut saw_working_plan = false;
+        let init_msgs = collect_until(&mut rx, |msg| {
+            if session_ready(msg) {
+                saw_ready = true;
+            }
+            if let MachineToHub::AgentSessionEvent {
+                event: AgentEvent::Plan { entries_json },
+                ..
+            } = msg
+            {
+                if entries_json.contains("Swarm: worker-1 (gemini-3.8-flash)")
+                    && entries_json.contains("\"in_progress\"")
+                {
+                    saw_working_plan = true;
+                }
+            }
+            saw_ready && saw_working_plan
+        })
+        .await;
+        assert!(init_msgs.iter().any(session_ready));
+
+        // Turn 1 on warm process #1.
+        manager.prompt("agy-swarm", "turn 1".to_string(), None).await;
+        let msgs1 = collect_until(&mut rx, is_turn_ended).await;
+        let reply1 = events_of(&msgs1)
+            .into_iter()
+            .find_map(|(_, ev)| match ev {
+                AgentEvent::AgentMessageChunk { text } => Some(text.clone()),
+                _ => None,
+            })
+            .expect("turn 1 reply");
+        let pid1 = reply1.split_whitespace().next().unwrap().to_string();
+
+        // Sleep well past the 60ms idle_release_timeout while Swarm worker is still `working`.
+        tokio::time::sleep(Duration::from_millis(200)).await;
+
+        // Turn 2 must STILL run on the exact same process (Swarm blocked idle auto-release!).
+        manager.prompt("agy-swarm", "turn 2".to_string(), None).await;
+        let msgs2 = collect_until(&mut rx, is_turn_ended).await;
+        let reply2 = events_of(&msgs2)
+            .into_iter()
+            .find_map(|(_, ev)| match ev {
+                AgentEvent::AgentMessageChunk { text } => Some(text.clone()),
+                _ => None,
+            })
+            .expect("turn 2 reply");
+        let pid2 = reply2.split_whitespace().next().unwrap().to_string();
+        assert_eq!(
+            pid1, pid2,
+            "active Swarm worker must block idle auto-release"
+        );
+
+        // Transition Swarm worker to idle (`wake_mode: "mentions"`).
+        std::fs::write(
+            &members_path,
+            serde_json::to_vec_pretty(&json!({
+                "members": {
+                    "coordinator": { "conversation_id": "agy-conv-1", "role": "coordinator" },
+                    "worker-1": {
+                        "conversation_id": "22222222-2222-3333-4444-555555555555",
+                        "applied_model": "gemini-3.8-flash",
+                        "wake_mode": "mentions"
+                    }
+                }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        // Wait for the updated Swarm Plan event with status "pending".
+        collect_until(&mut rx, |msg| {
+            matches!(
+                msg,
+                MachineToHub::AgentSessionEvent {
+                    event: AgentEvent::Plan { entries_json },
+                    ..
+                } if entries_json.contains("\"pending\"")
+            )
+        })
+        .await;
+
+        // Now wait past the 60ms idle_release_timeout so child #1 is gracefully released.
+        tokio::time::sleep(Duration::from_millis(180)).await;
+
+        // Drain any incidental updates and verify NO AgentSessionExited was emitted!
+        while let Ok(msg) = rx.try_recv() {
+            assert!(
+                !matches!(msg, MachineToHub::AgentSessionExited { .. }),
+                "idle auto-release must NOT emit AgentSessionExited: {msg:?}"
+            );
+        }
+
+        // Turn 3 must transparently respawn child #2, call `session/resume`,
+        // re-apply `gemini-3.1-pro-high` via `session/set_model`, and run `session/prompt`!
+        manager.prompt("agy-swarm", "turn 3 after idle".to_string(), None).await;
+        let msgs3 = collect_until(&mut rx, is_turn_ended).await;
+        let reply3 = events_of(&msgs3)
+            .into_iter()
+            .find_map(|(_, ev)| match ev {
+                AgentEvent::AgentMessageChunk { text } => Some(text.clone()),
+                _ => None,
+            })
+            .expect("turn 3 reply");
+        let pid3 = reply3.split_whitespace().next().unwrap().to_string();
+        assert_ne!(
+            pid1, pid3,
+            "idle auto-release must stop child #1 and transparently respawn child #2 on next prompt"
+        );
+        assert!(
+            reply3.contains("model=gemini-3.1-pro-high")
+                && reply3.contains("prompt=turn 3 after idle"),
+            "resumed session must re-apply selected model before prompt: {reply3}"
+        );
+
+        let log = read_mock_log(&log_path);
+        let spawns: Vec<&Value> = log
+            .iter()
+            .filter(|e| e.get("event").and_then(Value::as_str) == Some("spawn"))
+            .collect();
+        assert_eq!(spawns.len(), 2, "expected initial spawn + 1 idle-resume respawn");
+        let resume_calls: Vec<&Value> = log
+            .iter()
+            .filter(|e| e.get("method").and_then(Value::as_str) == Some("session/resume"))
+            .collect();
+        assert_eq!(resume_calls.len(), 1, "expected exactly one session/resume call");
+        assert_eq!(
+            resume_calls[0].pointer("/params/sessionId").and_then(Value::as_str),
+            Some("agy-conv-1")
+        );
+
+        manager.kill("agy-swarm").await;
+        collect_until(&mut rx, |m| matches!(m, MachineToHub::AgentSessionExited { .. })).await;
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn antigravity_acp_prepends_system_prompt_when_meta_unsupported() {
+        let root = std::env::temp_dir().join(format!("offdesk-agy-sys-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let Some(script) = write_mock_agy_acp_script(&root) else {
+            let _ = std::fs::remove_dir_all(&root);
+            return;
+        };
+        let state_path = root.join("state.json");
+        let log_path = root.join("rpc.jsonl");
+        let brain_dir = root.join("brain");
+
+        let (tx, mut rx) = mpsc::channel(256);
+        let overrides = HashMap::from([(
+            "antigravity".to_string(),
+            vec!["python3".to_string(), script.to_string_lossy().into_owned()],
+        )]);
+        let manager = AcpManager::new(overrides, tx).with_antigravity_test_config(
+            Duration::from_secs(60),
+            crate::agy_acp_swarm::SwarmObserverConfig {
+                brain_dir: Some(brain_dir),
+                active_poll_interval: Duration::from_millis(50),
+                idle_poll_interval: Duration::from_millis(100),
+            },
+        );
+
+        let env_vars = HashMap::from([
+            ("MOCK_AGY_STATE".to_string(), state_path.to_string_lossy().into_owned()),
+            ("MOCK_AGY_LOG".to_string(), log_path.to_string_lossy().into_owned()),
+            ("MOCK_AGY_META".to_string(), "0".to_string()),
+        ]);
+
+        manager
+            .start_session(
+                "agy-sys".to_string(),
+                AgentKind::Antigravity,
+                root.to_string_lossy().into_owned(),
+                true,
+                None,
+                None,
+                0,
+                env_vars,
+                Some("FIRST_TURN_SYSTEM_CONTEXT".to_string()),
+                None,
+            )
+            .await;
+
+        manager.prompt("agy-sys", "hello".to_string(), None).await;
+        let msgs1 = collect_until(&mut rx, is_turn_ended).await;
+        // Echoed UserMessage stays clean.
+        assert!(events_of(&msgs1).iter().any(|(_, ev)| matches!(
+            ev,
+            AgentEvent::UserMessage { text } if text == "hello"
+        )));
+        // Wire prompt received system_prompt_extra prepended.
+        let reply1 = events_of(&msgs1)
+            .into_iter()
+            .find_map(|(_, ev)| match ev {
+                AgentEvent::AgentMessageChunk { text } => Some(text.clone()),
+                _ => None,
+            })
+            .unwrap();
+        assert!(reply1.contains("FIRST_TURN_SYSTEM_CONTEXT") && reply1.contains("hello"));
+
+        // Second turn does NOT repeat system_prompt_extra.
+        manager.prompt("agy-sys", "second".to_string(), None).await;
+        let msgs2 = collect_until(&mut rx, is_turn_ended).await;
+        let reply2 = events_of(&msgs2)
+            .into_iter()
+            .find_map(|(_, ev)| match ev {
+                AgentEvent::AgentMessageChunk { text } => Some(text.clone()),
+                _ => None,
+            })
+            .unwrap();
+        assert!(!reply2.contains("FIRST_TURN_SYSTEM_CONTEXT"));
+        assert!(reply2.contains("prompt=second"));
+
+        manager.kill("agy-sys").await;
+        collect_until(&mut rx, |m| matches!(m, MachineToHub::AgentSessionExited { .. })).await;
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
