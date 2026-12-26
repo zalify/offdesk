@@ -138,6 +138,8 @@ describe("PrecisionMobileShell lists", () => {
     expect(html).toContain('aria-label="新建智能体"');
     expect(html).toContain('data-testid="agent-row-a-pin"');
     expect(html).toContain('data-testid="agent-row-a-calm"');
+    expect(html).toContain('data-testid="precision-nav-bots"');
+    expect(html).toContain("管理智能体");
     expect(renderShell({ viewportWidth: 390 })).not.toContain('aria-label="新建智能体"');
   });
 
