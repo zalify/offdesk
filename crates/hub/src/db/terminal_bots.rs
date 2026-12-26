@@ -1339,7 +1339,7 @@ pub fn find_active_bot_by_handle(
     .optional()
 }
 
-/// The non-archived Bot on a terminal, if any (primary or attached 1:N session).
+/// The non-archived Bot on a terminal or structured session, if any (primary, structured, or attached 1:N session).
 pub fn find_bot_for_terminal(
     conn: &Connection,
     user_id: &str,
@@ -1355,6 +1355,7 @@ pub fn find_bot_for_terminal(
              WHERE user_id = ?1 AND archived_at IS NULL
                AND (
                  terminal_id = ?2
+                 OR structured_session_id = ?2
                  OR EXISTS (
                    SELECT 1 FROM terminal_bot_sessions s
                    WHERE s.bot_id = terminal_bots.id AND s.terminal_id = ?2
@@ -3646,6 +3647,12 @@ pub(crate) mod tests {
         assert_eq!(found.id, bot.id);
         assert_eq!(found.runtime_mode, "structured");
         assert_eq!(found.structured_session_id.as_deref(), Some("s-struct-1"));
+
+        // `find_bot_for_terminal` also resolves structured Bots by their active `structured_session_id`.
+        let found_via_terminal = find_bot_for_terminal(&conn, "u1", "s-struct-1")
+            .unwrap()
+            .expect("find_bot_for_terminal matches structured_session_id");
+        assert_eq!(found_via_terminal.id, bot.id);
 
         // Blank session id never matches.
         assert!(find_active_bot_by_structured_session(&conn, "   ")
