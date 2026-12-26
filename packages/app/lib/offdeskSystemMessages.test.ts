@@ -58,6 +58,29 @@ describe("parseOffdeskSystemNotice", () => {
     });
   });
 
+  it("parses what the person said or did on a Bot's task", () => {
+    const parse = (text: string) => parseOffdeskSystemNotice(`[Offdesk] ${text}`);
+    expect(parse("用户在 ODK-12 里评论：换成新 logo")).toMatchObject({
+      kind: "notice", title: "任务评论", itemRef: "ODK-12", body: "换成新 logo",
+    });
+    for (const [text, body] of [
+      ["用户在任务里把 ODK-12 标记为完成", "标记为完成"],
+      ["用户把 ODK-12 交给了 Ada，不用再做", "交给了 Ada，不用再做"],
+      ["用户删除了 ODK-12，不用再做", "不用再做"],
+    ]) {
+      expect(parse(text)).toMatchObject({ kind: "notice", title: "任务更新", itemRef: "ODK-12", body });
+    }
+  });
+
+  it("drops the closing hint, whether it names the command task or item", () => {
+    for (const command of ["task", "item"]) {
+      const notice = parseOffdeskSystemNotice(
+        `[Offdesk] @worker 交回 ODK-12 待审核：看一下按钮。对照验收标准检查后用 offdesk ${command} accept ODK-12 --note "…" 或 offdesk ${command} reject ODK-12 --note "…"`,
+      );
+      expect(notice).toMatchObject({ kind: "notice", itemRef: "ODK-12", body: "看一下按钮" });
+    }
+  });
+
   it("parses Bot reply and routine reminder notices", () => {
     const reply = parseOffdeskSystemNotice(
       "[Offdesk] @worker 回复了你的问题：已经切到 main 分支了",

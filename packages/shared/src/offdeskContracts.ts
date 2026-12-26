@@ -103,6 +103,10 @@ export interface CloudTaskItem {
   createdAt?: string | null
   updatedAt?: string | null
   agentName?: string
+  /** The Bot on this computer's Hub that has it. */
+  agentId?: string
+  /** What that Bot keeps about it on the Hub: its log is the task's progress. */
+  itemId?: string
   /** Who works on it, as Cloud names them: a Bot, or an agent and its computer. */
   workedOnBy?: string | null
   machineName?: string

@@ -249,6 +249,11 @@ async fn set_status(
             };
             ledger::update_item(&conn, &bridge.user_id, &Actor::Owner, &item.id, &patch)
                 .map_err(|e| e.to_string())?;
+            if let Some(todo_id) = &item.todo_id {
+                if let Ok(Some(todo)) = crate::db::todos::get_todo(&conn, &bridge.user_id, todo_id) {
+                    state.manager.publish_todo_updated(&bridge.user_id, todo);
+                }
+            }
         }
         if !by_owner {
             return Ok(());

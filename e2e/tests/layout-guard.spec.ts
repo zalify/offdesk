@@ -3947,6 +3947,66 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
     });
   }
 
+  for (const viewport of [
+    { width: 390, height: 844 },
+    { width: 800, height: 900 },
+    { width: 1280, height: 800 },
+  ]) {
+    test(`Without Cloud, what a Bot is on is a task like any other (${viewport.width}px)`, async ({ browser }) => {
+      const context = await browser.newContext({ viewport, locale: "zh-CN" });
+      const page = await context.newPage();
+      await setupApiMocks(page);
+      await hideFeedbackHint(page);
+      const now = Date.now();
+      const item = {
+        id: "i-12", number: 4, ref: "ODK-12", title: "整理旧分支", bot_id: "bot-1", status: "review", kind: "general",
+        body: "只留最近一个月的。", done_means: "没有超过 30 天的分支", waiting_on: "", close_note: "", canceled_by_owner: false,
+        created_at: now - 3_600_000, updated_at: now - 60_000, stale: false, waited_days: 0, space_id: null,
+      };
+      const event = (seq: number, kind: string, payload: Record<string, unknown>) => ({
+        id: `e${seq}`, item_id: item.id, seq, kind, actor_kind: "bot", actor_ref: "bot-1", actor_name: "ODK开发", payload, at: now - 600_000 + seq,
+      });
+      const events = [event(1, "made", { title: item.title }), event(2, "review", { note: "删了 21 个，留下 6 个" })];
+      const posted: [string, unknown][] = [];
+      await page.route(/\/api\/work-items(\/|\?|$)/, (route) => {
+        const path = new URL(route.request().url()).pathname;
+        if (route.request().method() === "POST") {
+          posted.push([path.split("/").pop()!, route.request().postDataJSON()]);
+          if (path.endsWith("/reject")) item.status = "working";
+          if (path.endsWith("/comments")) events.push(event(3, "commented", route.request().postDataJSON()));
+          return route.fulfill({ json: item });
+        }
+        return route.fulfill({ json: path.endsWith(item.id) ? { ...item, events } : [item] });
+      });
+      await page.goto(`${baseUrl}/?token=layout-guard`, { waitUntil: "domcontentloaded" });
+      await page.getByTestId("precision-nav-tasks").click();
+      const row = page.getByTestId("task-row-ODK-12");
+      await expect(row).toHaveCount(1);
+      await row.getByText(item.title).click();
+      const detail = page.locator("[data-task-detail]");
+      for (const text of [item.title, item.body, item.done_means, "删了 21 个，留下 6 个", "交给"]) {
+        await expect(detail.getByText(text), text).toBeVisible();
+      }
+      // Its details come in from the side on a phone
+      await page.waitForTimeout(400);
+      if (process.env.LAYOUT_SHOTS) await page.screenshot({ path: path.join(process.env.LAYOUT_SHOTS, `bot-task-${viewport.width}.png`) });
+      const box = detail.locator("[data-task-comment-box] textarea");
+      await box.fill("主分支旁边的先别动");
+      await box.press("Enter");
+      await expect.poll(() => posted).toEqual([["comments", { text: "主分支旁边的先别动" }]]);
+      await expect(box).toHaveValue("");
+      await expect(detail.getByText("主分支旁边的先别动")).toBeVisible();
+      // What still has to change goes to the Bot with the reason
+      await detail.getByRole("button", { name: "还要改" }).click();
+      await expect(box).toHaveValue("@odk ");
+      await box.pressSequentially("再留三个");
+      await box.press("Enter");
+      await expect.poll(() => posted[1]).toEqual(["reject", { note: "再留三个" }]);
+      await expect(detail.getByRole("button", { name: "还要改" })).toHaveCount(0);
+      await context.close();
+    });
+  }
+
   test("In the iPhone app a swipe in from the edge goes back", async ({ browser }) => {
     const context = await browser.newContext({
       ...devices["iPhone 13"],

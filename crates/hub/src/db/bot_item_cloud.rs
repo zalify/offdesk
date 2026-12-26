@@ -100,9 +100,11 @@ pub fn first_on_task(conn: &Connection, user_id: &str, bot_id: &str, terminal_id
 }
 
 /// Makes a new item the Cloud task `on`, which its conversation was started on.
-pub fn bind(conn: &Connection, item_id: &str, on: &OnTask, terminal_id: &str) -> rusqlite::Result<()> {
+pub fn bind(conn: &Connection, item_id: &str, on: &OnTask, terminal_id: Option<&str>) -> rusqlite::Result<()> {
     conn.execute(
-        "INSERT INTO bot_item_cloud (item_id, on_ref, on_id, terminal_id) VALUES (?1, ?2, ?3, ?4)",
+        "INSERT INTO bot_item_cloud (item_id, on_ref, on_id, terminal_id) VALUES (?1, ?2, ?3, ?4)
+         ON CONFLICT(item_id) DO UPDATE SET on_ref = excluded.on_ref, on_id = excluded.on_id,
+            terminal_id = COALESCE(excluded.terminal_id, terminal_id)",
         params![item_id, on.number, on.id, terminal_id],
     )?;
     Ok(())
@@ -247,7 +249,8 @@ fn due_events(events: Vec<WorkItemEvent>, acked: i64, now: i64) -> Vec<WorkItemE
 }
 
 /// The items with something Cloud doesn't have yet, as they're sent. Only of Bots `may_send`
-/// allows (by machine), and not those closed before `since`.
+/// allows (by machine), and not those closed before `since`. One on a to-do waits until the
+/// to-do is a task there (the apps bring it over): it's that task.
 pub fn pending(
     conn: &Connection,
     user_id: &str,
@@ -260,6 +263,7 @@ pub fn pending(
          FROM bot_work_items i
          LEFT JOIN bot_item_cloud c ON c.item_id = i.id
          WHERE i.user_id = ?1 AND COALESCE(c.gone, 0) = 0 AND COALESCE(c.retry_at, 0) <= ?2
+           AND (i.todo_id IS NULL OR c.task_id IS NOT NULL OR c.on_id IS NOT NULL)
            AND (c.task_id IS NOT NULL OR i.closed_at IS NULL OR i.closed_at >= ?3)
            AND EXISTS (SELECT 1 FROM bot_work_item_events e WHERE e.item_id = i.id AND e.seq > COALESCE(c.acked_seq, 0))
          ORDER BY i.number",
@@ -419,7 +423,7 @@ mod tests {
         run_on(&conn, "r1", "t1", Some("OFF-216"), 1);
         assert_eq!(first("t1"), FirstOn::Is(OnTask { number: "OFF-216".into(), id: None }));
         let id = make(&conn, &bot, "merge the two");
-        bind(&conn, &id, &OnTask { number: "OFF-216".into(), id: None }, "t1").unwrap();
+        bind(&conn, &id, &OnTask { number: "OFF-216".into(), id: None }, Some("t1")).unwrap();
         let item = find_item(&conn, "u1", "off-216").unwrap().unwrap();
         assert_eq!((item.id.as_str(), item.task_ref.as_str(), item.assigned), (id.as_str(), "OFF-216", true));
         assert_eq!(all(&conn)[0]["on"], "OFF-216");

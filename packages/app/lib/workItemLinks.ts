@@ -59,6 +59,7 @@ export function findLinkedWorkItem(
       (it) =>
         it.id === key ||
         it.cloud_task_id === key ||
+        it.todo_id === key ||
         it.ref?.toUpperCase() === key ||
         it.cloud_ref?.toUpperCase() === key,
     );

@@ -94,11 +94,16 @@ export function chatTasks({
     return [...found.values()].slice(0, 1);
   }
   if (!agent) return [...found.values()];
+  // One that is only on this Hub opens too, being on the tasks page
+  const refOf = (item: WorkItem) => {
+    if (item.cloud_ref) return item.cloud_ref;
+    return item.ref && taskByRef.has(item.ref.toUpperCase()) ? item.ref : null;
+  };
   const open = items
     .filter(
       (item) =>
         item.bot_id === agent.id &&
-        Boolean(item.cloud_ref) &&
+        Boolean(refOf(item)) &&
         STATUS_ORDER.includes(item.status),
     )
     .sort(
@@ -106,6 +111,6 @@ export function chatTasks({
         STATUS_ORDER.indexOf(a.status) - STATUS_ORDER.indexOf(b.status) ||
         b.updated_at - a.updated_at,
     );
-  for (const item of open) add(item.cloud_ref);
+  for (const item of open) add(refOf(item));
   return [...found.values()];
 }

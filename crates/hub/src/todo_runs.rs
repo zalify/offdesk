@@ -13,6 +13,8 @@ use offdesk_protocol::checklist;
 use offdesk_protocol::{AgentReportKind, TodoInfo};
 use rusqlite::Connection;
 
+use crate::db::terminal_bots::Actor;
+use crate::db::todo_items;
 use crate::db::todos::{self, TodoPatch, TodoWriteError};
 
 /// The todo the run's ref names, as its person sees it.
@@ -33,8 +35,17 @@ fn write(
     id: &str,
     patch: TodoPatch<'_>,
 ) -> rusqlite::Result<Option<TodoInfo>> {
+    let before = todos::get_todo(conn, user_id, id)?;
     match todos::update_todo(conn, user_id, id, patch) {
-        Ok(todo) => Ok(todo),
+        Ok(todo) => {
+            // The Bot that has it hears nothing: it's its own report
+            if let (Some(before), Some(after)) = (&before, &todo) {
+                if let Err(error) = todo_items::follow(conn, user_id, &Actor::System, before, after) {
+                    tracing::warn!(todo_id = id, "could not update the item on the todo of a run: {error}");
+                }
+            }
+            Ok(todo)
+        }
         Err(TodoWriteError::Db(error)) => Err(error),
         Err(TodoWriteError::BadRequest(reason)) => {
             tracing::warn!(todo_id = id, "could not update the todo of a run: {reason}");

@@ -8,6 +8,7 @@ use rusqlite::{params, Connection, OptionalExtension};
 use serde::Serialize;
 use serde_json::json;
 
+use super::write_tx::WriteTx;
 use super::bot_text::{
     check_len, clean_text, MAX_BODY, MAX_CLOSE_NOTE, MAX_COMMENT, MAX_DONE_MEANS, MAX_TITLE,
     MAX_WAITING_ON,
@@ -61,6 +62,9 @@ pub struct WorkItemRow {
     /// The person gave it out (made it, or it's the Cloud task they started the conversation
     /// on): it's theirs to accept, so its Bot hands it back rather than closing it.
     pub assigned: bool,
+    /// The person's to-do this is (`todo_items`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub todo_id: Option<String>,
 }
 
 /// An item as the API shows it: the row plus derived staleness.
@@ -117,8 +121,9 @@ const ITEM_COLUMNS: &str = concat!("id, number, user_id, space_id, bot_id, title
      (SELECT name FROM terminal_bots rb WHERE rb.id = bot_work_items.requested_by_bot_id), \
      (SELECT handle FROM terminal_bots rb WHERE rb.id = bot_work_items.requested_by_bot_id), \
      ", item_ref_sql!("bot_work_items"), ", \
-     (EXISTS (SELECT 1 FROM bot_item_cloud c WHERE c.item_id = bot_work_items.id AND c.on_ref IS NOT NULL) \
-      OR EXISTS (SELECT 1 FROM bot_work_item_events e WHERE e.item_id = bot_work_items.id AND e.kind = 'made' AND e.actor_kind = 'owner'))");
+     ((bot_work_items.todo_id IS NULL AND EXISTS (SELECT 1 FROM bot_item_cloud c WHERE c.item_id = bot_work_items.id AND c.on_ref IS NOT NULL)) \
+      OR EXISTS (SELECT 1 FROM bot_work_item_events e WHERE e.item_id = bot_work_items.id AND e.kind = 'made' \
+                 AND (e.actor_kind = 'owner' OR json_extract(e.payload_json, '$.given') = 1))), todo_id");
 
 fn item_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<WorkItemRow> {
     Ok(WorkItemRow {
@@ -143,6 +148,7 @@ fn item_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<WorkItemRow> {
         requested_by_handle: row.get(18)?,
         task_ref: row.get(19)?,
         assigned: row.get(20)?,
+        todo_id: row.get(21)?,
     })
 }
 
@@ -182,10 +188,10 @@ pub fn check_requested_item_rules(
     }
     match to {
         "done" => Err(BotError::Forbidden(
-            "this item was handed to you: hand it back with `offdesk item review`; the requester accepts it".into(),
+            "this item was handed to you: hand it back with `offdesk task review`; the requester accepts it".into(),
         )),
         "review" => Err(BotError::Forbidden(
-            "this item was handed to you: use `offdesk item review` (with a PR/diff or a note) so the requester is told"
+            "this item was handed to you: use `offdesk task review` (with a PR/diff or a note) so the requester is told"
                 .into(),
         )),
         _ => Ok(()),
@@ -197,7 +203,7 @@ pub fn check_requested_item_rules(
 pub fn check_assigned_item_rules(actor: &Actor, assigned: bool, from: &str, to: &str) -> Result<(), BotError> {
     if matches!(actor, Actor::Bot(_)) && assigned && from != to && to == "done" {
         return Err(BotError::Forbidden(
-            "the person gave you this task, so they accept it: hand it over with `offdesk item set <ref> --status review --note \"...\"` (or `offdesk item review <ref> --pr <url>`)".into(),
+            "the person gave you this task, so they accept it: hand it over with `offdesk task set <ref> --status review --note \"...\"` (or `offdesk task review <ref> --pr <url>`)".into(),
         ));
     }
     Ok(())
@@ -224,11 +230,11 @@ pub fn check_transition(
         return Err(BotError::Invalid("canceling requires a reason".into()));
     }
     if to == "done" && (from == "working" || from == "review") && note.trim().is_empty() {
-        return Err(BotError::Invalid("marking an item done requires a close note".into()));
+        return Err(BotError::Invalid("marking a task done requires a close note".into()));
     }
     // A Bot may not undo the owner's cancel by moving the item out of `canceled`.
     if from == "canceled" && to != "canceled" && canceled_by_owner && matches!(actor, Actor::Bot(_)) {
-        return Err(BotError::Forbidden("the owner canceled this item; a bot cannot reopen it".into()));
+        return Err(BotError::Forbidden("the owner canceled this task; a bot cannot reopen it".into()));
     }
     Ok(())
 }
@@ -381,7 +387,7 @@ pub fn find_item_by_id(conn: &Connection, user_id: &str, id: &str) -> rusqlite::
     conn.query_row(
         &format!(
             "SELECT {ITEM_COLUMNS} FROM bot_work_items
-             WHERE user_id = ?1 AND (id = ?2 OR id IN (SELECT item_id FROM bot_item_cloud WHERE COALESCE(task_id, on_id) = ?2 AND gone = 0))
+             WHERE user_id = ?1 AND (id = ?2 OR todo_id = ?2 OR id IN (SELECT item_id FROM bot_item_cloud WHERE COALESCE(task_id, on_id) = ?2 AND gone = 0))
              ORDER BY id = ?2 DESC, status IN ('done', 'canceled'), created_at DESC LIMIT 1"
         ),
         params![user_id, id],
@@ -484,6 +490,10 @@ pub struct ItemExtra<'a> {
     pub kind: Option<&'a str>,
     /// The Bot that handed the item over.
     pub requested_by: Option<&'a str>,
+    /// The person's to-do it is: it goes by the same number (`todo_items::take`).
+    pub todo: Option<&'a offdesk_protocol::TodoInfo>,
+    /// The person gave it out, though its Bot wrote it down.
+    pub given: bool,
 }
 
 /// Create an item. A Bot actor always creates for itself; the owner must name the Bot.
@@ -518,10 +528,10 @@ pub fn create_item_with(
     let bot = get_bot(conn, user_id, bot_id)?
         .filter(|b| b.archived_at.is_none())
         .ok_or_else(|| BotError::NotFound("bot not found".into()))?;
-    let tx = conn.unchecked_transaction()?;
+    let tx = WriteTx::begin(conn)?;
     let id = insert_item(&tx, user_id, actor, &bot, new, extra)?;
     tx.commit()?;
-    find_item(conn, user_id, &id)?.ok_or_else(|| BotError::NotFound("item not found".into()))
+    find_item(conn, user_id, &id)?.ok_or_else(|| BotError::NotFound("task not found".into()))
 }
 
 /// Validate and insert an item owned by `bot` (no transaction of its own, so a caller can
@@ -539,7 +549,7 @@ pub(crate) fn insert_item(
     let done_means = clean_field("done_means", new.done_means, true, MAX_DONE_MEANS)?;
     let status = new.status.unwrap_or("working");
     if !matches!(status, "planned" | "working") {
-        return Err(BotError::Invalid("a new item starts as planned or working".into()));
+        return Err(BotError::Invalid("a new task starts as planned or working".into()));
     }
     let kind = extra.kind.map(str::trim).filter(|k| !k.is_empty()).unwrap_or("general");
     check_kind(kind)?;
@@ -548,15 +558,23 @@ pub(crate) fn insert_item(
         params![user_id],
         |r| r.get(0),
     )?;
-    let ref_seq = super::local_task_refs::take_seq(conn)?;
+    let todo_id = extra.todo.map(|t| t.id.as_str());
+    let shared: Option<i64> = match todo_id {
+        Some(id) => conn.query_row("SELECT ref_seq FROM todos WHERE id = ?1", params![id], |r| r.get(0))?,
+        None => None,
+    };
+    let ref_seq = match shared {
+        Some(seq) => seq,
+        None => super::local_task_refs::take_seq(conn)?,
+    };
     let id = uuid::Uuid::new_v4().to_string();
     let now = now_ms();
     conn.execute(
         "INSERT INTO bot_work_items
             (id, number, user_id, space_id, bot_id, title, body, done_means, status, created_at, updated_at,
-             kind, requested_by_bot_id, ref_seq)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?10, ?11, ?12, ?13)",
-        params![id, number, user_id, bot.space_id, bot.id, title, body, done_means, status, now, kind, extra.requested_by, ref_seq],
+             kind, requested_by_bot_id, ref_seq, todo_id)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?10, ?11, ?12, ?13, ?14)",
+        params![id, number, user_id, bot.space_id, bot.id, title, body, done_means, status, now, kind, extra.requested_by, ref_seq, todo_id],
     )?;
     let mut payload = json!({ "status": status, "title": title });
     if !body.is_empty() {
@@ -564,6 +582,9 @@ pub(crate) fn insert_item(
     }
     if let Some(requester) = extra.requested_by {
         payload["requested_by"] = json!(requester);
+    }
+    if extra.given {
+        payload["given"] = json!(true);
     }
     append_event(conn, &id, "made", actor, payload, now)?;
     Ok(id)
@@ -590,7 +611,7 @@ pub fn update_item(
     patch: &ItemPatch<'_>,
 ) -> Result<WorkItemRow, BotError> {
     let item = find_item(conn, user_id, id_or_number)?
-        .ok_or_else(|| BotError::NotFound("item not found".into()))?;
+        .ok_or_else(|| BotError::NotFound("task not found".into()))?;
     check_actor(actor, &item.bot_id)?;
     if let Some(to) = patch.status.map(str::trim) {
         check_requested_item_rules(actor, item.requested_by_bot_id.as_deref(), &item.status, to)?;
@@ -690,7 +711,7 @@ fn apply_patch(
         }
     }
 
-    let tx = conn.unchecked_transaction()?;
+    let tx = WriteTx::begin(conn)?;
     tx.execute(
         "UPDATE bot_work_items
          SET title = ?1, body = ?2, done_means = ?3, status = ?4, waiting_on = ?5, close_note = ?6,
@@ -733,7 +754,7 @@ fn apply_patch(
         )?;
     }
     tx.commit()?;
-    find_item(conn, user_id, &item.id)?.ok_or_else(|| BotError::NotFound("item not found".into()))
+    find_item(conn, user_id, &item.id)?.ok_or_else(|| BotError::NotFound("task not found".into()))
 }
 
 /// Append a comment event and bump the item's `updated_at`.
@@ -745,14 +766,14 @@ pub fn add_comment(
     text: &str,
 ) -> Result<WorkItemEvent, BotError> {
     let item = find_item(conn, user_id, id_or_number)?
-        .ok_or_else(|| BotError::NotFound("item not found".into()))?;
+        .ok_or_else(|| BotError::NotFound("task not found".into()))?;
     check_actor(actor, &item.bot_id)?;
     let text = clean_field("comment", text, true, MAX_COMMENT)?;
     if text.is_empty() {
         return Err(BotError::Invalid("comment must not be empty".into()));
     }
     let now = now_ms();
-    let tx = conn.unchecked_transaction()?;
+    let tx = WriteTx::begin(conn)?;
     append_event(&tx, &item.id, "commented", actor, json!({ "text": text }), now)?;
     tx.execute("UPDATE bot_work_items SET updated_at = ?1 WHERE id = ?2", params![now, item.id])?;
     tx.commit()?;
@@ -791,10 +812,10 @@ pub struct ReviewInput<'a> {
 pub fn check_review_evidence(kind: &str, pr: &str, diff: &str, note: &str) -> Result<(), BotError> {
     if kind == "code" {
         if pr.is_empty() && diff.is_empty() {
-            return Err(BotError::Invalid("a code item needs a PR link (`pr`) or a `diff` to go to review".into()));
+            return Err(BotError::Invalid("a code task needs a PR link (`pr`) or a `diff` to go to review".into()));
         }
     } else if note.is_empty() {
-        return Err(BotError::Invalid("handing an item back for review needs a note saying what was done".into()));
+        return Err(BotError::Invalid("handing a task back for review needs a note saying what was done".into()));
     }
     Ok(())
 }
@@ -823,13 +844,13 @@ pub fn review_item(
     input: &ReviewInput<'_>,
 ) -> Result<WorkItemRow, BotError> {
     let item = find_item(conn, user_id, id_or_number)?
-        .ok_or_else(|| BotError::NotFound("item not found".into()))?;
+        .ok_or_else(|| BotError::NotFound("task not found".into()))?;
     check_actor(actor, &item.bot_id)?;
     if item.status == "review" {
         return Err(BotError::Conflict("this item is already in review".into()));
     }
     if !is_open_status(&item.status) {
-        return Err(BotError::Invalid(format!("this item is {}; it cannot go to review", item.status)));
+        return Err(BotError::Invalid(format!("this task is {}; it cannot go to review", item.status)));
     }
     if item.status == "needs_you"
         && matches!(actor, Actor::Bot(_))
@@ -848,7 +869,7 @@ pub fn review_item(
     check_review_evidence(&item.kind, &pr, &diff, &note)?;
 
     let now = now_ms();
-    let tx = conn.unchecked_transaction()?;
+    let tx = WriteTx::begin(conn)?;
     tx.execute(
         "UPDATE bot_work_items SET status = 'review', waiting_on = '', close_note = '',
              canceled_by_owner = 0, closed_at = NULL, updated_at = ?1 WHERE id = ?2",
@@ -876,14 +897,14 @@ pub fn review_item(
             let note_text = if note.is_empty() { String::new() } else { format!(" {}", clip(&note, NOTICE_CLIP)) };
             let n = &item.task_ref;
             let text = format!(
-                "[Offdesk] @{} 交回 {n} 待审核：{evidence_text}{note_text}。对照验收标准检查后用 offdesk item accept {n} --note \"…\" 或 offdesk item reject {n} --note \"…\"",
+                "[Offdesk] @{} 交回 {n} 待审核：{evidence_text}{note_text}。对照验收标准检查后用 offdesk task accept {n} --note \"…\" 或 offdesk task reject {n} --note \"…\"",
                 worker.handle
             );
             super::bot_messages::queue_notice(&tx, user_id, Some(&worker.id), requester, &item.id, &text)?;
         }
     }
     tx.commit()?;
-    find_item(conn, user_id, &item.id)?.ok_or_else(|| BotError::NotFound("item not found".into()))
+    find_item(conn, user_id, &item.id)?.ok_or_else(|| BotError::NotFound("task not found".into()))
 }
 
 fn review_target(
@@ -895,14 +916,14 @@ fn review_target(
     action: &str,
 ) -> Result<(WorkItemRow, String), BotError> {
     let item = find_item(conn, user_id, id_or_number)?
-        .ok_or_else(|| BotError::NotFound("item not found".into()))?;
+        .ok_or_else(|| BotError::NotFound("task not found".into()))?;
     check_reviewer(actor, item.requested_by_bot_id.as_deref())?;
     if item.status != "review" {
-        return Err(BotError::Conflict(format!("only an item in review can be {action}ed (this one is {})", item.status)));
+        return Err(BotError::Conflict(format!("only a task in review can be {action}ed (this one is {})", item.status)));
     }
     let note = clean_field("note", note, true, MAX_CLOSE_NOTE)?;
     if note.is_empty() {
-        return Err(BotError::Invalid(format!("a note is required to {action} an item")));
+        return Err(BotError::Invalid(format!("a note is required to {action} a task")));
     }
     Ok((item, note))
 }
@@ -1002,7 +1023,7 @@ pub fn reject_item(
         tracing::warn!("bot_improvements hook (reject) for {}: {error}", item.task_ref);
     }
     let text = format!(
-        "[Offdesk] {n} 被退回，需要修改：{}。改完用 offdesk item review {n} 再次交回。",
+        "[Offdesk] {n} 被退回，需要修改：{}。改完用 offdesk task review {n} 再次交回。",
         clip(&note, NOTICE_CLIP),
         n = item.task_ref
     );

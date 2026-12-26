@@ -141,7 +141,7 @@ pub fn handoff_payload(args: &HandoffArgs) -> Result<Value, CliError> {
         payload["title"] = json!(title);
     }
     if let Some(item) = &args.item {
-        payload["item"] = json!(super::terminal_bots::parse_item_key(item)?);
+        payload["item"] = json!(super::terminal_bots::parse_item_key(item).unwrap_or_else(|_| item.clone()));
     }
     Ok(payload)
 }
@@ -191,7 +191,10 @@ fn chat_note(raw: &Value) -> String {
 
 pub async fn handoff(client: &HubClient, args: HandoffArgs) -> Result<(), CliError> {
     let terminal = need_terminal("`offdesk handoff`")?;
-    let payload = handoff_payload(&args)?;
+    let mut payload = handoff_payload(&args)?;
+    if let Some(item) = &args.item {
+        payload["item"] = json!(super::task::item_id(client, item).await?);
+    }
     let raw = send(client, payload, &terminal).await?;
     print_sent(&raw, args.json, "Handed off")
 }

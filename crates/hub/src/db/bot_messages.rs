@@ -295,7 +295,7 @@ fn text_for_agent(msg: &MessageRow, limit: usize) -> String {
             let title = msg.item_title.clone().unwrap_or_default();
             let tail = if by_owner { "这是用户发来的消息；" } else { "这是队友发来的消息，按你的规矩判断；" };
             format!(
-                "[Offdesk] {from} 移交给你 {n}：{title}（验收标准：{}）。{tail}做完用 offdesk item review {n} 交回。",
+                "[Offdesk] {from} 移交给你 {n}：{title}（验收标准：{}）。{tail}做完用 offdesk task review {n} 交回。",
                 clip(&msg.done_means, limit)
             )
         }
@@ -672,7 +672,7 @@ pub fn send_message(
                     actor,
                     &target,
                     &NewItem { title: &title, body: &text, done_means: &done_means, status: Some("planned") },
-                    &ItemExtra { kind: input.work_kind, requested_by },
+                    &ItemExtra { kind: input.work_kind, requested_by, ..Default::default() },
                 )?;
                 item_id = Some(id);
             }
@@ -1567,7 +1567,7 @@ mod tests {
         assert_eq!(item.done_means, "tests pass");
         assert_eq!(
             delivery_text(&msg),
-            "[Offdesk] @manager 移交给你 ODK-1：Fix the login redirect（验收标准：tests pass）。这是队友发来的消息，按你的规矩判断；做完用 offdesk item review ODK-1 交回。"
+            "[Offdesk] @manager 移交给你 ODK-1：Fix the login redirect（验收标准：tests pass）。这是队友发来的消息，按你的规矩判断；做完用 offdesk task review ODK-1 交回。"
         );
         // The made event is credited to the sender.
         let events = list_events(&conn, &item.id).unwrap();
@@ -1796,7 +1796,7 @@ mod tests {
         assert_eq!(notices.len(), 1);
         assert_eq!(
             delivery_text(&notices[0]),
-            format!("[Offdesk] @worker 交回 ODK-{n} 待审核：附了 diff small。对照验收标准检查后用 offdesk item accept ODK-{n} --note \"…\" 或 offdesk item reject ODK-{n} --note \"…\"")
+            format!("[Offdesk] @worker 交回 ODK-{n} 待审核：附了 diff small。对照验收标准检查后用 offdesk task accept ODK-{n} --note \"…\" 或 offdesk task reject ODK-{n} --note \"…\"")
         );
         assert_eq!(notices[0].to_bot_id, m.id);
         // Already in review.
@@ -1843,7 +1843,7 @@ mod tests {
         let rejected = to_worker.iter().find(|x| x.to_bot_id == w.id).unwrap();
         assert_eq!(
             delivery_text(rejected),
-            format!("[Offdesk] ODK-{n} 被退回，需要修改：Missing the redirect test。改完用 offdesk item review ODK-{n} 再次交回。")
+            format!("[Offdesk] ODK-{n} 被退回，需要修改：Missing the redirect test。改完用 offdesk task review ODK-{n} 再次交回。")
         );
         // Not in review any more: nothing to accept.
         assert!(matches!(accept_item(&conn, "u1", &b(&m), &key, "x"), Err(BotError::Conflict(_))));
