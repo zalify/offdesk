@@ -33,6 +33,7 @@ import { AuthProvider, useAuth } from "../lib/auth";
 import { isDesktopShell } from "../lib/desktopHub";
 import { isEmbedChatMode } from "../lib/embedBridge";
 import { isTauri } from "../lib/platform";
+import { startAndroidBackButtonBridge } from "../lib/mobileBackNavigation";
 import { resolveRuntimeMode } from "../lib/runtimeMode";
 import { ThemeProvider } from "../lib/theme";
 import { I18nProvider } from "../lib/i18n";
@@ -254,6 +255,8 @@ export default function RootLayout() {
     applyUiFontPreferences();
     return subscribeFontPreferences(applyUiFontPreferences);
   }, []);
+
+  useEffect(() => startAndroidBackButtonBridge(), []);
 
   if (EMBED_CHAT_MODE) {
     return (

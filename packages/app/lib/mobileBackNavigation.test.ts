@@ -1,8 +1,9 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   EXIT_CONFIRM_WINDOW_MS,
   USER_ACTIVATION_ARM_EVENTS,
   decideMobileBackAction,
+  dispatchNativeBackButton,
   hasOpenChildOverlayInDom,
   swipeGoesBack,
   hasRegisteredMobileBackHandler,
@@ -13,6 +14,7 @@ import {
   recordNavHistoryTransition,
   registerMobileBackHandler,
   resolveRootExitStrategy,
+  startAndroidBackButtonBridge,
   type MobileBackSnapshot,
 } from "./mobileBackNavigation";
 
@@ -281,5 +283,128 @@ describe("Chromium History Manipulation Intervention guards", () => {
     expect(USER_ACTIVATION_ARM_EVENTS).toEqual(
       expect.arrayContaining(["click", "touchend", "pointerup", "keydown"]),
     );
+  });
+});
+
+describe("Tauri 2.13+ Android AppPlugin back-button bridge", () => {
+  it("keeps handled back presses in JS and only exits on explicit exit", () => {
+    const onExit = vi.fn();
+    expect(
+      dispatchNativeBackButton({
+        handleNativeBack: () => "handled",
+        onExit,
+      }),
+    ).toBe("handled");
+    expect(onExit).not.toHaveBeenCalled();
+
+    expect(
+      dispatchNativeBackButton({
+        handleNativeBack: () => "exit",
+        onExit,
+      }),
+    ).toBe("exit");
+    expect(onExit).toHaveBeenCalledTimes(1);
+  });
+
+  it("falls back to overlay/subview dismissal then clean exit when shell handler is not mounted", () => {
+    const dismissOverlay = vi.fn();
+    const invokeSubViewHandler = vi.fn(() => true);
+    const onExit = vi.fn();
+
+    expect(
+      dispatchNativeBackButton({
+        hasOpenOverlay: () => true,
+        dismissOverlay,
+        hasSubViewHandler: () => true,
+        invokeSubViewHandler,
+        onExit,
+      }),
+    ).toBe("handled");
+    expect(dismissOverlay).toHaveBeenCalledTimes(1);
+    expect(invokeSubViewHandler).not.toHaveBeenCalled();
+    expect(onExit).not.toHaveBeenCalled();
+
+    expect(
+      dispatchNativeBackButton({
+        hasOpenOverlay: () => false,
+        dismissOverlay,
+        hasSubViewHandler: () => true,
+        invokeSubViewHandler,
+        onExit,
+      }),
+    ).toBe("handled");
+    expect(invokeSubViewHandler).toHaveBeenCalledTimes(1);
+    expect(onExit).not.toHaveBeenCalled();
+
+    expect(
+      dispatchNativeBackButton({
+        hasOpenOverlay: () => false,
+        hasSubViewHandler: () => false,
+        onExit,
+      }),
+    ).toBe("exit");
+    expect(onExit).toHaveBeenCalledTimes(1);
+  });
+
+  it("subscribes only on Android Tauri, dispatches to __odkHandleNativeBack, and cleans up safely", async () => {
+    const noopSubscribe = vi.fn();
+    const stopNonAndroid = startAndroidBackButtonBridge({
+      isAndroid: () => false,
+      subscribeBackButton: noopSubscribe,
+    });
+    stopNonAndroid();
+    expect(noopSubscribe).not.toHaveBeenCalled();
+
+    let capturedHandler: (() => void) | null = null;
+    const unregister = vi.fn(async () => {});
+    const exitApp = vi.fn();
+    const handleNativeBack = vi
+      .fn<() => "handled" | "exit" | "unhandled">()
+      .mockReturnValueOnce("handled")
+      .mockReturnValueOnce("exit");
+
+    const stop = startAndroidBackButtonBridge({
+      isAndroid: () => true,
+      subscribeBackButton: async (handler) => {
+        capturedHandler = handler;
+        return { unregister };
+      },
+      exitApp,
+      getWindow: () => ({ __odkHandleNativeBack: handleNativeBack }) as unknown as Window,
+    });
+
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(capturedHandler).not.toBeNull();
+
+    capturedHandler!();
+    expect(handleNativeBack).toHaveBeenCalledTimes(1);
+    expect(exitApp).not.toHaveBeenCalled();
+
+    capturedHandler!();
+    expect(handleNativeBack).toHaveBeenCalledTimes(2);
+    expect(exitApp).toHaveBeenCalledTimes(1);
+
+    stop();
+    expect(unregister).toHaveBeenCalledTimes(1);
+  });
+
+  it("unregisters immediately if disposed before async subscription resolves", async () => {
+    let resolveSub!: (value: { unregister: () => Promise<void> }) => void;
+    const unregister = vi.fn(async () => {});
+
+    const stop = startAndroidBackButtonBridge({
+      isAndroid: () => true,
+      subscribeBackButton: () =>
+        new Promise((resolve) => {
+          resolveSub = resolve;
+        }),
+    });
+
+    stop();
+    resolveSub({ unregister });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(unregister).toHaveBeenCalledTimes(1);
   });
 });
