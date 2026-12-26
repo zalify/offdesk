@@ -724,7 +724,7 @@ export function linkifyAgentMentionsInHtml(
 }
 
 const EXPLICIT_ODK_ITEM_URI_RE =
-  /(^|[\s([（【「，。：,:])((?:odk:\/\/item\/|odk-item:\/\/)(\d{1,6}|[a-z][a-z0-9]{0,9}-\d{1,6}))(?![\w-])/gi;
+  /(^|[\s([（【「，。：,:])((?:odk:\/\/(?:task|item)\/|odk-item:\/\/)([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}|\d{1,6}|[a-z][a-z0-9]{0,9}-\d{1,6}))(?![\w-])/gi;
 const EXPLICIT_ODK_OA_URI_RE =
   /(^|[\s([（【「，。：,:])(odk:\/\/open-artifact\/(oa_[a-zA-Z0-9_-]{4,64}))(?![\w-])/gi;
 const EXPLICIT_ODK_DRAFT_URI_RE =
@@ -747,7 +747,7 @@ function findKnownDraft(
 }
 
 /**
- * Turn bare explicit `odk://item/<ref>`, `odk://open-artifact/<id>`, and
+ * Turn bare explicit `odk://task/<id>`, `odk://open-artifact/<id>`, and
  * `odk://draft/<id>` protocol URIs — plus any 8-char/UUID id matching a known
  * Offdesk document in `knownDrafts` — into clickable links while skipping
  * fenced code blocks and existing Markdown links.
@@ -809,8 +809,11 @@ export function linkifyTaskRefsInMarkdown(
             out = out
               .replace(
                 EXPLICIT_ODK_ITEM_URI_RE,
-                (_match, lead: string, _uri: string, key: string) =>
-                  `${lead}[${/^\d/.test(key) ? `Task ${key}` : key.toUpperCase()}](odk://item/${key})`,
+                (_match, lead: string, _uri: string, key: string) => {
+                  // An id is too long to read
+                  if (key.length === 36) return `${lead}[Task · ${key.slice(0, 8)}](odk://task/${key})`;
+                  return `${lead}[${/^\d/.test(key) ? `Task ${key}` : key.toUpperCase()}](odk://item/${key})`;
+                },
               )
               .replace(
                 EXPLICIT_ODK_OA_URI_RE,

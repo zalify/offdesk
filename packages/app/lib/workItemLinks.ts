@@ -1,8 +1,8 @@
 import type { WorkItem } from "@/lib/terminalBotsApi";
 
-/** A task linked in a chat: `[ODK-287 Brand files](odk://item/ODK-287)`. */
+/** A task linked in a chat: `[ODK-287 Brand files](odk://task/<its id>)`. */
 export interface WorkItemLink {
-  /** What the link names it by: its ref, its id, or only a number. */
+  /** What the link names it by: its id, or in older links its ref or only a number. */
   key: string;
   /** The words of the link. */
   text?: string;
@@ -11,9 +11,9 @@ export interface WorkItemLink {
 const REF_RE = /^[A-Z][A-Z0-9]{0,9}-\d{1,6}$/i;
 const ID_RE = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 
-/** What an explicit `odk://item/…` (or legacy `odk-item://9`) href names, or null. */
+/** What an explicit `odk://task/…` (or older `odk://item/…`, `odk-item://9`) href names, or null. */
 export function parseWorkItemHref(href: string): string | null {
-  const m = /^(?:odk:\/\/item\/|odk-item:\/\/)#?([\w-]+)$/i.exec(href.trim());
+  const m = /^(?:odk:\/\/(?:task|item)\/|odk-item:\/\/)#?([\w-]+)$/i.exec(href.trim());
   const key = m?.[1] ?? "";
   if (/^\d{1,6}$/.test(key)) return Number(key) > 0 ? String(Number(key)) : null;
   if (REF_RE.test(key)) return key.toUpperCase();

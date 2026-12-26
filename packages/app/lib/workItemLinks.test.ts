@@ -16,6 +16,9 @@ const find = (key: string, text?: string) => findLinkedWorkItem({ key, text }, I
 
 describe("parseWorkItemHref", () => {
   it("takes a ref, an id or a number", () => {
+    expect(parseWorkItemHref(`odk://task/${ID}`)).toBe(ID);
+    expect(parseWorkItemHref(`odk://task/${ID.toUpperCase()}`)).toBe(ID);
+    expect(parseWorkItemHref("odk://task/ODK-287")).toBe("ODK-287");
     expect(parseWorkItemHref("odk://item/ODK-287")).toBe("ODK-287");
     expect(parseWorkItemHref("odk://item/odk-287")).toBe("ODK-287");
     expect(parseWorkItemHref(`odk://item/${ID}`)).toBe(ID);

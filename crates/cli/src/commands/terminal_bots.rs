@@ -229,6 +229,11 @@ struct ByTerminal {
 
 #[derive(Debug, Clone, Deserialize)]
 struct WorkItem {
+    #[serde(default)]
+    id: String,
+    /// Its task on Offdesk Cloud
+    #[serde(default)]
+    cloud_task_id: Option<String>,
     number: i64,
     /// Missing from a Hub before OFF-216
     #[serde(default, rename = "ref")]
@@ -257,6 +262,14 @@ struct WorkItem {
 impl WorkItem {
     fn name(&self) -> String {
         self.task_ref.clone().unwrap_or_else(|| format!("#{}", self.number))
+    }
+
+    /// The link to it for a chat reply. It goes by the id: the number in front is only for
+    /// reading, and changes when the task moves to another list.
+    fn link(&self) -> String {
+        let id = self.cloud_task_id.as_deref().filter(|id| !id.is_empty()).unwrap_or(&self.id);
+        let title = self.title.replace('[', "(").replace(']', ")");
+        format!("[{} {}](odk://task/{id})", self.name(), title.trim())
     }
 }
 
@@ -302,11 +315,14 @@ fn need_terminal(what: &str) -> Result<String, CliError> {
     })
 }
 
-/// `12` or `#12` to the number the hub expects.
-/// A task as the Hub takes it: its ref (`OFF-187`, `ODK-12`), or the number it had (`12`,
-/// `#12`).
+/// A task as the Hub takes it: its id, its ref (`OFF-187`, `ODK-12`), or the number it had
+/// (`12`, `#12`).
 pub fn parse_item_key(raw: &str) -> Result<String, CliError> {
-    let key = raw.trim().trim_start_matches('#').to_ascii_uppercase();
+    let key = raw.trim().trim_start_matches("odk://task/");
+    if let Ok(id) = uuid::Uuid::parse_str(key) {
+        return Ok(id.to_string());
+    }
+    let key = key.trim_start_matches('#').to_ascii_uppercase();
     if LocalTaskRef::parse_ref(&key).is_some() || key.parse::<i64>().is_ok_and(|n| n > 0) {
         return Ok(key);
     }
@@ -1705,6 +1721,7 @@ pub async fn run_item(client: &HubClient, action: ItemAction) -> Result<(), CliE
             } else {
                 let item: WorkItem = from_value(raw)?;
                 super::out_line(&format!("{} {}", item.name(), item.title));
+                super::out_line(&format!("Link: {}", item.link()));
             }
             Ok(())
         }
@@ -1803,6 +1820,7 @@ pub async fn run_item(client: &HubClient, action: ItemAction) -> Result<(), CliE
             let now = now_ms();
             let item = &detail.item;
             super::out_line(&item_line(item, &names, now));
+            super::out_line(&format!("Link: {}", item.link()));
             if item.stale || item.waited_days > 0 {
                 super::out_line(&format!(
                     "Waited {}d{}",
@@ -1882,6 +1900,7 @@ async fn review_action(
         .call_bot(Method::POST, &format!("/work-items/{n}/{action}"), Some(&payload), terminal)
         .await?;
     super::out_line(&format!("{} {} -> {}", item.name(), item.title, item.status));
+    super::out_line(&format!("Link: {}", item.link()));
     Ok(())
 }
 
@@ -1900,6 +1919,7 @@ async fn patch_item(
         line.push_str(&format!(" (waiting on: {})", item.waiting_on));
     }
     super::out_line(&line);
+    super::out_line(&format!("Link: {}", item.link()));
     Ok(())
 }
 
@@ -2122,10 +2142,24 @@ mod tests {
     }
 
     #[test]
+    fn a_task_is_linked_by_its_id() {
+        let item = |more: Value| -> WorkItem {
+            let mut raw = json!({ "id": "i-1", "number": 9, "ref": "ODK-31", "bot_id": "b", "title": "Plan [draft]", "status": "working" });
+            raw.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+            from_value(raw).unwrap()
+        };
+        assert_eq!(item(json!({})).link(), "[ODK-31 Plan (draft)](odk://task/i-1)");
+        assert_eq!(item(json!({ "cloud_task_id": "c-1" })).link(), "[ODK-31 Plan (draft)](odk://task/c-1)");
+    }
+
+    #[test]
     fn a_task_is_its_ref_or_the_number_it_had() {
         for (raw, key) in [("12", "12"), ("#7", "7"), ("off-187", "OFF-187"), ("ODK-3", "ODK-3")] {
             assert_eq!(parse_item_key(raw).unwrap(), key);
         }
+        let id = "1a111111-2222-4333-8444-555555555555";
+        assert_eq!(parse_item_key(id).unwrap(), id);
+        assert_eq!(parse_item_key(&format!("odk://task/{id}")).unwrap(), id);
         for raw in ["0", "abc", "", "ODK-0"] {
             assert!(parse_item_key(raw).is_err(), "{raw}");
         }
