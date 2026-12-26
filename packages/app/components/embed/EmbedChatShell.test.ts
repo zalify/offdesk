@@ -1424,4 +1424,18 @@ describe("EmbedChatShell ODK-538 instant bottom scroll & sticky-bottom auto-foll
     expect(src).toContain("onScroll={handleStreamScroll}");
     expect(src).toContain("scroll-auto");
   });
+
+  it("ODK-564: wires window.__kitikReceiveNativeMessage only under isReactNativeWebViewHost without weakening iframe origin validation", () => {
+    const shellPath = path.join(
+      path.dirname(fileURLToPath(import.meta.url)),
+      "EmbedChatShell.web.tsx",
+    );
+    const src = fs.readFileSync(shellPath, "utf8");
+    expect(src).toContain("if (!isAllowedEmbedOrigin(event.origin, allowedOriginsRef.current))");
+    expect(src).toContain("if (isReactNativeWebViewHost(window))");
+    expect(src).toContain("window.__kitikReceiveNativeMessage = receiveNative;");
+    expect(src).toContain("delete window.__kitikReceiveNativeMessage;");
+    expect(src).toContain("parseNativeKitikContextMessage(raw)");
+    expect(src).toContain("env(safe-area-inset-bottom)");
+  });
 });

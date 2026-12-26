@@ -259,6 +259,72 @@ export interface PostMessageTarget {
   postMessage: (message: unknown, targetOrigin: string) => void;
 }
 
+export interface ReactNativeWebViewTarget {
+  postMessage: (message: string) => void;
+}
+
+export interface NativeWebViewHostLike {
+  parent?: unknown;
+  ReactNativeWebView?: {
+    postMessage?: unknown;
+  } | null;
+}
+
+declare global {
+  interface Window {
+    ReactNativeWebView?: ReactNativeWebViewTarget;
+    __kitikReceiveNativeMessage?: (raw: unknown) => void;
+  }
+}
+
+/**
+ * True ONLY when running at the top level inside a React Native WebView
+ * (`window.parent === window && typeof window.ReactNativeWebView?.postMessage === "function"`).
+ * Always returns `false` inside any Web iframe (`window.parent !== window`) so Web iframe
+ * strict origin allowlist validation can never be bypassed.
+ */
+export function isReactNativeWebViewHost(
+  win: NativeWebViewHostLike | null | undefined = typeof window !== "undefined"
+    ? window
+    : undefined,
+): boolean {
+  if (!win) return false;
+  return (
+    win.parent === win &&
+    typeof win.ReactNativeWebView?.postMessage === "function"
+  );
+}
+
+/**
+ * Parse an inbound native WebView context payload delivered via
+ * `window.__kitikReceiveNativeMessage(raw)`. Accepts either an object or a
+ * JSON-encoded string, then validates strictly with `parseKitikContextMessage`.
+ */
+export function parseNativeKitikContextMessage(
+  raw: unknown,
+): KitikContextMessage | null {
+  if (typeof raw === "string") {
+    const trimmed = raw.trim();
+    if (!trimmed) return null;
+    try {
+      const parsed: unknown = JSON.parse(trimmed);
+      return parseKitikContextMessage(parsed);
+    } catch {
+      return null;
+    }
+  }
+  return parseKitikContextMessage(raw);
+}
+
+function resolveReactNativeWebViewTarget(
+  win: NativeWebViewHostLike | null | undefined = typeof window !== "undefined"
+    ? window
+    : undefined,
+): ReactNativeWebViewTarget | null {
+  if (!isReactNativeWebViewHost(win)) return null;
+  return win!.ReactNativeWebView as ReactNativeWebViewTarget;
+}
+
 function resolveDefaultParentTarget(): PostMessageTarget | null {
   if (typeof window === "undefined") return null;
   if (!window.parent || window.parent === window) return null;
@@ -270,7 +336,24 @@ function postValidatedEmbedMessage(
   targetOrigin: string | null | undefined,
   allowedOrigins: readonly string[] = buildAllowedEmbedOrigins(),
   targetWindow?: PostMessageTarget | null,
+  hostWindow?: NativeWebViewHostLike | null,
 ): boolean {
+  // Native React Native WebView bridge (top-level only, never inside a Web iframe).
+  if (targetWindow === undefined) {
+    const rnTarget = resolveReactNativeWebViewTarget(
+      hostWindow !== undefined
+        ? hostWindow
+        : typeof window !== "undefined"
+          ? window
+          : undefined,
+    );
+    if (rnTarget) {
+      rnTarget.postMessage(JSON.stringify(message));
+      return true;
+    }
+  }
+
+  // Strict Web iframe origin-validated postMessage (zero weakening).
   const normalizedTarget = normalizeEmbedOrigin(targetOrigin);
   if (!normalizedTarget || !isAllowedEmbedOrigin(normalizedTarget, allowedOrigins)) {
     return false;
@@ -284,46 +367,54 @@ function postValidatedEmbedMessage(
 }
 
 /**
- * Post `{ type: "offdesk:ready" }` to a strictly validated parent origin (never `"*"`).
+ * Post `{ type: "offdesk:ready" }` to a strictly validated parent origin (never `"*"`),
+ * or via `window.ReactNativeWebView.postMessage(JSON.stringify(...))` when top-level in native WebView.
  */
 export function sendEmbedReady(
   targetOrigin: string | null | undefined,
   allowedOrigins: readonly string[] = buildAllowedEmbedOrigins(),
   targetWindow?: PostMessageTarget | null,
+  hostWindow?: NativeWebViewHostLike | null,
 ): boolean {
   return postValidatedEmbedMessage(
     { type: "offdesk:ready" },
     targetOrigin,
     allowedOrigins,
     targetWindow,
+    hostWindow,
   );
 }
 
 /**
- * Post `{ type: "offdesk:auth_expired" }` to a strictly validated parent origin (never `"*"`).
+ * Post `{ type: "offdesk:auth_expired" }` to a strictly validated parent origin (never `"*"`),
+ * or via `window.ReactNativeWebView.postMessage(JSON.stringify(...))` when top-level in native WebView.
  */
 export function sendEmbedAuthExpired(
   targetOrigin: string | null | undefined,
   allowedOrigins: readonly string[] = buildAllowedEmbedOrigins(),
   targetWindow?: PostMessageTarget | null,
+  hostWindow?: NativeWebViewHostLike | null,
 ): boolean {
   return postValidatedEmbedMessage(
     { type: "offdesk:auth_expired" },
     targetOrigin,
     allowedOrigins,
     targetWindow,
+    hostWindow,
   );
 }
 
 /**
  * Post `{ type: "offdesk:customer_access_expired", customerId }` to a strictly
- * validated parent origin (never `"*"`) so the parent can refresh `customerAccessToken`.
+ * validated parent origin (never `"*"`), or via `ReactNativeWebView.postMessage`
+ * when top-level in native WebView, so the host can refresh `customerAccessToken`.
  */
 export function sendEmbedCustomerAccessExpired(
   customerId: string,
   targetOrigin: string | null | undefined,
   allowedOrigins: readonly string[] = buildAllowedEmbedOrigins(),
   targetWindow?: PostMessageTarget | null,
+  hostWindow?: NativeWebViewHostLike | null,
 ): boolean {
   const normalizedCustomerId = parseOptionalNonEmptyString(customerId);
   if (!normalizedCustomerId) return false;
@@ -335,19 +426,22 @@ export function sendEmbedCustomerAccessExpired(
     targetOrigin,
     allowedOrigins,
     targetWindow,
+    hostWindow,
   );
 }
 
 /**
  * Post `{ type: "offdesk:navigate", target: "message", messageId, ... }` to a
- * strictly validated parent origin (never `"*"`). Only includes `customerId`,
- * `channel`, and `threadId` when non-empty.
+ * strictly validated parent origin (never `"*"`), or via `ReactNativeWebView.postMessage`
+ * when top-level in native WebView. Only includes `customerId`, `channel`, and `threadId`
+ * when non-empty.
  */
 export function sendEmbedNavigate(
   input: EmbedNavigateInput,
   targetOrigin?: string | null,
   allowedOrigins: readonly string[] = buildAllowedEmbedOrigins(),
   targetWindow?: PostMessageTarget | null,
+  hostWindow?: NativeWebViewHostLike | null,
 ): boolean {
   if (!input || input.target !== "message") return false;
   const messageId = parseOptionalNonEmptyString(input.messageId);
@@ -373,6 +467,7 @@ export function sendEmbedNavigate(
     targetOrigin,
     allowedOrigins,
     targetWindow,
+    hostWindow,
   );
 }
 

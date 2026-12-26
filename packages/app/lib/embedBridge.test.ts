@@ -4,10 +4,12 @@ import {
   buildAllowedEmbedOrigins,
   isAllowedEmbedOrigin,
   isEmbedChatMode,
+  isReactNativeWebViewHost,
   normalizeEmbedOrigin,
   parseEmbedUrlParams,
   parseKitikContextMessage,
   parseKitikUri,
+  parseNativeKitikContextMessage,
   resolveInitialParentOrigin,
   sendEmbedAuthExpired,
   sendEmbedCustomerAccessExpired,
@@ -391,5 +393,135 @@ describe("embedBridge Kitik message jump protocol (ODK-467)", () => {
     expect("customerId" in lastPayload).toBe(false);
     expect("channel" in lastPayload).toBe(false);
     expect("threadId" in lastPayload).toBe(false);
+  });
+});
+
+describe("embedBridge ReactNativeWebView native bridge (ODK-564)", () => {
+  it("detects ReactNativeWebView ONLY at top-level (never inside a Web iframe)", () => {
+    const rnPost = vi.fn();
+    const topLevelWin: { parent?: unknown; ReactNativeWebView?: { postMessage: typeof rnPost } } = {
+      ReactNativeWebView: { postMessage: rnPost },
+    };
+    topLevelWin.parent = topLevelWin;
+    expect(isReactNativeWebViewHost(topLevelWin)).toBe(true);
+
+    // Inside an iframe (parent !== win), NEVER treat as native WebView even if ReactNativeWebView exists
+    const iframeWin = {
+      parent: { postMessage: vi.fn() },
+      ReactNativeWebView: { postMessage: rnPost },
+    };
+    expect(isReactNativeWebViewHost(iframeWin)).toBe(false);
+
+    // Top-level without ReactNativeWebView.postMessage
+    const plainWin: { parent?: unknown } = {};
+    plainWin.parent = plainWin;
+    expect(isReactNativeWebViewHost(plainWin)).toBe(false);
+    expect(isReactNativeWebViewHost(null)).toBe(false);
+  });
+
+  it("posts JSON-stringified offdesk:* events via ReactNativeWebView.postMessage when top-level", () => {
+    const rnPost = vi.fn();
+    const nativeWin: { parent?: unknown; ReactNativeWebView?: { postMessage: typeof rnPost } } = {
+      ReactNativeWebView: { postMessage: rnPost },
+    };
+    nativeWin.parent = nativeWin;
+    const allowed = buildAllowedEmbedOrigins([], "https://hub.example.com");
+
+    expect(sendEmbedReady(null, allowed, undefined, nativeWin)).toBe(true);
+    expect(rnPost).toHaveBeenLastCalledWith(JSON.stringify({ type: "offdesk:ready" }));
+
+    expect(sendEmbedAuthExpired(null, allowed, undefined, nativeWin)).toBe(true);
+    expect(rnPost).toHaveBeenLastCalledWith(JSON.stringify({ type: "offdesk:auth_expired" }));
+
+    expect(
+      sendEmbedCustomerAccessExpired(" cust_88 ", null, allowed, undefined, nativeWin),
+    ).toBe(true);
+    expect(rnPost).toHaveBeenLastCalledWith(
+      JSON.stringify({ type: "offdesk:customer_access_expired", customerId: "cust_88" }),
+    );
+
+    expect(
+      sendEmbedNavigate(
+        {
+          target: "message",
+          messageId: "01J9Z123456789",
+          customerId: "cust_88",
+          channel: "whatsapp",
+          threadId: "thr_9",
+        },
+        null,
+        allowed,
+        undefined,
+        nativeWin,
+      ),
+    ).toBe(true);
+    expect(rnPost).toHaveBeenLastCalledWith(
+      JSON.stringify({
+        type: "offdesk:navigate",
+        target: "message",
+        messageId: "01J9Z123456789",
+        customerId: "cust_88",
+        channel: "whatsapp",
+        threadId: "thr_9",
+      }),
+    );
+  });
+
+  it("never weakens Web iframe strict origin validation even when ReactNativeWebView is present", () => {
+    const rnPost = vi.fn();
+    const parentPost = vi.fn();
+    const iframeWin = {
+      parent: { postMessage: parentPost },
+      ReactNativeWebView: { postMessage: rnPost },
+    };
+    const allowed = buildAllowedEmbedOrigins([], "http://localhost:5173");
+
+    expect(sendEmbedReady(null, allowed, undefined, iframeWin)).toBe(false);
+    expect(sendEmbedReady("https://evil.example.com", allowed, undefined, iframeWin)).toBe(false);
+    expect(sendEmbedReady("*", allowed, undefined, iframeWin)).toBe(false);
+    expect(rnPost).not.toHaveBeenCalled();
+    expect(parentPost).not.toHaveBeenCalled();
+  });
+
+  it("parses inbound native kitik:context payloads from both objects and JSON strings", () => {
+    expect(
+      parseNativeKitikContextMessage({
+        type: "kitik:context",
+        customerId: " cust_12 ",
+        customerName: "Acme",
+        threadId: "thr_1",
+        channel: "email",
+        theme: "dark",
+        customerAccessToken: "tok_123",
+      }),
+    ).toEqual({
+      type: "kitik:context",
+      customerId: "cust_12",
+      customerName: "Acme",
+      threadId: "thr_1",
+      channel: "email",
+      theme: "dark",
+      customerAccessToken: "tok_123",
+    });
+
+    expect(
+      parseNativeKitikContextMessage(
+        JSON.stringify({
+          type: "kitik:context",
+          customerId: "cust_json",
+          theme: "light",
+          customerAccessToken: "tok_json",
+        }),
+      ),
+    ).toEqual({
+      type: "kitik:context",
+      customerId: "cust_json",
+      theme: "light",
+      customerAccessToken: "tok_json",
+    });
+
+    expect(parseNativeKitikContextMessage("{invalid json")).toBeNull();
+    expect(parseNativeKitikContextMessage("")).toBeNull();
+    expect(parseNativeKitikContextMessage(JSON.stringify({ type: "other" }))).toBeNull();
   });
 });
