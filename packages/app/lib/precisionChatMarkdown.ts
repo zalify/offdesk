@@ -10,6 +10,108 @@ function escapeHtml(raw: string): string {
     .replace(/"/g, "&quot;");
 }
 
+const OAI_MEM_CITATION_TAG_RE = /<oai-mem-citation\b/i;
+const OAI_MEM_CITATION_BLOCK_RE =
+  /([ \t]*)<oai-mem-citation\b[^>]*>[\s\S]*?<\/oai-mem-citation>([ \t]*)/gi;
+
+/**
+ * Strip Codex internal `<oai-mem-citation>...</oai-mem-citation>` memory XML
+ * blocks from assistant prose while preserving literal examples inside fenced
+ * code blocks (` ``` ` / `~~~`) and inline code spans (`` `...` ``).
+ */
+export function stripOaiMemCitations(raw: string): string {
+  if (!raw || !OAI_MEM_CITATION_TAG_RE.test(raw)) return raw;
+
+  // Partition into fenced-code segments and prose segments line-by-line so
+  // multiline code blocks (including unclosed streaming fences) are never touched.
+  const lines = raw.split("\n");
+  const segments: Array<{ kind: "prose" | "fence"; text: string }> = [];
+  let buf: string[] = [];
+  let fenceChar: "`" | "~" | null = null;
+  let fenceLen = 0;
+
+  const flush = (kind: "prose" | "fence") => {
+    if (buf.length === 0) return;
+    segments.push({ kind, text: buf.join("\n") });
+    buf = [];
+  };
+
+  for (const line of lines) {
+    if (fenceChar === null) {
+      const openFence = /^\s{0,3}(`{3,}|~{3,})/.exec(line);
+      if (openFence) {
+        flush("prose");
+        fenceChar = openFence[1][0] as "`" | "~";
+        fenceLen = openFence[1].length;
+        buf.push(line);
+        continue;
+      }
+      buf.push(line);
+    } else {
+      buf.push(line);
+      const closeFence = new RegExp(`^\\s{0,3}${fenceChar}{${fenceLen},}\\s*$`);
+      if (closeFence.test(line)) {
+        flush("fence");
+        fenceChar = null;
+        fenceLen = 0;
+      }
+    }
+  }
+  flush(fenceChar === null ? "prose" : "fence");
+
+  let changed = false;
+  const cleanedSegments = segments.map((seg) => {
+    if (seg.kind === "fence" || !OAI_MEM_CITATION_TAG_RE.test(seg.text)) {
+      return seg.text;
+    }
+    // Protect inline code spans (`...` or ``...``) inside prose via manual scan
+    // so multi-backtick inline spans are preserved without regex drift.
+    let out = "";
+    let i = 0;
+    let proseStart = 0;
+    const text = seg.text;
+    const stripProseSlice = (slice: string): string => {
+      if (!OAI_MEM_CITATION_TAG_RE.test(slice)) return slice;
+      const stripped = slice.replace(
+        OAI_MEM_CITATION_BLOCK_RE,
+        (_m, lead: string, trail: string) => {
+          changed = true;
+          return lead && trail ? " " : "";
+        },
+      );
+      return stripped;
+    };
+
+    while (i < text.length) {
+      if (text[i] === "`") {
+        let ticks = 1;
+        while (i + ticks < text.length && text[i + ticks] === "`") ticks += 1;
+        const delim = text.slice(i, i + ticks);
+        const closeIdx = text.indexOf(delim, i + ticks);
+        if (closeIdx !== -1 && !text.slice(i + ticks, closeIdx).includes("\n")) {
+          out += stripProseSlice(text.slice(proseStart, i));
+          out += text.slice(i, closeIdx + ticks);
+          i = closeIdx + ticks;
+          proseStart = i;
+          continue;
+        }
+        i += ticks;
+        continue;
+      }
+      i += 1;
+    }
+    out += stripProseSlice(text.slice(proseStart));
+    return out;
+  });
+
+  if (!changed) return raw;
+  return cleanedSegments
+    .join("\n")
+    .replace(/[ \t]+\n/g, "\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+}
+
 /**
  * Detect auto-compacted context continuation / system-reminder payloads that
  * CLI agents (Claude Code, agy, etc.) inject as `role: "user"` when a session
@@ -1347,15 +1449,16 @@ export function renderSafeMarkdownHtml(
   markdown: string,
   opts?: RenderSafeMarkdownOptions,
 ): string {
-  if (!markdown.trim()) return "";
+  const cleaned = stripOaiMemCitations(markdown);
+  if (!cleaned.trim()) return "";
   const optsKey = buildRenderOptionsKey(opts);
-  const fullKey = `${optsKey}\0${markdown}`;
+  const fullKey = `${optsKey}\0${cleaned}`;
   const fullHit = fullMarkdownCache.get(fullKey);
   if (fullHit !== undefined) return fullHit;
 
   let html: string;
-  if (markdown.length >= STREAMING_BLOCK_SPLIT_MIN_LEN) {
-    const blocks = splitSafeMarkdownBlocks(markdown);
+  if (cleaned.length >= STREAMING_BLOCK_SPLIT_MIN_LEN) {
+    const blocks = splitSafeMarkdownBlocks(cleaned);
     if (blocks.length > 1) {
       const parts: string[] = new Array(blocks.length);
       for (let i = 0; i < blocks.length; i++) {
@@ -1370,10 +1473,10 @@ export function renderSafeMarkdownHtml(
       }
       html = parts.join("");
     } else {
-      html = renderSingleMarkdownChunk(markdown, opts);
+      html = renderSingleMarkdownChunk(cleaned, opts);
     }
   } else {
-    html = renderSingleMarkdownChunk(markdown, opts);
+    html = renderSingleMarkdownChunk(cleaned, opts);
   }
 
   setBoundedCache(fullMarkdownCache, fullKey, html, MAX_FULL_MARKDOWN_CACHE);

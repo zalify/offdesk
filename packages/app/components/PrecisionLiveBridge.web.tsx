@@ -15,6 +15,7 @@ import type {
   AgentBrowserInfo,
   AgentKind,
   AgentRunInfo,
+  AgentSessionInfo,
   BrowserStateSnapshot,
   CloudTaskItem,
   CloudTaskStatus,
@@ -753,6 +754,41 @@ export function PrecisionLiveBridge({
                       b.id === removedId &&
                       (!removedMachine || b.machine_id === removedMachine)
                     ),
+                ),
+              }
+            : prev,
+        );
+      } else if (
+        (unwrapped.eventType === "agent_session_created" ||
+          unwrapped.eventType === "agent_session_updated") &&
+        unwrapped.payload.session &&
+        typeof unwrapped.payload.session === "object"
+      ) {
+        const nextSession = unwrapped.payload.session as AgentSessionInfo;
+        setHubSnapshot((prev) => {
+          if (!prev) return prev;
+          const prevSessions = prev.agent_sessions ?? [];
+          const idx = prevSessions.findIndex((s) => s.id === nextSession.id);
+          const nextSessions =
+            idx >= 0
+              ? prevSessions.map((s, i) => (i === idx ? { ...s, ...nextSession } : s))
+              : [...prevSessions, nextSession];
+          return {
+            ...prev,
+            agent_sessions: nextSessions,
+          };
+        });
+      } else if (
+        unwrapped.eventType === "agent_session_destroyed" &&
+        typeof unwrapped.payload.session_id === "string"
+      ) {
+        const removedSessionId = unwrapped.payload.session_id;
+        setHubSnapshot((prev) =>
+          prev
+            ? {
+                ...prev,
+                agent_sessions: (prev.agent_sessions ?? []).filter(
+                  (s) => s.id !== removedSessionId,
                 ),
               }
             : prev,

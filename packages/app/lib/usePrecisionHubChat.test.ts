@@ -507,3 +507,56 @@ describe("absoluteWsUrl", () => {
     expect(absoluteWsUrl("", "https://hub.example.com/")).toBeNull();
   });
 });
+
+describe("dispatchBotSyncEventFrame", () => {
+  it("dispatches both enveloped and direct agent_session_event / agent_session_updated frames to botEvents subscribers", async () => {
+    const { dispatchBotSyncEventFrame } = await import("./usePrecisionHubChat");
+    const { subscribeBotSyncEvents } = await import("./botEvents");
+    const received: Array<{ type: string; session_id?: string }> = [];
+    const unsub = subscribeBotSyncEvents((ev) => {
+      received.push({
+        type: ev.type,
+        session_id: "session_id" in ev ? ev.session_id : ev.session.id,
+      });
+    });
+    try {
+      expect(
+        dispatchBotSyncEventFrame({
+          seq: 50,
+          event: {
+            type: "agent_session_event",
+            session_id: "sess-1",
+            seq: 3,
+            event: { type: "agent_message_chunk", text: "Hello" },
+          },
+        }),
+      ).toBe(true);
+      expect(
+        dispatchBotSyncEventFrame({
+          type: "agent_session_event",
+          session_id: "sess-1",
+          seq: 4,
+          event: { type: "turn_ended", stop_reason: "end_turn" },
+        }),
+      ).toBe(true);
+      expect(
+        dispatchBotSyncEventFrame({
+          seq: 51,
+          event: {
+            type: "agent_session_updated",
+            session: { id: "sess-1", status: "idle" },
+          },
+        }),
+      ).toBe(true);
+      expect(dispatchBotSyncEventFrame({ type: "pong" })).toBe(false);
+
+      expect(received).toEqual([
+        { type: "agent_session_event", session_id: "sess-1" },
+        { type: "agent_session_event", session_id: "sess-1" },
+        { type: "agent_session_updated", session_id: "sess-1" },
+      ]);
+    } finally {
+      unsub();
+    }
+  });
+});

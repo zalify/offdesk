@@ -16,12 +16,28 @@ import {
   type LocalTaskRefStore,
 } from "./localTaskRefs";
 import { routeHubWsEvent, unwrapHubWsFrame } from "./hubEventRouter";
+import { emitBotSyncEvent, isBotSyncEvent } from "./botEvents";
 import { isSecureConnection, openSocket, secureFetch } from "./secureTransport";
 import {
   emitMachineUpgradeProgress,
   type MachineUpgradeProgressEvent,
 } from "./upgradeProgressEvents";
 import { dispatchConsultProgressFrame } from "./consultProgressStore";
+
+/**
+ * Inspects a raw `/ws/events` JSON frame (direct or `{ seq, event }` envelope)
+ * and dispatches `BotSyncEvent` frames (`agent_session_created`,
+ * `agent_session_updated`, `agent_session_destroyed`, `agent_session_event`)
+ * to `botEvents` subscribers. Returns `true` when dispatched.
+ */
+export function dispatchBotSyncEventFrame(
+  raw: Record<string, unknown>,
+): boolean {
+  const unwrapped = unwrapHubWsFrame(raw);
+  if (!isBotSyncEvent(unwrapped.payload)) return false;
+  emitBotSyncEvent(unwrapped.payload);
+  return true;
+}
 
 /**
  * Returns true when a `/ws/events` frame represents a Hub roster/state change.
@@ -1067,6 +1083,7 @@ export function usePrecisionHubChat(
               onHubEventRef.current(record);
             }
             const unwrapped = unwrapHubWsFrame(record);
+            dispatchBotSyncEventFrame(record);
             if (unwrapped.eventType === "machine_upgrade_progress") {
               emitMachineUpgradeProgress(
                 unwrapped.payload as unknown as MachineUpgradeProgressEvent,

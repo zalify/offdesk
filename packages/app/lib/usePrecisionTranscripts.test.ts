@@ -4,19 +4,28 @@ import { ApiError } from "@/lib/api";
 import {
   FAST_INITIAL_TRANSCRIPT_LIMIT,
   FULL_TRANSCRIPT_LIMIT,
+  appendOptimisticUserMessage,
+  applyStructuredSessionEvent,
   classifySteerError,
   computeThreadAgentActivity,
   formatRecallErrorMessage,
   formatSendErrorMessage,
   hasConfirmedRecentUserPrompt,
+  isStructuredSessionThread,
   mergeTranscriptDelta,
   readCachedTranscriptTails,
+  removeOptimisticUserMessage,
   resolveInitialTranscriptLimit,
   resolveThreadSleepState,
   runVouchesForSentMessage,
   shouldAutoDrainPromptQueue,
   writeCachedTranscriptTail,
 } from "./usePrecisionTranscripts";
+import {
+  applyTranscriptTail,
+  mergeTranscriptMessages,
+  type TerminalTranscriptMessage,
+} from "./terminalTranscriptApi";
 
 const NOW = 1_700_000_000_000;
 
@@ -497,5 +506,351 @@ describe("computeThreadAgentActivity with stale optimistic tail", () => {
     });
     expect(activity.busy).toBe(true);
     expect(activity.sending).toBeFalsy();
+  });
+});
+
+describe("0ms optimistic send helpers & structured session detection", () => {
+  it("detects structured agent_sessions via hubSnapshot.agent_sessions or active Bot structured_session_id", () => {
+    expect(
+      isStructuredSessionThread({
+        threadId: "sess-geo",
+        agentSessions: [{ id: "sess-geo" }],
+        hubBots: [],
+      }),
+    ).toBe(true);
+    expect(
+      isStructuredSessionThread({
+        threadId: "sess-bot",
+        agentSessions: [],
+        hubBots: [
+          {
+            archived_at: null,
+            runtime_mode: "structured",
+            structured_session_id: "sess-bot",
+          },
+        ],
+      }),
+    ).toBe(true);
+    expect(
+      isStructuredSessionThread({
+        threadId: "sess-archived",
+        agentSessions: [],
+        hubBots: [
+          {
+            archived_at: NOW - 1000,
+            runtime_mode: "structured",
+            structured_session_id: "sess-archived",
+          },
+        ],
+      }),
+    ).toBe(false);
+    expect(
+      isStructuredSessionThread({
+        threadId: "term-pty-1",
+        agentSessions: [{ id: "sess-other" }],
+        hubBots: [
+          {
+            archived_at: null,
+            runtime_mode: "pty",
+            structured_session_id: null,
+          },
+        ],
+      }),
+    ).toBe(false);
+  });
+
+  it("appends optimistic user bubble at 0ms without duplicating and rolls back exact id cleanly on busy/error", () => {
+    const base: TerminalTranscriptMessage[] = [
+      { id: "10:0", role: "user", text: "Earlier prompt", at_ms: NOW - 60_000 },
+      { id: "20:0", role: "agent", text: "Earlier reply", at_ms: NOW - 55_000 },
+    ];
+    const opt: TerminalTranscriptMessage = {
+      id: `optimistic-send-${NOW}`,
+      role: "user",
+      text: "Check status now",
+      at_ms: NOW,
+    };
+
+    const first = appendOptimisticUserMessage(base, opt);
+    expect(first.appended).toBe(true);
+    expect(first.messages.map((m) => m.id)).toEqual([
+      "10:0",
+      "20:0",
+      `optimistic-send-${NOW}`,
+    ]);
+
+    // Attempting to append the same prompt again (e.g. post-await) does not duplicate
+    const dup = appendOptimisticUserMessage(first.messages, {
+      ...opt,
+      id: `optimistic-send-${NOW + 10}`,
+    });
+    expect(dup.appended).toBe(false);
+    expect(dup.messages).toBe(first.messages);
+
+    // Rollback on busy-queue fallback or network error removes ONLY that exact optimistic id
+    const rolledBack = removeOptimisticUserMessage(first.messages, opt.id);
+    expect(rolledBack.map((m) => m.id)).toEqual(["10:0", "20:0"]);
+  });
+
+  it("shows instant Thinking state at 0ms when optimistic user bubble landed while send is in flight", () => {
+    const thread = makeThread("sess-live");
+    const activity = computeThreadAgentActivity({
+      thread,
+      transcriptsByThread: {
+        [thread.id]: [
+          { id: "20:0", role: "agent", text: "Previous reply", at_ms: NOW - 30_000 },
+          { id: `optimistic-send-${NOW}`, role: "user", text: "New question", at_ms: NOW },
+        ],
+      },
+      backgroundTailByThread: {},
+      pendingTurnSinceByThread: { [thread.id]: NOW },
+      sendingByThread: { [thread.id]: true },
+      sendErrorByThread: {},
+      unconfirmedTextByThread: {},
+      stoppingByThread: {},
+      interruptedAtByThread: {},
+      answeredQuestions: {},
+      hubSnapshot: null,
+      isZh: true,
+      nowMs: NOW + 5,
+    });
+    expect(activity.busy).toBe(true);
+    expect(activity.phase).toBe("thinking");
+    expect(activity.sending).toBeFalsy();
+    expect(activity.startedAtMs).toBe(NOW);
+  });
+});
+
+describe("applyStructuredSessionEvent real-time WS streaming & canonical replacement", () => {
+  it("streams user_message, tool_call/update, agent_message_chunk, and turn_ended cleanly without duplicates", () => {
+    const base: TerminalTranscriptMessage[] = [
+      { id: "10:0", role: "user", text: "Hi", at_ms: NOW - 60_000 },
+      { id: "20:0", role: "agent", text: "Hello!", at_ms: NOW - 55_000 },
+      {
+        id: `optimistic-send-${NOW}`,
+        role: "user",
+        text: "Summarize Wave 3",
+        at_ms: NOW,
+      },
+    ];
+
+    // 1. user_message confirms/replaces the optimistic bubble with live-seq-10
+    const r1 = applyStructuredSessionEvent({
+      existing: base,
+      seq: 10,
+      event: { type: "user_message", text: "Summarize Wave 3" },
+      nowMs: NOW + 20,
+    });
+    expect(r1.changed).toBe(true);
+    expect(r1.confirmedOptimistic).toBe(true);
+    expect(r1.impliedStatus).toBe("working");
+    expect(r1.messages.map((m) => m.id)).toEqual(["10:0", "20:0", "live-seq-10"]);
+
+    // 2. tool_call appends a live tool step
+    const r2 = applyStructuredSessionEvent({
+      existing: r1.messages,
+      seq: 11,
+      event: {
+        type: "tool_call",
+        tool_call_id: "tc-1",
+        title: "Read packages/app/lib/botEvents.ts",
+        kind: "read",
+        status: "in_progress",
+      },
+      nowMs: NOW + 100,
+    });
+    expect(r2.changed).toBe(true);
+    expect(r2.messages[r2.messages.length - 1]).toMatchObject({
+      id: "live-tool-tc-1",
+      role: "tool",
+      tool_name: "read",
+      text: "Read packages/app/lib/botEvents.ts",
+    });
+
+    // 3. tool_call_update updates existing tool step in-place without duplicating
+    const r3 = applyStructuredSessionEvent({
+      existing: r2.messages,
+      seq: 12,
+      event: {
+        type: "tool_call_update",
+        tool_call_id: "tc-1",
+        status: "completed",
+        content: "61 lines",
+      },
+      nowMs: NOW + 180,
+    });
+    expect(r3.messages.filter((m) => m.id === "live-tool-tc-1")).toHaveLength(1);
+
+    // 4. agent_message_chunk creates trailing live-agent-turn-* and appends chunks live
+    const r4 = applyStructuredSessionEvent({
+      existing: r3.messages,
+      seq: 13,
+      event: { type: "agent_message_chunk", text: "Wave 3 delivers " },
+      nowMs: NOW + 250,
+    });
+    const r5 = applyStructuredSessionEvent({
+      existing: r4.messages,
+      seq: 14,
+      event: { type: "agent_message_chunk", text: "0ms live streaming." },
+      nowMs: NOW + 300,
+    });
+    expect(r5.changed).toBe(true);
+    expect(r5.messages.map((m) => m.id)).toEqual([
+      "10:0",
+      "20:0",
+      "live-seq-10",
+      "live-tool-tc-1",
+      "live-agent-turn-13",
+    ]);
+    expect(r5.messages[4].text).toBe("Wave 3 delivers 0ms live streaming.");
+
+    // 5. turn_ended flags immediate canonical poll & idle impliedStatus
+    const r6 = applyStructuredSessionEvent({
+      existing: r5.messages,
+      seq: 15,
+      event: { type: "turn_ended", stop_reason: "end_turn" },
+      nowMs: NOW + 400,
+    });
+    expect(r6.shouldPollCanonical).toBe(true);
+    expect(r6.impliedStatus).toBe("idle");
+
+    // 6. Canonical on-disk transcript replaces all temporary `live-*` messages cleanly
+    const canonicalIncoming: TerminalTranscriptMessage[] = [
+      { id: "20:0", role: "agent", text: "Hello!", at_ms: NOW - 55_000 },
+      { id: "30:0", role: "user", text: "Summarize Wave 3", at_ms: NOW + 15 },
+      {
+        id: "35:0",
+        role: "tool",
+        tool_name: "read",
+        text: "Read packages/app/lib/botEvents.ts",
+        at_ms: NOW + 110,
+      },
+      {
+        id: "40:0",
+        role: "agent",
+        text: "Wave 3 delivers 0ms live streaming.",
+        at_ms: NOW + 390,
+      },
+    ];
+    const mergedIncremental = mergeTranscriptMessages(r5.messages, canonicalIncoming);
+    expect(mergedIncremental.map((m) => m.id)).toEqual([
+      "10:0",
+      "20:0",
+      "30:0",
+      "35:0",
+      "40:0",
+    ]);
+
+    const mergedTail = applyTranscriptTail(
+      r5.messages,
+      [
+        { id: "10:0", role: "user", text: "Hi", at_ms: NOW - 60_000 },
+        ...canonicalIncoming,
+      ],
+      { readTo: "20:0" },
+    );
+    expect(mergedTail.map((m) => m.id)).toEqual([
+      "10:0",
+      "20:0",
+      "30:0",
+      "35:0",
+      "40:0",
+    ]);
+  });
+
+  it("updates activity state immediately on structured agent_session_updated status transitions", () => {
+    const thread = makeThread("sess-structured-1");
+    const streamingMsgs: TerminalTranscriptMessage[] = [
+      { id: "live-seq-1", role: "user", text: "Hello", at_ms: NOW - 500 },
+      { id: "live-agent-turn-2", role: "agent", text: "Streaming...", at_ms: NOW - 200 },
+    ];
+
+    // While session status is "working", Thinking stays ON even as live assistant chunks stream
+    const workingActivity = computeThreadAgentActivity({
+      thread,
+      transcriptsByThread: { [thread.id]: streamingMsgs },
+      backgroundTailByThread: {},
+      pendingTurnSinceByThread: {},
+      sendingByThread: {},
+      sendErrorByThread: {},
+      unconfirmedTextByThread: {},
+      stoppingByThread: {},
+      interruptedAtByThread: {},
+      answeredQuestions: {},
+      hubSnapshot: null,
+      structuredStatusByThread: {
+        [thread.id]: { status: "working", updatedAtMs: NOW - 500 },
+      },
+      isZh: true,
+      nowMs: NOW,
+    });
+    expect(workingActivity.busy).toBe(true);
+    expect(workingActivity.phase).toBe("thinking");
+
+    // The instant status switches to "idle", Thinking turns OFF at 0ms
+    const idleActivity = computeThreadAgentActivity({
+      thread,
+      transcriptsByThread: { [thread.id]: streamingMsgs },
+      backgroundTailByThread: {},
+      pendingTurnSinceByThread: {},
+      sendingByThread: {},
+      sendErrorByThread: {},
+      unconfirmedTextByThread: {},
+      stoppingByThread: {},
+      interruptedAtByThread: {},
+      answeredQuestions: {},
+      hubSnapshot: null,
+      structuredStatusByThread: {
+        [thread.id]: { status: "idle", updatedAtMs: NOW },
+      },
+      isZh: true,
+      nowMs: NOW,
+    });
+    expect(idleActivity.busy).toBe(false);
+    expect(idleActivity.phase).toBe("idle");
+
+    // When status is "asked", Thinking turns OFF so user can respond
+    const askedActivity = computeThreadAgentActivity({
+      thread,
+      transcriptsByThread: { [thread.id]: streamingMsgs },
+      backgroundTailByThread: {},
+      pendingTurnSinceByThread: {},
+      sendingByThread: {},
+      sendErrorByThread: {},
+      unconfirmedTextByThread: {},
+      stoppingByThread: {},
+      interruptedAtByThread: {},
+      answeredQuestions: {},
+      hubSnapshot: null,
+      structuredStatusByThread: {
+        [thread.id]: { status: "asked", updatedAtMs: NOW },
+      },
+      isZh: true,
+      nowMs: NOW,
+    });
+    expect(askedActivity.busy).toBe(false);
+    expect(askedActivity.phase).toBe("idle");
+  });
+
+  it("never persists temporary live-* streaming placeholders to cached transcript tails", () => {
+    const backing = new Map<string, string>();
+    const fakeStorage = {
+      getItem: (k: string) => backing.get(k) ?? null,
+      setItem: (k: string, v: string) => {
+        backing.set(k, v);
+      },
+    };
+    writeCachedTranscriptTail(
+      "sess-1",
+      [
+        { id: "10:0", role: "user", text: "saved", at_ms: 1000 },
+        { id: "live-seq-2", role: "user", text: "streaming user", at_ms: 1001 },
+        { id: "live-agent-turn-3", role: "agent", text: "streaming reply", at_ms: 1002 },
+      ],
+      fakeStorage,
+    );
+    expect(readCachedTranscriptTails(fakeStorage)["sess-1"]).toEqual([
+      { id: "10:0", role: "user", text: "saved", at_ms: 1000 },
+    ]);
   });
 });
