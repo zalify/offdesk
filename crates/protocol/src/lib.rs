@@ -4201,7 +4201,18 @@ pub enum MachineToHub {
     #[serde(rename = "attach_died")]
     AttachDied { attach_id: String, reason: String },
     #[serde(rename = "terminal_died")]
-    TerminalDied { terminal_id: String, reason: String },
+    TerminalDied {
+        terminal_id: String,
+        reason: String,
+        /// The agent that ran in it and the command that resumes its session, when the node
+        /// knew them: a Bot's own chat sleeps on them instead of being lost.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        agent: Option<RunAgent>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        resume_argv: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        session_id: Option<String>,
+    },
     #[serde(rename = "terminal_resized")]
     TerminalResized {
         terminal_id: String,

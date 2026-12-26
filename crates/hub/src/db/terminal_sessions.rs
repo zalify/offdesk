@@ -88,6 +88,15 @@ pub fn mark_destroyed(conn: &Connection, id: &str) -> rusqlite::Result<()> {
     Ok(())
 }
 
+/// Undo `mark_destroyed`, for a terminal that goes on asleep.
+pub fn clear_destroyed(conn: &Connection, id: &str) -> rusqlite::Result<()> {
+    conn.execute(
+        "UPDATE terminal_sessions SET destroyed_at = NULL WHERE id = ?1",
+        params![id],
+    )?;
+    Ok(())
+}
+
 /// Mark a terminal session as intentionally hibernated (distinct from `destroyed_at`:
 /// `destroyed_at` stays NULL so the row, workspace group tab, and cwd are preserved).
 pub fn mark_hibernated(

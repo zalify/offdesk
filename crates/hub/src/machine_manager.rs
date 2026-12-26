@@ -4536,6 +4536,7 @@ impl MachineManager {
                                 machine_id,
                                 target_user_id.clone(),
                                 old_terminal,
+                                None,
                             ) {
                                 continue;
                             }
@@ -4567,6 +4568,11 @@ impl MachineManager {
                             );
                         }
                     }
+                    self.recover_orphaned_bot_primaries(
+                        machine_id,
+                        conn.user_id.clone(),
+                        &reported_ids,
+                    );
                     // Only browsers the hub already knows are closed here; if
                     // the node's browser list arrives after this report, the
                     // orphan stays open.
@@ -4655,8 +4661,19 @@ impl MachineManager {
                     "attach died on machine"
                 );
             }
-            MachineToHub::TerminalDied { terminal_id, .. } => {
-                self.handle_terminal_destroyed_internal(machine_id, &terminal_id)
+            MachineToHub::TerminalDied {
+                terminal_id,
+                agent,
+                resume_argv,
+                session_id,
+                ..
+            } => {
+                let last_agent = bot_hibernation::LastAgent {
+                    agent,
+                    resume_argv,
+                    session_id,
+                };
+                self.handle_terminal_destroyed_internal(machine_id, &terminal_id, last_agent)
                     .await;
             }
             MachineToHub::TerminalResized {
@@ -5094,7 +5111,12 @@ impl MachineManager {
         }
     }
 
-    async fn handle_terminal_destroyed_internal(&self, machine_id: &str, terminal_id: &str) {
+    async fn handle_terminal_destroyed_internal(
+        &self,
+        machine_id: &str,
+        terminal_id: &str,
+        last_agent: bot_hibernation::LastAgent,
+    ) {
         // Ignore a stray TerminalDied racing with intentional hibernation.
         if self
             .db
@@ -5115,11 +5137,24 @@ impl MachineManager {
         let (target_user_id, group_id) = {
             let mut machines = self.machines.lock().await;
             if let Some(conn) = machines.get_mut(machine_id) {
-                let group_id = conn
-                    .terminals
-                    .remove(terminal_id)
-                    .and_then(|terminal| terminal.workspace_group_id);
+                let terminal = conn.terminals.remove(terminal_id);
+                conn.terminal_memory_bytes.remove(terminal_id);
                 self.close_browsers_of_terminals(machine_id, conn, &[terminal_id]);
+                // An agent's own chat outlives its terminal: it sleeps, and the next
+                // message wakes it (OFF-233)
+                if let Some(terminal) = &terminal {
+                    if self.is_bot_primary_terminal(terminal_id)
+                        && self.recover_lost_bot_terminal_to_hibernated(
+                            machine_id,
+                            conn.user_id.clone(),
+                            terminal,
+                            Some(last_agent),
+                        )
+                    {
+                        return;
+                    }
+                }
+                let group_id = terminal.and_then(|terminal| terminal.workspace_group_id);
                 if let Ok(db_conn) = self.db.get() {
                     if let Err(e) =
                         crate::db::terminal_sessions::mark_destroyed(&db_conn, terminal_id)
@@ -9406,7 +9441,13 @@ mod tests {
         manager
             .handle_machine_message(
                 "machine-a",
-                MachineToHub::TerminalDied { terminal_id: "term-b".into(), reason: "exited".into() },
+                MachineToHub::TerminalDied {
+                    terminal_id: "term-b".into(),
+                    reason: "exited".into(),
+                    agent: None,
+                    resume_argv: Vec::new(),
+                    session_id: None,
+                },
             )
             .await;
         assert_eq!(closed_browsers(&mut rx).await, vec!["main-b"]);

@@ -54,6 +54,15 @@ pub const BLOAT_IDLE_ACCELERATED_TTL_MS: i64 = 10 * 60_000;
 /// Minimum idle window before hot-recycling a bloated `keep_awake` Bot.
 pub const BLOAT_KEEP_AWAKE_IDLE_MIN_MS: i64 = 5 * 60_000;
 
+/// The agent that ran in a terminal when it ended, as its node last saw it. Empty from a
+/// node that doesn't say, or when only a shell was left.
+#[derive(Debug, Clone, Default)]
+pub(super) struct LastAgent {
+    pub agent: Option<RunAgent>,
+    pub resume_argv: Vec<String>,
+    pub session_id: Option<String>,
+}
+
 /// Machine memory/swap pressure tier used by the idle Bot reaper.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MemoryPressure {
@@ -737,6 +746,30 @@ pub fn format_runtime_handoff_context(
         None
     } else {
         Some((final_line, count))
+    }
+}
+
+/// A stored terminal as clients see it, not live.
+fn terminal_info_from_row(
+    machine_id: &str,
+    row: &crate::db::types::TerminalSessionRow,
+) -> TerminalInfo {
+    TerminalInfo {
+        id: row.id.clone(),
+        machine_id: machine_id.to_string(),
+        title: row.title.clone(),
+        cwd: row.cwd.clone(),
+        title_source: terminal_sessions::title_source_from_name(&row.title_source),
+        workspace_group_id: row.workspace_group_id.clone(),
+        cols: u16::try_from(row.cols).unwrap_or(120),
+        rows: u16::try_from(row.rows).unwrap_or(36),
+        attention: None,
+        reachable: false,
+        opened_by: terminal_sessions::opener_from_row(row),
+        last_activity_ms: None,
+        last_message_ms: row.last_message_at,
+        last_said: terminal_sessions::last_said_from_row(row),
+        custom_title: row.custom_title.clone(),
     }
 }
 
@@ -4473,6 +4506,7 @@ impl MachineManager {
         machine_id: &str,
         target_user_id: Option<String>,
         old_terminal: &offdesk_protocol::TerminalInfo,
+        last_agent: Option<LastAgent>,
     ) -> bool {
         let Ok(db) = self.db.get() else {
             return false;
@@ -4522,14 +4556,17 @@ impl MachineManager {
                 .as_ref()
                 .and_then(|s| s.agent_session_ref.clone())
         };
-        let clean_session = existing_session_ref
+        let last_agent = last_agent.unwrap_or_default();
+        let clean_session = last_agent
+            .session_id
             .as_deref()
+            .or(existing_session_ref.as_deref())
             .map(str::trim)
             .filter(|s| !s.is_empty());
 
-        let effective_agent = existing_snapshot
-            .as_ref()
-            .and_then(|s| s.agent)
+        let effective_agent = last_agent
+            .agent
+            .or_else(|| existing_snapshot.as_ref().and_then(|s| s.agent))
             .or_else(|| latest_run.as_ref().map(|r| r.agent))
             .or_else(|| bot.engine.as_deref().map(RunAgent::from_name));
 
@@ -4554,9 +4591,9 @@ impl MachineManager {
             existing_snapshot.as_ref().map(|s| s.rows).unwrap_or(36)
         };
 
-        let argv = existing_snapshot
-            .as_ref()
-            .map(|s| s.argv.clone())
+        let argv = Some(last_agent.resume_argv)
+            .filter(|a| !a.is_empty())
+            .or_else(|| existing_snapshot.as_ref().map(|s| s.argv.clone()))
             .filter(|a| !a.is_empty())
             .unwrap_or_else(|| Self::synthesize_resume_argv(effective_agent, clean_session));
 
@@ -4639,6 +4676,58 @@ impl MachineManager {
         true
     }
 
+    /// Whether `terminal_id` is an agent's own chat, run in a terminal.
+    pub(super) fn is_bot_primary_terminal(&self, terminal_id: &str) -> bool {
+        self.db
+            .get()
+            .ok()
+            .and_then(|db| {
+                terminal_bots::find_active_bot_by_terminal(&db, terminal_id)
+                    .ok()
+                    .flatten()
+            })
+            .is_some_and(|bot| bot.terminal_id == terminal_id && bot.runtime_mode != "structured")
+    }
+
+    /// Put to sleep the Bots of a machine whose own chat points at a terminal that is gone:
+    /// hubs before v2026.1226.0 left them so when it was closed. They were listed as awake,
+    /// but their main chat couldn't be opened or written to (OFF-233).
+    ///
+    /// `live` is what the machine just reported. The caller may hold `self.machines`.
+    pub(super) fn recover_orphaned_bot_primaries(
+        &self,
+        machine_id: &str,
+        target_user_id: Option<String>,
+        live: &std::collections::HashSet<String>,
+    ) {
+        let lost: Vec<TerminalInfo> = {
+            let Ok(db) = self.db.get() else { return };
+            let ids = match terminal_bots::orphaned_primary_terminals(&db, machine_id) {
+                Ok(ids) => ids,
+                Err(e) => {
+                    tracing::warn!(machine_id = %machine_id, "orphaned Bot lookup failed: {e}");
+                    return;
+                }
+            };
+            ids.into_iter()
+                .filter(|id| !live.contains(id))
+                .filter_map(|id| {
+                    let row = terminal_sessions::find_by_id(&db, &id).ok().flatten()?;
+                    terminal_sessions::clear_destroyed(&db, &id).ok()?;
+                    Some(terminal_info_from_row(machine_id, &row))
+                })
+                .collect()
+        };
+        for terminal in &lost {
+            self.recover_lost_bot_terminal_to_hibernated(
+                machine_id,
+                target_user_id.clone(),
+                terminal,
+                None,
+            );
+        }
+    }
+
     /// Handle `MachineToHub::TerminalHibernateRejected`.
     pub(super) async fn on_terminal_hibernate_rejected(
         &self,
@@ -4710,23 +4799,13 @@ impl MachineManager {
         let terminal_info = {
             let Ok(db) = self.db.get() else { return };
             let _ = terminal_sessions::clear_hibernated(&db, &terminal_id);
+            // A restart brings a closed one back too
+            let _ = terminal_sessions::clear_destroyed(&db, &terminal_id);
             match terminal_sessions::find_by_id(&db, &terminal_id) {
                 Ok(Some(row)) => TerminalInfo {
-                    id: row.id.clone(),
-                    machine_id: machine_id.to_string(),
-                    title: row.title.clone(),
-                    cwd: row.cwd.clone(),
-                    title_source: terminal_sessions::title_source_from_name(&row.title_source),
-                    workspace_group_id: row.workspace_group_id.clone(),
-                    cols: u16::try_from(row.cols).unwrap_or(120),
-                    rows: u16::try_from(row.rows).unwrap_or(36),
-                    attention: None,
                     reachable: true,
-                    opened_by: terminal_sessions::opener_from_row(&row),
                     last_activity_ms: Some(now_ms()),
-                    last_message_ms: row.last_message_at,
-                    last_said: terminal_sessions::last_said_from_row(&row),
-                    custom_title: row.custom_title.clone(),
+                    ..terminal_info_from_row(machine_id, &row)
                 },
                 Ok(None) => TerminalInfo {
                     id: terminal_id.clone(),
@@ -7814,6 +7893,107 @@ mod tests {
         assert_eq!(mems[0].scope_key.as_deref(), Some("c:alex"));
         assert_eq!(mems[0].source, "extract");
         assert_eq!(mems[0].topic, "SKU报价");
+    }
+
+    /// A machine with a Bot on `t-main` and one more chat of it on `t-sub`.
+    async fn bot_with_two_chats(
+        pool: &crate::db::DbPool,
+        manager: &Arc<MachineManager>,
+    ) -> TerminalBotRow {
+        let _ = manager
+            .register_machine_with_capabilities(
+                machine_info("m1"),
+                Some("u1".into()),
+                vec![TERMINAL_HIBERNATE_CAPABILITY.into()],
+            )
+            .await;
+        let now = now_ms();
+        manager
+            .handle_machine_message(
+                "m1",
+                MachineToHub::ExistingTerminals {
+                    terminals: vec![live_term("t-main", Some(now)), live_term("t-sub", Some(now))],
+                },
+            )
+            .await;
+        let conn = pool.get().unwrap();
+        let bot = adopt_terminal(
+            &conn,
+            "u1",
+            &AdoptRequest {
+                terminal_id: "t-main",
+                name: "Zalify Dev",
+                role: None,
+                handle: Some("app"),
+                space_id: None,
+                is_manager: false,
+            },
+        )
+        .unwrap();
+        terminal_bots::attach_session(&conn, "u1", &bot.id, "t-sub", None).unwrap();
+        bot
+    }
+
+    #[tokio::test]
+    async fn a_bots_own_chat_sleeps_when_its_terminal_ends_by_itself() {
+        let pool = test_pool();
+        let manager = Arc::new(MachineManager::new(pool.clone()));
+        let bot = bot_with_two_chats(&pool, &manager).await;
+        let session = "33333333-3333-3333-3333-333333333333";
+        let argv: Vec<String> =
+            ["claude", "--resume", session, "--model", "opus"].map(String::from).into();
+        for terminal_id in ["t-sub", "t-main"] {
+            manager
+                .handle_machine_message(
+                    "m1",
+                    MachineToHub::TerminalDied {
+                        terminal_id: terminal_id.into(),
+                        reason: "exited".into(),
+                        agent: Some(RunAgent::Claude),
+                        resume_argv: argv.clone(),
+                        session_id: Some(session.into()),
+                    },
+                )
+                .await;
+        }
+
+        let conn = pool.get().unwrap();
+        let row = terminal_bots::get_bot(&conn, "u1", &bot.id).unwrap().unwrap();
+        assert_eq!(row.terminal_id, "t-main");
+        assert_eq!(row.sleep_state, BotSleepState::Hibernated);
+        assert_eq!(row.agent_session_ref.as_deref(), Some(session));
+        assert_eq!(row.parsed_resume().unwrap().argv, argv);
+        let main = terminal_sessions::find_by_id(&conn, "t-main").unwrap().unwrap();
+        assert!(main.destroyed_at.is_none() && main.hibernated_at.is_some());
+        // Another chat of it that ends is over, as before
+        let sub = terminal_sessions::find_by_id(&conn, "t-sub").unwrap().unwrap();
+        assert!(sub.destroyed_at.is_some());
+    }
+
+    #[tokio::test]
+    async fn a_bot_left_on_a_destroyed_terminal_sleeps_when_its_machine_reports() {
+        let pool = test_pool();
+        let manager = Arc::new(MachineManager::new(pool.clone()));
+        let bot = bot_with_two_chats(&pool, &manager).await;
+        // What closing the main chat left behind on hubs before v2026.1226.0
+        terminal_sessions::mark_destroyed(&pool.get().unwrap(), "t-main").unwrap();
+        let state = || {
+            let conn = pool.get().unwrap();
+            let row = terminal_bots::get_bot(&conn, "u1", &bot.id).unwrap().unwrap();
+            let main = terminal_sessions::find_by_id(&conn, "t-main").unwrap().unwrap();
+            (row.sleep_state, main.destroyed_at.is_some(), main.hibernated_at.is_some())
+        };
+        let report = |ids: &[&str]| MachineToHub::ExistingTerminals {
+            terminals: ids.iter().map(|id| live_term(id, Some(now_ms()))).collect(),
+        };
+
+        // Still running after all: it is revived, not put to sleep
+        manager.handle_machine_message("m1", report(&["t-main", "t-sub"])).await;
+        assert_eq!(state(), (BotSleepState::Active, false, false));
+
+        terminal_sessions::mark_destroyed(&pool.get().unwrap(), "t-main").unwrap();
+        manager.handle_machine_message("m1", report(&["t-sub"])).await;
+        assert_eq!(state(), (BotSleepState::Hibernated, false, true));
     }
 
     #[tokio::test]
