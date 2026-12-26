@@ -186,6 +186,7 @@ describe("PrecisionMessageList", () => {
     onSelectAgent: () => {},
     onSelectBotGroup: () => {},
     onTogglePinThread: () => {},
+    onReorderPinnedThreads: () => {},
     nowMs: NOW,
   };
 
@@ -263,6 +264,29 @@ describe("PrecisionMessageList", () => {
     expect(render(none)).toContain("查看全部");
     expect(render({ ...none, query: "", threads: [], agents: [], botGroups: [] })).not.toContain(
       "查看全部",
+    );
+  });
+
+  it("shows pinned reorder toggle only when 2+ pinned rows are visible and unfiltered", () => {
+    const html = render();
+    at(html, "message-pinned-reorder-toggle");
+    at(html, "message-pinned-list");
+    expect(html).toContain("排序");
+
+    // Only 1 pinned row -> no reorder toggle
+    expect(render({ pinnedThreadIds: ["term-gamma"] })).not.toContain(
+      'data-testid="message-pinned-reorder-toggle"',
+    );
+    // Searching or unreadOnly -> no reorder toggle
+    expect(render({ query: "Alpha" })).not.toContain(
+      'data-testid="message-pinned-reorder-toggle"',
+    );
+    expect(render({ unreadOnly: true })).not.toContain(
+      'data-testid="message-pinned-reorder-toggle"',
+    );
+    // Handler omitted -> no reorder toggle
+    expect(render({ onReorderPinnedThreads: undefined })).not.toContain(
+      'data-testid="message-pinned-reorder-toggle"',
     );
   });
 });

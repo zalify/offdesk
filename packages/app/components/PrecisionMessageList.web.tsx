@@ -1,5 +1,13 @@
-import { useEffect, useMemo, useState } from "react";
 import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type PointerEvent as ReactPointerEvent,
+} from "react";
+import {
+  ArrowUpDown,
   CopyPlus,
   CornerLeftUp,
   Folder,
@@ -7,6 +15,7 @@ import {
   FolderMinus,
   FolderPlus,
   GitFork,
+  GripVertical,
   Pencil,
   Pin,
   PinOff,
@@ -33,9 +42,12 @@ import {
   ListRow,
   ListSection,
   NameDialog,
+  UnstyledAction,
+  usePageFrame,
   type ActionsAt,
   type ListTone,
 } from "@/components/odk-ui";
+import { cn } from "@/lib/cn";
 import type { BotGroupSummary } from "@/lib/botGroupsApi";
 import { useI18n } from "@/lib/i18n";
 import {
@@ -45,6 +57,14 @@ import {
   type ImInboxSection,
 } from "@/lib/imInboxFolders";
 import { formatInboxTime, type ImInboxRow } from "@/lib/imInboxModel";
+import { useMobileBackHandler } from "@/lib/mobileBackNavigation";
+import {
+  computeDragRowOffsetY,
+  computeVerticalDragTargetIndex,
+  moveItemInList,
+  resolvePinnedRowKey,
+  type DragRowRect,
+} from "@/lib/pinnedOrder";
 import { EMPTY_THREAD_FORKS, canBranch, canUnnest, doneThreadIds, type ThreadForkMap } from "@/lib/threadForks";
 import type { ThreadLiveActivity } from "@/lib/threadLiveActivity";
 import { useImInboxList, useInboxJump } from "@/lib/useImInboxList";
@@ -60,6 +80,8 @@ import type { PrecisionAgentMember } from "./PrecisionDesktopShell.web";
 /** What can be done with a chat from its row; what the shell leaves out isn't offered. */
 export interface MessageRowHandlers {
   onTogglePinThread?: (threadId: string) => void;
+  /** Reorder visible pinned conversations (persisted to Hub across devices). */
+  onReorderPinnedThreads?: (nextVisibleIds: readonly string[]) => void;
   onRenameThread?: (record: LocalAgentTaskRecord, nextTitle: string) => void;
   /** Another conversation with the same agent. */
   onStartAgentThread?: (agent: PrecisionAgentMember) => void;
@@ -140,6 +162,7 @@ export function PrecisionMessageList({
 }: PrecisionMessageListProps) {
   const { locale } = useI18n();
   const isZh = locale === "zh-CN";
+  const touch = usePageFrame().density === "touch";
   const doneIds = useMemo(
     () => doneThreadIds(threadForks, activeThreadId, nowMs),
     [threadForks, activeThreadId, nowMs],
@@ -174,6 +197,311 @@ export function PrecisionMessageList({
   const [deletingFolder, setDeletingFolder] = useState<{ id: string; name: string } | null>(null);
   const [deletingChat, setDeletingChat] = useState<DeleteChatTarget | null>(null);
 
+  const pinnedSection = useMemo(
+    () => sections.find((section) => section.kind === "pinned") ?? null,
+    [sections],
+  );
+  const pinnedRows = pinnedSection?.rows ?? [];
+  const pinnedSet = useMemo(() => new Set(pinnedThreadIds), [pinnedThreadIds]);
+  const pinnedKeys = useMemo(
+    () => pinnedRows.map((row) => resolvePinnedRowKey(row, pinnedSet)),
+    [pinnedRows, pinnedSet],
+  );
+  const canReorderPinned = Boolean(
+    handlers.onReorderPinnedThreads &&
+      pinnedRows.length >= 2 &&
+      !query.trim() &&
+      !unreadOnly,
+  );
+  const [reorderingPinned, setReorderingPinned] = useState(false);
+  const isReorderingPinned = reorderingPinned && canReorderPinned;
+
+  const pinnedContainerRef = useRef<HTMLDivElement | null>(null);
+  const pinnedRowElementsRef = useRef<Map<string, HTMLDivElement>>(new Map());
+  const suppressNextClickRef = useRef(false);
+  const suppressClickTimerRef = useRef<number | null>(null);
+  const onReorderPinnedRef = useRef(handlers.onReorderPinnedThreads);
+  onReorderPinnedRef.current = handlers.onReorderPinnedThreads;
+  const onHoverLeaveRef = useRef(onHoverLeave);
+  onHoverLeaveRef.current = onHoverLeave;
+
+  interface PinnedDragSession {
+    active: boolean;
+    immediate: boolean;
+    pointerId: number;
+    dragIndex: number;
+    targetIndex: number;
+    startY: number;
+    lastClientY: number;
+    initialScrollTop: number;
+    rects: DragRowRect[];
+    pinKeys: string[];
+    captureEl: HTMLElement | null;
+    rafId: number | null;
+    cleanupListeners: (() => void) | null;
+  }
+
+  const dragSessionRef = useRef<PinnedDragSession | null>(null);
+  const [dragUi, setDragUi] = useState<{
+    dragIndex: number;
+    targetIndex: number;
+    deltaY: number;
+    rects: DragRowRect[];
+  } | null>(null);
+
+  const stopPinnedDrag = useCallback((commit: boolean) => {
+    const session = dragSessionRef.current;
+    if (!session) return;
+    dragSessionRef.current = null;
+    if (session.rafId !== null) {
+      window.cancelAnimationFrame(session.rafId);
+    }
+    session.cleanupListeners?.();
+    try {
+      if (session.captureEl?.hasPointerCapture?.(session.pointerId)) {
+        session.captureEl.releasePointerCapture(session.pointerId);
+      }
+    } catch {
+      // Ignore synthetic or detached pointer capture errors.
+    }
+    setDragUi(null);
+    if (session.active) {
+      if (!session.immediate) {
+        suppressNextClickRef.current = true;
+        if (suppressClickTimerRef.current !== null) {
+          window.clearTimeout(suppressClickTimerRef.current);
+        }
+        suppressClickTimerRef.current = window.setTimeout(() => {
+          suppressNextClickRef.current = false;
+          suppressClickTimerRef.current = null;
+        }, 250);
+      }
+      if (commit && session.targetIndex !== session.dragIndex) {
+        onReorderPinnedRef.current?.(
+          moveItemInList(session.pinKeys, session.dragIndex, session.targetIndex),
+        );
+      }
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!canReorderPinned && reorderingPinned) {
+      stopPinnedDrag(false);
+      setReorderingPinned(false);
+    }
+  }, [canReorderPinned, reorderingPinned, stopPinnedDrag]);
+
+  useEffect(() => {
+    return () => {
+      stopPinnedDrag(false);
+      if (suppressClickTimerRef.current !== null) {
+        window.clearTimeout(suppressClickTimerRef.current);
+      }
+    };
+  }, [stopPinnedDrag]);
+
+  // Prevent Android WebView / iOS Safari from hijacking touch drag into native list scrolling.
+  useEffect(() => {
+    if (!isReorderingPinned) return;
+    const container = pinnedContainerRef.current;
+    if (!container) return;
+    const onTouchMove = (e: TouchEvent) => {
+      if (dragSessionRef.current?.active) {
+        e.preventDefault();
+      }
+    };
+    container.addEventListener("touchmove", onTouchMove, { passive: false });
+    return () => container.removeEventListener("touchmove", onTouchMove);
+  }, [isReorderingPinned]);
+
+  // Android Back exits pinned reorder mode before leaving the screen.
+  useMobileBackHandler(isReorderingPinned, () => {
+    stopPinnedDrag(false);
+    setReorderingPinned(false);
+  });
+
+  // Escape cancels an active drag or exits reorder mode.
+  useEffect(() => {
+    if (!isReorderingPinned && !dragUi) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      if (dragSessionRef.current) {
+        e.preventDefault();
+        stopPinnedDrag(false);
+      } else if (isReorderingPinned) {
+        e.preventDefault();
+        setReorderingPinned(false);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [isReorderingPinned, dragUi, stopPinnedDrag]);
+
+  const startPinnedDrag = useCallback(
+    (e: ReactPointerEvent<HTMLDivElement>, index: number, immediate: boolean) => {
+      if (!canReorderPinned) return;
+      if (dragSessionRef.current) return;
+      if (e.pointerType === "mouse" && e.button !== 0) return;
+      if (!immediate) {
+        // On touch devices, normal mode preserves 100% native vertical scrolling;
+        // users enter reorder mode via 排序 or long-press → 调整置顶顺序.
+        if (e.pointerType !== "mouse") return;
+        const targetEl = e.target as HTMLElement | null;
+        if (targetEl?.closest('[data-testid$="-more"]')) return;
+      }
+
+      const rects: DragRowRect[] = [];
+      for (const key of pinnedKeys) {
+        const el = pinnedRowElementsRef.current.get(key);
+        if (!el) return;
+        const box = el.getBoundingClientRect();
+        rects.push({ top: box.top, height: box.height });
+      }
+      if (rects.length < 2 || index < 0 || index >= rects.length) return;
+
+      const captureEl = e.currentTarget;
+      const initialScrollTop = listRef.current?.scrollTop ?? 0;
+
+      const session: PinnedDragSession = {
+        active: immediate,
+        immediate,
+        pointerId: e.pointerId,
+        dragIndex: index,
+        targetIndex: index,
+        startY: e.clientY,
+        lastClientY: e.clientY,
+        initialScrollTop,
+        rects,
+        pinKeys: [...pinnedKeys],
+        captureEl,
+        rafId: null,
+        cleanupListeners: null,
+      };
+      dragSessionRef.current = session;
+
+      const updateDragPosition = (clientY: number, pointerType: string) => {
+        const current = dragSessionRef.current;
+        if (!current || !current.active) return;
+        const scrollDelta = (listRef.current?.scrollTop ?? 0) - current.initialScrollTop;
+        const deltaY = clientY - current.startY + scrollDelta;
+        const nextTarget = computeVerticalDragTargetIndex({
+          rects: current.rects,
+          dragIndex: current.dragIndex,
+          deltaY,
+        });
+        if (nextTarget !== current.targetIndex) {
+          current.targetIndex = nextTarget;
+          if (pointerType === "touch") {
+            try {
+              navigator.vibrate?.(8);
+            } catch {
+              // Haptics are optional.
+            }
+          }
+        }
+        setDragUi({
+          dragIndex: current.dragIndex,
+          targetIndex: current.targetIndex,
+          deltaY,
+          rects: current.rects,
+        });
+      };
+
+      const startAutoScrollLoop = (pointerType: string) => {
+        const tick = () => {
+          const current = dragSessionRef.current;
+          if (!current || !current.active) return;
+          const scroller = listRef.current;
+          if (scroller && scroller.scrollHeight > scroller.clientHeight) {
+            const box = scroller.getBoundingClientRect();
+            const edge = 52;
+            let step = 0;
+            if (current.lastClientY < box.top + edge) {
+              const ratio = Math.min(1, (box.top + edge - current.lastClientY) / edge);
+              step = -Math.ceil(3 + ratio * 9);
+            } else if (current.lastClientY > box.bottom - edge) {
+              const ratio = Math.min(1, (current.lastClientY - (box.bottom - edge)) / edge);
+              step = Math.ceil(3 + ratio * 9);
+            }
+            if (step !== 0) {
+              const prevTop = scroller.scrollTop;
+              scroller.scrollTop += step;
+              if (scroller.scrollTop !== prevTop) {
+                updateDragPosition(current.lastClientY, pointerType);
+              }
+            }
+          }
+          current.rafId = window.requestAnimationFrame(tick);
+        };
+        session.rafId = window.requestAnimationFrame(tick);
+      };
+
+      if (immediate) {
+        e.preventDefault();
+        try {
+          captureEl.setPointerCapture?.(e.pointerId);
+        } catch {
+          // Ignore unsupported pointer capture.
+        }
+        if (e.pointerType === "touch") {
+          try {
+            navigator.vibrate?.(10);
+          } catch {
+            // Haptics are optional.
+          }
+        }
+        setDragUi({
+          dragIndex: index,
+          targetIndex: index,
+          deltaY: 0,
+          rects,
+        });
+        startAutoScrollLoop(e.pointerType);
+      }
+
+      const handleMove = (ev: PointerEvent) => {
+        const current = dragSessionRef.current;
+        if (!current || ev.pointerId !== current.pointerId) return;
+        current.lastClientY = ev.clientY;
+        if (!current.active) {
+          if (Math.abs(ev.clientY - current.startY) < 6) return;
+          current.active = true;
+          onHoverLeaveRef.current?.();
+          try {
+            current.captureEl?.setPointerCapture?.(ev.pointerId);
+          } catch {
+            // Ignore unsupported pointer capture.
+          }
+          startAutoScrollLoop(ev.pointerType);
+        }
+        ev.preventDefault();
+        updateDragPosition(ev.clientY, ev.pointerType);
+      };
+
+      const handleUp = (ev: PointerEvent) => {
+        const current = dragSessionRef.current;
+        if (!current || ev.pointerId !== current.pointerId) return;
+        stopPinnedDrag(true);
+      };
+
+      const handleCancel = (ev: PointerEvent) => {
+        const current = dragSessionRef.current;
+        if (!current || ev.pointerId !== current.pointerId) return;
+        stopPinnedDrag(false);
+      };
+
+      window.addEventListener("pointermove", handleMove, { passive: false });
+      window.addEventListener("pointerup", handleUp);
+      window.addEventListener("pointercancel", handleCancel);
+      session.cleanupListeners = () => {
+        window.removeEventListener("pointermove", handleMove);
+        window.removeEventListener("pointerup", handleUp);
+        window.removeEventListener("pointercancel", handleCancel);
+      };
+    },
+    [canReorderPinned, pinnedKeys, listRef, stopPinnedDrag],
+  );
+
   const isActive = (row: ImInboxRow): boolean => {
     if (row.kind === "group") {
       return Boolean(activeBotGroupId && row.group?.id === activeBotGroupId);
@@ -183,6 +511,10 @@ export function PrecisionMessageList({
     return Boolean(selectedAgentId && row.agent?.id === selectedAgentId);
   };
   const open = (row: ImInboxRow) => {
+    if (suppressNextClickRef.current) {
+      suppressNextClickRef.current = false;
+      return;
+    }
     if (row.kind === "group" && row.group) onSelectBotGroup?.(row.group);
     else if (row.thread) onSelectThread(row.thread, row.agent ?? null);
     else if (row.agent) onSelectAgent(row.agent);
@@ -219,7 +551,128 @@ export function PrecisionMessageList({
     );
   };
 
+  const renderPinnedRow = (row: ImInboxRow, index: number) => {
+    const pinKey = pinnedKeys[index] ?? row.id;
+    const active = isActive(row);
+    const unread = row.unread || row.unreadCount > 0 ? Math.max(1, row.unreadCount) : 0;
+    const isDraggingThis = dragUi !== null && dragUi.dragIndex === index;
+    const offsetY = dragUi
+      ? computeDragRowOffsetY({
+          rects: dragUi.rects,
+          index,
+          dragIndex: dragUi.dragIndex,
+          targetIndex: dragUi.targetIndex,
+          deltaY: dragUi.deltaY,
+        })
+      : 0;
+
+    return (
+      <div
+        key={row.id}
+        ref={(el) => {
+          if (el) pinnedRowElementsRef.current.set(pinKey, el);
+          else pinnedRowElementsRef.current.delete(pinKey);
+        }}
+        data-pinned-reorder-row={pinKey}
+        data-dragging={isDraggingThis ? "" : undefined}
+        onPointerDown={(e) => startPinnedDrag(e, index, isReorderingPinned)}
+        onClickCapture={(e) => {
+          if (suppressNextClickRef.current) {
+            e.preventDefault();
+            e.stopPropagation();
+            suppressNextClickRef.current = false;
+          }
+        }}
+        style={
+          dragUi
+            ? {
+                transform: `translate3d(0, ${offsetY}px, 0)`,
+              }
+            : undefined
+        }
+        className={cn(
+          "relative shrink-0",
+          isReorderingPinned && "touch-none select-none cursor-grab active:cursor-grabbing",
+          dragUi && !isDraggingThis && "transition-transform duration-150 ease-out",
+          isDraggingThis &&
+            cn(
+              "z-20 cursor-grabbing bg-card shadow-md ring-1 ring-brand/30",
+              touch ? "mx-2 rounded-xl [&>[role=listitem]]:mx-0" : "mx-1.5 rounded-[10px] [&>[role=listitem]]:mx-0",
+            ),
+        )}
+      >
+        <ListRow
+          testId={`message-row-${row.id}`}
+          picture={<RowPicture row={row} />}
+          title={row.title}
+          time={
+            isReorderingPinned
+              ? undefined
+              : formatInboxTime(row.lastActivityMs, nowMs, isZh) || undefined
+          }
+          meta={row.preview || row.statusLabel}
+          metaTone={rowTone(row)}
+          metaEnd={
+            !isReorderingPinned && unread > 0 ? (
+              <ListCount count={unread} label={isZh ? `${unread} 条未读` : `${unread} unread`} />
+            ) : undefined
+          }
+          action={
+            isReorderingPinned ? (
+              <UnstyledAction
+                data-testid={`message-pinned-handle-${row.id}`}
+                aria-label={
+                  isZh
+                    ? `拖动调整「${row.title}」顺序，或按上下方向键移动`
+                    : `Drag to reorder ${row.title}, or use Up/Down arrows`
+                }
+                onKeyDown={(e) => {
+                  if (e.key === "ArrowUp" && index > 0) {
+                    e.preventDefault();
+                    handlers.onReorderPinnedThreads?.(
+                      moveItemInList(pinnedKeys, index, index - 1),
+                    );
+                  } else if (e.key === "ArrowDown" && index < pinnedKeys.length - 1) {
+                    e.preventDefault();
+                    handlers.onReorderPinnedThreads?.(
+                      moveItemInList(pinnedKeys, index, index + 1),
+                    );
+                  }
+                }}
+                className={cn(
+                  "inline-flex shrink-0 items-center justify-center rounded-lg text-muted-foreground hover:text-foreground",
+                  touch ? "size-10" : "size-7",
+                )}
+              >
+                <GripVertical size={touch ? 18 : 15} strokeWidth={1.8} aria-hidden="true" />
+              </UnstyledAction>
+            ) : undefined
+          }
+          hint={[row.title, row.subtitle].filter(Boolean).join(" · ")}
+          active={active}
+          marked={!isReorderingPinned && (highlightedRowId === row.id || rowActions?.row.id === row.id)}
+          onOpen={isReorderingPinned ? undefined : () => open(row)}
+          onOpenActions={
+            isReorderingPinned
+              ? undefined
+              : (at) => {
+                  onHoverLeave?.();
+                  setRowActions({ row, at });
+                }
+          }
+          onHover={
+            !isReorderingPinned && !dragUi && onHoverRow && !active
+              ? (buttons) => onHoverRow(row, buttons)
+              : undefined
+          }
+          onHoverEnd={onHoverLeave}
+        />
+      </div>
+    );
+  };
+
   const renderSection = (section: ImInboxSection) => {
+    const isPinnedSection = section.kind === "pinned";
     const own = section.kind === "custom";
     const folds = own || section.kind === "done";
     const collapsed = isImInboxSectionCollapsed({ section, collapsedMap, query });
@@ -227,11 +680,44 @@ export function PrecisionMessageList({
       <ListSection
         key={section.id}
         testId={`message-section-${section.id}`}
-        label={section.title}
+        label={
+          isPinnedSection && isReorderingPinned
+            ? isZh
+              ? "置顶 · 拖动调整顺序"
+              : "Pinned · Drag to reorder"
+            : section.title
+        }
         named={own}
         count={section.rows.length}
         unread={section.unreadCount}
         collapsed={collapsed}
+        action={
+          isPinnedSection && canReorderPinned ? (
+            <UnstyledAction
+              data-testid="message-pinned-reorder-toggle"
+              aria-pressed={isReorderingPinned}
+              onClick={() => {
+                stopPinnedDrag(false);
+                setReorderingPinned((prev) => !prev);
+              }}
+              className={cn(
+                "shrink-0 rounded-md font-medium transition-colors",
+                touch ? "-my-1.5 min-h-8 px-2 text-xs" : "px-1.5 py-0.5 text-[11.5px]",
+                isReorderingPinned
+                  ? "bg-brand/12 text-brand hover:bg-brand/18"
+                  : "text-muted-foreground hover:bg-accent hover:text-foreground",
+              )}
+            >
+              {isReorderingPinned
+                ? isZh
+                  ? "完成"
+                  : "Done"
+                : isZh
+                  ? "排序"
+                  : "Reorder"}
+            </UnstyledAction>
+          ) : undefined
+        }
         onToggle={folds ? () => toggleCollapsed(section.id, collapsed) : undefined}
         onOpenActions={
           own
@@ -240,7 +726,18 @@ export function PrecisionMessageList({
         }
         empty={isZh ? "还没有对话。在对话的菜单里选「移入分组」" : "Empty. Use Move to group in a chat's menu"}
       >
-        {section.rows.map(renderRow)}
+        {isPinnedSection && canReorderPinned ? (
+          <div
+            ref={pinnedContainerRef}
+            data-testid="message-pinned-list"
+            data-reordering={isReorderingPinned ? "" : undefined}
+            className="flex shrink-0 flex-col"
+          >
+            {section.rows.map((row, idx) => renderPinnedRow(row, idx))}
+          </div>
+        ) : (
+          section.rows.map(renderRow)
+        )}
       </ListSection>
     );
   };
@@ -282,6 +779,8 @@ export function PrecisionMessageList({
         onClose={() => setRowActions(null)}
         threadForks={threadForks}
         folders={folders.customFolders}
+        canReorderPinned={canReorderPinned}
+        onEnterReorderPinned={() => setReorderingPinned(true)}
         onMoveToFolder={folders.assignRow}
         onNewFolder={(rowId) => setNaming({ what: "new-folder", rowId })}
         onRename={
@@ -435,6 +934,8 @@ function MessageActions({
   onClose,
   threadForks,
   folders,
+  canReorderPinned,
+  onEnterReorderPinned,
   onMoveToFolder,
   onNewFolder,
   onRename,
@@ -445,6 +946,8 @@ function MessageActions({
   onClose: () => void;
   threadForks: ThreadForkMap;
   folders: ImInboxCustomFoldersState;
+  canReorderPinned: boolean;
+  onEnterReorderPinned: () => void;
   onMoveToFolder: (rowId: string, folderId: string | null) => void;
   onNewFolder: (rowId: string) => void;
   onRename?: (thread: LocalAgentTaskRecord) => void;
@@ -485,6 +988,15 @@ function MessageActions({
               onSelect={() => onTogglePinThread(pinId)}
             >
               {row.pinned ? (isZh ? "取消置顶" : "Unpin") : isZh ? "置顶" : "Pin"}
+            </ActionsItem>
+          ) : null}
+          {row.pinned && canReorderPinned ? (
+            <ActionsItem
+              icon={<ArrowUpDown />}
+              testId="message-reorder-pinned"
+              onSelect={onEnterReorderPinned}
+            >
+              {isZh ? "调整置顶顺序" : "Reorder pinned"}
             </ActionsItem>
           ) : null}
           <ActionsGroup

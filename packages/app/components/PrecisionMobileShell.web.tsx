@@ -269,6 +269,7 @@ export function PrecisionMobileShell({
   const setSelectedAgentId = useOdkUiStore((s) => s.setSelectedAgentId);
   const pinnedThreadIds = useOdkUiStore((s) => s.pinnedThreadIds);
   const togglePinThread = useOdkUiStore((s) => s.togglePinThread);
+  const reorderPinnedThreads = useOdkUiStore((s) => s.reorderPinnedThreads);
   const [phoneSpaceSwitcherOpen, setPhoneSpaceSwitcherOpen] = useState(false);
   const [phoneInboxChatOpen, setPhoneInboxChatOpen] = useState(false);
   // What is typed over the message and agent lists
@@ -887,6 +888,7 @@ export function PrecisionMobileShell({
         onOpenConnection: onRelayClick,
         nowMs,
         onTogglePinThread: togglePinThread,
+        onReorderPinnedThreads: reorderPinnedThreads,
         onRenameThread,
         onStartAgentThread: startAgentSession,
         onBranchThread,

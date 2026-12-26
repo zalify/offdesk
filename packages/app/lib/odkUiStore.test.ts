@@ -158,6 +158,18 @@ describe("useOdkUiStore (Zustand client UI dispatcher)", () => {
     expect(useOdkUiStore.getState().stageOpen).toBe(false);
     expect(useOdkUiStore.getState().stageMaximized).toBe(false);
   });
+
+  it("reorders visible pinnedThreadIds while preserving other-space pins", () => {
+    const store = useOdkUiStore.getState();
+    store.hydratePinnedThreadIds(["other-space", "pin-1", "pin-2", "pin-3"]);
+    store.reorderPinnedThreads(["pin-3", "pin-1", "pin-2"]);
+    expect(useOdkUiStore.getState().pinnedThreadIds).toEqual([
+      "other-space",
+      "pin-3",
+      "pin-1",
+      "pin-2",
+    ]);
+  });
 });
 
 describe("Zustand domain stores (agentAvatarPrefs & taskAiEnrich)", () => {

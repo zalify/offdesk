@@ -817,6 +817,7 @@ export function PrecisionDesktopShell({
   const storePinnedThreadIds = useOdkUiStore((s) => s.pinnedThreadIds);
   const pinnedThreadIds = controlledPinnedThreadIds ?? storePinnedThreadIds;
   const togglePinThread = useOdkUiStore((s) => s.togglePinThread);
+  const reorderPinnedThreads = useOdkUiStore((s) => s.reorderPinnedThreads);
   const commandGridMode = useOdkUiStore((s) => s.commandGridMode);
   const commandGridSlotIds = useOdkUiStore((s) => s.commandGridSlotIds);
   const commandGridFocusedSlot = useOdkUiStore((s) => s.commandGridFocusedSlot);
@@ -1720,6 +1721,7 @@ export function PrecisionDesktopShell({
               connection,
               onOpenConnection: onRelayClick,
               onTogglePinThread: togglePinThread,
+              onReorderPinnedThreads: reorderPinnedThreads,
               onRenameThread,
               onStartAgentThread: startAgentThread,
               onBranchThread,
