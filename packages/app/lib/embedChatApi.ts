@@ -71,8 +71,65 @@ export interface PeerSessionSummary {
   lastUserPreview?: string | null;
 }
 
+export type EmbedCapabilityProfile = "entity_default" | "read_only";
+
+export type EmbedWorkspaceRunKind =
+  | "morning_briefing"
+  | "evening_summary"
+  | (string & {});
+
+export interface EmbedWorkspaceRunDto {
+  id: string;
+  sessionId: string;
+  kind: EmbedWorkspaceRunKind;
+  businessDate: string;
+  status: "running" | "completed" | "failed" | "fallback" | (string & {});
+  summaryText?: string;
+  watermarkAt?: string | null;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface EmbedWorkspaceHistoryItem {
+  sessionId: string;
+  partitionKey: string;
+  title?: string;
+  hasMorningBriefing: boolean;
+  hasEveningSummary: boolean;
+  morningStatus?: string | null;
+  eveningStatus?: string | null;
+  watermarkAt?: string | null;
+  turnCount: number;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface TriggerEmbedWorkspaceRunRequest {
+  sessionId?: string;
+  kind: "morning_briefing" | "evening_summary";
+  partitionKey?: string;
+  businessTimezone?: string;
+  prompt?: string;
+  trigger?: "on_first_open" | "manual";
+}
+
+export interface TriggerWorkspaceRunResponse {
+  ok: boolean;
+  triggered: boolean;
+  alreadyExists: boolean;
+  fallback?: boolean;
+  fallbackReason?: string | null;
+  run?: EmbedWorkspaceRunDto | null;
+  sessionId: string;
+}
+
 export interface ResolveEmbedSessionRequest {
-  customerId: string;
+  customerId?: string;
+  scopeType?: "entity" | "workspace";
+  entityType?: string;
+  entityId?: string;
+  partitionKey?: string;
+  businessTimezone?: string;
   customerName?: string;
   threadId?: string;
   channel?: string;
@@ -93,6 +150,12 @@ export interface ResolveEmbedSessionResponse {
   peerSessions?: PeerSessionSummary[];
   lastTurnAt?: number | null;
   customerAccessExpired?: boolean;
+  scopeType?: "entity" | "workspace";
+  entityType?: string;
+  partitionKey?: string;
+  capabilityProfile?: EmbedCapabilityProfile;
+  workspaceRuns?: EmbedWorkspaceRunDto[];
+  priorWatermarkAt?: string | null;
 }
 
 export interface EmbedSessionEventsResponse {
@@ -465,13 +528,52 @@ export async function resolveEmbedSession(
       body: req,
       auth: true,
       apiBase,
-      customerAccessToken: token,
+      customerAccessToken: req.scopeType === "workspace" ? undefined : token,
     },
   );
   return {
     ...data,
     peerSessions: Array.isArray(data.peerSessions) ? data.peerSessions : [],
+    ...(Array.isArray(data.workspaceRuns)
+      ? { workspaceRuns: data.workspaceRuns }
+      : {}),
   };
+}
+
+export async function listEmbedWorkspaceHistory(
+  limit = 14,
+  opts?: { apiBase?: string; signal?: AbortSignal },
+): Promise<EmbedWorkspaceHistoryItem[]> {
+  const safeLimit =
+    Number.isFinite(limit) && limit > 0
+      ? Math.max(1, Math.min(60, Math.floor(limit)))
+      : 14;
+  const data = await embedFetchJson<
+    { items?: EmbedWorkspaceHistoryItem[] } | EmbedWorkspaceHistoryItem[]
+  >(`/api/embed/workspace/history?limit=${encodeURIComponent(String(safeLimit))}`, {
+    method: "GET",
+    auth: true,
+    apiBase: opts?.apiBase,
+    signal: opts?.signal,
+  });
+  if (Array.isArray(data)) return data;
+  return Array.isArray(data?.items) ? data.items : [];
+}
+
+export async function triggerEmbedWorkspaceRun(
+  req: TriggerEmbedWorkspaceRunRequest,
+  opts?: { apiBase?: string; signal?: AbortSignal },
+): Promise<TriggerWorkspaceRunResponse> {
+  return embedFetchJson<TriggerWorkspaceRunResponse>(
+    "/api/embed/workspace/runs/trigger",
+    {
+      method: "POST",
+      body: req,
+      auth: true,
+      apiBase: opts?.apiBase,
+      signal: opts?.signal,
+    },
+  );
 }
 
 export function buildEmbedSessionEventsUrl(

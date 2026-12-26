@@ -6,6 +6,7 @@ the Hub-minted customer-locked `OFFDESK_SANDBOX_TOKEN` JWT (never a host token).
 """
 
 import argparse
+import contextlib
 import hashlib
 import json
 import os
@@ -17,17 +18,61 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
+try:
+    import fcntl
+except ImportError:
+    fcntl = None
+
 KITIK_CACHE_TTL_SECS = 60.0
 KITIK_VERIFY_TIMEOUT_SECS = 15.0
 DEFAULT_HTTP_TIMEOUT_SECS = 30.0
 
 
-def fail_json(message, status=None):
+def fail_json(message, status=None, code=None):
     payload = {"error": message}
+    if code is not None:
+        payload["code"] = code
     if status is not None:
         payload["status"] = status
     sys.stderr.write(json.dumps(payload, ensure_ascii=False) + "\n")
     sys.exit(1)
+
+
+def get_capability_profile():
+    return (os.environ.get("OFFDESK_SANDBOX_CAPABILITY_PROFILE") or "").strip().lower()
+
+
+def is_read_only_profile():
+    return get_capability_profile() == "read_only"
+
+
+def _resolve_kitik_auth_lock_path(kitik_config_dir):
+    override = (os.environ.get("OFFDESK_KITIK_AUTH_LOCK_FILE") or "").strip()
+    if override:
+        return override
+    if kitik_config_dir:
+        return os.path.join(kitik_config_dir, ".kitik-auth.lock")
+    return ""
+
+
+@contextlib.contextmanager
+def _kitik_auth_flock(kitik_config_dir):
+    lock_path = _resolve_kitik_auth_lock_path(kitik_config_dir)
+    if not lock_path or fcntl is None:
+        yield
+        return
+    parent = os.path.dirname(lock_path)
+    if parent:
+        os.makedirs(parent, mode=0o700, exist_ok=True)
+    fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(fd, fcntl.LOCK_UN)
+    finally:
+        os.close(fd)
 
 
 def get_sandbox_config():
@@ -81,8 +126,10 @@ def verify_kitik_customer_access():
         return
 
     customer_id = (os.environ.get("OFFDESK_SANDBOX_CUSTOMER_ID") or "").strip()
+    if not customer_id:
+        return
     kitik_config_dir = (os.environ.get("KITIK_CONFIG_DIR") or "").strip()
-    if not customer_id or not kitik_config_dir:
+    if not kitik_config_dir:
         return
 
     creds_path = os.path.join(kitik_config_dir, "credentials.json")
@@ -121,19 +168,20 @@ def verify_kitik_customer_access():
         {"id": customer_id}, separators=(",", ":"), ensure_ascii=False
     )
     try:
-        proc = subprocess.run(
-            [
-                kitik_bin,
-                "customer-accounts",
-                "workspaceItems",
-                "--query",
-                filter_query,
-                "--json",
-            ],
-            capture_output=True,
-            text=True,
-            timeout=KITIK_VERIFY_TIMEOUT_SECS,
-        )
+        with _kitik_auth_flock(kitik_config_dir):
+            proc = subprocess.run(
+                [
+                    kitik_bin,
+                    "customer-accounts",
+                    "workspaceItems",
+                    "--query",
+                    filter_query,
+                    "--json",
+                ],
+                capture_output=True,
+                text=True,
+                timeout=KITIK_VERIFY_TIMEOUT_SECS,
+            )
     except (OSError, subprocess.SubprocessError):
         fail_json("customer access not authorized in Kitik")
 
@@ -309,6 +357,12 @@ def main(argv=None):
         return
 
     if args.command == "memory":
+        if args.memory_command in ("add", "forget") and is_read_only_profile():
+            fail_json(
+                "write operation blocked in read_only capability profile",
+                code="read_only_capability_profile",
+            )
+
         verify_kitik_customer_access()
 
         if args.memory_command == "list":

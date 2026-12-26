@@ -656,7 +656,16 @@ impl CodexAppServerActor {
             .stderr(Stdio::piped())
             .kill_on_drop(true);
 
+        let is_read_only =
+            crate::bwrap_sandbox::is_read_only_capability_profile(&self.env_vars);
+        if is_read_only {
+            cmd.env_remove("OFFDESK_SANDBOX_CUSTOMER_ID")
+                .env_remove("OFFDESK_CUSTOMER_ACCESS_TOKEN");
+        }
         for (k, v) in &self.env_vars {
+            if is_read_only && crate::bwrap_sandbox::is_stripped_in_read_only_profile(k) {
+                continue;
+            }
             cmd.env(k, v);
         }
 
@@ -1698,16 +1707,7 @@ impl CodexAppServerActor {
 
     fn redact(&self, mut text: String) -> String {
         for (name, secret) in &self.env_vars {
-            if matches!(
-                name.as_str(),
-                "OFFDESK_TERMINAL_ID"
-                    | "OFFDESK_SANDBOX_API_URL"
-                    | "OFFDESK_SANDBOX_CUSTOMER_ID"
-                    | "JIASHUN_OUTPUTS_DIR"
-                    | "JIASHUN_GAPS_DIR"
-                    | "JIASHUN_SHARED_DIR"
-                    | "KITIK_CONFIG_DIR"
-            ) {
+            if crate::bwrap_sandbox::is_non_secret_sandbox_env(name.as_str()) {
                 continue;
             }
             if secret.len() >= 8 && text.contains(secret.as_str()) {

@@ -95,6 +95,17 @@ pub struct SandboxAuthContext {
     pub session_id: String,
     pub customer_id: String,
     pub customer_name: String,
+    #[serde(default)]
+    pub scope_type: String,
+    #[serde(default)]
+    pub capability_profile: String,
+}
+
+impl SandboxAuthContext {
+    pub fn is_read_only(&self) -> bool {
+        self.scope_type.eq_ignore_ascii_case("workspace")
+            || self.capability_profile.eq_ignore_ascii_case("read_only")
+    }
 }
 
 /// Claims encoded in a sandbox capability JWT (2-hour TTL).
@@ -113,6 +124,10 @@ pub struct SandboxClaims {
     pub session_id: String,
     pub customer_id: String,
     pub customer_name: String,
+    #[serde(default)]
+    pub scope_type: String,
+    #[serde(default)]
+    pub capability_profile: String,
     pub exp: i64,
 }
 
@@ -180,6 +195,8 @@ pub fn sign_sandbox_jwt(user_id: &str, ctx: &SandboxAuthContext, secret: &str) -
         session_id: ctx.session_id.clone(),
         customer_id: ctx.customer_id.clone(),
         customer_name: ctx.customer_name.clone(),
+        scope_type: ctx.scope_type.clone(),
+        capability_profile: ctx.capability_profile.clone(),
         exp,
     };
     jsonwebtoken::encode(
@@ -500,6 +517,8 @@ fn verify_bearer(token: &str, db: &db::DbPool, jwt_secret: &str) -> Result<AuthU
                     session_id: claims.session_id,
                     customer_id: claims.customer_id,
                     customer_name: claims.customer_name,
+                    scope_type: claims.scope_type,
+                    capability_profile: claims.capability_profile,
                 }),
             });
         }
@@ -1026,5 +1045,56 @@ mod tests {
             }
             other => panic!("expected Expired, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn sandbox_jwt_preserves_scope_type_and_capability_profile_backward_compatibly() {
+        let secret = "test-sandbox-secret";
+        let ctx = SandboxAuthContext {
+            tenant_id: "tenant-1".to_string(),
+            external_user_id: "member-1".to_string(),
+            display_name: "Member One".to_string(),
+            owner_user_id: "owner-1".to_string(),
+            bot_id: "bot-1".to_string(),
+            bot_handle: "bot-a".to_string(),
+            space_id: None,
+            session_id: "sess-ws-1".to_string(),
+            customer_id: String::new(),
+            customer_name: String::new(),
+            scope_type: "workspace".to_string(),
+            capability_profile: "read_only".to_string(),
+        };
+        assert!(ctx.is_read_only());
+
+        let token = sign_sandbox_jwt("embed-u1", &ctx, secret);
+        let claims = verify_sandbox_jwt(&token, secret).expect("valid sandbox token");
+        assert_eq!(claims.scope_type, "workspace");
+        assert_eq!(claims.capability_profile, "read_only");
+
+        // Legacy sandbox JWT without scope_type / capability_profile still decodes cleanly.
+        let now = Utc::now().timestamp();
+        let legacy_payload = serde_json::json!({
+            "sub": "embed-u1",
+            "sandbox": true,
+            "tenant_id": "tenant-1",
+            "external_user_id": "member-1",
+            "display_name": "Member One",
+            "owner_user_id": "owner-1",
+            "bot_id": "bot-1",
+            "bot_handle": "bot-a",
+            "session_id": "sess-legacy",
+            "customer_id": "cust-1",
+            "customer_name": "Acme",
+            "exp": now + 3600,
+        });
+        let legacy_tok = jsonwebtoken::encode(
+            &Header::new(Algorithm::HS256),
+            &legacy_payload,
+            &EncodingKey::from_secret(secret.as_bytes()),
+        )
+        .unwrap();
+        let legacy_claims = verify_sandbox_jwt(&legacy_tok, secret).expect("legacy token valid");
+        assert!(legacy_claims.scope_type.is_empty());
+        assert!(legacy_claims.capability_profile.is_empty());
     }
 }

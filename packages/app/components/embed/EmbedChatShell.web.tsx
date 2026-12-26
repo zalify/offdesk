@@ -4,7 +4,9 @@ import "../PrecisionChatPane.css";
 import * as React from "react";
 import {
   AlertCircle,
+  ArrowUpRight,
   Brain,
+  Calendar,
   Check,
   ChevronDown,
   ChevronRight,
@@ -16,13 +18,17 @@ import {
   Eye,
   FileText,
   FolderOpen,
+  History,
   Image as ImageIcon,
+  Lock,
   MessageSquareMore,
   Paperclip,
   RefreshCw,
   Send,
   ShieldAlert,
+  Sparkles,
   Square,
+  Sunset,
   Trash2,
   Upload,
   X,
@@ -57,22 +63,40 @@ import { cn } from "@/lib/cn";
 import type { MemoryRow } from "@/lib/botDossierApi";
 import {
   buildAllowedEmbedOrigins,
+  FORBIDDEN_MAGIC_ALL_ID,
   isAllowedEmbedOrigin,
   isReactNativeWebViewHost,
   KITIK_MESSAGE_ID_RE,
   parseEmbedUrlParams,
-  parseKitikContextMessage,
+  parseHostInboundMessage,
+  parseNativeHostMessage,
   parseNativeKitikContextMessage,
   resolveInitialParentOrigin,
   sendEmbedAuthExpired,
   sendEmbedCustomerAccessExpired,
   sendEmbedNavigate,
+  sendEmbedQueryStatus,
   sendEmbedReady,
   stripEmbedCodeFromUrl,
+  type EmbedQueryStatusEntity,
+  type EmbedScopeType,
   type EmbedThemePreference,
+  type HostEntityStatusEntry,
+  type HostInboundMessage,
   type KitikContextMessage,
   type ParsedKitikUri,
 } from "@/lib/embedBridge";
+import {
+  buildFallbackBriefingBlock,
+  collectQueryStatusEntities,
+  mergeHostStatusMap,
+  resolveCardNavigateInput,
+  resolveCardOverlayState,
+  splitMessageWithOffdeskCards,
+  type OffdeskCardItem,
+  type OffdeskCardPriority,
+  type OffdeskCardsBlock,
+} from "@/lib/embedCards";
 import {
   cancelEmbedSession,
   createEmbedConsult,
@@ -86,6 +110,7 @@ import {
   listEmbedConsults,
   listEmbedConsultTargets,
   listEmbedOutputs,
+  listEmbedWorkspaceHistory,
   onEmbedAuthExpired,
   redeemEmbedSsoCode,
   resolveEmbedSession,
@@ -93,11 +118,14 @@ import {
   startKitikAuth,
   subscribeEmbedEvents,
   triggerBlobDownload,
+  triggerEmbedWorkspaceRun,
   uploadEmbedFile,
   type EmbedConsultationDto,
   type EmbedConsultTarget,
   type EmbedOutputFile,
   type EmbedSequencedEvent,
+  type EmbedWorkspaceHistoryItem,
+  type EmbedWorkspaceRunDto,
   type KitikAuthStatusResponse,
   type PeerSessionSummary,
 } from "@/lib/embedChatApi";
@@ -126,8 +154,13 @@ import { parseTheme } from "@/lib/themes";
 import { MediaLightbox, type MediaLightboxItem } from "@/components/MediaLightbox.web";
 
 interface EmbedCustomerContext {
+  scopeType: EmbedScopeType;
   customerId: string;
   customerName?: string;
+  entityType?: string;
+  entityId?: string;
+  partitionKey?: string;
+  businessTimezone?: string;
   threadId?: string;
   channel?: string;
 }
@@ -846,14 +879,394 @@ export interface AssistantMarkdownContentProps {
   text: string;
   /** Optional embed outputs resolver for inline authenticated output images. */
   embedOutputsResolver?: EmbedOutputsImageResolver;
-  /** Optional callback when a valid `kitik://message/<id>` jump pill is clicked. */
+  /** Optional callback when a valid `kitik://message/<id>` or `kitik://customer/<id>` pill is clicked. */
   onKitikNavigate?: (target: ParsedKitikUri) => void;
+  /** Optional live status overlay map from `host:status_result` (never mutates message content). */
+  hostStatusMap?: Readonly<Record<string, HostEntityStatusEntry>>;
+  /** Optional callback when an `offdesk-cards` item action button is clicked. */
+  onCardNavigate?: (item: OffdeskCardItem) => void;
+  /** Optional retry callback for fallback briefing cards. */
+  onRetryBriefing?: () => void;
+}
+
+const CARD_PRIORITY_BADGE_CLASS: Record<OffdeskCardPriority, string> = {
+  P0: "border-danger/30 bg-danger/10 text-danger",
+  P1: "border-warning/30 bg-warning/10 text-warning",
+  P2: "border-brand/30 bg-brand/10 text-brand",
+  P3: "border-border-outline bg-background-secondary text-foreground-muted",
+};
+
+function resolveCardsKindLabel(kind: string): string {
+  switch (kind) {
+    case "morning_briefing":
+      return "今日晨报";
+    case "evening_summary":
+      return "日终总结";
+    case "query_result":
+      return "查询结果";
+    default:
+      return kind;
+  }
+}
+
+export interface OffdeskCardsBlockViewProps {
+  block: OffdeskCardsBlock;
+  hostStatusMap?: Readonly<Record<string, HostEntityStatusEntry>>;
+  onNavigate?: (item: OffdeskCardItem) => void;
+  onRetry?: () => void;
+}
+
+export const OffdeskCardsBlockView = React.memo(function OffdeskCardsBlockView({
+  block,
+  hostStatusMap = {},
+  onNavigate,
+  onRetry,
+}: OffdeskCardsBlockViewProps): React.ReactElement {
+  const kindLabel = resolveCardsKindLabel(block.kind);
+  const totalOmitted = React.useMemo(() => {
+    if (!block.summary?.omittedByPriority) return 0;
+    return Object.values(block.summary.omittedByPriority).reduce(
+      (sum, count) => sum + (Number.isFinite(count) ? count : 0),
+      0,
+    );
+  }, [block.summary]);
+
+  if (block.isFallback) {
+    return (
+      <div
+        data-testid="embed-cards-fallback"
+        className="my-1.5 flex flex-col gap-2 rounded-xl border border-border-outline bg-surface p-3"
+      >
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-1.5 text-xs font-semibold text-foreground">
+            <Sparkles className="size-3.5 text-brand" />
+            <span>{kindLabel}</span>
+          </div>
+          <Badge variant="neutral" size="sm">
+            兜底视图
+          </Badge>
+        </div>
+        <p className="m-0 text-xs leading-relaxed text-foreground-secondary">
+          {block.fallbackReason ||
+            "今日晨报暂未自动生成，你可以直接输入问题查询待处理事项，或稍后重试。"}
+        </p>
+        {onRetry ? (
+          <div className="flex items-center gap-2 pt-0.5">
+            <Button
+              type="button"
+              variant="outline"
+              size="xs"
+              data-testid="embed-cards-fallback-retry"
+              onClick={onRetry}
+              className="gap-1"
+            >
+              <RefreshCw className="size-3" />
+              <span>重新生成晨报</span>
+            </Button>
+          </div>
+        ) : null}
+      </div>
+    );
+  }
+
+  return (
+    <div
+      data-testid="embed-cards-block"
+      data-cards-kind={block.kind}
+      className="my-1.5 flex flex-col gap-2 rounded-xl border border-border-outline bg-surface p-3"
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-1.5 text-xs font-semibold text-foreground">
+          <Sparkles className="size-3.5 text-brand" />
+          <span>{kindLabel}</span>
+          {block.summary?.totalAuthorized !== undefined ? (
+            <span className="font-normal text-foreground-muted">
+              · 共 {block.summary.totalAuthorized} 项
+            </span>
+          ) : null}
+        </div>
+        {block.snapshotAt ? (
+          <span
+            data-testid="embed-cards-snapshot"
+            className="font-mono text-[10px] text-foreground-muted"
+          >
+            {block.snapshotAt}
+          </span>
+        ) : null}
+      </div>
+
+      {block.items.length === 0 ? (
+        <div
+          data-testid="embed-cards-empty"
+          className="rounded-lg border border-dashed border-border-outline bg-background-secondary/50 px-3 py-4 text-center text-xs text-foreground-muted"
+        >
+          当前暂无待处理事项。
+        </div>
+      ) : (
+        <div className="flex flex-col gap-2">
+          {block.items.map((item, idx) => {
+            const overlay = resolveCardOverlayState(item, hostStatusMap);
+            const cardKey = `${item.entityType}:${item.entityId}:${idx}`;
+
+            if (overlay.masked) {
+              return (
+                <div
+                  key={cardKey}
+                  data-testid={`embed-card-item-${item.entityId}`}
+                  data-card-state="unavailable"
+                  data-card-masked="true"
+                  className="flex items-center justify-between gap-2 rounded-lg border border-border-outline bg-background-secondary/60 px-3 py-2.5 opacity-75"
+                >
+                  <div className="flex min-w-0 items-center gap-2">
+                    <span
+                      data-testid="embed-card-priority"
+                      className={cn(
+                        "inline-flex shrink-0 items-center rounded border px-1.5 py-0.5 font-mono text-[10px] font-semibold",
+                        CARD_PRIORITY_BADGE_CLASS[item.priority],
+                      )}
+                    >
+                      {item.priority}
+                    </span>
+                    <Lock className="size-3.5 shrink-0 text-foreground-muted" />
+                    <span
+                      data-testid="embed-card-status-unavailable"
+                      className="truncate text-xs text-foreground-muted"
+                    >
+                      {overlay.label || "无权查看或已变更"}
+                    </span>
+                  </div>
+                </div>
+              );
+            }
+
+            return (
+              <div
+                key={cardKey}
+                data-testid={`embed-card-item-${item.entityId}`}
+                data-card-state={overlay.state}
+                className={cn(
+                  "flex flex-col gap-1.5 rounded-lg border border-border-outline bg-background px-3 py-2.5 transition-opacity",
+                  overlay.muted && "opacity-70",
+                )}
+              >
+                <div className="flex items-start justify-between gap-2">
+                  <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+                    <span
+                      data-testid="embed-card-priority"
+                      className={cn(
+                        "inline-flex shrink-0 items-center rounded border px-1.5 py-0.5 font-mono text-[10px] font-semibold",
+                        CARD_PRIORITY_BADGE_CLASS[item.priority],
+                      )}
+                    >
+                      {item.priority}
+                    </span>
+                    <span className="min-w-0 truncate text-xs font-semibold text-foreground">
+                      {item.title}
+                    </span>
+                    {item.subtitle ? (
+                      <span className="truncate text-[11px] text-foreground-muted">
+                        · {item.subtitle}
+                      </span>
+                    ) : null}
+                  </div>
+                  <div className="flex shrink-0 items-center gap-1.5">
+                    {overlay.state === "done" ? (
+                      <span
+                        data-testid="embed-card-status-done"
+                        className="inline-flex items-center gap-0.5 rounded-full border border-success/30 bg-success/10 px-2 py-0.5 text-[10px] font-medium text-success"
+                      >
+                        {overlay.label || "✅ 已处理"}
+                      </span>
+                    ) : overlay.state === "reopened" ? (
+                      <span
+                        data-testid="embed-card-status-reopened"
+                        className="inline-flex items-center gap-0.5 rounded-full border border-warning/30 bg-warning/10 px-2 py-0.5 text-[10px] font-medium text-warning"
+                      >
+                        {overlay.label || "有新消息"}
+                      </span>
+                    ) : null}
+                  </div>
+                </div>
+
+                {item.reason ? (
+                  <p className="m-0 text-xs leading-relaxed text-foreground-secondary">
+                    {item.reason}
+                  </p>
+                ) : null}
+
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
+                  {item.nextStep ? (
+                    <span className="min-w-0 flex-1 text-[11px] text-foreground-muted">
+                      下一步：{item.nextStep}
+                    </span>
+                  ) : (
+                    <span className="flex-1" />
+                  )}
+                  {overlay.navigable ? (
+                    <Button
+                      type="button"
+                      variant={overlay.state === "done" ? "outline" : "primary"}
+                      size="xs"
+                      data-testid="embed-card-action-btn"
+                      onClick={() => onNavigate?.(item)}
+                      className="h-6 shrink-0 gap-1 px-2 text-[11px]"
+                    >
+                      <span>{item.actionLabel ?? "去处理 →"}</span>
+                      {!item.actionLabel?.includes("→") ? (
+                        <ArrowUpRight className="size-3" />
+                      ) : null}
+                    </Button>
+                  ) : null}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
+
+      {totalOmitted > 0 ? (
+        <div className="text-[11px] text-foreground-muted">
+          另有 {totalOmitted} 项低优先级事项已折叠，可直接在下方提问查看。
+        </div>
+      ) : null}
+    </div>
+  );
+});
+
+export function shouldAutoTriggerMorningBriefing(params: {
+  scopeType: EmbedScopeType;
+  sessionId: string | null;
+  partitionKey: string | null;
+  isViewingToday: boolean;
+  runs: readonly EmbedWorkspaceRunDto[];
+  eventCount: number;
+  attemptedKeys: ReadonlySet<string>;
+}): boolean {
+  if (params.scopeType !== "workspace") return false;
+  if (!params.isViewingToday) return false;
+  if (!params.sessionId || !params.partitionKey) return false;
+  if (params.eventCount > 0) return false;
+  if (params.runs.some((run) => run.kind === "morning_briefing")) return false;
+  const key = `${params.sessionId}:${params.partitionKey}`;
+  if (params.attemptedKeys.has(key)) return false;
+  return true;
+}
+
+export interface WorkspaceHistoryPanelProps {
+  items: readonly EmbedWorkspaceHistoryItem[];
+  activePartitionKey: string | null;
+  todayPartitionKey?: string | null;
+  loading: boolean;
+  variant: "desktop" | "mobile";
+  onSelectPartition: (partitionKey: string) => void;
+  onRefresh: () => void;
+}
+
+export function WorkspaceHistoryPanel({
+  items,
+  activePartitionKey,
+  todayPartitionKey,
+  loading,
+  variant,
+  onSelectPartition,
+  onRefresh,
+}: WorkspaceHistoryPanelProps): React.ReactElement {
+  const isDesktop = variant === "desktop";
+  return (
+    <aside
+      data-testid={
+        isDesktop
+          ? "embed-workspace-history-desktop"
+          : "embed-workspace-history-mobile"
+      }
+      aria-label="每日工作区历史"
+      className={
+        isDesktop
+          ? "hidden w-56 shrink-0 flex-col border-r border-border-outline bg-background-secondary/40 md:flex"
+          : "flex max-h-56 shrink-0 flex-col border-b border-border-outline bg-background-secondary/60 md:hidden"
+      }
+    >
+      <div className="flex shrink-0 items-center justify-between gap-2 border-b border-border-outline px-3 py-2">
+        <span className="flex items-center gap-1.5 text-xs font-semibold text-foreground">
+          <Calendar className="size-3.5 text-foreground-muted" />
+          <span>每日记录</span>
+        </span>
+        <IconButton
+          aria-label="刷新工作区历史"
+          variant="ghost"
+          size="icon-xs"
+          disabled={loading}
+          data-testid="embed-workspace-history-refresh"
+          onClick={onRefresh}
+        >
+          {loading ? (
+            <Spinner className="size-3" />
+          ) : (
+            <RefreshCw className="size-3" />
+          )}
+        </IconButton>
+      </div>
+      <div className="flex min-h-0 flex-1 flex-col gap-1 overflow-y-auto p-2">
+        {loading && items.length === 0 ? (
+          <div className="flex items-center gap-1.5 px-2 py-3 text-xs text-foreground-muted">
+            <Spinner className="size-3" />
+            <span>加载历史…</span>
+          </div>
+        ) : items.length === 0 ? (
+          <div
+            data-testid="embed-workspace-history-empty"
+            className="px-2 py-3 text-center text-xs text-foreground-muted"
+          >
+            暂无历史记录
+          </div>
+        ) : (
+          items.map((item) => {
+            const active = activePartitionKey === item.partitionKey;
+            const isToday =
+              todayPartitionKey !== undefined &&
+              todayPartitionKey !== null &&
+              item.partitionKey === todayPartitionKey;
+            return (
+              <UnstyledAction
+                key={`${item.partitionKey}-${item.sessionId}`}
+                data-testid={`embed-workspace-history-item-${item.partitionKey}`}
+                aria-current={active ? "page" : undefined}
+                onClick={() => onSelectPartition(item.partitionKey)}
+                className={cn(
+                  "flex w-full cursor-pointer flex-col gap-1 rounded-lg border px-2.5 py-2 text-left transition-colors",
+                  active
+                    ? "border-brand/40 bg-brand/8 text-foreground"
+                    : "border-transparent bg-transparent text-foreground-secondary hover:border-border-outline hover:bg-surface",
+                )}
+              >
+                <div className="flex items-center justify-between gap-1.5">
+                  <span className="font-mono text-xs font-medium">
+                    {item.partitionKey}
+                  </span>
+                  {isToday ? (
+                    <Badge variant="brand" size="sm">
+                      今日
+                    </Badge>
+                  ) : null}
+                </div>
+                <div className="flex flex-wrap items-center gap-1.5 text-[10px] text-foreground-muted">
+                  {item.hasMorningBriefing ? <span>晨报</span> : null}
+                  {item.hasEveningSummary ? <span>· 日终</span> : null}
+                  <span>{item.turnCount} 轮对话</span>
+                </div>
+              </UnstyledAction>
+            );
+          })
+        )}
+      </div>
+    </aside>
+  );
 }
 
 /**
  * Inspect a DOM click target (or its ancestor) for a validated
- * `data-testid="embed-kitik-jump-link"` pill button and return its structured
- * Kitik navigation payload, or `null` if not a valid jump pill.
+ * `data-testid="embed-kitik-jump-link"` or `data-testid="embed-kitik-customer-link"`
+ * pill button and return its structured Kitik navigation payload, or `null` if invalid.
  */
 export function extractKitikNavigateFromElement(
   target: EventTarget | null,
@@ -861,12 +1274,33 @@ export function extractKitikNavigateFromElement(
   const el = target as {
     closest?: (selector: string) => { getAttribute: (name: string) => string | null } | null;
   } | null;
-  const button = el?.closest?.('[data-testid="embed-kitik-jump-link"]') ?? null;
+  const button =
+    el?.closest?.('[data-testid="embed-kitik-customer-link"]') ??
+    el?.closest?.('[data-testid="embed-kitik-jump-link"]') ??
+    null;
   if (!button) return null;
-  const messageId = button.getAttribute("data-message-id")?.trim() ?? "";
-  if (!KITIK_MESSAGE_ID_RE.test(messageId)) return null;
+
   const channel = button.getAttribute("data-channel")?.trim() || undefined;
   const threadId = button.getAttribute("data-thread-id")?.trim() || undefined;
+
+  const customerId = button.getAttribute("data-customer-id")?.trim() ?? "";
+  if (customerId) {
+    if (
+      customerId === FORBIDDEN_MAGIC_ALL_ID ||
+      !KITIK_MESSAGE_ID_RE.test(customerId)
+    ) {
+      return null;
+    }
+    return {
+      target: "customer",
+      customerId,
+      ...(channel !== undefined ? { channel } : {}),
+      ...(threadId !== undefined ? { threadId } : {}),
+    };
+  }
+
+  const messageId = button.getAttribute("data-message-id")?.trim() ?? "";
+  if (!KITIK_MESSAGE_ID_RE.test(messageId)) return null;
   return {
     target: "message",
     messageId,
@@ -1082,7 +1516,9 @@ const MarkdownProseWithInlineOutputs = React.memo(
       finalHtml && finalHtml.includes('data-testid="embed-output-link"'),
     );
     const hasKitikJumpLinks = Boolean(
-      finalHtml && finalHtml.includes('data-testid="embed-kitik-jump-link"'),
+      finalHtml &&
+        (finalHtml.includes('data-testid="embed-kitik-jump-link"') ||
+          finalHtml.includes('data-testid="embed-kitik-customer-link"')),
     );
 
     const handleClick = React.useCallback(
@@ -1139,61 +1575,86 @@ export const AssistantMarkdownContent = React.memo(
     text,
     embedOutputsResolver,
     onKitikNavigate,
+    hostStatusMap,
+    onCardNavigate,
+    onRetryBriefing,
   }: AssistantMarkdownContentProps) {
-    const segments = React.useMemo(() => splitMarkdownCodeBlocks(text), [text]);
+    const topSegments = React.useMemo(
+      () => splitMessageWithOffdeskCards(text),
+      [text],
+    );
 
     return (
       <div className="flex min-w-0 flex-col gap-1">
-        {segments.map((segment, index) => {
-          if (segment.kind === "code") {
+        {topSegments.map((topSeg, topIdx) => {
+          if (topSeg.type === "cards") {
             return (
-              <CodeBlockCard
-                key={`code-${index}`}
-                lang={segment.lang}
-                code={segment.code}
+              <OffdeskCardsBlockView
+                key={`cards-${topIdx}`}
+                block={topSeg.block}
+                hostStatusMap={hostStatusMap}
+                onNavigate={onCardNavigate}
+                onRetry={onRetryBriefing}
               />
             );
           }
 
-          if (!embedOutputsResolver) {
-            return (
-              <MarkdownProseWithInlineOutputs
-                key={`prose-${index}`}
-                content={segment.content}
-                onKitikNavigate={onKitikNavigate}
-              />
-            );
-          }
-
-          const subSegments = splitProseWithEmbedOutputImages(
-            segment.content,
-            embedOutputsResolver.matchOutputName,
-          );
-
+          const segments = splitMarkdownCodeBlocks(topSeg.text);
           return (
-            <React.Fragment key={`prose-group-${index}`}>
-              {subSegments.map((sub, subIndex) => {
-                if (sub.kind === "output-image") {
+            <React.Fragment key={`prose-sec-${topIdx}`}>
+              {segments.map((segment, index) => {
+                if (segment.kind === "code") {
                   return (
-                    <EmbedInlineOutputImageCard
-                      key={`img-${index}-${subIndex}-${sub.outputName}`}
-                      outputName={sub.outputName}
-                      alt={sub.alt}
-                      title={sub.title}
-                      state={embedOutputsResolver.getState(sub.outputName)}
-                      ensureLoaded={embedOutputsResolver.ensureLoaded}
-                      onPreview={embedOutputsResolver.onPreview}
-                      onDownload={embedOutputsResolver.onDownload}
+                    <CodeBlockCard
+                      key={`code-${topIdx}-${index}`}
+                      lang={segment.lang}
+                      code={segment.code}
                     />
                   );
                 }
+
+                if (!embedOutputsResolver) {
+                  return (
+                    <MarkdownProseWithInlineOutputs
+                      key={`prose-${topIdx}-${index}`}
+                      content={segment.content}
+                      onKitikNavigate={onKitikNavigate}
+                    />
+                  );
+                }
+
+                const subSegments = splitProseWithEmbedOutputImages(
+                  segment.content,
+                  embedOutputsResolver.matchOutputName,
+                );
+
                 return (
-                  <MarkdownProseWithInlineOutputs
-                    key={`prose-${index}-${subIndex}`}
-                    content={sub.content}
-                    embedOutputsResolver={embedOutputsResolver}
-                    onKitikNavigate={onKitikNavigate}
-                  />
+                  <React.Fragment key={`prose-group-${topIdx}-${index}`}>
+                    {subSegments.map((sub, subIndex) => {
+                      if (sub.kind === "output-image") {
+                        return (
+                          <EmbedInlineOutputImageCard
+                            key={`img-${topIdx}-${index}-${subIndex}-${sub.outputName}`}
+                            outputName={sub.outputName}
+                            alt={sub.alt}
+                            title={sub.title}
+                            state={embedOutputsResolver.getState(sub.outputName)}
+                            ensureLoaded={embedOutputsResolver.ensureLoaded}
+                            onPreview={embedOutputsResolver.onPreview}
+                            onDownload={embedOutputsResolver.onDownload}
+                          />
+                        );
+                      }
+                      return (
+                        <MarkdownProseWithInlineOutputs
+                          key={`prose-${topIdx}-${index}-${subIndex}`}
+                          content={sub.content}
+                          embedOutputsResolver={embedOutputsResolver}
+                          onKitikNavigate={onKitikNavigate}
+                        />
+                      );
+                    })}
+                  </React.Fragment>
                 );
               })}
             </React.Fragment>
@@ -1252,6 +1713,15 @@ export interface EmbedTopBarProps {
   onOpenConsult: () => void;
   onToggleFiles: () => void;
   onNewChat: () => void;
+  /** Workspace mode extensions (optional; entity mode stays 100% unchanged). */
+  isWorkspaceMode?: boolean;
+  readOnlyBadge?: boolean;
+  partitionKey?: string | null;
+  historyOpen?: boolean;
+  onToggleHistory?: () => void;
+  onTriggerEveningSummary?: () => void;
+  eveningSummaryBusy?: boolean;
+  eveningSummaryDisabled?: boolean;
 }
 
 export function EmbedTopBar({
@@ -1266,6 +1736,14 @@ export function EmbedTopBar({
   onOpenConsult,
   onToggleFiles,
   onNewChat,
+  isWorkspaceMode = false,
+  readOnlyBadge = false,
+  partitionKey,
+  historyOpen = false,
+  onToggleHistory,
+  onTriggerEveningSummary,
+  eveningSummaryBusy = false,
+  eveningSummaryDisabled = false,
 }: EmbedTopBarProps): React.ReactElement {
   return (
     <header
@@ -1273,6 +1751,20 @@ export function EmbedTopBar({
       className="flex shrink-0 items-center justify-between gap-1.5 border-b border-border-outline bg-background-secondary/80 px-2 py-1.5 min-[420px]:gap-2 min-[420px]:px-3 min-[420px]:py-2"
     >
       <div className="flex min-w-0 items-center gap-1.5 min-[420px]:gap-2">
+        {isWorkspaceMode && onToggleHistory ? (
+          <Button
+            type="button"
+            variant={historyOpen ? "secondary" : "outline"}
+            size="xs"
+            onClick={onToggleHistory}
+            aria-expanded={historyOpen}
+            data-testid="embed-workspace-history-btn"
+            className={EMBED_TOPBAR_ACTION_BTN_CLASS}
+          >
+            <History className="size-3" />
+            <span>历史</span>
+          </Button>
+        ) : null}
         <span
           data-testid="embed-header-status-pill"
           className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap"
@@ -1289,9 +1781,24 @@ export function EmbedTopBar({
           data-testid="embed-header-customer"
           className="hidden min-w-0 truncate text-sm font-semibold text-foreground min-[480px]:inline"
         >
-          {customerLabel}
+          {isWorkspaceMode
+            ? partitionKey
+              ? `工作区 · ${partitionKey}`
+              : "今日工作区"
+            : customerLabel}
         </span>
-        {channel ? (
+        {isWorkspaceMode && readOnlyBadge ? (
+          <Badge
+            variant="neutral"
+            size="sm"
+            data-testid="embed-workspace-readonly-badge"
+            className="shrink-0 gap-1 text-[10px]"
+          >
+            <Lock className="size-2.5" />
+            <span>只读</span>
+          </Badge>
+        ) : null}
+        {!isWorkspaceMode && channel ? (
           <Badge
             variant="neutral"
             size="sm"
@@ -1306,7 +1813,25 @@ export function EmbedTopBar({
         data-testid="embed-top-bar-actions"
         className="flex shrink-0 items-center gap-1 min-[480px]:gap-1.5"
       >
-        {showConsult ? (
+        {isWorkspaceMode && onTriggerEveningSummary ? (
+          <Button
+            type="button"
+            variant="outline"
+            size="xs"
+            disabled={eveningSummaryDisabled || eveningSummaryBusy}
+            onClick={onTriggerEveningSummary}
+            data-testid="embed-workspace-evening-btn"
+            className={EMBED_TOPBAR_ACTION_BTN_CLASS}
+          >
+            {eveningSummaryBusy ? (
+              <Spinner className="size-3" />
+            ) : (
+              <Sunset className="size-3" />
+            )}
+            <span>日终总结</span>
+          </Button>
+        ) : null}
+        {!isWorkspaceMode && showConsult ? (
           <Button
             type="button"
             variant="outline"
@@ -1326,18 +1851,20 @@ export function EmbedTopBar({
             onToggle={onToggleFiles}
           />
         ) : null}
-        <Button
-          type="button"
-          variant="outline"
-          size="xs"
-          disabled={newChatDisabled}
-          onClick={onNewChat}
-          data-testid="embed-new-chat-btn"
-          className={EMBED_TOPBAR_ACTION_BTN_CLASS}
-        >
-          <RefreshCw className="size-3" />
-          <span>新对话</span>
-        </Button>
+        {!isWorkspaceMode ? (
+          <Button
+            type="button"
+            variant="outline"
+            size="xs"
+            disabled={newChatDisabled}
+            onClick={onNewChat}
+            data-testid="embed-new-chat-btn"
+            className={EMBED_TOPBAR_ACTION_BTN_CLASS}
+          >
+            <RefreshCw className="size-3" />
+            <span>新对话</span>
+          </Button>
+        ) : null}
       </div>
     </header>
   );
@@ -1832,16 +2359,58 @@ export function EmbedChatShell(): React.ReactElement {
   const [authExpired, setAuthExpired] = React.useState(false);
   const [authError, setAuthError] = React.useState<string | null>(null);
 
-  const [context, setContext] = React.useState<EmbedCustomerContext | null>(() =>
-    initialParams.customer
-      ? {
-          customerId: initialParams.customer,
-          customerName: initialParams.customerName ?? undefined,
-          threadId: initialParams.thread ?? undefined,
-          channel: initialParams.channel ?? undefined,
-        }
-      : null,
+  const [context, setContext] = React.useState<EmbedCustomerContext | null>(() => {
+    if (initialParams.scopeType === "workspace") {
+      return {
+        scopeType: "workspace",
+        customerId: "",
+        entityType: initialParams.entityType ?? "workspace",
+        partitionKey: initialParams.partitionKey ?? undefined,
+        businessTimezone: initialParams.businessTimezone ?? undefined,
+      };
+    }
+    const initialCustomer =
+      initialParams.customer && initialParams.customer !== FORBIDDEN_MAGIC_ALL_ID
+        ? initialParams.customer
+        : initialParams.entityId && initialParams.entityId !== FORBIDDEN_MAGIC_ALL_ID
+          ? initialParams.entityId
+          : null;
+    if (initialCustomer) {
+      return {
+        scopeType: "entity",
+        customerId: initialCustomer,
+        customerName: initialParams.customerName ?? undefined,
+        entityType: initialParams.entityType ?? undefined,
+        entityId: initialParams.entityId ?? undefined,
+        threadId: initialParams.thread ?? undefined,
+        channel: initialParams.channel ?? undefined,
+      };
+    }
+    return null;
+  });
+
+  // Workspace mode & live host status overlay state (ODK-621)
+  const [workspaceHistory, setWorkspaceHistory] = React.useState<
+    EmbedWorkspaceHistoryItem[]
+  >([]);
+  const [workspaceHistoryLoading, setWorkspaceHistoryLoading] =
+    React.useState(false);
+  const [workspaceHistoryOpen, setWorkspaceHistoryOpen] = React.useState(true);
+  const [selectedPartitionKey, setSelectedPartitionKey] = React.useState<
+    string | null
+  >(initialParams.partitionKey);
+  const [resolvedPartitionKey, setResolvedPartitionKey] = React.useState<
+    string | null
+  >(initialParams.partitionKey);
+  const [todayPartitionKey, setTodayPartitionKey] = React.useState<string | null>(
+    null,
   );
+  const [workspaceFallbackBlock, setWorkspaceFallbackBlock] =
+    React.useState<OffdeskCardsBlock | null>(null);
+  const [eveningSummaryBusy, setEveningSummaryBusy] = React.useState(false);
+  const [hostStatusMap, setHostStatusMap] = React.useState<
+    Record<string, HostEntityStatusEntry>
+  >({});
 
   const [sessionId, setSessionId] = React.useState<string | null>(null);
   const [resolvedCustomerName, setResolvedCustomerName] = React.useState<
@@ -1933,6 +2502,12 @@ export function EmbedChatShell(): React.ReactElement {
   const userManuallySelectedViewRef = React.useRef(false);
   const draftRef = React.useRef("");
   const ownEventsLenRef = React.useRef(0);
+  const isWorkspaceModeRef = React.useRef(
+    initialParams.scopeType === "workspace",
+  );
+  const autoBriefingAttemptedRef = React.useRef<Set<string>>(new Set());
+  const statusQueryCounterRef = React.useRef(0);
+  const visibleStatusEntitiesRef = React.useRef<EmbedQueryStatusEntity[]>([]);
   const blobCacheRef = React.useRef<EmbedOutputBlobCache | null>(null);
   if (blobCacheRef.current === null) {
     blobCacheRef.current = new EmbedOutputBlobCache();
@@ -1966,6 +2541,7 @@ export function EmbedChatShell(): React.ReactElement {
   }, []);
 
   const notifyCustomerAccessExpired = React.useCallback((cid: string) => {
+    if (isWorkspaceModeRef.current || !cid) return;
     const currentTok = customerTokensRef.current[cid] ?? "";
     const key = `${cid}:${currentTok}`;
     if (lastExpiredNotifyKeyRef.current === key) return;
@@ -1976,6 +2552,20 @@ export function EmbedChatShell(): React.ReactElement {
       allowedOriginsRef.current,
     );
   }, []);
+
+  const queryHostEntityStatuses = React.useCallback(
+    (entities: readonly EmbedQueryStatusEntity[]) => {
+      if (entities.length === 0) return;
+      statusQueryCounterRef.current += 1;
+      const requestId = `qs_${statusQueryCounterRef.current}_${Date.now()}`;
+      sendEmbedQueryStatus(
+        { requestId, entities },
+        parentOriginRef.current,
+        allowedOriginsRef.current,
+      );
+    },
+    [],
+  );
 
   const revokeAllBlobs = React.useCallback(() => {
     blobCacheRef.current?.clear();
@@ -2005,14 +2595,45 @@ export function EmbedChatShell(): React.ReactElement {
     });
   }, []);
 
-  // Listen to Kitik -> Offdesk bridge:
+  // Listen to Host/Kitik -> Offdesk bridge:
   // - Web iframe: window `message` listener with strict `isAllowedEmbedOrigin` check (zero weakening).
-  // - Native React Native WebView (top-level only): `window.__kitikReceiveNativeMessage`.
+  // - Native React Native WebView (top-level only): `window.__kitikReceiveNativeMessage` & `window.__offdeskReceiveNativeMessage`.
   React.useEffect(() => {
-    const applyKitikContext = (parsed: KitikContextMessage) => {
+    const applyHostContext = (parsed: KitikContextMessage) => {
       if (parsed.theme) {
         setEmbedTheme(parsed.theme);
       }
+
+      const nextScope: EmbedScopeType =
+        parsed.scopeType === "workspace" ? "workspace" : "entity";
+
+      if (nextScope === "workspace") {
+        isWorkspaceModeRef.current = true;
+        if (parsed.partitionKey !== undefined) {
+          setSelectedPartitionKey(parsed.partitionKey);
+        }
+        setContext((prev) => {
+          if (
+            prev &&
+            prev.scopeType === "workspace" &&
+            prev.entityType === (parsed.entityType ?? "workspace") &&
+            prev.partitionKey === parsed.partitionKey &&
+            prev.businessTimezone === parsed.businessTimezone
+          ) {
+            return prev;
+          }
+          return {
+            scopeType: "workspace",
+            customerId: "",
+            entityType: parsed.entityType ?? "workspace",
+            partitionKey: parsed.partitionKey,
+            businessTimezone: parsed.businessTimezone,
+          };
+        });
+        return;
+      }
+
+      isWorkspaceModeRef.current = false;
 
       if (parsed.customerAccessToken) {
         const prevToken = customerTokensRef.current[parsed.customerId];
@@ -2040,31 +2661,52 @@ export function EmbedChatShell(): React.ReactElement {
       setContext((prev) => {
         if (
           prev &&
+          prev.scopeType === "entity" &&
           prev.customerId === parsed.customerId &&
           prev.customerName === parsed.customerName &&
+          prev.entityType === parsed.entityType &&
+          prev.entityId === parsed.entityId &&
           prev.threadId === parsed.threadId &&
           prev.channel === parsed.channel
         ) {
           return prev;
         }
         return {
+          scopeType: "entity",
           customerId: parsed.customerId,
           customerName: parsed.customerName,
+          entityType: parsed.entityType,
+          entityId: parsed.entityId,
           threadId: parsed.threadId,
           channel: parsed.channel,
         };
       });
     };
 
+    const handleInboundHostMessage = (parsed: HostInboundMessage) => {
+      if (parsed.type === "host:entity_updated") {
+        // Hint only: NEVER mutate local card status directly. Immediately re-query authoritative status!
+        queryHostEntityStatuses([
+          { entityType: parsed.entityType, entityId: parsed.entityId },
+        ]);
+        return;
+      }
+      if (parsed.type === "host:status_result") {
+        setHostStatusMap((prev) => mergeHostStatusMap(prev, parsed.statuses));
+        return;
+      }
+      applyHostContext(parsed);
+    };
+
     const handleMessage = (event: MessageEvent) => {
       if (!isAllowedEmbedOrigin(event.origin, allowedOriginsRef.current)) {
         return;
       }
-      const parsed = parseKitikContextMessage(event.data);
+      const parsed = parseHostInboundMessage(event.data);
       if (!parsed) return;
 
       parentOriginRef.current = event.origin;
-      applyKitikContext(parsed);
+      handleInboundHostMessage(parsed);
     };
 
     window.addEventListener("message", handleMessage);
@@ -2072,11 +2714,13 @@ export function EmbedChatShell(): React.ReactElement {
     let receiveNative: ((raw: unknown) => void) | null = null;
     if (isReactNativeWebViewHost(window)) {
       receiveNative = (raw: unknown) => {
-        const parsed = parseNativeKitikContextMessage(raw);
+        const parsed =
+          parseNativeHostMessage(raw) ?? parseNativeKitikContextMessage(raw);
         if (!parsed) return;
-        applyKitikContext(parsed);
+        handleInboundHostMessage(parsed);
       };
       window.__kitikReceiveNativeMessage = receiveNative;
+      window.__offdeskReceiveNativeMessage = receiveNative;
     }
 
     return () => {
@@ -2087,8 +2731,14 @@ export function EmbedChatShell(): React.ReactElement {
       ) {
         delete window.__kitikReceiveNativeMessage;
       }
+      if (
+        receiveNative &&
+        window.__offdeskReceiveNativeMessage === receiveNative
+      ) {
+        delete window.__offdeskReceiveNativeMessage;
+      }
     };
-  }, []);
+  }, [queryHostEntityStatuses]);
 
   // Initial auth bootstrap: redeem ?code= once, strip code from URL, send offdesk:ready
   React.useEffect(() => {
@@ -2223,17 +2873,49 @@ export function EmbedChatShell(): React.ReactElement {
     [notifyCustomerAccessExpired],
   );
 
-  // Resolve customer session & subscribe to SSE when customerId or forceNew changes
-  const customerId = context?.customerId ?? null;
+  // Resolve entity OR workspace session & subscribe to SSE when scope/target changes
+  const scopeType: EmbedScopeType = context?.scopeType ?? "entity";
+  const isWorkspaceMode = scopeType === "workspace";
+  const customerId = !isWorkspaceMode && context?.customerId ? context.customerId : null;
+  const hasActiveScope = isWorkspaceMode || Boolean(customerId);
   const customerName = context?.customerName;
   const threadId = context?.threadId;
   const channel = context?.channel;
-  const activeCustomerToken = customerId
-    ? (customerTokensByCustomer[customerId] ?? null)
-    : null;
+  const entityType = context?.entityType;
+  const entityId = context?.entityId;
+  const businessTimezone = context?.businessTimezone;
+  const activePartitionRequest = isWorkspaceMode
+    ? (selectedPartitionKey ?? context?.partitionKey ?? undefined)
+    : undefined;
+  const activeCustomerToken =
+    !isWorkspaceMode && customerId
+      ? (customerTokensByCustomer[customerId] ?? null)
+      : null;
 
   React.useEffect(() => {
-    if (!authReady || authExpired || !customerId) {
+    isWorkspaceModeRef.current = isWorkspaceMode;
+  }, [isWorkspaceMode]);
+
+  const refreshWorkspaceHistory = React.useCallback(async () => {
+    if (!authReady || authExpired || !isWorkspaceModeRef.current) return;
+    setWorkspaceHistoryLoading(true);
+    try {
+      const items = await listEmbedWorkspaceHistory(14);
+      setWorkspaceHistory(items);
+    } catch {
+      // Non-fatal: keep existing history list
+    } finally {
+      setWorkspaceHistoryLoading(false);
+    }
+  }, [authExpired, authReady]);
+
+  React.useEffect(() => {
+    if (!authReady || authExpired || !isWorkspaceMode) return;
+    void refreshWorkspaceHistory();
+  }, [authExpired, authReady, isWorkspaceMode, refreshWorkspaceHistory]);
+
+  React.useEffect(() => {
+    if (!authReady || authExpired || !hasActiveScope) {
       return;
     }
 
@@ -2263,6 +2945,7 @@ export function EmbedChatShell(): React.ReactElement {
     setPendingContinueFrom(null);
     setOwnLastActivityAt(null);
     setResolvedCustomerName(null);
+    setWorkspaceFallbackBlock(null);
     setConsultOpen(false);
     setConsultTargets([]);
     setConsults([]);
@@ -2273,24 +2956,43 @@ export function EmbedChatShell(): React.ReactElement {
     setLoadingSession(true);
     setSessionStatus("loading");
 
-    const shouldForceNew = forceNewCounter > 0;
-    const customerToken = customerTokensRef.current[customerId] ?? null;
-    lastResolvedTokenRef.current[customerId] = customerToken;
+    const shouldForceNew = !isWorkspaceMode && forceNewCounter > 0;
+    const customerToken =
+      !isWorkspaceMode && customerId
+        ? (customerTokensRef.current[customerId] ?? null)
+        : null;
+    if (!isWorkspaceMode && customerId) {
+      lastResolvedTokenRef.current[customerId] = customerToken;
+    }
+
+    const resolveReq = isWorkspaceMode
+      ? {
+          scopeType: "workspace" as const,
+          entityType: entityType ?? "workspace",
+          ...(activePartitionRequest ? { partitionKey: activePartitionRequest } : {}),
+          ...(businessTimezone ? { businessTimezone } : {}),
+        }
+      : {
+          customerId: customerId!,
+          ...(entityType ? { entityType } : {}),
+          ...(entityId ? { entityId } : {}),
+          customerName,
+          threadId,
+          channel,
+          ...(shouldForceNew ? { forceNew: true } : {}),
+        };
+
+    const briefingAbortController = new AbortController();
+    let briefingTimeoutId: ReturnType<typeof setTimeout> | null = null;
 
     void resolveEmbedSession(
-      {
-        customerId,
-        customerName,
-        threadId,
-        channel,
-        ...(shouldForceNew ? { forceNew: true } : {}),
-      },
-      { customerAccessToken: customerToken },
+      resolveReq,
+      isWorkspaceMode ? undefined : { customerAccessToken: customerToken },
     )
       .then((res) => {
         if (resolveReqIdRef.current !== reqId) return;
         const initialEvents = res.events ?? [];
-        const nextPeers = res.peerSessions ?? [];
+        const nextPeers = isWorkspaceMode ? [] : (res.peerSessions ?? []);
         setSessionId(res.sessionId);
         setResolvedCustomerName(res.customerName?.trim() || null);
         setSessionStatus(res.status || "idle");
@@ -2302,31 +3004,105 @@ export function EmbedChatShell(): React.ReactElement {
         maxSeqRef.current = highestSeq;
         setLoadingSession(false);
 
-        if (res.customerAccessExpired) {
-          notifyCustomerAccessExpired(customerId);
-        }
+        if (isWorkspaceMode) {
+          const nextPartition =
+            res.partitionKey ?? activePartitionRequest ?? null;
+          setResolvedPartitionKey(nextPartition);
+          let resolvedToday = todayPartitionKey;
+          if (!activePartitionRequest && nextPartition) {
+            resolvedToday = nextPartition;
+            setTodayPartitionKey(nextPartition);
+          }
+          const isViewingToday =
+            !activePartitionRequest ||
+            (resolvedToday !== null && nextPartition === resolvedToday);
+          const runs = res.workspaceRuns ?? [];
 
-        const defaultView = resolveDefaultActiveView(initialEvents, nextPeers, {
-          forceNew: shouldForceNew,
-        });
-        if (defaultView.mode === "peer") {
-          setActivePeerSessionId(defaultView.peerSessionId);
-          setPeerStatus(nextPeers[0]?.status || "idle");
+          if (
+            shouldAutoTriggerMorningBriefing({
+              scopeType: "workspace",
+              sessionId: res.sessionId,
+              partitionKey: nextPartition,
+              isViewingToday,
+              runs,
+              eventCount: initialEvents.length,
+              attemptedKeys: autoBriefingAttemptedRef.current,
+            }) &&
+            nextPartition
+          ) {
+            autoBriefingAttemptedRef.current.add(
+              `${res.sessionId}:${nextPartition}`,
+            );
+            briefingTimeoutId = setTimeout(() => {
+              briefingAbortController.abort();
+            }, 25_000);
+            void triggerEmbedWorkspaceRun(
+              {
+                sessionId: res.sessionId,
+                kind: "morning_briefing",
+                partitionKey: nextPartition,
+                ...(businessTimezone ? { businessTimezone } : {}),
+                trigger: "on_first_open",
+              },
+              { signal: briefingAbortController.signal },
+            )
+              .then((runRes) => {
+                if (briefingTimeoutId) clearTimeout(briefingTimeoutId);
+                if (resolveReqIdRef.current !== reqId) return;
+                if (runRes.fallback) {
+                  setWorkspaceFallbackBlock(
+                    buildFallbackBriefingBlock(runRes.fallbackReason ?? undefined),
+                  );
+                } else if (runRes.triggered) {
+                  setSessionStatus("working");
+                }
+                void refreshWorkspaceHistory();
+              })
+              .catch((err) => {
+                if (briefingTimeoutId) clearTimeout(briefingTimeoutId);
+                if (resolveReqIdRef.current !== reqId) return;
+                const reason =
+                  err instanceof Error && err.name === "AbortError"
+                    ? "晨报生成超时，请直接提问或稍后重试。"
+                    : err instanceof Error
+                      ? err.message
+                      : undefined;
+                setWorkspaceFallbackBlock(buildFallbackBriefingBlock(reason));
+              });
+          } else {
+            void refreshWorkspaceHistory();
+          }
         } else {
-          setActivePeerSessionId(null);
-        }
+          if (res.customerAccessExpired && customerId) {
+            notifyCustomerAccessExpired(customerId);
+          }
 
-        // Load read-only consult targets quietly (non-fatal on older Hubs)
-        void listEmbedConsultTargets(res.sessionId)
-          .then((tRes) => {
-            if (resolveReqIdRef.current !== reqId) return;
-            const list = tRes.targets ?? [];
-            setConsultTargets(list);
-            setConsultTargetHandle(list[0]?.handle ?? "");
-          })
-          .catch(() => {
-            if (resolveReqIdRef.current === reqId) setConsultTargets([]);
-          });
+          const defaultView = resolveDefaultActiveView(
+            initialEvents,
+            nextPeers,
+            {
+              forceNew: shouldForceNew,
+            },
+          );
+          if (defaultView.mode === "peer") {
+            setActivePeerSessionId(defaultView.peerSessionId);
+            setPeerStatus(nextPeers[0]?.status || "idle");
+          } else {
+            setActivePeerSessionId(null);
+          }
+
+          // Load read-only consult targets quietly (non-fatal on older Hubs)
+          void listEmbedConsultTargets(res.sessionId)
+            .then((tRes) => {
+              if (resolveReqIdRef.current !== reqId) return;
+              const list = tRes.targets ?? [];
+              setConsultTargets(list);
+              setConsultTargetHandle(list[0]?.handle ?? "");
+            })
+            .catch(() => {
+              if (resolveReqIdRef.current === reqId) setConsultTargets([]);
+            });
+        }
 
         const unsub = subscribeEmbedEvents(res.sessionId, highestSeq, {
           onEvent: (incoming) => {
@@ -2334,12 +3110,18 @@ export function EmbedChatShell(): React.ReactElement {
             if (incoming.seq <= maxSeqRef.current) return;
             maxSeqRef.current = incoming.seq;
             setEvents((prev) => [...prev, incoming]);
+            if (incoming.event.type === "agent_message_chunk") {
+              setWorkspaceFallbackBlock(null);
+            }
             if (incoming.event.type === "user_message") {
               setOwnLastActivityAt(Date.now());
             } else if (incoming.event.type === "turn_ended") {
               setSessionStatus("idle");
               setOwnLastActivityAt(Date.now());
               void refreshOutputs(res.sessionId);
+              if (isWorkspaceModeRef.current) {
+                void refreshWorkspaceHistory();
+              }
             } else if (
               incoming.event.type === "agent_message_chunk" ||
               incoming.event.type === "thought_chunk" ||
@@ -2378,26 +3160,50 @@ export function EmbedChatShell(): React.ReactElement {
         setLoadingSession(false);
         setSessionStatus("error");
         setSessionError(
-          err instanceof Error ? err.message : "加载客户会话失败",
+          err instanceof Error
+            ? err.message
+            : isWorkspaceMode
+              ? "加载工作区会话失败"
+              : "加载客户会话失败",
         );
       });
 
     return () => {
+      if (briefingTimeoutId) clearTimeout(briefingTimeoutId);
+      briefingAbortController.abort();
       if (resolveReqIdRef.current === reqId) {
         unsubscribeRef.current?.();
         unsubscribeRef.current = null;
       }
     };
-    // We intentionally only re-resolve on customerId or explicit forceNewCounter!
+    // We intentionally only re-resolve on scopeType/customerId/partitionKey/forceNewCounter!
     // Metadata updates (customerName/threadId/channel) are forwarded with turns,
     // and async customerAccessToken refreshes are handled seamlessly below without wiping draft.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [authReady, authExpired, customerId, forceNewCounter, notifyCustomerAccessExpired, refreshOutputs, revokeAllBlobs]);
+  }, [
+    authReady,
+    authExpired,
+    scopeType,
+    customerId,
+    activePartitionRequest,
+    forceNewCounter,
+    notifyCustomerAccessExpired,
+    refreshOutputs,
+    refreshWorkspaceHistory,
+    revokeAllBlobs,
+  ]);
 
   // Seamlessly refresh peerSessions when a fresh customerAccessToken arrives for the active customer
   // without wiping the user's draft input or resetting their own active SSE stream.
   React.useEffect(() => {
-    if (!authReady || authExpired || !customerId || !activeCustomerToken || !sessionId) {
+    if (
+      !authReady ||
+      authExpired ||
+      isWorkspaceMode ||
+      !customerId ||
+      !activeCustomerToken ||
+      !sessionId
+    ) {
       return;
     }
     if (lastResolvedTokenRef.current[customerId] === activeCustomerToken) {
@@ -2722,6 +3528,55 @@ export function EmbedChatShell(): React.ReactElement {
     () => buildEmbedChatItems(viewedEvents),
     [viewedEvents],
   );
+
+  // Collect entities across visible assistant messages (offdesk-cards + kitik://customer links)
+  // for live authoritative host status overlay queries.
+  const visibleStatusEntities = React.useMemo(() => {
+    const markdowns: string[] = [];
+    for (const item of chatItems) {
+      if (item.kind === "assistant" && item.text) {
+        markdowns.push(item.text);
+      }
+    }
+    return collectQueryStatusEntities(markdowns);
+  }, [chatItems]);
+
+  const visibleStatusEntitiesKey = React.useMemo(
+    () =>
+      visibleStatusEntities
+        .map(
+          (e) =>
+            `${e.entityType}:${e.entityId}:${e.since ?? ""}:${e.issueVersion ?? ""}`,
+        )
+        .join("|"),
+    [visibleStatusEntities],
+  );
+
+  React.useEffect(() => {
+    visibleStatusEntitiesRef.current = visibleStatusEntities;
+  }, [visibleStatusEntities]);
+
+  // Live Status Query Trigger 1: initial render & when new messages with cards/customer links arrive
+  React.useEffect(() => {
+    if (!authReady || authExpired || visibleStatusEntities.length === 0) return;
+    queryHostEntityStatuses(visibleStatusEntities);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [authReady, authExpired, visibleStatusEntitiesKey, queryHostEntityStatuses]);
+
+  // Live Status Query Trigger 2: re-query authoritative status when document becomes visible
+  React.useEffect(() => {
+    if (typeof document === "undefined") return;
+    const handleVisibilityChange = () => {
+      if (document.visibilityState !== "visible") return;
+      if (visibleStatusEntitiesRef.current.length === 0) return;
+      queryHostEntityStatuses(visibleStatusEntitiesRef.current);
+    };
+    document.addEventListener("visibilitychange", handleVisibilityChange);
+    return () => {
+      document.removeEventListener("visibilitychange", handleVisibilityChange);
+    };
+  }, [queryHostEntityStatuses]);
+
   const ownTurnCount = React.useMemo(
     () => computeOwnTurnCount(events),
     [events],
@@ -2747,11 +3602,20 @@ export function EmbedChatShell(): React.ReactElement {
   const scrollConversationKey = React.useMemo(
     () =>
       buildEmbedScrollConversationKey({
-        customerId,
+        customerId: isWorkspaceMode
+          ? `workspace:${resolvedPartitionKey ?? activePartitionRequest ?? ""}`
+          : customerId,
         viewedSessionId,
         activePeerSessionId,
       }),
-    [activePeerSessionId, customerId, viewedSessionId],
+    [
+      activePartitionRequest,
+      activePeerSessionId,
+      customerId,
+      isWorkspaceMode,
+      resolvedPartitionKey,
+      viewedSessionId,
+    ],
   );
   const lastViewedEventSeq =
     viewedEvents.length > 0 ? viewedEvents[viewedEvents.length - 1]!.seq : 0;
@@ -3389,11 +4253,26 @@ export function EmbedChatShell(): React.ReactElement {
 
   const handleKitikNavigate = React.useCallback(
     (nav: ParsedKitikUri) => {
+      if (nav.target === "customer") {
+        sendEmbedNavigate(
+          {
+            target: "customer",
+            customerId: nav.customerId,
+            targetType: "customer",
+            targetId: nav.customerId,
+            channel: nav.channel,
+            threadId: nav.threadId,
+          },
+          parentOriginRef.current,
+          allowedOriginsRef.current,
+        );
+        return;
+      }
       sendEmbedNavigate(
         {
-          target: nav.target,
+          target: "message",
           messageId: nav.messageId,
-          customerId: context?.customerId,
+          customerId: context?.customerId || undefined,
           channel: nav.channel,
           threadId: nav.threadId,
         },
@@ -3403,6 +4282,91 @@ export function EmbedChatShell(): React.ReactElement {
     },
     [context?.customerId],
   );
+
+  const handleCardNavigate = React.useCallback((item: OffdeskCardItem) => {
+    const input = resolveCardNavigateInput(item);
+    if (!input) return;
+    sendEmbedNavigate(
+      input,
+      parentOriginRef.current,
+      allowedOriginsRef.current,
+    );
+  }, []);
+
+  const handleRetryMorningBriefing = React.useCallback(async () => {
+    if (!sessionId || !isWorkspaceMode || authExpired) return;
+    setWorkspaceFallbackBlock(null);
+    setComposerError(null);
+    try {
+      const res = await triggerEmbedWorkspaceRun({
+        sessionId,
+        kind: "morning_briefing",
+        ...(resolvedPartitionKey ? { partitionKey: resolvedPartitionKey } : {}),
+        ...(businessTimezone ? { businessTimezone } : {}),
+        trigger: "manual",
+      });
+      if (res.fallback) {
+        setWorkspaceFallbackBlock(
+          buildFallbackBriefingBlock(res.fallbackReason ?? undefined),
+        );
+      } else if (res.triggered) {
+        setSessionStatus("working");
+      }
+      void refreshWorkspaceHistory();
+    } catch (err) {
+      setWorkspaceFallbackBlock(
+        buildFallbackBriefingBlock(
+          err instanceof Error ? err.message : undefined,
+        ),
+      );
+    }
+  }, [
+    authExpired,
+    businessTimezone,
+    isWorkspaceMode,
+    refreshWorkspaceHistory,
+    resolvedPartitionKey,
+    sessionId,
+  ]);
+
+  const handleTriggerEveningSummary = React.useCallback(async () => {
+    if (!sessionId || !isWorkspaceMode || authExpired || eveningSummaryBusy) {
+      return;
+    }
+    setEveningSummaryBusy(true);
+    setComposerError(null);
+    try {
+      const res = await triggerEmbedWorkspaceRun({
+        sessionId,
+        kind: "evening_summary",
+        ...(resolvedPartitionKey ? { partitionKey: resolvedPartitionKey } : {}),
+        ...(businessTimezone ? { businessTimezone } : {}),
+        trigger: "manual",
+      });
+      if (res.fallback) {
+        setComposerError(
+          res.fallbackReason || "日终总结暂无法生成，请稍后重试。",
+        );
+      } else if (res.triggered) {
+        setSessionStatus("working");
+      }
+      void refreshWorkspaceHistory();
+    } catch (err) {
+      setComposerError(
+        err instanceof Error ? err.message : "生成日终总结失败",
+      );
+    } finally {
+      setEveningSummaryBusy(false);
+    }
+  }, [
+    authExpired,
+    businessTimezone,
+    eveningSummaryBusy,
+    isWorkspaceMode,
+    refreshWorkspaceHistory,
+    resolvedPartitionKey,
+    sessionId,
+  ]);
 
   const consultTargetItems = React.useMemo(() => {
     const map: Record<string, string> = {};
@@ -3447,7 +4411,9 @@ export function EmbedChatShell(): React.ReactElement {
         statusIndicator={statusIndicator}
         customerLabel={customerLabel}
         channel={context?.channel}
-        showConsult={Boolean(sessionId && !authExpired && consultTargets.length > 0)}
+        showConsult={Boolean(
+          !isWorkspaceMode && sessionId && !authExpired && consultTargets.length > 0,
+        )}
         showFiles={Boolean(viewedSessionId && !authExpired)}
         filesCount={viewedOutputs.length}
         filesOpen={filesOpen}
@@ -3460,10 +4426,36 @@ export function EmbedChatShell(): React.ReactElement {
           setPendingContinueFrom(null);
           setForceNewCounter((n) => n + 1);
         }}
+        isWorkspaceMode={isWorkspaceMode}
+        readOnlyBadge={isWorkspaceMode}
+        partitionKey={resolvedPartitionKey}
+        historyOpen={workspaceHistoryOpen}
+        onToggleHistory={() => setWorkspaceHistoryOpen((v) => !v)}
+        onTriggerEveningSummary={() => void handleTriggerEveningSummary()}
+        eveningSummaryBusy={eveningSummaryBusy}
+        eveningSummaryDisabled={
+          !authReady || authExpired || !sessionId || loadingSession || isWorking
+        }
       />
 
-      {/* Compact single-row colleague session switcher (320px-safe) */}
-      {!authExpired ? (
+      {/* Mobile collapsible top history drawer in workspace mode (< 768px) */}
+      {isWorkspaceMode && workspaceHistoryOpen && !authExpired ? (
+        <WorkspaceHistoryPanel
+          items={workspaceHistory}
+          activePartitionKey={resolvedPartitionKey}
+          todayPartitionKey={todayPartitionKey}
+          loading={workspaceHistoryLoading}
+          variant="mobile"
+          onSelectPartition={(pk) => {
+            setSelectedPartitionKey(pk);
+            setWorkspaceHistoryOpen(false);
+          }}
+          onRefresh={() => void refreshWorkspaceHistory()}
+        />
+      ) : null}
+
+      {/* Compact single-row colleague session switcher (320px-safe, entity mode only) */}
+      {!authExpired && !isWorkspaceMode ? (
         <PeerSessionSwitcherBar
           peerSessions={peerSessions}
           activePeerSessionId={activePeerSessionId}
@@ -3476,7 +4468,7 @@ export function EmbedChatShell(): React.ReactElement {
       ) : null}
 
       {/* Read-only colleague view top banner */}
-      {activePeerSession && !authExpired ? (
+      {activePeerSession && !authExpired && !isWorkspaceMode ? (
         <PeerReadOnlyBanner
           peer={activePeerSession}
           accessExpired={peerAccessExpired}
@@ -3591,12 +4583,25 @@ export function EmbedChatShell(): React.ReactElement {
         </div>
       ) : null}
 
-      {/* Main chat stream */}
-      <main
-        ref={streamContainerRef}
-        onScroll={handleStreamScroll}
-        className="flex min-h-0 flex-1 flex-col overflow-y-auto scroll-auto px-3 py-3 min-[520px]:px-4"
-      >
+      {/* Main area: optional collapsible left workspace history rail on desktop + pure chat stream */}
+      <div className="flex min-h-0 flex-1 overflow-hidden">
+        {isWorkspaceMode && workspaceHistoryOpen && !authExpired ? (
+          <WorkspaceHistoryPanel
+            items={workspaceHistory}
+            activePartitionKey={resolvedPartitionKey}
+            todayPartitionKey={todayPartitionKey}
+            loading={workspaceHistoryLoading}
+            variant="desktop"
+            onSelectPartition={(pk) => setSelectedPartitionKey(pk)}
+            onRefresh={() => void refreshWorkspaceHistory()}
+          />
+        ) : null}
+
+        <main
+          ref={streamContainerRef}
+          onScroll={handleStreamScroll}
+          className="flex min-h-0 flex-1 flex-col overflow-y-auto scroll-auto px-3 py-3 min-[520px]:px-4"
+        >
         {viewedSessionError ? (
           <div className="mb-3">
             <NoticeBanner
@@ -3614,7 +4619,7 @@ export function EmbedChatShell(): React.ReactElement {
             <Spinner className="size-5" />
             <span>正在验证身份…</span>
           </div>
-        ) : !customerId ? (
+        ) : !hasActiveScope ? (
           <div className="flex flex-1 flex-col items-center justify-center gap-1.5 px-6 text-center">
             <p className="m-0 text-sm font-medium text-foreground">
               等待客户上下文
@@ -3627,18 +4632,38 @@ export function EmbedChatShell(): React.ReactElement {
           <div className="flex flex-1 flex-col items-center justify-center gap-2 text-xs text-foreground-muted">
             <Spinner className="size-5" />
             <span>
-              {isViewingPeer ? "正在加载同事对话…" : "正在加载客户会话…"}
+              {isViewingPeer
+                ? "正在加载同事对话…"
+                : isWorkspaceMode
+                  ? "正在加载今日工作区…"
+                  : "正在加载客户会话…"}
             </span>
           </div>
         ) : (
           <div className="mx-auto flex w-full max-w-3xl flex-col gap-3.5">
-            {chatItems.length === 0 ? (
+            {chatItems.length === 0 && !workspaceFallbackBlock ? (
               <div className="py-10 text-center text-xs text-foreground-muted">
                 {isViewingPeer
                   ? peerAccessExpired
                     ? "访问凭证正在刷新，稍后将自动加载同事对话记录。"
                     : `暂无 ${activePeerSession?.displayName ?? "同事"} 的可展示对话记录。`
-                  : `已关联客户「${customerLabel}」，直接输入问题、粘贴截图或拖拽文件开始对话。`}
+                  : isWorkspaceMode
+                    ? "工作区已就绪，可直接提问查询今日待办与跨客户汇总，或点击顶部生成日终总结。"
+                    : `已关联客户「${customerLabel}」，直接输入问题、粘贴截图或拖拽文件开始对话。`}
+              </div>
+            ) : null}
+
+            {workspaceFallbackBlock ? (
+              <div
+                data-testid="embed-workspace-fallback-card"
+                className={EMBED_ASSISTANT_MESSAGE_CLASS}
+              >
+                <OffdeskCardsBlockView
+                  block={workspaceFallbackBlock}
+                  hostStatusMap={hostStatusMap}
+                  onNavigate={handleCardNavigate}
+                  onRetry={() => void handleRetryMorningBriefing()}
+                />
               </div>
             ) : null}
 
@@ -3674,6 +4699,13 @@ export function EmbedChatShell(): React.ReactElement {
                         text={item.text}
                         embedOutputsResolver={embedOutputsResolver}
                         onKitikNavigate={handleKitikNavigate}
+                        hostStatusMap={hostStatusMap}
+                        onCardNavigate={handleCardNavigate}
+                        onRetryBriefing={
+                          isWorkspaceMode
+                            ? () => void handleRetryMorningBriefing()
+                            : undefined
+                        }
                       />
                     </div>
                   );
@@ -3758,6 +4790,7 @@ export function EmbedChatShell(): React.ReactElement {
           </div>
         )}
       </main>
+      </div>
 
       {/* Composer footer (or read-only peer action bar) */}
       {activePeerSession ? (

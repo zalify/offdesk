@@ -2989,6 +2989,8 @@ async fn send_debug_message(
                 session_id: embed_row.id.clone(),
                 customer_id: embed_row.customer_id.clone(),
                 customer_name: embed_row.customer_name.clone(),
+                scope_type: embed_row.scope_type.clone(),
+                capability_profile: "entity_default".to_string(),
             },
             &state.jwt_secret,
         );
