@@ -145,9 +145,11 @@ test('UI updates offer manual checks and retain the current version on failure',
     (window as any).__uiUpdatesTest.fail = true;
   });
   await page.getByRole('button', { name: 'Check interface updates', exact: true }).click();
-  await expect(page.getByText('Could not check for interface updates:', { exact: false })).toContainText(
-    'Offline',
-  );
+  await expect(
+    page
+      .getByTestId('ui-update-settings')
+      .getByText('Could not check for interface updates:', { exact: false }),
+  ).toContainText('Offline');
   await expect(page.getByText('Interface: rc-current · rc')).toBeVisible();
 });
 

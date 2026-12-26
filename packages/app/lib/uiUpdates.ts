@@ -44,6 +44,10 @@ export type ApplyUiResult = "applied" | "relaunch" | "restart-required" | "noop"
 
 export const UI_OTA_NOTICE_ID = "ui-ota";
 export const AUTO_RELOAD_COUNTDOWN_SECONDS = 3;
+/** Minimum gap between automatic background OTA checks triggered by foreground resume / focus. */
+export const AUTO_CHECK_COOLDOWN_MS = 2 * 60 * 1000;
+/** Periodic background OTA check interval while the app stays open in foreground. */
+export const AUTO_CHECK_INTERVAL_MS = 5 * 60 * 1000;
 
 const initialState = (): UiState => ({
   status: null,
@@ -65,6 +69,8 @@ let unsubBlocker: (() => void) | null = null;
 let unlistenEvent: (() => void) | null = null;
 let pollTimer: ReturnType<typeof setInterval> | null = null;
 let visibilityHandler: (() => void) | null = null;
+let focusHandler: (() => void) | null = null;
+let lastAutoCheckAtMs = 0;
 
 const publish = (patch: Partial<UiState>) => {
   state = { ...state, ...patch };
@@ -354,12 +360,21 @@ export async function acknowledgeUiReady() {
   await refreshUiStatus();
 }
 
-export async function checkUiUpdate() {
+export async function checkUiUpdate(opts?: { silent?: boolean }) {
+  const silent = Boolean(opts?.silent);
   if (!isTauri() || state.busy) return;
-  publish({ busy: true, message: null });
+  lastAutoCheckAtMs = Date.now();
+  if (!silent) {
+    // Manual check re-arms auto-reload even if the user previously dismissed a countdown.
+    publish({ busy: true, message: null, cancelledVersion: null });
+  }
   try {
     const zh = isZhUiLocale();
     const status = await invoke<UiStatus>("ui_check");
+    if (silent) {
+      handleUiStatusUpdate(status);
+      return;
+    }
     const readyMessage = status.pendingVersion
       ? canAutoApplyUiUpdate(status)
         ? zh
@@ -372,15 +387,35 @@ export async function checkUiUpdate() {
         ? "当前界面已是最新版本。"
         : "Your interface is up to date.";
     handleUiStatusUpdate(status, { message: readyMessage });
+    if (!status.pendingVersion && !status.error) {
+      showNotice(readyMessage, { timeoutMs: 2500 });
+    }
   } catch (error) {
-    publish({
-      message: isZhUiLocale()
+    if (!silent) {
+      const msg = isZhUiLocale()
         ? `检查界面更新失败：${String(error)}`
-        : `Could not check for interface updates: ${String(error)}`,
-    });
+        : `Could not check for interface updates: ${String(error)}`;
+      publish({ message: msg });
+      showNotice(msg, { tone: "error", timeoutMs: 3500 });
+    }
   } finally {
-    publish({ busy: false });
+    if (!silent) {
+      publish({ busy: false });
+    }
   }
+}
+
+/**
+ * Silently check for a newly published Web UI OTA when enough time has elapsed
+ * since the last check and no update is already staged or applying.
+ */
+export function maybeAutoCheckUiUpdate(minIntervalMs = AUTO_CHECK_COOLDOWN_MS) {
+  if (!lifecycleActive || !isTauri() || state.busy || state.applying) return;
+  const status = state.status;
+  if (!status?.enabled || status.checking || status.pendingVersion) return;
+  const now = Date.now();
+  if (lastAutoCheckAtMs > 0 && now - lastAutoCheckAtMs < minIntervalMs) return;
+  void checkUiUpdate({ silent: true });
 }
 
 /**
@@ -487,11 +522,15 @@ export function startUiUpdateLifecycle(): () => void {
 
   // A background/occluded WebView may suspend animation frames. Mount + IPC
   // is our startup check; it must not require the user to focus the window.
+  // The native shell already triggers a cold-boot `ui_check` at +5s, so record
+  // startup time to avoid a duplicate check immediately after boot.
+  lastAutoCheckAtMs = Date.now();
   void acknowledgeUiReady();
 
   pollTimer = setInterval(() => {
     if (typeof document === "undefined" || document.visibilityState === "visible") {
       void refreshUiStatus();
+      maybeAutoCheckUiUpdate(AUTO_CHECK_INTERVAL_MS);
     }
   }, 15000);
 
@@ -499,9 +538,18 @@ export function startUiUpdateLifecycle(): () => void {
     visibilityHandler = () => {
       if (document.visibilityState === "visible") {
         void refreshUiStatus();
+        maybeAutoCheckUiUpdate(AUTO_CHECK_COOLDOWN_MS);
       }
     };
     document.addEventListener("visibilitychange", visibilityHandler);
+  }
+
+  if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
+    focusHandler = () => {
+      void refreshUiStatus();
+      maybeAutoCheckUiUpdate(AUTO_CHECK_COOLDOWN_MS);
+    };
+    window.addEventListener("focus", focusHandler);
   }
 
   return () => {
@@ -534,12 +582,17 @@ export function stopUiUpdateLifecycle() {
     document.removeEventListener("visibilitychange", visibilityHandler);
     visibilityHandler = null;
   }
+  if (focusHandler && typeof window !== "undefined" && typeof window.removeEventListener === "function") {
+    window.removeEventListener("focus", focusHandler);
+    focusHandler = null;
+  }
   dismissNotice(UI_OTA_NOTICE_ID);
 }
 
 /** Reset module state between unit tests. */
 export function resetUiUpdatesForTests() {
   stopUiUpdateLifecycle();
+  lastAutoCheckAtMs = 0;
   state = initialState();
   listeners.clear();
 }

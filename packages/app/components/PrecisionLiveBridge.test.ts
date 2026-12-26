@@ -214,15 +214,15 @@ describe("isTerminalBackedThread", () => {
     ).toBe(true);
   });
 
-  it("still routes explicit legacy agent_sessions to hubChat.sendMessage", () => {
+  it("routes structured agent_sessions through sendPromptToLiveTerminal for 0ms optimistic send & WS streaming", () => {
     expect(
       isTerminalBackedThread(
-        { id: "legacy-acp-1", agentKind: "claude" },
+        { id: "structured-acp-1", agentKind: "claude" },
         {
           terminals: [],
           agent_sessions: [
             {
-              id: "legacy-acp-1",
+              id: "structured-acp-1",
               machine_id: "m1",
               agent_kind: "claude",
               cwd: "/repo",
@@ -236,6 +236,6 @@ describe("isTerminalBackedThread", () => {
         },
         [],
       ),
-    ).toBe(false);
+    ).toBe(true);
   });
 });

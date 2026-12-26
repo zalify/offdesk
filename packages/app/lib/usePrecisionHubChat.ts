@@ -608,12 +608,40 @@ export async function dispatchHubChatMessage(
       };
 
   try {
-    const res = await fetchFn(`${baseUrl}${route}`, {
+    let res = await fetchFn(`${baseUrl}${route}`, {
       method: "POST",
       headers: buildHeaders(options, true),
       body: JSON.stringify(body),
       signal: options?.signal,
     });
+
+    // Belt-and-suspenders: if a direct `/agent-sessions/{id}/prompt` call fails with
+    // a control-lease 403/409, acquire control for this device and retry once.
+    if (
+      hasMachine &&
+      deviceId &&
+      (res.status === 403 || res.status === 409)
+    ) {
+      try {
+        await fetchFn(`${baseUrl}/api/mode/control`, {
+          method: "POST",
+          headers: buildHeaders(options, true),
+          body: JSON.stringify({
+            machine_id: params.machineId!.trim(),
+            device_id: deviceId,
+          }),
+          signal: options?.signal,
+        });
+        res = await fetchFn(`${baseUrl}${route}`, {
+          method: "POST",
+          headers: buildHeaders(options, true),
+          body: JSON.stringify(body),
+          signal: options?.signal,
+        });
+      } catch {
+        // Fall through to normal error reporting below.
+      }
+    }
 
     if (!res.ok) {
       return {

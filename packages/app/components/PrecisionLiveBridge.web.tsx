@@ -429,10 +429,14 @@ export function isTerminalBackedThread(
     "terminal_id" | "archived_at" | "sessions" | "runtime_mode" | "structured_session_id"
   >[],
 ): boolean {
-  const isAgentSession = Boolean(
-    hubSnapshot?.agent_sessions?.some((s) => s.id === thread.id),
-  );
-  if (isAgentSession) return false;
+  // Structured `agent_sessions` (and Bots in `runtime_mode === "structured"`)
+  // render via `transcriptsByThread` and send through `sendPromptToLiveTerminal`
+  // (`/api/terminals/{id}/queue/steer` -> Hub `PromptTarget::StructuredSession`),
+  // giving 0ms optimistic user bubbles, automatic dormant-session resume, live WS
+  // streaming into `transcriptsByThread`, and zero control-lease 403/409 failures.
+  if (hubSnapshot?.agent_sessions?.some((s) => s.id === thread.id)) {
+    return true;
+  }
   if (
     hubBots.some(
       (b) =>
@@ -441,7 +445,7 @@ export function isTerminalBackedThread(
         b.structured_session_id === thread.id,
     )
   ) {
-    return false;
+    return true;
   }
   if (thread.agentKind === "terminal") return true;
   if (hubSnapshot?.terminals?.some((t) => t.id === thread.id)) return true;
@@ -2378,9 +2382,14 @@ export function PrecisionLiveBridge({
       }
 
       if (isTerminalBackedThread(targetThread, hubSnapshot, hubBots)) {
+        // Clear the composer immediately at 0ms alongside the optimistic user
+        // bubble so slow wake/resume round-trips never leave sent text stuck in
+        // the input box; restore only if delivery fails and the user hasn't
+        // typed a new draft in the meantime.
+        setComposerValueForThread(threadKey, "");
         const ok = await sendPromptToLiveTerminal(targetThread, text);
-        if (ok) {
-          setComposerValueForThread(threadKey, "");
+        if (!ok) {
+          setComposerValueForThread(threadKey, (prev) => (prev ? prev : text));
         }
         return ok;
       }
