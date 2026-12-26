@@ -54,6 +54,7 @@ const ODK_BUTTON_SCALE: Partial<Record<NonNullable<ButtonProps["size"]>, string>
   sm: "text-[13px] [&_svg:not([class*='size-'])]:size-3.5",
   default: "text-sm [&_svg:not([class*='size-'])]:size-4",
   lg: "text-sm [&_svg:not([class*='size-'])]:size-4",
+  xl: "text-[15px] sm:text-[15px] [&_svg:not([class*='size-'])]:size-4.5",
 };
 
 export const Button = React.forwardRef<HTMLButtonElement, ButtonProps>(
