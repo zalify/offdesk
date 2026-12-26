@@ -35,6 +35,7 @@ import type { DraftInfo, TodoInfo } from "@/lib/api";
 import type { BotRuntimeEngine } from "./PrecisionAgentDialogs.web";
 import type { TaskDocData } from "./TaskDocStage.web";
 import { MOCK_CLOUD_TASK_LISTS } from "@/lib/cloudMockData";
+import type { WorkItemLink } from "@/lib/workItemLinks";
 import { cn } from "@/lib/cn";
 import { useI18n } from "@/lib/i18n";
 import type { AssignTaskToBotOptions } from "@/lib/taskHandoffPrompt";
@@ -418,10 +419,9 @@ export interface PrecisionWorkbenchProps {
   } | null;
   /** Called when the user returns from the single-file preview to the folder tree. */
   onClearFocusedFile?: () => void;
-  /** Optional focused Hub work-item number (e.g. `9` from clicking `#9` in chat). */
-  focusedWorkItemNumber?: number | null;
-  /** Called when selecting or clearing the focused work-item number in the Task stage. */
-  onSelectWorkItemNumber?: (num: number | null) => void;
+  /** The task open in the side panel, from a link in the chat or the panel's own list. */
+  focusedWorkItem?: WorkItemLink | null;
+  onSelectWorkItem?: (link: WorkItemLink | null) => void;
   /** Optional real Hub task/doc data for the Doc & Task stages. */
   taskDocData?: TaskDocData;
   /** Optional live Hub drafts for the Docs & Canvas workspace. */
@@ -549,8 +549,8 @@ export function PrecisionWorkbench({
   filesTreesByMachine,
   focusedFileTarget,
   onClearFocusedFile,
-  focusedWorkItemNumber,
-  onSelectWorkItemNumber,
+  focusedWorkItem,
+  onSelectWorkItem,
   taskDocData,
   hubDrafts,
   onDraftsChanged,
@@ -945,7 +945,7 @@ export function PrecisionWorkbench({
               ? `stage-task:${activeThread?.id ?? "none"}`
               : "nav-task"
           }
-          itemNumber={focusedWorkItemNumber}
+          link={focusedWorkItem}
           botId={
             activeThread
               ? (agents?.find(
@@ -960,7 +960,7 @@ export function PrecisionWorkbench({
               ? (activeThread?.cloudBinding?.cloudRef ?? activeThread?.ref ?? null)
               : null
           }
-          onSelectItemNumber={onSelectWorkItemNumber}
+          onSelectItem={onSelectWorkItem}
           conversationTask={
             surface === "stage" && activeThread?.cloudBinding
               ? (cloudTasks?.find(

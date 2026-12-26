@@ -3890,6 +3890,62 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
     });
   }
 
+  for (const viewport of [
+    { width: 390, height: 844 },
+    { width: 800, height: 900 },
+    { width: 1280, height: 800 },
+  ]) {
+    test(`A task linked in a chat opens, however the link names it (${viewport.width}px)`, async ({ browser }) => {
+      const context = await browser.newContext({ viewport, locale: "zh-CN" });
+      const page = await context.newPage();
+      await setupApiMocks(page);
+      await setupCloudMocks(page);
+      await hideFeedbackHint(page);
+      const item = (id: string, number: number, ref: string, title: string) => ({
+        id, number, ref, title, bot_id: "b1", status: "planned", body: "", done_means: "", waiting_on: "",
+        close_note: "", canceled_by_owner: false, created_at: 1, updated_at: number, stale: false, waited_days: 0, space_id: null,
+      });
+      const made = item("i-new", 95, "ODK-287", "品牌文件只读工具，整理文件列表");
+      const old = item("i-old", 9, "ODK-31", "站外引流方案");
+      let lists = 0;
+      await page.route(/\/api\/work-items(\/|\?|$)/, (route) => {
+        const key = decodeURIComponent(/work-items\/([^/?]+)/.exec(route.request().url())?.[1] ?? "");
+        // The list here is from before the task was made
+        if (!key) return route.fulfill({ json: lists++ === 0 ? [old] : [made, old] });
+        const found = [made, old].find((i) => i.id === key || i.ref === key || String(i.number) === key);
+        return found
+          ? route.fulfill({ json: { ...found, events: [] } })
+          : route.fulfill({ status: 404, json: { error: "item not found" } });
+      });
+      const links = [
+        ["#287 品牌文件只读工具", "odk://item/287", made.title],
+        ["ODK-287 工具", "odk://item/ODK-287", made.title],
+        ["#9 站外引流方案", "odk://item/9", old.title],
+      ] as const;
+      await page.route(/\/terminals\/[^/]+\/(session-view|transcript|session)/, (route) => {
+        const url = new URL(route.request().url());
+        if (!url.pathname.endsWith("/transcript")) return route.fulfill({ status: 404, body: "" });
+        const text = links.map(([label, href]) => `- [${label}](${href})`).join("\n");
+        const messages = url.searchParams.get("after") ? [] : [{ id: "100:0", role: "agent", text, at_ms: Date.now() - 60_000 }];
+        return route.fulfill({ json: { found: true, messages } });
+      });
+      await page.goto(`${baseUrl}/?token=layout-guard`, { waitUntil: "domcontentloaded" });
+      const row = page.getByTestId("message-row-term-11");
+      await row.click();
+      const detail = page.getByTestId("precision-work-item-detail");
+      for (const [label, , title] of links) {
+        await page.getByRole("link", { name: label }).click();
+        await expect(detail.getByRole("heading", { name: title }), label).toBeVisible();
+        if (process.env.LAYOUT_SHOTS) await page.screenshot({ path: path.join(process.env.LAYOUT_SHOTS, `task-link-${viewport.width}.png`) });
+        if (viewport.width < 680) {
+          await page.goBack();
+          await expect(detail).toBeHidden();
+        }
+      }
+      await context.close();
+    });
+  }
+
   test("In the iPhone app a swipe in from the edge goes back", async ({ browser }) => {
     const context = await browser.newContext({
       ...devices["iPhone 13"],

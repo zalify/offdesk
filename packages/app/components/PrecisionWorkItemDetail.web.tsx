@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import type { CloudTaskItem } from "@offdesk/shared";
 import { useQuery } from "@tanstack/react-query";
 import { isImeComposingEvent } from "@/lib/imeGuard";
@@ -32,6 +32,7 @@ import {
   type BotAskInfo,
 } from "@/lib/botAsksApi";
 import { odkQueryClient, odkQueryKeys, setSharedQueryData } from "@/lib/queryClient";
+import { findLinkedCloudTask, findLinkedWorkItem, type WorkItemLink } from "@/lib/workItemLinks";
 import { WorkItemActivityFeed } from "./WorkItemActivityFeed.web";
 import {
   Badge,
@@ -43,13 +44,13 @@ import {
 } from "@/components/odk-ui";
 
 export interface PrecisionWorkItemDetailProps {
-  /** The task to open, by the number old `odk://item/9` links use. */
-  itemNumber?: number | null;
+  /** The task to open. */
+  link?: WorkItemLink | null;
   /** Optional Agent/Bot id to scope the list view to the active Bot conversation. */
   botId?: string | null;
   /** Active conversation reference (e.g. `ODK-27`) so stage tasks stay scoped to this thread. */
   threadRef?: string | null;
-  onSelectItemNumber?: (num: number | null) => void;
+  onSelectItem?: (link: WorkItemLink | null) => void;
   /** The task the conversation was started on: shown first. */
   conversationTask?: CloudTaskItem | null;
   /** Tasks on Offdesk Cloud. An item that is one of them opens on the task's own page. */
@@ -95,10 +96,10 @@ const DETAIL_REFRESH_MS = 15_000;
 const EMPTY_ITEMS: WorkItem[] = [];
 
 export function PrecisionWorkItemDetail({
-  itemNumber,
+  link = null,
   botId,
   threadRef,
-  onSelectItemNumber,
+  onSelectItem,
   conversationTask,
   cloudTasks,
   onOpenCloudTask,
@@ -124,16 +125,20 @@ export function PrecisionWorkItemDetail({
   const items = listQuery.data ?? EMPTY_ITEMS;
   const listLoading = listQuery.isPending;
 
-  const matchedItem = useMemo(() => {
-    if (typeof itemNumber !== "number") return null;
-    return items.find((it) => it.number === itemNumber) ?? null;
-  }, [itemNumber, items]);
+  const linked = useMemo(() => (link ? findLinkedWorkItem(link, items) : null), [link, items]);
+  const matchedItem = linked?.item ?? null;
+  // An agent links a task it just made: the list here may be from before that
+  const unsure = Boolean(link) && !linked?.sure;
+  useEffect(() => {
+    if (unsure) void odkQueryClient.invalidateQueries({ queryKey: odkQueryKeys.hubWorkItems() });
+  }, [link, unsure]);
+  const linkedCloudTask = useMemo(
+    () => (link && !matchedItem ? findLinkedCloudTask(link, cloudTasks ?? []) : null),
+    [cloudTasks, link, matchedItem],
+  );
 
-  // Hub `GET /api/work-items/{id}` resolves both UUIDs and numeric item numbers (`537`),
-  // so fetch directly by `itemNumber` even when the cached `hubWorkItems` list hasn't
-  // refreshed yet (e.g. a task just dispatched to another Bot seconds ago).
-  const detailTargetId =
-    matchedItem?.id ?? (typeof itemNumber === "number" ? String(itemNumber) : "");
+  // The Hub finds one by its id, its ref or its number, also when the list doesn't have it
+  const detailTargetId = matchedItem?.id ?? link?.key ?? "";
 
   const detailQuery = useQuery<WorkItemDetail, Error>(
     {
@@ -251,7 +256,7 @@ export function PrecisionWorkItemDetail({
     }
   };
 
-  // Scoped list for overview when no specific itemNumber is active:
+  // Scoped list for overview when no task is open:
   // never dump unrelated global Hub tasks inside a conversation stage.
   const isThreadScoped = Boolean(botId || threadRef);
   const visibleList = useMemo(() => {
@@ -278,8 +283,8 @@ export function PrecisionWorkItemDetail({
   );
   const listCount = visibleList.length + (conversationTask ? 1 : 0);
 
-  // ── Detail view when itemNumber is selected ──────────────────────────────
-  if (typeof itemNumber === "number") {
+  // ── One task ──────────────────────────────────────────────────────────────
+  if (link) {
     const active = detail ?? matchedItem;
     const statusMeta = active ? getStatusMeta(active.status, isZh) : null;
 
@@ -294,7 +299,7 @@ export function PrecisionWorkItemDetail({
             <Button
               variant="ghost"
               size="icon-xs"
-              onClick={() => onSelectItemNumber?.(null)}
+              onClick={() => onSelectItem?.(null)}
               title={isZh ? "返回任务列表" : "Back to work items"}
             >
               <ArrowLeft size={14} strokeWidth={1.8} />
@@ -324,11 +329,24 @@ export function PrecisionWorkItemDetail({
 
         {/* Scrollable detail body */}
         <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto px-4 pb-6 pt-4">
-          {listLoading || (detailLoading && !active) ? (
+          {listLoading || ((detailLoading || listQuery.isFetching) && !active) ? (
             <div className="flex items-center gap-2 py-4 text-[13px] text-foreground-muted">
               <Loader2 size={14} className="animate-spin" />
               <span>{isZh ? "正在加载任务…" : "Loading the task…"}</span>
             </div>
+          ) : !active && linkedCloudTask ? (
+            <NavRow
+              density="comfortable"
+              onClick={() => onOpenCloudTask?.(linkedCloudTask)}
+              className="rounded-xl border-transparent bg-background px-3 py-2.5"
+            >
+              <span className="shrink-0 font-mono text-xs font-semibold text-brand">
+                {linkedCloudTask.ref}
+              </span>
+              <span className="truncate text-[13px] font-medium text-foreground">
+                {linkedCloudTask.title}
+              </span>
+            </NavRow>
           ) : !active ? (
             <div className="flex flex-col gap-2 rounded-xl bg-background p-4 text-[13px] text-foreground-secondary">
               <div className="font-medium text-foreground">
@@ -573,7 +591,7 @@ export function PrecisionWorkItemDetail({
                 onClick={() => {
                   const task = cloudTaskByRef.get(workItemRef(item));
                   if (task && onOpenCloudTask) onOpenCloudTask(task);
-                  else onSelectItemNumber?.(item.number);
+                  else onSelectItem?.({ key: item.id });
                 }}
                 trailing={
                   <Badge variant="outline">

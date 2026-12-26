@@ -607,16 +607,6 @@ export interface LocalMediaRef {
 }
 
 /**
- * Extract a work-item number from an explicit `odk://item/9` (or legacy `odk-item://9`) href.
- */
-export function parseWorkItemHref(href: string): number | null {
-  const m = /^(?:odk:\/\/item\/|odk-item:\/\/)(\d{1,6})$/i.exec(href.trim());
-  if (!m) return null;
-  const num = Number.parseInt(m[1], 10);
-  return Number.isFinite(num) && num > 0 ? num : null;
-}
-
-/**
  * Extract an Open Artifact id from an explicit `odk://open-artifact/<id>` href.
  */
 export function parseOpenArtifactHref(href: string): string | null {
@@ -734,7 +724,7 @@ export function linkifyAgentMentionsInHtml(
 }
 
 const EXPLICIT_ODK_ITEM_URI_RE =
-  /(^|[\s([（【「，。：,:])((?:odk:\/\/item\/|odk-item:\/\/)(\d{1,6}))(?![\w-])/gi;
+  /(^|[\s([（【「，。：,:])((?:odk:\/\/item\/|odk-item:\/\/)(\d{1,6}|[a-z][a-z0-9]{0,9}-\d{1,6}))(?![\w-])/gi;
 const EXPLICIT_ODK_OA_URI_RE =
   /(^|[\s([（【「，。：,:])(odk:\/\/open-artifact\/(oa_[a-zA-Z0-9_-]{4,64}))(?![\w-])/gi;
 const EXPLICIT_ODK_DRAFT_URI_RE =
@@ -757,7 +747,7 @@ function findKnownDraft(
 }
 
 /**
- * Turn bare explicit `odk://item/<n>`, `odk://open-artifact/<id>`, and
+ * Turn bare explicit `odk://item/<ref>`, `odk://open-artifact/<id>`, and
  * `odk://draft/<id>` protocol URIs — plus any 8-char/UUID id matching a known
  * Offdesk document in `knownDrafts` — into clickable links while skipping
  * fenced code blocks and existing Markdown links.
@@ -819,8 +809,8 @@ export function linkifyTaskRefsInMarkdown(
             out = out
               .replace(
                 EXPLICIT_ODK_ITEM_URI_RE,
-                (_match, lead: string, _uri: string, digits: string) =>
-                  `${lead}[Task ${digits}](odk://item/${digits})`,
+                (_match, lead: string, _uri: string, key: string) =>
+                  `${lead}[${/^\d/.test(key) ? `Task ${key}` : key.toUpperCase()}](odk://item/${key})`,
               )
               .replace(
                 EXPLICIT_ODK_OA_URI_RE,

@@ -119,7 +119,6 @@ import {
   parseFileHrefMachineId,
   parseFileHrefPath,
   parseOpenArtifactHref,
-  parseWorkItemHref,
   renderSafeMarkdownHtml,
   type KnownAgentRef,
   type KnownDraftRef,
@@ -135,7 +134,6 @@ export {
   isCompactionSummaryMessage,
   linkifyTaskRefsInMarkdown,
   parseFileHrefPath,
-  parseWorkItemHref,
   renderSafeMarkdownHtml,
 };
 import {
@@ -143,6 +141,7 @@ import {
   openExternalUrl,
 } from "@/lib/openExternalUrl";
 import { tryOpenInAppCloudLink } from "@/lib/cloudDeepLinks";
+import { parseWorkItemHref, type WorkItemLink } from "@/lib/workItemLinks";
 import { cn } from "@/lib/cn";
 import {
   parseBotAskDeliveryMessage,
@@ -1450,7 +1449,7 @@ export interface PrecisionChatPaneProps {
   /** Called when the user clicks a `file://` link inside a chat message. */
   onOpenFileLink?: (filePath: string, machineId: string) => void;
   /** Called when the user clicks a `#N` Hub work-item reference inside chat. */
-  onOpenWorkItem?: (itemNumber: number) => void;
+  onOpenWorkItem?: (link: WorkItemLink) => void;
   /** All active Hub drafts/docs so `odk://draft/<id>` & 8-char doc IDs become clickable. */
   hubDrafts?: readonly DraftInfo[];
   /** Drafts/docs owned by this conversation or its Agent, surfaced in the right rail. */
@@ -2701,9 +2700,9 @@ export function PrecisionChatPane({
       e.preventDefault();
       e.stopPropagation();
 
-      const workItemNum = parseWorkItemHref(href);
-      if (workItemNum !== null) {
-        onOpenWorkItemRef.current?.(workItemNum);
+      const workItemKey = parseWorkItemHref(href);
+      if (workItemKey) {
+        onOpenWorkItemRef.current?.({ key: workItemKey, text: anchor.textContent ?? "" });
         return;
       }
 
