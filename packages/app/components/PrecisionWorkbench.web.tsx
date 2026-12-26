@@ -1569,6 +1569,8 @@ export function PrecisionWorkbench({
                 })()}
               </SectionCard>
             ) : null}
+            <PrecisionUiUpdateCard />
+            <PrecisionDesktopUpdateCard hubManaged={modelUsage.hubVersion?.managed ?? null} />
             <Suspense fallback={null}>
               <PrecisionPairMobileCard />
             </Suspense>
@@ -1583,8 +1585,6 @@ export function PrecisionWorkbench({
               />
             </Suspense>
             <SecondBrainSettingsCard isZh={isZh} />
-            <PrecisionDesktopUpdateCard hubManaged={modelUsage.hubVersion?.managed ?? null} />
-            <PrecisionUiUpdateCard />
           </>
         }
       />

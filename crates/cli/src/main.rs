@@ -463,6 +463,48 @@ enum VaultAction {
         /// Secret id or unique prefix
         id: String,
     },
+    /// Request an encrypted secret from the owner via an inline Bot Ask card
+    Request {
+        /// Human-friendly secret name (e.g. "OpenAI Prod Key")
+        #[arg(long)]
+        name: String,
+        /// Category: api_key, password, token, ssh_key, other
+        #[arg(long, default_value = "api_key")]
+        category: String,
+        /// Optional env var name (e.g. OPENAI_API_KEY)
+        #[arg(long)]
+        env: Option<String>,
+        /// Optional project scope (e.g. "*" or a project folder name)
+        #[arg(long)]
+        project: Option<String>,
+        /// Optional account/username
+        #[arg(long)]
+        username: Option<String>,
+        /// Require the owner to enter a username alongside the secret
+        #[arg(long)]
+        require_username: bool,
+        /// Optional http:// or https:// URL where the owner can obtain the secret
+        #[arg(long)]
+        url: Option<String>,
+        /// Optional hint shown on the request card (<= 300 chars)
+        #[arg(long)]
+        hint: Option<String>,
+        /// Optional prompt question (defaults to "请加密存入密钥「<NAME>」")
+        #[arg(long)]
+        question: Option<String>,
+        /// Optional work item ref (e.g. ODK-623 or #12)
+        #[arg(long)]
+        item: Option<String>,
+        /// Wait until the owner fulfills or skips the request
+        #[arg(long)]
+        wait: bool,
+        /// Timeout in seconds when --wait is set
+        #[arg(long, default_value_t = 600)]
+        timeout: u64,
+        /// Machine-readable JSON on stdout
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 #[derive(clap::Args, Debug, Clone)]
@@ -3545,6 +3587,41 @@ async fn run(cli: Cli) -> Result<(), CliError> {
             }
             VaultAction::Reveal { id, json } => commands::vault::reveal(&hub_client, &id, json).await,
             VaultAction::Rm { id } => commands::vault::rm(&hub_client, &id).await,
+            VaultAction::Request {
+                name,
+                category,
+                env,
+                project,
+                username,
+                require_username,
+                url,
+                hint,
+                question,
+                item,
+                wait,
+                timeout,
+                json,
+            } => {
+                commands::vault::request(
+                    &hub_client,
+                    commands::vault::VaultRequestArgs {
+                        name,
+                        category,
+                        env_var: env,
+                        project_group: project,
+                        username,
+                        require_username,
+                        url,
+                        hint,
+                        question,
+                        item,
+                        wait,
+                        timeout_secs: timeout,
+                        json,
+                    },
+                )
+                .await
+            }
         },
         Commands::Memo(args) => {
             commands::draft::add(
@@ -4847,6 +4924,71 @@ mod tests {
             _ => panic!("expected ask"),
         }
         assert!(parse(&["ask", "Ship it?"]).is_err(), "at least one --option");
+        match parse(&[
+            "vault",
+            "request",
+            "--name",
+            "OpenAI Key",
+            "--category",
+            "api_key",
+            "--env",
+            "OPENAI_API_KEY",
+            "--project",
+            "webmux",
+            "--username",
+            "ops",
+            "--require-username",
+            "--url",
+            "https://platform.openai.com/api-keys",
+            "--hint",
+            "Project scoped",
+            "--question",
+            "Please save key",
+            "--item",
+            "ODK-623",
+            "--wait",
+            "--timeout",
+            "120",
+            "--json",
+        ])
+        .unwrap()
+        .command
+        {
+            Commands::Vault {
+                action:
+                    VaultAction::Request {
+                        name,
+                        category,
+                        env,
+                        project,
+                        username,
+                        require_username,
+                        url,
+                        hint,
+                        question,
+                        item,
+                        wait,
+                        timeout,
+                        json,
+                    },
+            } => {
+                assert_eq!(name, "OpenAI Key");
+                assert_eq!(category, "api_key");
+                assert_eq!(env.as_deref(), Some("OPENAI_API_KEY"));
+                assert_eq!(project.as_deref(), Some("webmux"));
+                assert_eq!(username.as_deref(), Some("ops"));
+                assert!(require_username);
+                assert_eq!(url.as_deref(), Some("https://platform.openai.com/api-keys"));
+                assert_eq!(hint.as_deref(), Some("Project scoped"));
+                assert_eq!(question.as_deref(), Some("Please save key"));
+                assert_eq!(item.as_deref(), Some("ODK-623"));
+                assert!(wait);
+                assert_eq!(timeout, 120);
+                assert!(json);
+            }
+            _ => panic!("expected vault request"),
+        }
+        assert!(parse(&["vault", "request"]).is_err(), "--name is required");
     }
 
     #[test]

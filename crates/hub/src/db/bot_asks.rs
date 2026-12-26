@@ -24,7 +24,7 @@ use std::collections::HashSet;
 
 use offdesk_protocol::AgentQuestionOption;
 use rusqlite::{params, Connection, OptionalExtension};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use super::bot_text::{check_len, clean_plain, clean_text};
@@ -35,6 +35,12 @@ use super::terminal_bots::{get_bot, Actor, BotError, SpaceScope};
 pub const MAX_QUESTION: usize = 300;
 pub const MAX_OPTION: usize = 80;
 pub const MAX_OPTIONS: usize = 6;
+pub const MAX_SECRET_NAME: usize = 120;
+pub const MAX_SECRET_HINT: usize = 300;
+pub const MAX_SECRET_URL: usize = 500;
+pub const MAX_SECRET_ENV_VAR: usize = 120;
+pub const MAX_SECRET_PROJECT_GROUP: usize = 80;
+pub const MAX_SECRET_USERNAME: usize = 120;
 /// A free-text answer. With the question (300) and the sentence around them the typed
 /// line stays under the 2000 characters the node accepts.
 pub const MAX_ANSWER: usize = 1000;
@@ -76,7 +82,8 @@ pub fn init_schema(conn: &Connection) -> rusqlite::Result<()> {
             delivery_status TEXT, -- NULL until answered/skipped
             delivery_updated_at INTEGER,
             delivered_at INTEGER,
-            created_at INTEGER NOT NULL
+            created_at INTEGER NOT NULL,
+            secret_spec_json TEXT
         );
         CREATE INDEX IF NOT EXISTS idx_bot_asks_open
             ON bot_asks(user_id, space_id, created_at) WHERE status = 'open';
@@ -85,7 +92,139 @@ pub fn init_schema(conn: &Connection) -> rusqlite::Result<()> {
             WHERE delivery_status IS NOT NULL AND delivery_status != 'delivered';
         CREATE INDEX IF NOT EXISTS idx_bot_asks_item ON bot_asks(item_id, status);
         ",
-    )
+    )?;
+    if !super::column_exists(conn, "bot_asks", "secret_spec_json")? {
+        conn.execute("ALTER TABLE bot_asks ADD COLUMN secret_spec_json TEXT", [])?;
+    }
+    Ok(())
+}
+
+fn default_secret_category() -> String {
+    "api_key".to_string()
+}
+
+/// Specification for an encrypted secret request attached to a `bot_ask`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct BotAskSecretSpec {
+    pub name: String,
+    #[serde(default = "default_secret_category")]
+    pub category: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub env_var: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_group: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub username: Option<String>,
+    #[serde(default)]
+    pub require_username: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hint: Option<String>,
+}
+
+/// Sanitize an optional environment variable name to trimmed ASCII `[A-Z0-9_]`.
+pub fn sanitize_env_var(raw: &str) -> Option<String> {
+    let cleaned = clean_plain(raw);
+    let trimmed = cleaned.trim().trim_start_matches('$');
+    let out: String = trimmed
+        .to_ascii_uppercase()
+        .chars()
+        .filter(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || *c == '_')
+        .collect();
+    if out.is_empty() {
+        None
+    } else {
+        Some(out)
+    }
+}
+
+/// Validate and normalize a `BotAskSecretSpec`.
+pub fn validate_secret_spec(spec: &BotAskSecretSpec) -> Result<BotAskSecretSpec, BotError> {
+    let name = clean_plain(&spec.name);
+    if name.is_empty() {
+        return Err(BotError::Invalid("secret_spec.name must not be empty".into()));
+    }
+    check_len("secret_spec.name", &name, MAX_SECRET_NAME).map_err(BotError::Invalid)?;
+
+    let category = {
+        let raw = clean_plain(&spec.category).to_ascii_lowercase();
+        if raw.is_empty() {
+            default_secret_category()
+        } else {
+            check_len("secret_spec.category", &raw, 40).map_err(BotError::Invalid)?;
+            if !raw
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'-')
+            {
+                return Err(BotError::Invalid("secret_spec.category contains invalid characters".into()));
+            }
+            raw
+        }
+    };
+
+    let env_var = match spec.env_var.as_deref() {
+        None => None,
+        Some(raw) => match sanitize_env_var(raw) {
+            None => None,
+            Some(ev) => {
+                check_len("secret_spec.env_var", &ev, MAX_SECRET_ENV_VAR).map_err(BotError::Invalid)?;
+                Some(ev)
+            }
+        },
+    };
+
+    let project_group = match spec.project_group.as_deref().map(clean_plain).filter(|s| !s.is_empty()) {
+        None => None,
+        Some(pg) => {
+            check_len("secret_spec.project_group", &pg, MAX_SECRET_PROJECT_GROUP)
+                .map_err(BotError::Invalid)?;
+            Some(pg)
+        }
+    };
+
+    let username = match spec.username.as_deref().map(clean_plain).filter(|s| !s.is_empty()) {
+        None => None,
+        Some(u) => {
+            check_len("secret_spec.username", &u, MAX_SECRET_USERNAME).map_err(BotError::Invalid)?;
+            Some(u)
+        }
+    };
+
+    let url = match spec.url.as_deref().map(clean_plain).filter(|s| !s.is_empty()) {
+        None => None,
+        Some(u) => {
+            check_len("secret_spec.url", &u, MAX_SECRET_URL).map_err(BotError::Invalid)?;
+            let lower = u.to_ascii_lowercase();
+            let valid_scheme = (lower.starts_with("http://") && u.len() > "http://".len())
+                || (lower.starts_with("https://") && u.len() > "https://".len());
+            if !valid_scheme || u.chars().any(char::is_whitespace) {
+                return Err(BotError::Invalid(
+                    "secret_spec.url must be a valid http:// or https:// URL".into(),
+                ));
+            }
+            Some(u)
+        }
+    };
+
+    let hint = match spec.hint.as_deref().map(|h| clean_text(h, false)).filter(|s| !s.is_empty()) {
+        None => None,
+        Some(h) => {
+            check_len("secret_spec.hint", &h, MAX_SECRET_HINT).map_err(BotError::Invalid)?;
+            Some(h)
+        }
+    };
+
+    Ok(BotAskSecretSpec {
+        name,
+        category,
+        env_var,
+        project_group,
+        username,
+        require_username: spec.require_username,
+        url,
+        hint,
+    })
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -114,6 +253,8 @@ pub struct BotAskRow {
     pub delivery_status: Option<String>,
     pub delivered_at: Option<i64>,
     pub created_at: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub secret_spec: Option<BotAskSecretSpec>,
 }
 
 const COLUMNS: &str = concat!("a.id, a.user_id, a.space_id, a.bot_id, \
@@ -121,10 +262,15 @@ const COLUMNS: &str = concat!("a.id, a.user_id, a.space_id, a.bot_id, \
      (SELECT number FROM bot_work_items i WHERE i.id = a.item_id), a.question, a.options_json, \
      a.recommended, a.allow_free_text, a.status, a.answer_option_id, a.answer_text, \
      a.answered_by_device, a.answered_at, a.delivery_status, a.delivered_at, a.created_at, \
-     (SELECT ", super::bot_work_items::item_ref_sql!("i"), " FROM bot_work_items i WHERE i.id = a.item_id)");
+     (SELECT ", super::bot_work_items::item_ref_sql!("i"), " FROM bot_work_items i WHERE i.id = a.item_id), \
+     a.secret_spec_json");
 
 fn ask_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<BotAskRow> {
     let options: String = row.get(9)?;
+    let secret_spec_json: Option<String> = row.get(21)?;
+    let secret_spec = secret_spec_json
+        .as_deref()
+        .and_then(|raw| serde_json::from_str::<BotAskSecretSpec>(raw).ok());
     Ok(BotAskRow {
         id: row.get(0)?,
         user_id: row.get(1)?,
@@ -147,6 +293,7 @@ fn ask_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<BotAskRow> {
         delivered_at: row.get(18)?,
         created_at: row.get(19)?,
         item_ref: row.get(20)?,
+        secret_spec,
     })
 }
 
@@ -237,6 +384,9 @@ pub struct NewAsk<'a> {
     /// there and the answer is typed there. One of the Bot's own conversations; otherwise,
     /// or when absent, the Bot's first terminal.
     pub terminal: Option<&'a str>,
+    /// Optional encrypted secret request spec (`offdesk vault request`). When present,
+    /// `options` may be empty.
+    pub secret_spec: Option<&'a BotAskSecretSpec>,
 }
 
 /// Validate and clean the question and options. Returns `(question, options, recommended id)`.
@@ -245,11 +395,26 @@ pub fn validate_ask(
     options: &[String],
     recommended: Option<&str>,
 ) -> Result<(String, Vec<AgentQuestionOption>, Option<String>), BotError> {
+    validate_ask_with_options(question, options, recommended, false)
+}
+
+fn validate_ask_with_options(
+    question: &str,
+    options: &[String],
+    recommended: Option<&str>,
+    allow_empty_options: bool,
+) -> Result<(String, Vec<AgentQuestionOption>, Option<String>), BotError> {
     let question = clean_text(question, false);
     if question.is_empty() {
         return Err(BotError::Invalid("question must not be empty".into()));
     }
     check_len("question", &question, MAX_QUESTION).map_err(BotError::Invalid)?;
+    if allow_empty_options && options.is_empty() {
+        if recommended.map(clean_plain).is_some_and(|r| !r.is_empty()) {
+            return Err(BotError::Invalid("recommended must be one of the options".into()));
+        }
+        return Ok((question, Vec::new(), None));
+    }
     if options.is_empty() || options.len() > MAX_OPTIONS {
         return Err(BotError::Invalid(format!("an ask needs 1 to {MAX_OPTIONS} options")));
     }
@@ -294,7 +459,12 @@ pub fn create_ask(
     let bot = get_bot(conn, user_id, bot_id)?
         .filter(|b| b.archived_at.is_none())
         .ok_or_else(|| BotError::NotFound("bot not found".into()))?;
-    let (question, options, recommended) = validate_ask(new.question, new.options, new.recommended)?;
+    let secret_spec = match new.secret_spec {
+        Some(spec) => Some(validate_secret_spec(spec)?),
+        None => None,
+    };
+    let (question, options, recommended) =
+        validate_ask_with_options(new.question, new.options, new.recommended, secret_spec.is_some())?;
     let item = match new.item.map(str::trim).filter(|i| !i.is_empty()) {
         None => None,
         Some(key) => {
@@ -355,11 +525,14 @@ pub fn create_ask(
         )));
     }
     let id = uuid::Uuid::new_v4().to_string();
+    let secret_spec_json = secret_spec
+        .as_ref()
+        .map(|spec| serde_json::to_string(spec).unwrap_or_default());
     tx.execute(
         "INSERT INTO bot_asks
             (id, user_id, space_id, bot_id, terminal_id, item_id, question, options_json,
-             recommended, allow_free_text, status, created_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 'open', ?11)",
+             recommended, allow_free_text, status, created_at, secret_spec_json)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 'open', ?11, ?12)",
         params![
             id,
             user_id,
@@ -371,7 +544,8 @@ pub fn create_ask(
             serde_json::to_string(&options).unwrap_or_else(|_| "[]".into()),
             recommended,
             new.allow_free_text,
-            now
+            now,
+            secret_spec_json
         ],
     )?;
     if let Some(item) = &item {
@@ -446,20 +620,15 @@ fn load_open(conn: &Connection, user_id: &str, id: &str) -> Result<BotAskRow, Bo
     Ok(ask)
 }
 
-/// Close the ask (`answered` or `skipped`), queue its delivery, and move its item (if it
-/// is still `needs_you`) back to `working` with an owner event. The status flip is
-/// conditional, so a second answer loses the race and gets a 409.
-fn close_ask(
-    conn: &Connection,
-    user_id: &str,
+fn close_ask_in_tx(
+    tx: &Connection,
     ask: &BotAskRow,
     new_status: &str,
     option_id: Option<&str>,
     answer_text: Option<&str>,
     device: Option<&str>,
-) -> Result<BotAskRow, BotError> {
+) -> Result<(), BotError> {
     let now = now_ms();
-    let tx = conn.unchecked_transaction()?;
     let changed = tx.execute(
         "UPDATE bot_asks
          SET status = ?1, answer_option_id = ?2, answer_text = ?3, answered_by_device = ?4,
@@ -496,11 +665,45 @@ fn close_ask(
             } else {
                 tx.execute("UPDATE bot_work_items SET updated_at = ?1 WHERE id = ?2", params![now, item_id])?;
             }
-            append_event(&tx, item_id, kind, &Actor::Owner, payload, now)?;
+            append_event(tx, item_id, kind, &Actor::Owner, payload, now)?;
         }
     }
+    Ok(())
+}
+
+/// Close the ask (`answered` or `skipped`), queue its delivery, and move its item (if it
+/// is still `needs_you`) back to `working` with an owner event. The status flip is
+/// conditional, so a second answer loses the race and gets a 409.
+fn close_ask(
+    conn: &Connection,
+    user_id: &str,
+    ask: &BotAskRow,
+    new_status: &str,
+    option_id: Option<&str>,
+    answer_text: Option<&str>,
+    device: Option<&str>,
+) -> Result<BotAskRow, BotError> {
+    let tx = conn.unchecked_transaction()?;
+    close_ask_in_tx(&tx, ask, new_status, option_id, answer_text, device)?;
     tx.commit()?;
     find_ask(conn, user_id, &ask.id)?.ok_or_else(|| BotError::NotFound("ask not found".into()))
+}
+
+/// Answer an open ask with a plaintext-free Vault receipt inside an existing DB
+/// transaction so Vault storage and ask completion commit atomically.
+pub fn close_secret_ask_in_tx(
+    tx: &Connection,
+    ask: &BotAskRow,
+    receipt_text: &str,
+    device: Option<&str>,
+) -> Result<(), BotError> {
+    let receipt = clean_plain(receipt_text);
+    if receipt.is_empty() {
+        return Err(BotError::Invalid("receipt must not be empty".into()));
+    }
+    check_len("answer", &receipt, MAX_ANSWER).map_err(BotError::Invalid)?;
+    let device = device.map(clean_plain).filter(|d| !d.is_empty());
+    close_ask_in_tx(tx, ask, "answered", None, Some(&receipt), device.as_deref())
 }
 
 /// The owner answers an open ask. A second answer (or one to a superseded ask) is a
@@ -678,7 +881,7 @@ mod tests {
             conn,
             "u1",
             &Actor::Bot(bot_id.into()),
-            &NewAsk { question: "Ship it?", options: &opts(&["Yes", "No"]), recommended: Some("Yes"), allow_free_text: true, item, terminal: None },
+            &NewAsk { question: "Ship it?", options: &opts(&["Yes", "No"]), recommended: Some("Yes"), allow_free_text: true, item, terminal: None, secret_spec: None },
         )
     }
 
@@ -714,7 +917,7 @@ mod tests {
         let b = bot(&conn, "t2", "B");
         let it = item(&conn, &a, "mine");
         let xs = opts(&["x"]);
-        let new = |item: Option<&'static str>| NewAsk { question: "q", options: &xs, recommended: None, allow_free_text: true, item, terminal: None };
+        let new = |item: Option<&'static str>| NewAsk { question: "q", options: &xs, recommended: None, allow_free_text: true, item, terminal: None, secret_spec: None };
         assert!(matches!(create_ask(&conn, "u1", &Actor::Owner, &new(None)), Err(BotError::Forbidden(_))));
         assert!(matches!(create_ask(&conn, "u1", &Actor::System, &new(None)), Err(BotError::Forbidden(_))));
         // B cannot ask about A's item.
@@ -749,7 +952,7 @@ mod tests {
                 &conn,
                 "u1",
                 &Actor::Bot(a.clone()),
-                &NewAsk { question, options: &opts(&["x", "y"]), recommended: None, allow_free_text: true, item: Some("1"), terminal },
+                &NewAsk { question, options: &opts(&["x", "y"]), recommended: None, allow_free_text: true, item: Some("1"), terminal, secret_spec: None },
             )
             .unwrap()
         };
@@ -826,6 +1029,7 @@ mod tests {
                     allow_free_text: true,
                     item: None,
                     terminal: None,
+                    secret_spec: None,
                 },
             )
         };
@@ -877,7 +1081,7 @@ mod tests {
         let a = bot(&conn, "t1", "A");
         let closed = create_ask(
             &conn, "u1", &Actor::Bot(a.clone()),
-            &NewAsk { question: "q", options: &opts(&["x"]), recommended: None, allow_free_text: false, item: None, terminal: None },
+            &NewAsk { question: "q", options: &opts(&["x"]), recommended: None, allow_free_text: false, item: None, terminal: None, secret_spec: None },
         )
         .unwrap();
         let text = AnswerInput { option_id: None, text: Some("something else") };
@@ -948,14 +1152,14 @@ mod tests {
             &conn,
             "u1",
             &Actor::Bot(a.clone()),
-            &NewAsk { question: "Ship old?", options: &xs, recommended: Some("Yes"), allow_free_text: true, item: None, terminal: None },
+            &NewAsk { question: "Ship old?", options: &xs, recommended: Some("Yes"), allow_free_text: true, item: None, terminal: None, secret_spec: None },
         )
         .unwrap();
         let stuck = create_ask(
             &conn,
             "u1",
             &Actor::Bot(a.clone()),
-            &NewAsk { question: "Ship stuck?", options: &xs, recommended: Some("Yes"), allow_free_text: true, item: None, terminal: None },
+            &NewAsk { question: "Ship stuck?", options: &xs, recommended: Some("Yes"), allow_free_text: true, item: None, terminal: None, secret_spec: None },
         )
         .unwrap();
         for q in [&old, &stuck] {
@@ -981,14 +1185,14 @@ mod tests {
             &conn,
             "u1",
             &Actor::Bot(a.clone()),
-            &NewAsk { question: "Stay open?", options: &xs, recommended: Some("Yes"), allow_free_text: true, item: None, terminal: None },
+            &NewAsk { question: "Stay open?", options: &xs, recommended: Some("Yes"), allow_free_text: true, item: None, terminal: None, secret_spec: None },
         )
         .unwrap();
         let answered = create_ask(
             &conn,
             "u1",
             &Actor::Bot(a.clone()),
-            &NewAsk { question: "Answered first?", options: &xs, recommended: Some("Yes"), allow_free_text: true, item: None, terminal: None },
+            &NewAsk { question: "Answered first?", options: &xs, recommended: Some("Yes"), allow_free_text: true, item: None, terminal: None, secret_spec: None },
         )
         .unwrap();
         answer_ask(&conn, "u1", &Actor::Owner, &answered.id, &AnswerInput { option_id: Some("1"), text: None }, None).unwrap();
@@ -1067,6 +1271,7 @@ mod tests {
                 allow_free_text: true,
                 item: Some(&it_done.number.to_string()),
                 terminal: None,
+                secret_spec: None,
             },
         )
         .unwrap();
@@ -1081,6 +1286,7 @@ mod tests {
                 allow_free_text: true,
                 item: Some(&it_cancel.number.to_string()),
                 terminal: None,
+                secret_spec: None,
             },
         )
         .unwrap();
@@ -1095,6 +1301,7 @@ mod tests {
                 allow_free_text: true,
                 item: None,
                 terminal: None,
+                secret_spec: None,
             },
         )
         .unwrap();
@@ -1119,5 +1326,101 @@ mod tests {
         assert_eq!(find_ask(&conn, "u1", &q_done.id).unwrap().unwrap().status, "superseded");
         assert_eq!(find_ask(&conn, "u1", &q_cancel.id).unwrap().unwrap().status, "superseded");
         assert_eq!(find_ask(&conn, "u1", &q_standalone.id).unwrap().unwrap().status, "open");
+    }
+
+    #[test]
+    fn secret_spec_allows_empty_options_and_validates_fields() {
+        let conn = test_conn();
+        let a = bot(&conn, "t1", "A");
+        let spec = BotAskSecretSpec {
+            name: "OpenAI Prod Key".into(),
+            category: "api_key".into(),
+            env_var: Some(" $openai_api_key ".into()),
+            project_group: Some("webmux".into()),
+            username: None,
+            require_username: false,
+            url: Some("https://platform.openai.com/api-keys".into()),
+            hint: Some("Create a project key".into()),
+        };
+        let created = create_ask(
+            &conn,
+            "u1",
+            &Actor::Bot(a.clone()),
+            &NewAsk {
+                question: "请加密存入密钥「OpenAI Prod Key」",
+                options: &[],
+                recommended: None,
+                allow_free_text: false,
+                item: None,
+                terminal: None,
+                secret_spec: Some(&spec),
+            },
+        )
+        .unwrap();
+        assert!(created.options.is_empty());
+        let saved_spec = created.secret_spec.as_ref().unwrap();
+        assert_eq!(saved_spec.name, "OpenAI Prod Key");
+        assert_eq!(saved_spec.env_var.as_deref(), Some("OPENAI_API_KEY"));
+        assert_eq!(saved_spec.url.as_deref(), Some("https://platform.openai.com/api-keys"));
+
+        // Invalid schemes (javascript:, data:, file:) and empty name are rejected.
+        for bad_url in [
+            "javascript:alert(1)",
+            "JAVASCRIPT:alert(1)",
+            "data:text/html,hi",
+            "file:///etc/passwd",
+            "https://",
+            "https://example.com/has space",
+        ] {
+            let mut bad = spec.clone();
+            bad.url = Some(bad_url.into());
+            assert!(
+                matches!(validate_secret_spec(&bad), Err(BotError::Invalid(_))),
+                "expected {bad_url} to be rejected"
+            );
+        }
+        let mut empty_name = spec.clone();
+        empty_name.name = "   ".into();
+        assert!(matches!(validate_secret_spec(&empty_name), Err(BotError::Invalid(_))));
+        let mut long_name = spec.clone();
+        long_name.name = "n".repeat(MAX_SECRET_NAME + 1);
+        assert!(matches!(validate_secret_spec(&long_name), Err(BotError::Invalid(_))));
+        let mut long_hint = spec.clone();
+        long_hint.hint = Some("h".repeat(MAX_SECRET_HINT + 1));
+        assert!(matches!(validate_secret_spec(&long_hint), Err(BotError::Invalid(_))));
+    }
+
+    #[test]
+    fn init_schema_migrates_secret_spec_column_on_existing_table() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE bot_asks (
+                id TEXT PRIMARY KEY,
+                user_id TEXT NOT NULL,
+                space_id TEXT,
+                bot_id TEXT NOT NULL,
+                terminal_id TEXT NOT NULL,
+                item_id TEXT,
+                question TEXT NOT NULL,
+                options_json TEXT NOT NULL DEFAULT '[]',
+                recommended TEXT,
+                allow_free_text INTEGER NOT NULL DEFAULT 1,
+                status TEXT NOT NULL DEFAULT 'open',
+                answer_option_id TEXT,
+                answer_text TEXT,
+                answered_by_device TEXT,
+                answered_at INTEGER,
+                delivery_status TEXT,
+                delivery_updated_at INTEGER,
+                delivered_at INTEGER,
+                created_at INTEGER NOT NULL
+            );",
+        )
+        .unwrap();
+        assert!(!crate::db::column_exists(&conn, "bot_asks", "secret_spec_json").unwrap());
+        init_schema(&conn).unwrap();
+        assert!(crate::db::column_exists(&conn, "bot_asks", "secret_spec_json").unwrap());
+        // Idempotent re-run succeeds.
+        init_schema(&conn).unwrap();
     }
 }

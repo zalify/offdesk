@@ -50,7 +50,14 @@ import {
   useAgentThreadPreviews,
   useThreadBotAsks,
 } from "@/lib/useAgentThreadFeed";
-import type { BotAskInfo } from "@/lib/botAsksApi";
+import {
+  fulfillBotAskSecret,
+  isBotAskAlreadyClosedError,
+  type BotAskInfo,
+  type FulfillBotAskSecretPayload,
+} from "@/lib/botAsksApi";
+import { odkQueryKeys, setSharedQueryData } from "@/lib/queryClient";
+import { BotAskCard } from "./BotAskCard.web";
 import {
   Badge,
   Button,
@@ -210,6 +217,7 @@ interface ThreadCardProps {
   ageLabel: string | null;
   isZh: boolean;
   answeringAskId: string | null;
+  askError?: string | null;
   renaming: boolean;
   renameDraft: string;
   onRenameDraft: (next: string) => void;
@@ -219,6 +227,10 @@ interface ThreadCardProps {
   onRequestDelete?: () => void;
   onOpen: () => void;
   onAnswer: (ask: BotAskInfo, payload: { option_id?: string }) => void;
+  onFulfillSecret?: (
+    ask: BotAskInfo,
+    payload: FulfillBotAskSecretPayload,
+  ) => Promise<void> | void;
 }
 
 function ThreadCard({
@@ -235,6 +247,7 @@ function ThreadCard({
   ageLabel,
   isZh,
   answeringAskId,
+  askError,
   renaming,
   renameDraft,
   onRenameDraft,
@@ -244,6 +257,7 @@ function ThreadCard({
   onRequestDelete,
   onOpen,
   onAnswer,
+  onFulfillSecret,
 }: ThreadCardProps) {
   const title = cleanConversationTitle(rec.title) || rec.ref;
   const finished = isTaskEnded(rec.status);
@@ -371,28 +385,39 @@ function ThreadCard({
         )}
 
         {ask ? (
-          <div className="flex flex-col gap-1.5" data-testid={`agent-session-ask-${rec.id}`}>
-            <p className="text-[12.5px] font-medium text-foreground">{ask.question}</p>
-            <div className="flex flex-wrap gap-1.5">
-              {ask.options.map((option) => (
-                <Button
-                  key={option.id}
-                  variant={ask.recommended === option.id ? "default" : "outline"}
-                  size="xs"
-                  disabled={answeringAskId === ask.id}
-                  onClick={() => onAnswer(ask, { option_id: option.id })}
-                  data-testid={`agent-session-ask-option-${option.id}`}
-                >
-                  {option.label}
-                </Button>
-              ))}
-              {ask.allow_free_text ? (
-                <Button variant="outline" size="xs" onClick={onOpen}>
-                  {isZh ? "我来说…" : "Reply…"}
-                </Button>
-              ) : null}
+          ask.secret_spec ? (
+            <BotAskCard
+              ask={ask}
+              isZh={isZh}
+              busy={answeringAskId === ask.id}
+              error={askError}
+              testId={`agent-session-secret-ask-${rec.id}`}
+              onFulfillSecret={onFulfillSecret}
+            />
+          ) : (
+            <div className="flex flex-col gap-1.5" data-testid={`agent-session-ask-${rec.id}`}>
+              <p className="text-[12.5px] font-medium text-foreground">{ask.question}</p>
+              <div className="flex flex-wrap gap-1.5">
+                {ask.options.map((option) => (
+                  <Button
+                    key={option.id}
+                    variant={ask.recommended === option.id ? "default" : "outline"}
+                    size="xs"
+                    disabled={answeringAskId === ask.id}
+                    onClick={() => onAnswer(ask, { option_id: option.id })}
+                    data-testid={`agent-session-ask-option-${option.id}`}
+                  >
+                    {option.label}
+                  </Button>
+                ))}
+                {ask.allow_free_text ? (
+                  <Button variant="outline" size="xs" onClick={onOpen}>
+                    {isZh ? "我来说…" : "Reply…"}
+                  </Button>
+                ) : null}
+              </div>
             </div>
-          </div>
+          )
         ) : question ? (
           <div className="flex flex-col gap-1.5">
             <p className="text-[12.5px] font-medium text-foreground">{question}</p>
@@ -558,6 +583,35 @@ export function PrecisionAgentWorkspace({
   const previewTargets = useMemo(() => threadsToPreview(feed), [feed]);
   const previews = useAgentThreadPreviews(previewTargets);
   const botAsks = useThreadBotAsks();
+  const [fulfillingSecretAskId, setFulfillingSecretAskId] = useState<string | null>(null);
+  const [secretAskError, setSecretAskError] = useState<string | null>(null);
+
+  const handleFulfillSecretAsk = async (
+    ask: BotAskInfo,
+    payload: FulfillBotAskSecretPayload,
+  ) => {
+    setFulfillingSecretAskId(ask.id);
+    setSecretAskError(null);
+    const drop = () =>
+      setSharedQueryData<BotAskInfo[]>(
+        odkQueryKeys.hubBotAsks(),
+        (prev) => prev.filter((item) => item.id !== ask.id),
+        [],
+      );
+    try {
+      await fulfillBotAskSecret(ask.id, payload);
+      drop();
+    } catch (err) {
+      if (isBotAskAlreadyClosedError(err)) {
+        drop();
+      } else {
+        setSecretAskError(err instanceof Error ? err.message : String(err));
+        throw err;
+      }
+    } finally {
+      setFulfillingSecretAskId(null);
+    }
+  };
 
   // Keep the newest thread in view, next to the composer, like a chat.
   useLayoutEffect(() => {
@@ -688,7 +742,8 @@ export function PrecisionAgentWorkspace({
         waking={rec.id === agent.terminalId && agent.sleepState === "waking"}
         ageLabel={formatThreadActivityAge(rec.updatedAt, nowMs, isZh)}
         isZh={isZh}
-        answeringAskId={botAsks.answeringId}
+        answeringAskId={fulfillingSecretAskId ?? botAsks.answeringId}
+        askError={secretAskError ?? botAsks.error}
         renaming={renamingThreadId === rec.id}
         renameDraft={renameDraft}
         onRenameDraft={setRenameDraft}
@@ -700,6 +755,7 @@ export function PrecisionAgentWorkspace({
         }
         onOpen={() => onOpenThread(rec)}
         onAnswer={(ask, payload) => void botAsks.answer(ask, payload)}
+        onFulfillSecret={handleFulfillSecretAsk}
       />
     );
   };

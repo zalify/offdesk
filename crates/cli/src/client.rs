@@ -1133,6 +1133,30 @@ impl HubClient {
         Ok(())
     }
 
+    pub async fn create_bot_ask(
+        &self,
+        payload: &serde_json::Value,
+        terminal_id: &str,
+    ) -> Result<serde_json::Value, CliError> {
+        self.call_bot(
+            reqwest::Method::POST,
+            "/bot-asks",
+            Some(payload),
+            Some(terminal_id),
+        )
+        .await
+    }
+
+    pub async fn get_bot_ask(&self, ask_id: &str) -> Result<serde_json::Value, CliError> {
+        self.call_bot(
+            reqwest::Method::GET,
+            &format!("/bot-asks/{ask_id}"),
+            None,
+            None,
+        )
+        .await
+    }
+
     /// Claim the per-(user, machine) control lease (last-writer-wins) so the
     /// hub allows mutating calls from this device. Never released: the lease
     /// stays with this device until someone else claims it.

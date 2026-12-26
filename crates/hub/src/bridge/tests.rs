@@ -547,7 +547,7 @@ async fn work_items_go_up_and_changes_come_back() {
     let new = ledger::NewItem { title: "Christmas pack", body: "", done_means: "", status: None };
     let item = ledger::create_item(&conn, "user-a", &bot, None, &new).unwrap();
     let options = vec!["+20%".to_string(), "Buy one get one".to_string()];
-    let new = bot_asks::NewAsk { question: "How much?", options: &options, recommended: None, allow_free_text: true, item: Some(&item.id), terminal: Some("t1") };
+    let new = bot_asks::NewAsk { question: "How much?", options: &options, recommended: None, allow_free_text: true, item: Some(&item.id), terminal: Some("t1"), secret_spec: None };
     let ask = bot_asks::create_ask(&conn, "user-a", &bot, &new).unwrap().id;
 
     let mut bridge = upload_bridge("bridge-i", vec![TokenScope::RunsRead, TokenScope::RunsAnswer]);

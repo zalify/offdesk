@@ -155,7 +155,10 @@ import {
 } from "@/lib/offdeskSystemMessages";
 import type { QuestionAnswerSelection } from "@/lib/questionKeystrokes";
 import type { HubChatMessage } from "@/lib/usePrecisionHubChat";
-import type { BotAskInfo } from "@/lib/botAsksApi";
+import type {
+  BotAskInfo,
+  FulfillBotAskSecretPayload,
+} from "@/lib/botAsksApi";
 import {
   ActionChip,
   Badge,
@@ -1487,6 +1490,11 @@ export interface PrecisionChatPaneProps {
     ask: BotAskInfo,
     answer: { option_id?: string; text?: string },
   ) => void;
+  /** Called when the user submits an encrypted secret for a Vault secret ask card. */
+  onFulfillSecretBotAsk?: (
+    ask: BotAskInfo,
+    payload: FulfillBotAskSecretPayload,
+  ) => Promise<void> | void;
   /** Called when the user skips an open Bot ask card. */
   onSkipBotAsk?: (ask: BotAskInfo) => void;
   /** Called when the user dismisses all open Bot ask cards in one click. */
@@ -1572,6 +1580,7 @@ export function PrecisionChatPane({
   answeringBotAskId = null,
   botAskError = null,
   onAnswerBotAsk,
+  onFulfillSecretBotAsk,
   onSkipBotAsk,
   onSkipAllBotAsks,
   onManageMcp,
@@ -1605,6 +1614,21 @@ export function PrecisionChatPane({
   showJumpLatestRef.current = showJumpLatest;
   const [attachNotice, setAttachNotice] = useState<string | null>(null);
   const [botAsksExpanded, setBotAsksExpanded] = useState(false);
+  const [botAsksUserCollapsed, setBotAsksUserCollapsed] = useState(false);
+  const hasSecretBotAsk = useMemo(
+    () => openBotAsks.some((ask) => Boolean(ask.secret_spec)),
+    [openBotAsks],
+  );
+  const secretBotAskSignature = useMemo(
+    () =>
+      openBotAsks
+        .filter((ask) => Boolean(ask.secret_spec))
+        .map((ask) => ask.id)
+        .join(","),
+    [openBotAsks],
+  );
+  const effectiveBotAsksExpanded =
+    botAsksExpanded || (hasSecretBotAsk && !botAsksUserCollapsed);
   const [waitingChoiceByRequestId, setWaitingChoiceByRequestId] = useState<
     Record<string, string>
   >({});
@@ -1643,11 +1667,19 @@ export function PrecisionChatPane({
 
   useEffect(() => {
     setBotAsksExpanded(false);
+    setBotAsksUserCollapsed(false);
   }, [threadKey]);
+
+  useEffect(() => {
+    if (secretBotAskSignature) {
+      setBotAsksUserCollapsed(false);
+    }
+  }, [secretBotAskSignature]);
 
   useEffect(() => {
     if (openBotAsks.length === 0) {
       setBotAsksExpanded(false);
+      setBotAsksUserCollapsed(false);
     }
   }, [openBotAsks.length]);
 
@@ -3251,10 +3283,18 @@ export function PrecisionChatPane({
                     <Button
                       variant="ghost"
                       size="xs"
-                      onClick={() => setBotAsksExpanded((prev) => !prev)}
+                      onClick={() => {
+                        if (effectiveBotAsksExpanded) {
+                          setBotAsksExpanded(false);
+                          if (hasSecretBotAsk) setBotAsksUserCollapsed(true);
+                        } else {
+                          setBotAsksExpanded(true);
+                          setBotAsksUserCollapsed(false);
+                        }
+                      }}
                       data-testid="chat-bot-asks-toggle"
                     >
-                      {botAsksExpanded
+                      {effectiveBotAsksExpanded
                         ? isZh
                           ? "收起"
                           : "Collapse"
@@ -3288,13 +3328,13 @@ export function PrecisionChatPane({
                   </div>
                 </div>
 
-                {!botAsksExpanded && botAskError ? (
+                {!effectiveBotAsksExpanded && botAskError ? (
                   <span className="px-1 text-xs text-danger" role="alert">
                     {botAskError}
                   </span>
                 ) : null}
 
-                {botAsksExpanded
+                {effectiveBotAsksExpanded
                   ? openBotAsks.map((ask) => (
                       <BotAskCard
                         key={ask.id}
@@ -3308,6 +3348,7 @@ export function PrecisionChatPane({
                         fallbackName={activeBotName}
                         testId={`chat-bot-ask-${ask.id}`}
                         onAnswer={onAnswerBotAsk}
+                        onFulfillSecret={onFulfillSecretBotAsk}
                         onSkip={onSkipBotAsk}
                       />
                     ))

@@ -18,8 +18,10 @@ import {
   FileText,
   Image as ImageIcon,
   Loader2,
+  Lock,
   Paperclip,
   RotateCcw,
+  ShieldAlert,
   Square,
   Undo2,
   X,
@@ -87,6 +89,16 @@ import {
 } from "@/lib/precisionChatAttachments";
 import { useReloadBlocker } from "@/lib/reloadGuard";
 import {
+  detectLikelySecret,
+  formatVaultSavedNotice,
+  stripSecretFromComposerText,
+  type DetectedSecretMatch,
+} from "@/lib/secretPasteGuard";
+import {
+  VaultSecretPasteDialog,
+  type VaultSecretDialogPrefill,
+} from "./VaultSecretPasteDialog.web";
+import {
   Badge,
   Button,
   ComposerActions,
@@ -103,6 +115,7 @@ import {
   DialogHeader,
   DialogTitle,
   FileInput,
+  NoticeBanner,
   StatusDot,
   UnstyledAction,
 } from "@/components/odk-ui";
@@ -377,6 +390,13 @@ export function PrecisionChatComposer({
   const [mentionIndex, setMentionIndex] = useState(0);
   const [mentionDismissed, setMentionDismissed] = useState(false);
   const [inlineConfirmCmd, setInlineConfirmCmd] = useState<string | null>(null);
+  const [vaultDialogOpen, setVaultDialogOpen] = useState(false);
+  const [vaultDialogPrefill, setVaultDialogPrefill] =
+    useState<VaultSecretDialogPrefill | null>(null);
+  const [pasteGuard, setPasteGuard] = useState<{
+    match: DetectedSecretMatch;
+    rawPastedText: string;
+  } | null>(null);
 
   // The saved choice comes from the Hub, which can answer after this mounts
   useEffect(
@@ -1018,6 +1038,7 @@ export function PrecisionChatComposer({
       isZh,
     );
     if (!finalText) return;
+    setPasteGuard(null);
     const submittedAttachmentIds = new Set(attachments.map((att) => att.id));
     onAttachNoticeChange(null);
     void Promise.resolve(onSend(finalText)).then((res) => {
@@ -1058,7 +1079,51 @@ export function PrecisionChatComposer({
   useEffect(() => {
     isComposingRef.current = false;
     clearImeCompositionState();
+    setPasteGuard(null);
+    setVaultDialogPrefill(null);
+    setVaultDialogOpen(false);
   }, [threadKey]);
+
+  useEffect(() => {
+    if (!composerValue.trim()) {
+      setPasteGuard(null);
+    }
+  }, [composerValue]);
+
+  const openVaultSecretDialog = useCallback(
+    (prefill: VaultSecretDialogPrefill | null) => {
+      setVaultDialogPrefill(
+        prefill
+          ? { ...prefill, key: `prefill-${Date.now()}` }
+          : { key: `manual-${Date.now()}` },
+      );
+      setVaultDialogOpen(true);
+    },
+    [],
+  );
+
+  const handleMovePastedSecretToVault = useCallback(() => {
+    if (!pasteGuard) return;
+    const { match, rawPastedText } = pasteGuard;
+    const stripped = stripSecretFromComposerText(composerValue, rawPastedText);
+    onComposerChange(stripped);
+    setPasteGuard(null);
+
+    if (match.isMultiEnv) {
+      openVaultSecretDialog({
+        mode: "env",
+        envText: rawPastedText,
+      });
+    } else {
+      openVaultSecretDialog({
+        mode: "single",
+        name: match.suggestedName,
+        category: match.category,
+        envVar: match.suggestedEnvVar ?? "",
+        secretValue: match.secretValue,
+      });
+    }
+  }, [composerValue, onComposerChange, openVaultSecretDialog, pasteGuard]);
 
   const handleKeyDown = useCallback(
     (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
@@ -1161,6 +1226,14 @@ export function PrecisionChatComposer({
       if (isTooLong(pastedText)) {
         e.preventDefault();
         attachLongText(pastedText);
+        return;
+      }
+      const detected = detectLikelySecret(pastedText);
+      if (detected) {
+        setPasteGuard({
+          match: detected,
+          rawPastedText: pastedText,
+        });
       }
     },
     [addFiles, attachLongText, isTooLong],
@@ -1372,6 +1445,40 @@ export function PrecisionChatComposer({
                 </div>
               ))}
             </div>
+          ) : null}
+
+          {pasteGuard ? (
+            <NoticeBanner
+              tone="brand"
+              data-testid="composer-secret-paste-guard"
+              icon={<ShieldAlert size={15} className="text-brand" />}
+              title={
+                isZh
+                  ? `检测到疑似密钥（${pasteGuard.match.label}），建议加密存入 Vault，避免明文留在聊天记录中`
+                  : `Possible secret detected (${pasteGuard.match.label}). Save encrypted to Vault so plaintext stays out of chat history.`
+              }
+              actions={
+                <>
+                  <Button
+                    variant="default"
+                    size="xs"
+                    onClick={handleMovePastedSecretToVault}
+                    data-testid="composer-secret-guard-vault-btn"
+                  >
+                    <Lock size={11} />
+                    <span>{isZh ? "转存 Vault 发送" : "Move to Vault"}</span>
+                  </Button>
+                  <Button
+                    variant="ghost"
+                    size="xs"
+                    onClick={() => setPasteGuard(null)}
+                    data-testid="composer-secret-guard-dismiss-btn"
+                  >
+                    {isZh ? "仍按明文发送" : "Keep plaintext"}
+                  </Button>
+                </>
+              }
+            />
           ) : null}
 
           <ComposerCard
@@ -1809,6 +1916,27 @@ export function PrecisionChatComposer({
                       <Paperclip size={15} strokeWidth={1.8} />
                     </Button>
                   )}
+                  {!compact ? (
+                    <Button
+                      variant="ghost"
+                      size="icon-sm"
+                      className="size-8 shrink-0 rounded-full text-foreground-muted hover:bg-surface-hover/65 hover:text-foreground"
+                      data-testid="composer-vault-secret-btn"
+                      onClick={() => openVaultSecretDialog(null)}
+                      aria-label={
+                        isZh
+                          ? "加密粘贴密钥到 Vault"
+                          : "Save encrypted secret to Vault"
+                      }
+                      title={
+                        isZh
+                          ? "加密粘贴密钥到 Vault"
+                          : "Save encrypted secret to Vault"
+                      }
+                    >
+                      <Lock size={15} strokeWidth={1.8} />
+                    </Button>
+                  ) : null}
                   {place}
                   {agents.length > 0 && !compact ? (
                     <Button
@@ -1900,6 +2028,34 @@ export function PrecisionChatComposer({
           </div>
         </div>
       </ComposerDock>
+
+      <VaultSecretPasteDialog
+        open={vaultDialogOpen}
+        onOpenChange={(nextOpen) => {
+          setVaultDialogOpen(nextOpen);
+          if (!nextOpen) {
+            setVaultDialogPrefill(null);
+          }
+        }}
+        isZh={isZh}
+        prefill={vaultDialogPrefill}
+        onSaved={(saved, { notifyBot }) => {
+          setVaultDialogPrefill(null);
+          if (saved.length === 0) return;
+          if (notifyBot) {
+            const noticeText = formatVaultSavedNotice(saved, isZh);
+            if (noticeText) {
+              void onSend(noticeText);
+            }
+          }
+          onAttachNoticeChange(
+            isZh
+              ? `已加密存入 ${saved.length} 项密钥到 Vault`
+              : `Saved ${saved.length} encrypted secret${saved.length > 1 ? "s" : ""} to Vault`,
+          );
+          window.setTimeout(() => onAttachNoticeChange(null), 2600);
+        }}
+      />
 
       {/* Zoomed Attachment Preview Modal (shows full image + filename & file size) */}
       <Dialog

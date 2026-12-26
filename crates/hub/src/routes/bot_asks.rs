@@ -1,10 +1,11 @@
 //! Bot asks: a terminal Bot puts a structured question to the owner.
 //!
-//! - `POST /api/bot-asks`            a Bot asks (`X-Offdesk-Terminal-Id` of a Bot terminal)
-//! - `GET  /api/bot-asks`            list (`space_id` / `unscoped` / `status` / `limit`)
-//! - `GET  /api/bot-asks/{id}`       one ask, with its delivery status
-//! - `POST /api/bot-asks/{id}/answer`  the owner picks an option or writes text
-//! - `POST /api/bot-asks/{id}/skip`    the owner skips
+//! - `POST /api/bot-asks`                 a Bot asks (`X-Offdesk-Terminal-Id` of a Bot terminal)
+//! - `GET  /api/bot-asks`                 list (`space_id` / `unscoped` / `status` / `limit`)
+//! - `GET  /api/bot-asks/{id}`            one ask, with its delivery status
+//! - `POST /api/bot-asks/{id}/answer`     the owner picks an option or writes text
+//! - `POST /api/bot-asks/{id}/skip`       the owner skips
+//! - `POST /api/bot-asks/{id}/fulfill-secret` the owner atomically saves an encrypted Vault secret and answers with a plaintext-free receipt
 //!
 //! Answering and skipping are owner-only: a request carrying a terminal id is never the
 //! owner (see `terminal_bots::resolve_actor`). The UI answers through the same code via
@@ -19,18 +20,22 @@ use axum::{
     routing::{get, post},
     Router,
 };
-use serde::Deserialize;
+use rusqlite::{params, OptionalExtension};
+use serde::{Deserialize, Serialize};
 
 use super::terminal_bots::{actor_from_headers, bot_err, db_blocking, db_err, err_resp, ApiErr};
 use crate::auth::AuthUser;
-use crate::db::bot_asks::{self, AnswerInput, BotAskRow, NewAsk};
+use crate::db::bot_asks::{self, AnswerInput, BotAskRow, BotAskSecretSpec, NewAsk};
+use crate::db::bot_text::clean_plain;
 use crate::db::terminal_bots::{Actor, SpaceScope, TERMINAL_ID_HEADER};
+use crate::db::vault::{self, NewVaultSecret, UpdateVaultSecret, VaultSecretSummary};
 use crate::AppState;
 use offdesk_protocol::BrowserEvent;
 
 #[derive(Deserialize)]
 struct CreateAskBody {
     question: String,
+    #[serde(default)]
     options: Vec<String>,
     #[serde(default)]
     recommended: Option<String>,
@@ -39,6 +44,36 @@ struct CreateAskBody {
     /// Ledger item number or id; it becomes `needs_you`.
     #[serde(default)]
     item: Option<String>,
+    /// Optional encrypted secret request spec (`offdesk vault request`).
+    #[serde(default)]
+    secret_spec: Option<BotAskSecretSpec>,
+}
+
+#[derive(Deserialize)]
+struct FulfillSecretBody {
+    secret_value: String,
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
+    category: Option<String>,
+    #[serde(default)]
+    env_var: Option<String>,
+    #[serde(default)]
+    project_group: Option<String>,
+    #[serde(default)]
+    username: Option<String>,
+    #[serde(default)]
+    notes: Option<String>,
+    #[serde(default)]
+    replace_existing_id: Option<String>,
+    #[serde(default)]
+    device_id: Option<String>,
+}
+
+#[derive(Serialize)]
+struct FulfillSecretResponse {
+    ask: BotAskRow,
+    secret: VaultSecretSummary,
 }
 
 fn yes() -> bool {
@@ -84,6 +119,7 @@ async fn create_ask(
                 allow_free_text: body.allow_free_text,
                 item: body.item.as_deref(),
                 terminal: headers.get(TERMINAL_ID_HEADER).and_then(|v| v.to_str().ok()),
+                secret_spec: body.secret_spec.as_ref(),
             },
         )
         .map_err(bot_err)?;
@@ -259,12 +295,219 @@ async fn skip_ask(
     Ok(Json(ask))
 }
 
+async fn fulfill_secret(
+    State(state): State<AppState>,
+    auth_user: AuthUser,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(body): Json<FulfillSecretBody>,
+) -> Result<Json<FulfillSecretResponse>, ApiErr> {
+    if body.secret_value.trim().is_empty() {
+        return Err(err_resp(StatusCode::BAD_REQUEST, "secret_value must not be empty"));
+    }
+    let user_id = auth_user.user_id.clone();
+    let ask_id = id.clone();
+    let jwt_secret = state.jwt_secret.clone();
+
+    let (ask, secret) = db_blocking(&state, move |conn| {
+        let actor = actor_from_headers(conn, &user_id, &headers)?;
+        if !matches!(actor, Actor::Owner) {
+            return Err(err_resp(
+                StatusCode::FORBIDDEN,
+                "only the owner can fulfill a secret ask",
+            ));
+        }
+
+        let ask_owner: Option<String> = conn
+            .query_row(
+                "SELECT user_id FROM bot_asks WHERE id = ?1",
+                params![ask_id],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(db_err)?;
+        match ask_owner {
+            None => return Err(err_resp(StatusCode::NOT_FOUND, "ask not found")),
+            Some(owner) if owner != user_id => {
+                return Err(err_resp(
+                    StatusCode::FORBIDDEN,
+                    "only the owner can fulfill this secret ask",
+                ));
+            }
+            Some(_) => {}
+        }
+
+        let ask = bot_asks::find_ask(conn, &user_id, &ask_id)
+            .map_err(db_err)?
+            .ok_or_else(|| err_resp(StatusCode::NOT_FOUND, "ask not found"))?;
+        if ask.status != "open" {
+            return Err(err_resp(
+                StatusCode::CONFLICT,
+                format!("this ask was already closed ({})", ask.status),
+            ));
+        }
+
+        let spec = ask.secret_spec.as_ref();
+        let explicit_name = body
+            .name
+            .as_deref()
+            .map(clean_plain)
+            .filter(|s| !s.is_empty())
+            .or_else(|| spec.map(|s| s.name.clone()));
+        let resolved_name = explicit_name.clone().unwrap_or_else(|| {
+            ask.question
+                .chars()
+                .take(bot_asks::MAX_SECRET_NAME)
+                .collect::<String>()
+        });
+
+        let explicit_category = body
+            .category
+            .as_deref()
+            .map(clean_plain)
+            .filter(|s| !s.is_empty())
+            .or_else(|| spec.map(|s| s.category.clone()));
+        let resolved_category = explicit_category
+            .clone()
+            .unwrap_or_else(|| "api_key".to_string());
+
+        let resolved_env_var = body
+            .env_var
+            .as_deref()
+            .and_then(bot_asks::sanitize_env_var)
+            .or_else(|| spec.and_then(|s| s.env_var.clone()));
+
+        let explicit_project_group = body
+            .project_group
+            .as_deref()
+            .map(clean_plain)
+            .filter(|s| !s.is_empty())
+            .or_else(|| spec.and_then(|s| s.project_group.clone()));
+        let resolved_project_group = explicit_project_group
+            .clone()
+            .unwrap_or_else(|| "general".to_string());
+
+        let resolved_username = body
+            .username
+            .as_deref()
+            .map(clean_plain)
+            .filter(|s| !s.is_empty())
+            .or_else(|| spec.and_then(|s| s.username.clone()));
+
+        let resolved_notes = body
+            .notes
+            .as_deref()
+            .map(clean_plain)
+            .filter(|s| !s.is_empty());
+
+        let replace_existing_id = body
+            .replace_existing_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+
+        let vault_key = vault::derive_vault_key(&jwt_secret);
+        let tx = conn.unchecked_transaction().map_err(db_err)?;
+
+        let secret = match replace_existing_id {
+            Some(existing_id) => {
+                let updated = vault::update_secret(
+                    &tx,
+                    &vault_key,
+                    &user_id,
+                    existing_id,
+                    UpdateVaultSecret {
+                        name: explicit_name.as_deref(),
+                        category: explicit_category.as_deref(),
+                        project_group: explicit_project_group.as_deref(),
+                        env_var: resolved_env_var.as_deref().map(Some),
+                        username: resolved_username.as_deref().map(Some),
+                        secret_value: Some(&body.secret_value),
+                        notes: resolved_notes.as_deref().map(Some),
+                    },
+                )
+                .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+                match updated {
+                    Some(summary) => summary,
+                    None => vault::create_secret(
+                        &tx,
+                        &vault_key,
+                        NewVaultSecret {
+                            user_id: &user_id,
+                            name: &resolved_name,
+                            category: &resolved_category,
+                            project_group: &resolved_project_group,
+                            env_var: resolved_env_var.as_deref(),
+                            username: resolved_username.as_deref(),
+                            secret_value: &body.secret_value,
+                            notes: resolved_notes.as_deref(),
+                        },
+                    )
+                    .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, e))?,
+                }
+            }
+            None => vault::create_secret(
+                &tx,
+                &vault_key,
+                NewVaultSecret {
+                    user_id: &user_id,
+                    name: &resolved_name,
+                    category: &resolved_category,
+                    project_group: &resolved_project_group,
+                    env_var: resolved_env_var.as_deref(),
+                    username: resolved_username.as_deref(),
+                    secret_value: &body.secret_value,
+                    notes: resolved_notes.as_deref(),
+                },
+            )
+            .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, e))?,
+        };
+
+        // SECURITY INVARIANT: `secret_value` MUST NEVER appear in `receipt`,
+        // `bot_asks.answer_text`, work-item events, logs, or HTTP response bodies.
+        let short_id: String = secret.id.chars().take(8).collect();
+        let env_part = secret
+            .env_var
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .map(|e| format!(" (${e})"))
+            .unwrap_or_default();
+        let receipt = format!(
+            "已加密存入 Vault：\"{}\"{env_part} (id: {short_id}, {})。请使用 offdesk vault reveal {short_id} 读取，不要打印明文。",
+            secret.name, secret.masked_preview
+        );
+
+        bot_asks::close_secret_ask_in_tx(&tx, &ask, &receipt, body.device_id.as_deref())
+            .map_err(bot_err)?;
+        tx.commit().map_err(db_err)?;
+        crate::bot_ask_delivery::wake_delivery();
+
+        let updated_ask = bot_asks::find_ask(conn, &user_id, &ask_id)
+            .map_err(db_err)?
+            .ok_or_else(|| err_resp(StatusCode::NOT_FOUND, "ask not found"))?;
+        Ok((updated_ask, secret))
+    })
+    .await?;
+
+    announce(&state, &auth_user.user_id, &ask);
+    let manager = state.manager.clone();
+    let bot_id = ask.bot_id.clone();
+    let terminal_id = ask.terminal_id.clone();
+    tokio::spawn(async move {
+        let _ = manager.ensure_bot_awake(&bot_id).await;
+        manager.deliver_bot_asks_for_terminal(&terminal_id).await;
+    });
+
+    Ok(Json(FulfillSecretResponse { ask, secret }))
+}
+
 pub fn router() -> Router<AppState> {
     Router::new()
         .route("/api/bot-asks", post(create_ask).get(list_asks))
         .route("/api/bot-asks/{id}", get(get_ask))
         .route("/api/bot-asks/{id}/answer", post(answer_ask))
         .route("/api/bot-asks/{id}/skip", post(skip_ask))
+        .route("/api/bot-asks/{id}/fulfill-secret", post(fulfill_secret))
 }
 
 #[cfg(test)]
@@ -567,5 +810,291 @@ mod tests {
         assert_eq!(listed.as_array().unwrap().len(), 1);
         let (status, _) = call(&state, Method::GET, "/api/bot-asks?status=weird", None, None).await;
         assert_eq!(status, StatusCode::BAD_REQUEST);
+    }
+
+    async fn call_as(
+        state: &AppState,
+        user: &str,
+        method: Method,
+        uri: &str,
+        terminal: Option<&str>,
+        body: Option<Value>,
+    ) -> (StatusCode, Value) {
+        let token = sign_jwt(user, &state.jwt_secret);
+        let mut req = Request::builder()
+            .method(method)
+            .uri(uri)
+            .header(header::AUTHORIZATION, format!("Bearer {token}"))
+            .header(header::CONTENT_TYPE, "application/json");
+        if let Some(t) = terminal {
+            req = req.header(TERMINAL_ID_HEADER, t);
+        }
+        let response = app(state)
+            .oneshot(req.body(Body::from(body.map(|b| b.to_string()).unwrap_or_default())).unwrap())
+            .await
+            .unwrap();
+        let status = response.status();
+        let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        (status, serde_json::from_slice(&bytes).unwrap_or(Value::Null))
+    }
+
+    #[tokio::test]
+    async fn secret_ask_creation_validates_spec_and_allows_empty_options() {
+        let state = test_state();
+        adopt(&state, "t1", "A", None).await;
+
+        let (status, ask) = call(
+            &state,
+            Method::POST,
+            "/api/bot-asks",
+            Some("t1"),
+            Some(json!({
+                "question": "请加密存入密钥「Stripe Live Key」",
+                "options": [],
+                "allow_free_text": false,
+                "secret_spec": {
+                    "name": "Stripe Live Key",
+                    "category": "api_key",
+                    "env_var": "stripe_secret_key",
+                    "project_group": "billing",
+                    "url": "https://dashboard.stripe.com/apikeys",
+                    "hint": "Paste your restricted key"
+                }
+            })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED, "{ask}");
+        assert_eq!(ask["options"].as_array().unwrap().len(), 0);
+        assert_eq!(ask["secret_spec"]["name"], "Stripe Live Key");
+        assert_eq!(ask["secret_spec"]["env_var"], "STRIPE_SECRET_KEY");
+        assert_eq!(ask["secret_spec"]["url"], "https://dashboard.stripe.com/apikeys");
+
+        // Reject javascript: URL and empty name with 400.
+        let (status, resp) = call(
+            &state,
+            Method::POST,
+            "/api/bot-asks",
+            Some("t1"),
+            Some(json!({
+                "question": "Bad URL",
+                "options": [],
+                "allow_free_text": false,
+                "secret_spec": {
+                    "name": "Bad Key",
+                    "url": "javascript:alert(1)"
+                }
+            })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{resp}");
+
+        let (status, resp) = call(
+            &state,
+            Method::POST,
+            "/api/bot-asks",
+            Some("t1"),
+            Some(json!({
+                "question": "Empty Name",
+                "options": [],
+                "allow_free_text": false,
+                "secret_spec": {
+                    "name": "   "
+                }
+            })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{resp}");
+    }
+
+    #[tokio::test]
+    async fn fulfill_secret_encrypts_in_vault_never_leaks_plaintext_and_supports_replace() {
+        let state = test_state();
+        adopt(&state, "t1", "A", None).await;
+        call(&state, Method::POST, "/api/work-items", Some("t1"), Some(json!({"title": "deploy"}))).await;
+
+        let (status, ask) = call(
+            &state,
+            Method::POST,
+            "/api/bot-asks",
+            Some("t1"),
+            Some(json!({
+                "question": "请加密存入密钥「OpenAI Prod」",
+                "options": [],
+                "allow_free_text": false,
+                "item": "1",
+                "secret_spec": {
+                    "name": "OpenAI Prod",
+                    "category": "api_key",
+                    "env_var": "OPENAI_API_KEY",
+                    "project_group": "webmux",
+                    "url": "https://platform.openai.com/api-keys"
+                }
+            })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED, "{ask}");
+        let ask_id = ask["id"].as_str().unwrap().to_string();
+        let fulfill_uri = format!("/api/bot-asks/{ask_id}/fulfill-secret");
+
+        let raw_secret = "sk-proj-UltraSecretPlaintextValue987654321";
+
+        // Terminal bot actor cannot call fulfill-secret -> 403.
+        let (status, _) = call(
+            &state,
+            Method::POST,
+            &fulfill_uri,
+            Some("t1"),
+            Some(json!({ "secret_value": raw_secret })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+
+        // Non-owner user cannot call fulfill-secret -> 403.
+        let (status, _) = call_as(
+            &state,
+            "user-b",
+            Method::POST,
+            &fulfill_uri,
+            None,
+            Some(json!({ "secret_value": raw_secret })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+
+        // Empty secret_value -> 400.
+        let (status, _) = call(
+            &state,
+            Method::POST,
+            &fulfill_uri,
+            None,
+            Some(json!({ "secret_value": "   " })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+
+        // Owner fulfills secret atomically.
+        let (status, resp) = call(
+            &state,
+            Method::POST,
+            &fulfill_uri,
+            None,
+            Some(json!({
+                "secret_value": raw_secret,
+                "device_id": "web-browser"
+            })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{resp}");
+
+        // Response JSON must NEVER contain the plaintext secret!
+        let resp_str = resp.to_string();
+        assert!(!resp_str.contains(raw_secret), "plaintext leaked in response: {resp_str}");
+        assert!(!resp_str.contains("UltraSecretPlaintext"), "plaintext leaked in response: {resp_str}");
+
+        let secret_id = resp["secret"]["id"].as_str().unwrap().to_string();
+        let short_id = &secret_id[..8];
+        assert_eq!(resp["secret"]["name"], "OpenAI Prod");
+        assert_eq!(resp["secret"]["category"], "api_key");
+        assert_eq!(resp["secret"]["project_group"], "webmux");
+        assert_eq!(resp["secret"]["env_var"], "OPENAI_API_KEY");
+        assert_eq!(resp["ask"]["status"], "answered");
+        assert_eq!(resp["ask"]["answered_by_device"], "web-browser");
+
+        let answer_text = resp["ask"]["answer_text"].as_str().unwrap();
+        assert!(!answer_text.contains(raw_secret));
+        assert!(!answer_text.contains("UltraSecretPlaintext"));
+        assert!(answer_text.contains(short_id), "{answer_text}");
+        assert!(answer_text.contains("offdesk vault reveal"), "{answer_text}");
+        assert!(answer_text.contains("$OPENAI_API_KEY"), "{answer_text}");
+
+        // Verify stored encrypted value in Vault decrypts accurately via reveal_secret.
+        {
+            let conn = state.db.get().unwrap();
+            let key = crate::db::vault::derive_vault_key(&state.jwt_secret);
+            let revealed = crate::db::vault::reveal_secret(&conn, &key, "user-a", &secret_id)
+                .unwrap()
+                .unwrap();
+            assert_eq!(revealed, raw_secret);
+
+            // Verify raw DB bot_asks.answer_text has zero plaintext.
+            let db_answer: String = conn
+                .query_row(
+                    "SELECT answer_text FROM bot_asks WHERE id = ?1",
+                    rusqlite::params![ask_id],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert!(!db_answer.contains("UltraSecretPlaintext"));
+        }
+
+        // Work item moved back to working.
+        let (_, item) = call(&state, Method::GET, "/api/work-items/1", None, None).await;
+        assert_eq!(item["status"], "working");
+        assert!(!item.to_string().contains("UltraSecretPlaintext"));
+
+        // Second fulfill attempt returns 409 Conflict and does NOT duplicate the secret.
+        let (status, _) = call(
+            &state,
+            Method::POST,
+            &fulfill_uri,
+            None,
+            Some(json!({ "secret_value": "sk-proj-AnotherSecret11111111" })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        {
+            let conn = state.db.get().unwrap();
+            assert_eq!(
+                crate::db::vault::list_secrets(&conn, "user-a", None, None).unwrap().len(),
+                1
+            );
+        }
+
+        // Now test replace_existing_id updates in place without duplicating!
+        let (status, ask2) = call(
+            &state,
+            Method::POST,
+            "/api/bot-asks",
+            Some("t1"),
+            Some(json!({
+                "question": "Rotate OpenAI Prod key",
+                "options": [],
+                "allow_free_text": false,
+                "secret_spec": {
+                    "name": "OpenAI Prod",
+                    "category": "api_key",
+                    "env_var": "OPENAI_API_KEY"
+                }
+            })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED, "{ask2}");
+        let ask2_id = ask2["id"].as_str().unwrap();
+        let rotated_secret = "sk-proj-RotatedSecretValue000000000";
+        let (status, resp2) = call(
+            &state,
+            Method::POST,
+            &format!("/api/bot-asks/{ask2_id}/fulfill-secret"),
+            None,
+            Some(json!({
+                "secret_value": rotated_secret,
+                "replace_existing_id": secret_id
+            })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{resp2}");
+        assert!(!resp2.to_string().contains(rotated_secret));
+        assert_eq!(resp2["secret"]["id"], secret_id);
+        assert_eq!(resp2["secret"]["project_group"], "webmux");
+        {
+            let conn = state.db.get().unwrap();
+            let secrets = crate::db::vault::list_secrets(&conn, "user-a", None, None).unwrap();
+            assert_eq!(secrets.len(), 1, "replace_existing_id must not create a duplicate");
+            let key = crate::db::vault::derive_vault_key(&state.jwt_secret);
+            let revealed = crate::db::vault::reveal_secret(&conn, &key, "user-a", &secret_id)
+                .unwrap()
+                .unwrap();
+            assert_eq!(revealed, rotated_secret);
+        }
     }
 }

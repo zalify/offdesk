@@ -1075,4 +1075,115 @@ describe("PrecisionChatPane helpers", () => {
     );
     expect(hubFallbackHtml).toContain('data-testid="chat-msg-improve-btn"');
   });
+
+  it("auto-expands openBotAsks when any ask has secret_spec, renders encrypted input & safe link, and exposes composer vault button", () => {
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    const html = renderToStaticMarkup(
+      createElement(
+        QueryClientProvider,
+        { client: queryClient },
+        createElement(PrecisionChatPane, {
+          activeThread: {
+            id: "term-secret",
+            ref: "ODK-623",
+            title: "Deploy Bot",
+            machineId: "m-1",
+            cwd: "/tmp",
+            agentKind: "claude",
+            status: "in-progress",
+            createdAt: 1000,
+            updatedAt: 2000,
+          },
+          displayRef: "ODK-623",
+          transcriptMessages: [
+            { id: "1", role: "agent", text: "Need your Render API Key to continue." },
+          ],
+          fallbackMessages: [],
+          isLoadingTranscript: false,
+          composerValue: "",
+          onComposerChange: () => {},
+          onSend: () => {},
+          onSubmitQuestions: () => {},
+          answeredQuestions: {},
+          openBotAsks: [
+            {
+              id: "ask-secret-1",
+              user_id: "u1",
+              space_id: null,
+              bot_id: "bot-deploy",
+              bot_name: "Deploy Bot",
+              terminal_id: "term-secret",
+              item_id: null,
+              item_number: null,
+              question: "请提供 Render API Key 以继续部署",
+              options: [],
+              recommended: null,
+              allow_free_text: false,
+              secret_spec: {
+                name: "Render API Key",
+                category: "api_key",
+                env_var: "RENDER_API_KEY",
+                url: "https://dashboard.render.com/u/settings#api-keys",
+                hint: "在 Account Settings -> API Keys 创建",
+              },
+              status: "open",
+              answer_option_id: null,
+              answer_text: null,
+              answered_by_device: null,
+              answered_at: null,
+              delivery_status: null,
+              delivered_at: null,
+              created_at: 1000,
+            },
+            {
+              id: "ask-secret-unsafe-url",
+              user_id: "u1",
+              space_id: null,
+              bot_id: "bot-deploy",
+              bot_name: "Deploy Bot",
+              terminal_id: "term-secret",
+              item_id: null,
+              item_number: null,
+              question: "Unsafe link check",
+              options: [],
+              recommended: null,
+              allow_free_text: false,
+              secret_spec: {
+                name: "Bad Link Secret",
+                category: "token",
+                url: "javascript:alert(1)",
+                require_username: true,
+              },
+              status: "open",
+              answer_option_id: null,
+              answer_text: null,
+              answered_by_device: null,
+              answered_at: null,
+              delivery_status: null,
+              delivered_at: null,
+              created_at: 2000,
+            },
+          ],
+          onFulfillSecretBotAsk: () => {},
+          onSkipBotAsk: () => {},
+        }),
+      ),
+    );
+
+    // Secret ask auto-expands immediately without needing a click
+    expect(html).toContain('data-testid="chat-bot-ask-ask-secret-1"');
+    expect(html).toContain('data-testid="bot-ask-secret-input"');
+    expect(html).toContain('type="password"');
+    expect(html).toContain('data-testid="bot-ask-secret-submit"');
+    expect(html).toContain("$RENDER_API_KEY");
+    expect(html).toContain("https://dashboard.render.com/u/settings#api-keys");
+    expect(html).toContain("Account Settings -&gt; API Keys");
+    // Unsafe javascript: URL is blocked while require_username input is rendered
+    expect(html).not.toContain("javascript:alert(1)");
+    expect(html).toContain('data-testid="bot-ask-secret-username"');
+    // Composer exposes the proactive Vault secret button
+    expect(html).toContain('data-testid="composer-vault-secret-btn"');
+  });
 });

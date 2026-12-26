@@ -326,9 +326,9 @@ export function PrecisionAccountMenu({
       {onOpenSettings ? (
         <>
           <Separator className={touch ? "my-2" : "my-1.5"} />
-          {uiUpdate.enabled || uiUpdate.readyToApply || uiUpdate.inProgress || uiUpdate.hasError ? (
+          {touch || uiUpdate.enabled || uiUpdate.readyToApply || uiUpdate.inProgress || uiUpdate.hasError ? (
             <UnstyledAction
-              onClick={uiUpdate.trigger}
+              onClick={pick(uiUpdate.trigger)}
               disabled={uiUpdate.inProgress}
               title={uiUpdate.title}
               data-testid="precision-menu-ota"
@@ -354,9 +354,13 @@ export function PrecisionAccountMenu({
                       ? isZh
                         ? "更新失败，点击重试"
                         : "Update failed, tap to retry"
-                      : isZh
-                        ? "检查界面更新"
-                        : "Check for UI update"}
+                      : uiUpdate.enabled
+                        ? isZh
+                          ? "检查界面更新"
+                          : "Check for UI update"
+                        : isZh
+                          ? "检查界面更新 / 刷新"
+                          : "Check for UI update / Reload"}
               </span>
             </UnstyledAction>
           ) : null}

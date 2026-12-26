@@ -1,5 +1,11 @@
 import type { AgentQuestionOption } from "@offdesk/shared";
-import { ApiError, eventsWsUrl, getBaseUrl, getDeviceId } from "./api";
+import {
+  ApiError,
+  eventsWsUrl,
+  getBaseUrl,
+  getDeviceId,
+  type VaultSecretSummary,
+} from "./api";
 import { isSecureConnection, secureFetch } from "./secureTransport";
 
 function currentAuthToken(): string | null {
@@ -11,6 +17,17 @@ function currentAuthToken(): string | null {
   } catch {
     return null;
   }
+}
+
+export interface BotAskSecretSpec {
+  name: string;
+  category: string;
+  env_var?: string | null;
+  project_group?: string | null;
+  username?: string | null;
+  require_username?: boolean;
+  url?: string | null;
+  hint?: string | null;
 }
 
 export interface BotAskInfo {
@@ -28,6 +45,7 @@ export interface BotAskInfo {
   options: AgentQuestionOption[];
   recommended: string | null;
   allow_free_text: boolean;
+  secret_spec?: BotAskSecretSpec | null;
   status: string;
   answer_option_id: string | null;
   answer_text: string | null;
@@ -36,6 +54,22 @@ export interface BotAskInfo {
   delivery_status: string | null;
   delivered_at: number | null;
   created_at: number;
+}
+
+export interface FulfillBotAskSecretPayload {
+  secret_value: string;
+  name?: string;
+  category?: string;
+  env_var?: string;
+  project_group?: string;
+  username?: string;
+  notes?: string;
+  replace_existing_id?: string;
+}
+
+export interface FulfillBotAskSecretResponse {
+  ask: BotAskInfo;
+  secret: VaultSecretSummary;
 }
 
 const BOT_ASK_MUTATION_TIMEOUT_MS = 10_000;
@@ -117,6 +151,20 @@ export function skipBotAsk(askId: string): Promise<BotAskInfo> {
     "POST",
     `/api/bot-asks/${encodeURIComponent(askId)}/skip`,
     {
+      device_id: getDeviceId(),
+    },
+  );
+}
+
+export function fulfillBotAskSecret(
+  askId: string,
+  payload: FulfillBotAskSecretPayload,
+): Promise<FulfillBotAskSecretResponse> {
+  return botAskRequest<FulfillBotAskSecretResponse>(
+    "POST",
+    `/api/bot-asks/${encodeURIComponent(askId)}/fulfill-secret`,
+    {
+      ...payload,
       device_id: getDeviceId(),
     },
   );

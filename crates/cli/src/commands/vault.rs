@@ -1,8 +1,11 @@
 use std::io::{IsTerminal, Read, Write};
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
 
 use crate::client::HubClient;
+use crate::commands::terminal_bots::parse_item_key;
 use crate::commands::{json_pretty, out_line};
 use crate::resolve::{resolve_prefix, short_id};
 use crate::CliError;
@@ -175,6 +178,171 @@ pub async fn rm(client: &HubClient, id_or_prefix: &str) -> Result<(), CliError> 
     Ok(())
 }
 
+#[derive(Debug, Clone)]
+pub struct VaultRequestArgs {
+    pub name: String,
+    pub category: String,
+    pub env_var: Option<String>,
+    pub project_group: Option<String>,
+    pub username: Option<String>,
+    pub require_username: bool,
+    pub url: Option<String>,
+    pub hint: Option<String>,
+    pub question: Option<String>,
+    pub item: Option<String>,
+    pub wait: bool,
+    pub timeout_secs: u64,
+    pub json: bool,
+}
+
+fn request_terminal_id() -> Result<String, CliError> {
+    std::env::var("OFFDESK_TERMINAL_ID")
+        .or_else(|_| std::env::var("OFFDESK_SESSION"))
+        .ok()
+        .map(|id| id.trim().to_string())
+        .filter(|id| !id.is_empty())
+        .ok_or_else(|| {
+            CliError::Usage(
+                "`offdesk vault request` must run inside an Offdesk terminal ($OFFDESK_TERMINAL_ID is not set)"
+                    .to_string(),
+            )
+        })
+}
+
+/// Build the `POST /api/bot-asks` JSON payload for `offdesk vault request`.
+pub fn build_vault_request_payload(args: &VaultRequestArgs) -> Result<Value, CliError> {
+    let name = args.name.trim();
+    if name.is_empty() {
+        return Err(CliError::Usage("name must not be empty".to_string()));
+    }
+    let category = {
+        let c = args.category.trim();
+        if c.is_empty() { "api_key" } else { c }
+    };
+
+    let mut spec = serde_json::Map::new();
+    spec.insert("name".to_string(), json!(name));
+    spec.insert("category".to_string(), json!(category));
+    spec.insert("require_username".to_string(), json!(args.require_username));
+
+    if let Some(env) = args.env_var.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        spec.insert("env_var".to_string(), json!(env));
+    }
+    if let Some(pg) = args.project_group.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        spec.insert("project_group".to_string(), json!(pg));
+    }
+    if let Some(user) = args.username.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        spec.insert("username".to_string(), json!(user));
+    }
+    if let Some(url) = args.url.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        let lower = url.to_ascii_lowercase();
+        let ok = (lower.starts_with("http://") && url.len() > "http://".len())
+            || (lower.starts_with("https://") && url.len() > "https://".len());
+        if !ok || url.chars().any(char::is_whitespace) {
+            return Err(CliError::Usage(
+                "url must be a valid http:// or https:// URL".to_string(),
+            ));
+        }
+        spec.insert("url".to_string(), json!(url));
+    }
+    if let Some(hint) = args.hint.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        spec.insert("hint".to_string(), json!(hint));
+    }
+
+    let question = args
+        .question
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| format!("请加密存入密钥「{name}」"));
+
+    let mut payload = json!({
+        "question": question,
+        "options": [],
+        "allow_free_text": false,
+        "secret_spec": Value::Object(spec),
+    });
+    if let Some(item) = args.item.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        payload["item"] = json!(parse_item_key(item)?);
+    }
+    Ok(payload)
+}
+
+pub async fn request(client: &HubClient, args: VaultRequestArgs) -> Result<(), CliError> {
+    let terminal = request_terminal_id()?;
+    let payload = build_vault_request_payload(&args)?;
+    let created = client.create_bot_ask(&payload, &terminal).await?;
+    let ask_id = created
+        .get("id")
+        .and_then(Value::as_str)
+        .ok_or_else(|| CliError::Protocol("missing id in bot ask response".to_string()))?
+        .to_string();
+
+    if !args.wait {
+        if args.json {
+            out_line(&json_pretty(&created)?);
+        } else {
+            let status = created.get("status").and_then(Value::as_str).unwrap_or("open");
+            out_line(&format!(
+                "Requested encrypted secret \"{}\" (ask {}, status: {}). The owner can submit it directly into Vault; the receipt will be delivered to this terminal.",
+                args.name.trim(),
+                short_id(&ask_id),
+                status
+            ));
+        }
+        return Ok(());
+    }
+
+    let poll_interval = Duration::from_secs(2);
+    let deadline = Instant::now() + Duration::from_secs(args.timeout_secs);
+    let mut current = created;
+    loop {
+        let status = current.get("status").and_then(Value::as_str).unwrap_or("open");
+        match status {
+            "open" => {
+                let now = Instant::now();
+                if now >= deadline {
+                    return Err(CliError::WaitTimeout);
+                }
+                let wait_for = (deadline - now).min(poll_interval);
+                tokio::time::sleep(wait_for).await;
+                current = client.get_bot_ask(&ask_id).await?;
+            }
+            "answered" => {
+                if args.json {
+                    out_line(&json_pretty(&current)?);
+                } else {
+                    let receipt = current
+                        .get("answer_text")
+                        .and_then(Value::as_str)
+                        .unwrap_or("Secret saved to Vault.");
+                    out_line(receipt);
+                }
+                return Ok(());
+            }
+            "skipped" => {
+                if args.json {
+                    out_line(&json_pretty(&current)?);
+                }
+                return Err(CliError::Protocol(format!(
+                    "secret request {} was skipped by the owner",
+                    short_id(&ask_id)
+                )));
+            }
+            other => {
+                if args.json {
+                    out_line(&json_pretty(&current)?);
+                }
+                return Err(CliError::Protocol(format!(
+                    "secret request {} closed with status '{other}'",
+                    short_id(&ask_id)
+                )));
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -219,6 +387,76 @@ mod tests {
         assert!(matches!(
             read_secret(true, "N", || Err(err), never),
             Err(CliError::Usage(m)) if m.contains("boom")
+        ));
+    }
+
+    #[test]
+    fn vault_request_payload_builds_spec_and_defaults_question() {
+        let args = VaultRequestArgs {
+            name: "OpenAI Prod Key".to_string(),
+            category: "api_key".to_string(),
+            env_var: Some("OPENAI_API_KEY".to_string()),
+            project_group: Some("webmux".to_string()),
+            username: Some("ops@example.com".to_string()),
+            require_username: true,
+            url: Some("https://platform.openai.com/api-keys".to_string()),
+            hint: Some("Use a scoped project key".to_string()),
+            question: None,
+            item: Some("ODK-623".to_string()),
+            wait: false,
+            timeout_secs: 600,
+            json: false,
+        };
+        let payload = build_vault_request_payload(&args).unwrap();
+        assert_eq!(payload["question"], "请加密存入密钥「OpenAI Prod Key」");
+        assert_eq!(payload["options"], json!([]));
+        assert_eq!(payload["allow_free_text"], false);
+        assert_eq!(payload["item"], "ODK-623");
+        assert_eq!(payload["secret_spec"]["name"], "OpenAI Prod Key");
+        assert_eq!(payload["secret_spec"]["category"], "api_key");
+        assert_eq!(payload["secret_spec"]["env_var"], "OPENAI_API_KEY");
+        assert_eq!(payload["secret_spec"]["project_group"], "webmux");
+        assert_eq!(payload["secret_spec"]["username"], "ops@example.com");
+        assert_eq!(payload["secret_spec"]["require_username"], true);
+        assert_eq!(payload["secret_spec"]["url"], "https://platform.openai.com/api-keys");
+        assert_eq!(payload["secret_spec"]["hint"], "Use a scoped project key");
+    }
+
+    #[test]
+    fn vault_request_payload_uses_custom_question_and_rejects_bad_url_or_name() {
+        let base = VaultRequestArgs {
+            name: "DB Password".to_string(),
+            category: "password".to_string(),
+            env_var: None,
+            project_group: None,
+            username: None,
+            require_username: false,
+            url: None,
+            hint: None,
+            question: Some("Please save staging DB password".to_string()),
+            item: None,
+            wait: true,
+            timeout_secs: 120,
+            json: true,
+        };
+        let payload = build_vault_request_payload(&base).unwrap();
+        assert_eq!(payload["question"], "Please save staging DB password");
+        assert!(payload.get("item").is_none());
+        assert!(payload["secret_spec"].get("env_var").is_none());
+        assert!(payload["secret_spec"].get("url").is_none());
+
+        let mut bad_url = base.clone();
+        bad_url.url = Some("javascript:alert(1)".to_string());
+        assert!(matches!(
+            build_vault_request_payload(&bad_url),
+            Err(CliError::Usage(m)) if m.contains("http://")
+        ));
+
+        let mut empty_name = base;
+        empty_name.name = "   ".to_string();
+        assert!(matches!(
+            build_vault_request_payload(&empty_name),
+            Err(CliError::Usage(m)) if m.contains("empty")
         ));
     }
 }
