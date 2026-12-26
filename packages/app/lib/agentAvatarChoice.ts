@@ -100,6 +100,20 @@ async function fetchChoices(): Promise<AgentAvatarChoices> {
   }
 }
 
+/**
+ * The portraits from settings already read at the start, so the message list's first paint has
+ * them instead of asking once it is drawn and changing colors.
+ */
+export function seedAgentAvatarChoices(
+  settings: Record<string, string> | null | undefined,
+): void {
+  setSharedQueryData<AgentAvatarChoices>(
+    odkQueryKeys.hubAgentAvatars(),
+    parseAgentAvatarChoices(settings?.[AGENT_AVATARS_SETTING]),
+    NONE,
+  );
+}
+
 /** Portraits & background colors people picked by hand, per Agent id. */
 export function useAgentAvatarChoices(): AgentAvatarChoices {
   const query = useQuery(

@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   backfillTargets,
+  hubTimedThreadIds,
   latestMessageAt,
   transcriptActivityAt,
 } from "./threadLastMessageBackfill";
@@ -25,6 +26,14 @@ describe("backfillTargets", () => {
     );
     expect(targets.map((t) => t.id)).toEqual(["new", "old"]);
     expect(backfillTargets([rec("a", 1), rec("b", 2), rec("c", 3)], () => undefined, new Set(), 2).map((t) => t.id)).toEqual(["c", "b"]);
+  });
+});
+
+describe("hubTimedThreadIds", () => {
+  it("names the conversations the Hub gives a last message time for", () => {
+    const terminals = [{ id: "a", last_message_ms: 5 }, { id: "b" }, { id: "c", last_message_ms: null }];
+    expect([...hubTimedThreadIds(terminals as Parameters<typeof hubTimedThreadIds>[0])]).toEqual(["a"]);
+    expect(hubTimedThreadIds(undefined).size).toBe(0);
   });
 });
 

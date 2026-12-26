@@ -40,6 +40,8 @@ export interface PrecisionAccountMenuProps {
    */
   variant: "sheet" | "popover" | "rail" | "named";
   orgName?: string | null;
+  /** Not known yet: the tile stays empty rather than show a stand-in's initial. */
+  orgNameLoading?: boolean;
   orgLogo?: string | null;
   unifiedSpaces: readonly UnifiedSpace[];
   activeSpaceId?: string | null;
@@ -77,6 +79,7 @@ function needsAttention(agent: PrecisionAgentMember): boolean {
 export function PrecisionAccountMenu({
   variant,
   orgName,
+  orgNameLoading = false,
   orgLogo,
   unifiedSpaces,
   activeSpaceId,
@@ -139,6 +142,7 @@ export function PrecisionAccountMenu({
       color={activeSpace?.color}
       size="md"
       initial
+      loading={!activeSpace && orgNameLoading}
       className={cn(
         (variant === "rail" || variant === "named") && "size-8 text-[13px]",
         (variant === "sheet" || variant === "popover") && "size-[30px] text-[13px]",

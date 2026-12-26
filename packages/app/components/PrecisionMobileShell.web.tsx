@@ -138,6 +138,8 @@ export interface PrecisionMobileShellProps {
   threadForks?: ThreadForkMap;
   unifiedSpaces?: readonly UnifiedSpace[];
   orgName?: string;
+  /** Not known yet: the tile stays empty rather than show a stand-in's initial. */
+  orgNameLoading?: boolean;
   /** Show the org layer (组织): only in two or more Cloud orgs (see orgLayer.ts). */
   orgLayer?: boolean;
   orgLogo?: string | null;
@@ -255,6 +257,7 @@ export function PrecisionMobileShell({
   threadForks,
   unifiedSpaces = [],
   orgName,
+  orgNameLoading,
   orgLayer = false,
   orgLogo,
   onRenameOrg,
@@ -965,6 +968,7 @@ export function PrecisionMobileShell({
     <PrecisionAccountMenu
       variant={isFoldable ? "popover" : "sheet"}
       orgName={orgName}
+      orgNameLoading={orgNameLoading}
       orgLogo={orgLogo}
       unifiedSpaces={unifiedSpaces}
       activeSpaceId={activeOfficeSpaceId}
