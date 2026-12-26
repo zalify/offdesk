@@ -36,6 +36,12 @@ const IDLE_RELEASE_EXIT_GRACE: Duration = Duration::from_secs(2);
 /// Quiet window before an autonomous `agy acp` wakeup (cron/background task
 /// emitting `session/update` without `session/prompt`) settles back to `Idle`.
 const AUTONOMOUS_TURN_IDLE_SETTLE: Duration = Duration::from_secs(6);
+/// Upper bound quiet window when an autonomous `agy acp` turn emitted a
+/// `tool_call(in_progress)` that never sent `tool_call_update(completed)` or
+/// follow-up text (e.g. a silent backgrounded tool). Prevents `Working` from
+/// sticking indefinitely while `AgyBackgroundTaskTracker` still guards against
+/// idle-releasing any active cron/background task.
+const AUTONOMOUS_TOOL_IDLE_SETTLE: Duration = Duration::from_secs(90);
 /// tool_call_update content is serialized into the event; cap it so a chatty
 /// tool can't flood the hub's event log.
 const TOOL_CALL_CONTENT_CAP: usize = 8 * 1024;
@@ -1511,6 +1517,17 @@ impl SessionActor {
                     }
                     _ => {}
                 }
+            } else if matches!(
+                event,
+                AgentEvent::AgentMessageChunk { .. } | AgentEvent::ThoughtChunk { .. }
+            ) {
+                // Once the model resumes thinking or speaking, any prior
+                // unclosed `tool_call` (such as `Run schedule` or a command
+                // that moved to a background task, which `agy acp` never closes
+                // with `tool_call_update(completed)`) has already yielded
+                // foreground control. Long-running background tasks and crons
+                // remain tracked authoritatively by `AgyBackgroundTaskTracker`.
+                self.active_tool_calls.clear();
             }
             // Autonomous `agy acp` wakeups (cron triggers, background command
             // completions, subagent replies) stream `session/update` without an
@@ -1537,9 +1554,9 @@ impl SessionActor {
                 }
                 if self.autonomous_working {
                     if !self.active_tool_calls.is_empty() {
-                        self.autonomous_settle_seq = self.autonomous_settle_seq.wrapping_add(1);
+                        self.schedule_autonomous_idle_settle_after(AUTONOMOUS_TOOL_IDLE_SETTLE);
                     } else {
-                        self.schedule_autonomous_idle_settle();
+                        self.schedule_autonomous_idle_settle_after(AUTONOMOUS_TURN_IDLE_SETTLE);
                     }
                 }
             } else if self.agent_kind == AgentKind::Antigravity {
@@ -1752,6 +1769,10 @@ impl SessionActor {
                 }
             }
             PendingRpc::Prompt => {
+                // Any foreground tool calls from this prompt turn are done;
+                // unclosed background tools (e.g. `schedule`) are tracked by
+                // `AgyBackgroundTaskTracker` so they must not leak here.
+                self.active_tool_calls.clear();
                 let stop_reason = result
                     .get("stopReason")
                     .and_then(Value::as_str)
@@ -1834,6 +1855,7 @@ impl SessionActor {
                 self.fail(format!("ACP handshake failed: {text}")).await;
             }
             PendingRpc::Prompt => {
+                self.active_tool_calls.clear();
                 self.emit_event(AgentEvent::Error { message: text }).await;
                 if self.pending_question.is_none() && !self.queued_commands.is_empty() {
                     self.flush_queued_commands().await;
@@ -2076,12 +2098,12 @@ impl SessionActor {
         });
     }
 
-    fn schedule_autonomous_idle_settle(&mut self) {
+    fn schedule_autonomous_idle_settle_after(&mut self, delay: Duration) {
         self.autonomous_settle_seq = self.autonomous_settle_seq.wrapping_add(1);
         let seq = self.autonomous_settle_seq;
         let self_tx = self.self_tx.clone();
         tokio::spawn(async move {
-            tokio::time::sleep(AUTONOMOUS_TURN_IDLE_SETTLE).await;
+            tokio::time::sleep(delay).await;
             let _ = self_tx.send(ActorMsg::AutonomousIdleSettle(seq)).await;
         });
     }
@@ -2094,9 +2116,10 @@ impl SessionActor {
             .pending
             .values()
             .any(|kind| matches!(kind, PendingRpc::Prompt));
-        if has_pending_prompt || !self.active_tool_calls.is_empty() {
+        if has_pending_prompt {
             return;
         }
+        self.active_tool_calls.clear();
         self.autonomous_working = false;
         let status = if self.pending_question.is_some() {
             AgentSessionStatus::Asked
@@ -4234,5 +4257,184 @@ for raw in sys.stdin:
         apply_default_session_identity_env("sess-sb", Some(&cfg), &mut sandboxed);
         assert!(!sandboxed.contains_key("OFFDESK_TERMINAL_ID"));
         assert!(!sandboxed.contains_key("OFFDESK_SESSION"));
+    }
+
+    #[tokio::test]
+    async fn autonomous_turn_settles_to_idle_after_unclosed_schedule_tool_call() {
+        let root = std::env::temp_dir().join(format!("offdesk-acp-settle-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        if std::process::Command::new("python3").arg("--version").output().is_err() {
+            let _ = std::fs::remove_dir_all(&root);
+            return;
+        }
+        let script = root.join("mock_settle_acp.py");
+        std::fs::write(
+            &script,
+            r#"
+import json, sys, threading, time
+
+sid = "settle-acp-session-1"
+
+def send(obj):
+    sys.stdout.write(json.dumps(obj) + "\n")
+    sys.stdout.flush()
+
+def autonomous_cron_tick():
+    time.sleep(0.3)
+    send({
+        "jsonrpc": "2.0",
+        "method": "session/update",
+        "params": {
+            "sessionId": sid,
+            "update": {
+                "sessionUpdate": "tool_call",
+                "toolCallId": "call_patrol_bg",
+                "title": "night5_patrol.py",
+                "status": "in_progress",
+            },
+        },
+    })
+    time.sleep(0.1)
+    # Note: no tool_call_update(completed) for call_patrol_bg (backgrounded command),
+    # followed directly by final assistant reply chunk.
+    send({
+        "jsonrpc": "2.0",
+        "method": "session/update",
+        "params": {
+            "sessionId": sid,
+            "update": {
+                "sessionUpdate": "agent_message_chunk",
+                "content": {"type": "text", "text": "PATROL_CLEAN"},
+            },
+        },
+    })
+
+for raw in sys.stdin:
+    line = raw.strip()
+    if not line:
+        continue
+    msg = json.loads(line)
+    mid = msg.get("id")
+    method = msg.get("method")
+    if method == "initialize":
+        send({
+            "jsonrpc": "2.0",
+            "id": mid,
+            "result": {
+                "protocolVersion": 1,
+                "agentCapabilities": {"loadSession": False, "sessionCapabilities": {"resume": {}}},
+            },
+        })
+    elif method == "session/new":
+        send({"jsonrpc": "2.0", "id": mid, "result": {"sessionId": sid}})
+    elif method == "session/prompt":
+        # Emit an unclosed `Run schedule` tool_call (mirrors real `agy acp` behavior).
+        send({
+            "jsonrpc": "2.0",
+            "method": "session/update",
+            "params": {
+                "sessionId": sid,
+                "update": {
+                    "sessionUpdate": "tool_call",
+                    "toolCallId": "call_run_schedule",
+                    "title": "Run schedule",
+                    "status": "in_progress",
+                },
+            },
+        })
+        send({
+            "jsonrpc": "2.0",
+            "method": "session/update",
+            "params": {
+                "sessionId": sid,
+                "update": {
+                    "sessionUpdate": "agent_message_chunk",
+                    "content": {"type": "text", "text": "cron armed"},
+                },
+            },
+        })
+        send({"jsonrpc": "2.0", "id": mid, "result": {"stopReason": "end_turn"}})
+        threading.Thread(target=autonomous_cron_tick, daemon=True).start()
+"#,
+        )
+        .unwrap();
+
+        let (tx, mut rx) = mpsc::channel(256);
+        let overrides = HashMap::from([(
+            "antigravity".to_string(),
+            vec!["python3".to_string(), script.to_string_lossy().into_owned()],
+        )]);
+        let manager = AcpManager::new(overrides, tx).with_antigravity_test_config(
+            Duration::from_secs(60),
+            crate::agy_acp_swarm::SwarmObserverConfig {
+                brain_dir: Some(root.join("brain")),
+                active_poll_interval: Duration::from_millis(50),
+                idle_poll_interval: Duration::from_millis(100),
+            },
+        );
+
+        manager
+            .start_session(
+                "agy-settle".to_string(),
+                AgentKind::Antigravity,
+                root.to_string_lossy().into_owned(),
+                true,
+                None,
+                None,
+                0,
+                HashMap::new(),
+                None,
+                None,
+            )
+            .await;
+        collect_until(&mut rx, session_ready).await;
+
+        manager.prompt("agy-settle", "arm cron".to_string(), None).await;
+        collect_until(&mut rx, |m| {
+            matches!(
+                m,
+                MachineToHub::AgentSessionUpdate {
+                    status: Some(AgentSessionStatus::Idle),
+                    ..
+                }
+            )
+        })
+        .await;
+
+        // Autonomous cron tick should flip status to Working...
+        collect_until(&mut rx, |m| {
+            matches!(
+                m,
+                MachineToHub::AgentSessionUpdate {
+                    status: Some(AgentSessionStatus::Working),
+                    ..
+                }
+            )
+        })
+        .await;
+
+        // ...and cleanly settle back to Idle after AUTONOMOUS_TURN_IDLE_SETTLE (6s)
+        // despite unclosed `Run schedule` and `call_patrol_bg` tool calls!
+        let settled = tokio::time::timeout(
+            Duration::from_secs(12),
+            collect_until(&mut rx, |m| {
+                matches!(
+                    m,
+                    MachineToHub::AgentSessionUpdate {
+                        status: Some(AgentSessionStatus::Idle),
+                        ..
+                    }
+                )
+            }),
+        )
+        .await;
+        assert!(
+            settled.is_ok(),
+            "autonomous turn must settle back to Idle even after unclosed Run schedule / background tool calls"
+        );
+
+        manager.kill("agy-settle").await;
+        collect_until(&mut rx, |m| matches!(m, MachineToHub::AgentSessionExited { .. })).await;
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
