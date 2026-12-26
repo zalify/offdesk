@@ -335,6 +335,236 @@ export function resolveDefaultActiveView(
   return { mode: "own" };
 }
 
+export const EMBED_NEAR_BOTTOM_THRESHOLD_PX = 96;
+
+export interface EmbedScrollMetrics {
+  scrollHeight: number;
+  scrollTop: number;
+  clientHeight: number;
+}
+
+export interface EmbedScrollControllerState {
+  conversationKey: string | null;
+  pendingInstantBottom: boolean;
+  isNearBottom: boolean;
+  forceScrollBottom: boolean;
+  lastEventCount: number;
+  lastEventSeq: number;
+}
+
+export type EmbedScrollAction = "none" | "instant" | "follow";
+
+export interface EmbedScrollRenderSnapshot {
+  conversationKey: string;
+  eventCount: number;
+  lastEventSeq: number;
+  isLoading: boolean;
+}
+
+export interface EmbedScrollContainerLike {
+  scrollTop: number;
+  scrollHeight: number;
+  clientHeight?: number;
+  style?: {
+    scrollBehavior?: string;
+  };
+}
+
+export interface EmbedScrollAnchorLike {
+  scrollIntoView: (options?: ScrollIntoViewOptions) => void;
+}
+
+export function buildEmbedScrollConversationKey(params: {
+  customerId: string | null;
+  viewedSessionId: string | null;
+  activePeerSessionId: string | null;
+}): string {
+  return `${params.customerId ?? ""}::${params.viewedSessionId ?? ""}::${params.activePeerSessionId ?? ""}`;
+}
+
+export function isEmbedScrollNearBottom(
+  metrics: EmbedScrollMetrics,
+  thresholdPx: number = EMBED_NEAR_BOTTOM_THRESHOLD_PX,
+): boolean {
+  const distanceFromBottom =
+    metrics.scrollHeight - metrics.scrollTop - metrics.clientHeight;
+  return distanceFromBottom <= thresholdPx;
+}
+
+export function createInitialEmbedScrollState(): EmbedScrollControllerState {
+  return {
+    conversationKey: null,
+    pendingInstantBottom: true,
+    isNearBottom: true,
+    forceScrollBottom: false,
+    lastEventCount: 0,
+    lastEventSeq: 0,
+  };
+}
+
+export function markEmbedUserSentMessage(
+  state: EmbedScrollControllerState,
+): EmbedScrollControllerState {
+  return {
+    ...state,
+    isNearBottom: true,
+    forceScrollBottom: true,
+  };
+}
+
+export function updateEmbedScrollNearBottom(
+  state: EmbedScrollControllerState,
+  metrics: EmbedScrollMetrics,
+  thresholdPx: number = EMBED_NEAR_BOTTOM_THRESHOLD_PX,
+): EmbedScrollControllerState {
+  const nearBottom = isEmbedScrollNearBottom(metrics, thresholdPx);
+  if (nearBottom === state.isNearBottom) {
+    return state;
+  }
+  return {
+    ...state,
+    isNearBottom: nearBottom,
+  };
+}
+
+/**
+ * Pure scroll decision reducer evaluated before paint in `useLayoutEffect`:
+ * - On first mount, customer/session/peer switch, or loading state:
+ *   arms `pendingInstantBottom = true` and resets `isNearBottom = true`.
+ *   Stays armed across async `0 -> N` hydration until non-empty events render,
+ *   then emits `"instant"` (never smooth scroll).
+ * - On same-session updates:
+ *   emits `"follow"` only when the user just sent a message (`forceScrollBottom`)
+ *   or is near the bottom (`isNearBottom`) and new events arrived.
+ *   Never yanks the scroll position when the user scrolled up to read history.
+ */
+export function resolveEmbedScrollTransition(
+  prev: EmbedScrollControllerState,
+  snapshot: EmbedScrollRenderSnapshot,
+): {
+  nextState: EmbedScrollControllerState;
+  action: EmbedScrollAction;
+} {
+  const conversationChanged = prev.conversationKey !== snapshot.conversationKey;
+
+  const pendingInstantBottom = conversationChanged
+    ? true
+    : prev.pendingInstantBottom;
+  const isNearBottom = conversationChanged ? true : prev.isNearBottom;
+  const forceScrollBottom = conversationChanged ? false : prev.forceScrollBottom;
+
+  if (snapshot.isLoading) {
+    return {
+      nextState: {
+        conversationKey: snapshot.conversationKey,
+        pendingInstantBottom: true,
+        isNearBottom: true,
+        forceScrollBottom,
+        lastEventCount: 0,
+        lastEventSeq: 0,
+      },
+      action: "none",
+    };
+  }
+
+  if (pendingInstantBottom) {
+    if (snapshot.eventCount > 0) {
+      return {
+        nextState: {
+          conversationKey: snapshot.conversationKey,
+          pendingInstantBottom: false,
+          isNearBottom: true,
+          forceScrollBottom: false,
+          lastEventCount: snapshot.eventCount,
+          lastEventSeq: snapshot.lastEventSeq,
+        },
+        action: "instant",
+      };
+    }
+    return {
+      nextState: {
+        conversationKey: snapshot.conversationKey,
+        pendingInstantBottom: true,
+        isNearBottom: true,
+        forceScrollBottom,
+        lastEventCount: snapshot.eventCount,
+        lastEventSeq: snapshot.lastEventSeq,
+      },
+      action: "none",
+    };
+  }
+
+  if (forceScrollBottom) {
+    return {
+      nextState: {
+        conversationKey: snapshot.conversationKey,
+        pendingInstantBottom: false,
+        isNearBottom: true,
+        forceScrollBottom: false,
+        lastEventCount: snapshot.eventCount,
+        lastEventSeq: snapshot.lastEventSeq,
+      },
+      action: "follow",
+    };
+  }
+
+  const hasNewEvents =
+    snapshot.eventCount > prev.lastEventCount ||
+    snapshot.lastEventSeq > prev.lastEventSeq;
+
+  if (hasNewEvents && isNearBottom) {
+    return {
+      nextState: {
+        conversationKey: snapshot.conversationKey,
+        pendingInstantBottom: false,
+        isNearBottom: true,
+        forceScrollBottom: false,
+        lastEventCount: snapshot.eventCount,
+        lastEventSeq: snapshot.lastEventSeq,
+      },
+      action: "follow",
+    };
+  }
+
+  return {
+    nextState: {
+      conversationKey: snapshot.conversationKey,
+      pendingInstantBottom: false,
+      isNearBottom,
+      forceScrollBottom: false,
+      lastEventCount: snapshot.eventCount,
+      lastEventSeq: snapshot.lastEventSeq,
+    },
+    action: "none",
+  };
+}
+
+/**
+ * Snap the embed chat scroll container to the bottom instantaneously.
+ * Temporarily overrides `scrollBehavior` to `"auto"` so CSS `scroll-behavior: smooth`
+ * can never animate an initial/switch scroll from top to bottom.
+ */
+export function performEmbedStreamScrollToBottom(
+  container: EmbedScrollContainerLike | null,
+  endAnchor: EmbedScrollAnchorLike | null,
+): void {
+  if (container) {
+    const prevBehavior = container.style?.scrollBehavior;
+    if (container.style) {
+      container.style.scrollBehavior = "auto";
+    }
+    container.scrollTop = container.scrollHeight;
+    if (container.style && prevBehavior !== undefined) {
+      container.style.scrollBehavior = prevBehavior;
+    }
+    return;
+  }
+  endAnchor?.scrollIntoView({ behavior: "instant", block: "end" });
+}
+
+const useIsomorphicLayoutEffect =
+  typeof window !== "undefined" ? React.useLayoutEffect : React.useEffect;
+
 export function isPeerSessionWorking(
   peer: Pick<PeerSessionSummary, "status">,
 ): boolean {
@@ -1706,7 +1936,11 @@ export function EmbedChatShell(): React.ReactElement {
   }
   const fileInputRef = React.useRef<HTMLInputElement | null>(null);
   const composerTextareaRef = React.useRef<HTMLTextAreaElement | null>(null);
+  const streamContainerRef = React.useRef<HTMLElement | null>(null);
   const streamEndRef = React.useRef<HTMLDivElement | null>(null);
+  const scrollStateRef = React.useRef<EmbedScrollControllerState>(
+    createInitialEmbedScrollState(),
+  );
 
   React.useEffect(() => {
     draftRef.current = draft;
@@ -2457,11 +2691,6 @@ export function EmbedChatShell(): React.ReactElement {
     viewedSessionId,
   ]);
 
-  // Auto-scroll stream to latest message
-  React.useEffect(() => {
-    streamEndRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
-  }, [viewedEvents.length, activePeerSessionId]);
-
   const chatItems: EmbedChatItem[] = React.useMemo(
     () => buildEmbedChatItems(viewedEvents),
     [viewedEvents],
@@ -2486,6 +2715,82 @@ export function EmbedChatShell(): React.ReactElement {
     () => (viewedLoading ? null : detectInterruptedTurn(viewedEvents, viewedStatus)),
     [viewedEvents, viewedLoading, viewedStatus],
   );
+  const hasInterruptedTurn = Boolean(interruptedTurn);
+
+  const scrollConversationKey = React.useMemo(
+    () =>
+      buildEmbedScrollConversationKey({
+        customerId,
+        viewedSessionId,
+        activePeerSessionId,
+      }),
+    [activePeerSessionId, customerId, viewedSessionId],
+  );
+  const lastViewedEventSeq =
+    viewedEvents.length > 0 ? viewedEvents[viewedEvents.length - 1]!.seq : 0;
+
+  const handleStreamScroll = React.useCallback(() => {
+    const el = streamContainerRef.current;
+    if (!el) return;
+    scrollStateRef.current = updateEmbedScrollNearBottom(
+      scrollStateRef.current,
+      el,
+    );
+  }, []);
+
+  const armForceScrollBottom = React.useCallback(() => {
+    scrollStateRef.current = markEmbedUserSentMessage(scrollStateRef.current);
+    performEmbedStreamScrollToBottom(
+      streamContainerRef.current,
+      streamEndRef.current,
+    );
+  }, []);
+
+  // Instant bottom snap on mount / customer / session / peer switch (before paint,
+  // zero top flash or smooth animation), plus sticky-bottom auto-follow for
+  // same-session streaming only when near bottom or right after user send.
+  useIsomorphicLayoutEffect(() => {
+    const { nextState, action } = resolveEmbedScrollTransition(
+      scrollStateRef.current,
+      {
+        conversationKey: scrollConversationKey,
+        eventCount: viewedEvents.length,
+        lastEventSeq: lastViewedEventSeq,
+        isLoading: viewedLoading,
+      },
+    );
+    scrollStateRef.current = nextState;
+
+    if (action === "none") {
+      return;
+    }
+
+    performEmbedStreamScrollToBottom(
+      streamContainerRef.current,
+      streamEndRef.current,
+    );
+
+    if (action === "instant" && typeof window !== "undefined") {
+      const rafId = window.requestAnimationFrame(() => {
+        if (scrollStateRef.current.isNearBottom) {
+          performEmbedStreamScrollToBottom(
+            streamContainerRef.current,
+            streamEndRef.current,
+          );
+        }
+      });
+      return () => {
+        window.cancelAnimationFrame(rafId);
+      };
+    }
+  }, [
+    scrollConversationKey,
+    viewedEvents.length,
+    lastViewedEventSeq,
+    viewedLoading,
+    isViewedWorking,
+    hasInterruptedTurn,
+  ]);
 
   const statusIndicator = resolveStatusIndicator(
     viewedStatus,
@@ -2668,6 +2973,7 @@ export function EmbedChatShell(): React.ReactElement {
     setSessionStatus("working");
     setOwnLastActivityAt(Date.now());
     userManuallySelectedViewRef.current = true;
+    armForceScrollBottom();
 
     try {
       await sendEmbedTurn(
@@ -2703,6 +3009,7 @@ export function EmbedChatShell(): React.ReactElement {
     }
   }, [
     activeCustomerToken,
+    armForceScrollBottom,
     authExpired,
     context?.channel,
     context?.customerName,
@@ -2746,6 +3053,7 @@ export function EmbedChatShell(): React.ReactElement {
       setSessionStatus("working");
       setOwnLastActivityAt(Date.now());
       userManuallySelectedViewRef.current = true;
+      armForceScrollBottom();
       try {
         await sendEmbedTurn(sessionId, {
           text: trimmed,
@@ -2763,6 +3071,7 @@ export function EmbedChatShell(): React.ReactElement {
       }
     },
     [
+      armForceScrollBottom,
       authExpired,
       context?.channel,
       context?.customerName,
@@ -3256,7 +3565,11 @@ export function EmbedChatShell(): React.ReactElement {
       ) : null}
 
       {/* Main chat stream */}
-      <main className="flex min-h-0 flex-1 flex-col overflow-y-auto px-3 py-3 min-[520px]:px-4">
+      <main
+        ref={streamContainerRef}
+        onScroll={handleStreamScroll}
+        className="flex min-h-0 flex-1 flex-col overflow-y-auto scroll-auto px-3 py-3 min-[520px]:px-4"
+      >
         {viewedSessionError ? (
           <div className="mb-3">
             <NoticeBanner
