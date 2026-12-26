@@ -33,6 +33,9 @@ const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(150);
 const DEFAULT_AGY_IDLE_RELEASE_TIMEOUT: Duration = Duration::from_secs(15 * 60);
 /// Grace window after closing stdin on idle auto-release before force-killing.
 const IDLE_RELEASE_EXIT_GRACE: Duration = Duration::from_secs(2);
+/// Quiet window before an autonomous `agy acp` wakeup (cron/background task
+/// emitting `session/update` without `session/prompt`) settles back to `Idle`.
+const AUTONOMOUS_TURN_IDLE_SETTLE: Duration = Duration::from_secs(6);
 /// tool_call_update content is serialized into the event; cap it so a chatty
 /// tool can't flood the hub's event log.
 const TOOL_CALL_CONTENT_CAP: usize = 8 * 1024;
@@ -199,6 +202,7 @@ enum ActorMsg {
         rpc_id: u64,
     },
     IdleCheck(u64),
+    AutonomousIdleSettle(u64),
     SwarmUpdate(crate::agy_acp_swarm::SwarmSnapshot),
 }
 
@@ -300,6 +304,7 @@ impl AcpOutboundBroker {
 struct AcpSessionHandle {
     cmd_tx: mpsc::Sender<SessionCommand>,
     ended: Arc<AtomicBool>,
+    linked_terminal_id: Option<String>,
 }
 
 /// Registry of live agent sessions. Lives across Hub WebSocket reconnects so
@@ -440,6 +445,17 @@ impl AcpManager {
         guard.hub_tx = None;
     }
 
+    /// True if `id` matches any live (non-ended) structured session ID or its
+    /// linked Bot `$OFFDESK_TERMINAL_ID`. Used by `agent_socket` so `offdesk run`
+    /// and agent hooks continue working after a Bot switches from PTY to structured.
+    pub fn has_terminal_or_session(&self, id: &str) -> bool {
+        let map = self.sessions.lock().unwrap();
+        map.iter().any(|(sid, handle)| {
+            !handle.ended.load(Ordering::Acquire)
+                && (sid == id || handle.linked_terminal_id.as_deref() == Some(id))
+        })
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub async fn start_session(
         &self,
@@ -467,6 +483,12 @@ impl AcpManager {
         // Space directories may be saved as `~/...`; a process's working
         // directory is never shell-expanded, so expand it here.
         let cwd = crate::hub_conn::expand_tilde(&cwd);
+
+        let linked_terminal_id = env_vars
+            .get("OFFDESK_TERMINAL_ID")
+            .or_else(|| env_vars.get("OFFDESK_SESSION"))
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
 
         // Fast path: when local `claude` or `codex` CLI is installed and no
         // explicit `acp_agents` override is configured, use the direct persistent
@@ -533,6 +555,7 @@ impl AcpManager {
                 AcpSessionHandle {
                     cmd_tx: handle.cmd_tx,
                     ended: handle.ended,
+                    linked_terminal_id,
                 },
             );
             return;
@@ -646,13 +669,17 @@ impl AcpManager {
             idle_since: None,
             idle_release_timeout,
             idle_timer_seq: 0,
+            autonomous_working: false,
+            autonomous_settle_seq: 0,
             idle_released: false,
             reopening: false,
             next_generation: 2,
             process: Some(process),
+            active_tool_calls: std::collections::HashSet::new(),
             swarm_observer: None,
             swarm_observer_config: self.agy_swarm_config.clone(),
             swarm_has_active_workers: false,
+            background_task_tracker: None,
             outbound: self.outbound.clone(),
             self_tx: actor_tx,
             ended: ended.clone(),
@@ -661,7 +688,11 @@ impl AcpManager {
 
         self.sessions.lock().unwrap().insert(
             session_id,
-            AcpSessionHandle { cmd_tx, ended },
+            AcpSessionHandle {
+                cmd_tx,
+                ended,
+                linked_terminal_id,
+            },
         );
     }
 
@@ -798,6 +829,11 @@ fn spawn_acp_child(
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .kill_on_drop(true);
+    if !env_vars.contains_key("PATH") {
+        if let Some(path) = crate::agent_launch::augmented_user_path() {
+            cmd.env("PATH", path);
+        }
+    }
     for (k, v) in env_vars {
         cmd.env(k, v);
     }
@@ -935,6 +971,10 @@ struct SessionActor {
     idle_since: Option<tokio::time::Instant>,
     idle_release_timeout: Option<Duration>,
     idle_timer_seq: u64,
+    /// True while an autonomous `agy acp` wakeup (cron/background task with no
+    /// in-flight `session/prompt`) has transitioned UI status to `Working`.
+    autonomous_working: bool,
+    autonomous_settle_seq: u64,
     /// True while the `agy acp` child was gracefully closed on idle timeout
     /// and the actor is parked waiting for the next Prompt to resume it.
     idle_released: bool,
@@ -943,9 +983,13 @@ struct SessionActor {
     reopening: bool,
     next_generation: u64,
     process: Option<ChildProcess>,
+    /// Tool calls currently reported as `pending` or `in_progress` via ACP
+    /// `session/update` (including autonomous cron / background wakeups).
+    active_tool_calls: std::collections::HashSet<String>,
     swarm_observer: Option<crate::agy_acp_swarm::AgySwarmObserver>,
     swarm_observer_config: crate::agy_acp_swarm::SwarmObserverConfig,
     swarm_has_active_workers: bool,
+    background_task_tracker: Option<crate::agy_acp_swarm::AgyBackgroundTaskTracker>,
     outbound: mpsc::Sender<MachineToHub>,
     self_tx: mpsc::Sender<ActorMsg>,
     ended: Arc<AtomicBool>,
@@ -974,6 +1018,7 @@ impl SessionActor {
                     }
                 }
                 ActorMsg::IdleCheck(timer_seq) => self.on_idle_check(timer_seq).await,
+                ActorMsg::AutonomousIdleSettle(seq) => self.on_autonomous_idle_settle(seq).await,
                 ActorMsg::SwarmUpdate(snapshot) => self.on_swarm_update(snapshot).await,
             }
             if self.ended.load(Ordering::Acquire) {
@@ -1124,6 +1169,19 @@ impl SessionActor {
             return;
         }
         if self.acp_session_id.is_some() {
+            if matches!(cmd, SessionCommand::Prompt { .. }) && self.has_pending_prompt() {
+                if self.queued_commands.len() >= MAX_QUEUED_COMMANDS {
+                    self.emit_event(AgentEvent::Error {
+                        message: format!(
+                            "agent session is busy and its command queue is full ({MAX_QUEUED_COMMANDS})"
+                        ),
+                    })
+                    .await;
+                } else {
+                    self.queued_commands.push_back(cmd);
+                }
+                return;
+            }
             self.execute_command(cmd).await;
         } else if self.failed {
             self.emit_event(AgentEvent::Error {
@@ -1156,6 +1214,10 @@ impl SessionActor {
             } => self.handle_answer(request_id, option_id, text).await,
             SessionCommand::SetModel { model_id } => self.handle_set_model(model_id).await,
             SessionCommand::Cancel => {
+                // Dropping queued prompts prevents a cancelled turn from immediately
+                // launching buffered prompts behind the user's back.
+                self.queued_commands
+                    .retain(|queued| !matches!(queued, SessionCommand::Prompt { .. }));
                 if let Some(acp_session_id) = self.acp_session_id.clone() {
                     self.send_notification("session/cancel", json!({"sessionId": acp_session_id}))
                         .await;
@@ -1165,11 +1227,20 @@ impl SessionActor {
         }
     }
 
-    /// Run the commands that arrived while the handshake was in flight, in
-    /// order. Called once the ACP session exists (session/new, session/load,
-    /// or session/resume completed).
+    fn has_pending_prompt(&self) -> bool {
+        self.pending
+            .values()
+            .any(|kind| matches!(kind, PendingRpc::Prompt))
+    }
+
+    /// Run queued commands in FIFO order, stopping once a `session/prompt` RPC
+    /// is in flight so ACP turns remain strictly single-flight.
     async fn flush_queued_commands(&mut self) {
         while let Some(cmd) = self.queued_commands.pop_front() {
+            if matches!(cmd, SessionCommand::Prompt { .. }) && self.has_pending_prompt() {
+                self.queued_commands.push_front(cmd);
+                break;
+            }
             self.execute_command(cmd).await;
         }
     }
@@ -1221,6 +1292,8 @@ impl SessionActor {
         };
         // Echo of the prompt: the event log is the full transcript.
         self.emit_event(AgentEvent::UserMessage { text }).await;
+        self.autonomous_working = false;
+        self.autonomous_settle_seq = self.autonomous_settle_seq.wrapping_add(1);
         self.clear_idle_timer();
         self.send_status(AgentSessionStatus::Working).await;
         self.send_request(
@@ -1389,6 +1462,68 @@ impl SessionActor {
             return;
         }
         if let Some(event) = map_session_update(&update) {
+            let tool_status_update: Option<(&str, &str)> = match &event {
+                AgentEvent::ToolCall {
+                    tool_call_id,
+                    status,
+                    ..
+                } if !tool_call_id.is_empty() => Some((tool_call_id.as_str(), status.as_str())),
+                AgentEvent::ToolCallUpdate {
+                    tool_call_id,
+                    status: Some(status),
+                    ..
+                } if !tool_call_id.is_empty() => Some((tool_call_id.as_str(), status.as_str())),
+                _ => None,
+            };
+            if let Some((tool_call_id, status)) = tool_status_update {
+                match status {
+                    "pending" | "in_progress" => {
+                        self.active_tool_calls.insert(tool_call_id.to_string());
+                    }
+                    "completed" | "failed" | "cancelled" | "error" => {
+                        self.active_tool_calls.remove(tool_call_id);
+                    }
+                    _ => {}
+                }
+            }
+            // Autonomous `agy acp` wakeups (cron triggers, background command
+            // completions, subagent replies) stream `session/update` without an
+            // incoming `session/prompt` RPC. Transition status to `Working` so
+            // the UI shows live execution, keep `idle_since` cleared, and settle
+            // cleanly back to `Idle` once tool calls finish and output quiets.
+            let is_turn_activity = matches!(
+                event,
+                AgentEvent::AgentMessageChunk { .. }
+                    | AgentEvent::ThoughtChunk { .. }
+                    | AgentEvent::ToolCall { .. }
+                    | AgentEvent::ToolCallUpdate { .. }
+            );
+            let has_pending_prompt = self
+                .pending
+                .values()
+                .any(|kind| matches!(kind, PendingRpc::Prompt));
+            if self.agent_kind == AgentKind::Antigravity && is_turn_activity && !has_pending_prompt
+            {
+                if self.current_status == AgentSessionStatus::Idle {
+                    self.autonomous_working = true;
+                    self.clear_idle_timer();
+                    self.send_status(AgentSessionStatus::Working).await;
+                }
+                if self.autonomous_working {
+                    if !self.active_tool_calls.is_empty() {
+                        self.autonomous_settle_seq = self.autonomous_settle_seq.wrapping_add(1);
+                    } else {
+                        self.schedule_autonomous_idle_settle();
+                    }
+                }
+            } else if self.agent_kind == AgentKind::Antigravity {
+                if !self.active_tool_calls.is_empty() {
+                    self.clear_idle_timer();
+                } else if self.current_status == AgentSessionStatus::Idle {
+                    self.idle_since = Some(tokio::time::Instant::now());
+                    self.maybe_arm_idle_timer();
+                }
+            }
             self.emit_event(event).await;
         }
     }
@@ -1597,6 +1732,12 @@ impl SessionActor {
                     .unwrap_or("end_turn")
                     .to_string();
                 self.emit_event(AgentEvent::TurnEnded { stop_reason }).await;
+                if self.pending_question.is_none() && !self.queued_commands.is_empty() {
+                    self.flush_queued_commands().await;
+                    if self.has_pending_prompt() {
+                        return;
+                    }
+                }
                 let status = if self.pending_question.is_some() {
                     AgentSessionStatus::Asked
                 } else {
@@ -1668,6 +1809,12 @@ impl SessionActor {
             }
             PendingRpc::Prompt => {
                 self.emit_event(AgentEvent::Error { message: text }).await;
+                if self.pending_question.is_none() && !self.queued_commands.is_empty() {
+                    self.flush_queued_commands().await;
+                    if self.has_pending_prompt() {
+                        return;
+                    }
+                }
                 self.send_status(AgentSessionStatus::Idle).await;
                 self.maybe_arm_idle_timer();
             }
@@ -1797,6 +1944,12 @@ impl SessionActor {
             return;
         };
         self.stop_swarm_observer();
+        self.background_task_tracker = Some(
+            crate::agy_acp_swarm::AgyBackgroundTaskTracker::new_at_eof(
+                &acp_session_id,
+                self.swarm_observer_config.brain_dir.as_deref(),
+            ),
+        );
         let (tx, mut rx) = mpsc::channel(32);
         let Some(observer) = crate::agy_acp_swarm::AgySwarmObserver::spawn(
             &acp_session_id,
@@ -1822,6 +1975,16 @@ impl SessionActor {
             observer.stop();
         }
         self.swarm_has_active_workers = false;
+        self.background_task_tracker = None;
+    }
+
+    fn has_active_background_work_fresh(&mut self) -> bool {
+        if !self.active_tool_calls.is_empty() {
+            return true;
+        }
+        self.background_task_tracker
+            .as_mut()
+            .is_some_and(|tracker| tracker.refresh_and_has_active_work())
     }
 
     fn has_active_swarm_workers_fresh(&mut self) -> bool {
@@ -1868,7 +2031,7 @@ impl SessionActor {
         {
             return;
         }
-        if self.swarm_has_active_workers {
+        if self.swarm_has_active_workers || !self.active_tool_calls.is_empty() {
             self.clear_idle_timer();
             return;
         }
@@ -1885,6 +2048,37 @@ impl SessionActor {
             tokio::time::sleep(delay).await;
             let _ = self_tx.send(ActorMsg::IdleCheck(timer_seq)).await;
         });
+    }
+
+    fn schedule_autonomous_idle_settle(&mut self) {
+        self.autonomous_settle_seq = self.autonomous_settle_seq.wrapping_add(1);
+        let seq = self.autonomous_settle_seq;
+        let self_tx = self.self_tx.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(AUTONOMOUS_TURN_IDLE_SETTLE).await;
+            let _ = self_tx.send(ActorMsg::AutonomousIdleSettle(seq)).await;
+        });
+    }
+
+    async fn on_autonomous_idle_settle(&mut self, seq: u64) {
+        if seq != self.autonomous_settle_seq || !self.autonomous_working {
+            return;
+        }
+        let has_pending_prompt = self
+            .pending
+            .values()
+            .any(|kind| matches!(kind, PendingRpc::Prompt));
+        if has_pending_prompt || !self.active_tool_calls.is_empty() {
+            return;
+        }
+        self.autonomous_working = false;
+        let status = if self.pending_question.is_some() {
+            AgentSessionStatus::Asked
+        } else {
+            AgentSessionStatus::Idle
+        };
+        self.send_status(status).await;
+        self.maybe_arm_idle_timer();
     }
 
     async fn on_idle_check(&mut self, timer_seq: u64) {
@@ -1908,9 +2102,10 @@ impl SessionActor {
         {
             return;
         }
-        // Authoritative Swarm check right before releasing: NEVER idle-release
-        // while any Swarm worker is actively working.
-        if self.has_active_swarm_workers_fresh() {
+        // Authoritative check right before releasing: NEVER idle-release while
+        // any Swarm worker, active tool call, background task, or in-process
+        // `schedule` cron/timer is alive inside this `agy acp` process.
+        if self.has_active_swarm_workers_fresh() || self.has_active_background_work_fresh() {
             self.idle_since = None;
             self.schedule_idle_check(timeout);
             return;
@@ -1935,6 +2130,9 @@ impl SessionActor {
             "Idle-releasing Antigravity ACP child process"
         );
         self.stop_swarm_observer();
+        self.active_tool_calls.clear();
+        self.autonomous_working = false;
+        self.autonomous_settle_seq = self.autonomous_settle_seq.wrapping_add(1);
         self.idle_released = true;
         self.clear_idle_timer();
         let ChildProcess {
@@ -1956,6 +2154,10 @@ impl SessionActor {
         self.idle_released = false;
         self.reopening = true;
         self.clear_idle_timer();
+        self.autonomous_working = false;
+        self.autonomous_settle_seq = self.autonomous_settle_seq.wrapping_add(1);
+        self.active_tool_calls.clear();
+        self.background_task_tracker = None;
         self.pending.clear();
         self.authenticated = false;
         self.resume_acp_session_id = self.acp_session_id.clone();
@@ -2985,8 +3187,12 @@ mod tests {
             AcpSessionHandle {
                 cmd_tx,
                 ended: Arc::new(AtomicBool::new(false)),
+                linked_terminal_id: Some("term-bot-1".to_string()),
             },
         );
+        assert!(manager.has_terminal_or_session("s-keep"));
+        assert!(manager.has_terminal_or_session("term-bot-1"));
+        assert!(!manager.has_terminal_or_session("unknown"));
         if let Some(broker) = &manager.broker {
             broker.lock().await.record_session_started(
                 "s-keep".to_string(),
@@ -3745,6 +3951,233 @@ for raw in sys.stdin:
         assert!(reply2.contains("prompt=second"));
 
         manager.kill("agy-sys").await;
+        collect_until(&mut rx, |m| matches!(m, MachineToHub::AgentSessionExited { .. })).await;
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn antigravity_acp_blocks_idle_release_while_schedule_cron_active() {
+        let root = std::env::temp_dir().join(format!("offdesk-agy-cron-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let Some(script) = write_mock_agy_acp_script(&root) else {
+            let _ = std::fs::remove_dir_all(&root);
+            return;
+        };
+        let state_path = root.join("state.json");
+        let log_path = root.join("rpc.jsonl");
+        let brain_dir = root.join("brain");
+        let transcript_path = brain_dir
+            .join("agy-conv-1")
+            .join(".system_generated")
+            .join("logs")
+            .join("transcript.jsonl");
+        std::fs::create_dir_all(transcript_path.parent().unwrap()).unwrap();
+        // Historical dead cron line from a prior process MUST NOT keep the new process pinned.
+        std::fs::write(
+            &transcript_path,
+            format!(
+                "{}\n",
+                json!({
+                    "step_index": 1,
+                    "type": "GENERIC",
+                    "status": "RUNNING",
+                    "content": "Tool is running as a background task with task id: agy-conv-1/task-old\nTask Description: Cron: */5 * * * *, Prompt: old"
+                })
+            ),
+        )
+        .unwrap();
+
+        let (tx, mut rx) = mpsc::channel(256);
+        let overrides = HashMap::from([(
+            "antigravity".to_string(),
+            vec!["python3".to_string(), script.to_string_lossy().into_owned()],
+        )]);
+        let manager = AcpManager::new(overrides, tx).with_antigravity_test_config(
+            Duration::from_millis(70),
+            crate::agy_acp_swarm::SwarmObserverConfig {
+                brain_dir: Some(brain_dir.clone()),
+                active_poll_interval: Duration::from_millis(20),
+                idle_poll_interval: Duration::from_millis(30),
+            },
+        );
+
+        let env_vars = HashMap::from([
+            ("MOCK_AGY_STATE".to_string(), state_path.to_string_lossy().into_owned()),
+            ("MOCK_AGY_LOG".to_string(), log_path.to_string_lossy().into_owned()),
+        ]);
+
+        manager
+            .start_session(
+                "agy-cron".to_string(),
+                AgentKind::Antigravity,
+                root.to_string_lossy().into_owned(),
+                true,
+                None,
+                None,
+                0,
+                env_vars,
+                None,
+                None,
+            )
+            .await;
+
+        collect_until(&mut rx, session_ready).await;
+
+        // Turn 1 starts on child #1.
+        manager.prompt("agy-cron", "turn 1".to_string(), None).await;
+        let msgs1 = collect_until(&mut rx, is_turn_ended).await;
+        let pid1 = events_of(&msgs1)
+            .into_iter()
+            .find_map(|(_, ev)| match ev {
+                AgentEvent::AgentMessageChunk { text } => {
+                    Some(text.split_whitespace().next().unwrap().to_string())
+                }
+                _ => None,
+            })
+            .expect("turn 1 pid");
+
+        // Append a live recurring `schedule` cron created by this process.
+        {
+            use std::io::Write;
+            let mut f = std::fs::OpenOptions::new()
+                .append(true)
+                .open(&transcript_path)
+                .unwrap();
+            writeln!(
+                f,
+                "{}",
+                json!({
+                    "step_index": 2,
+                    "type": "GENERIC",
+                    "status": "RUNNING",
+                    "content": "Tool is running as a background task with task id: agy-conv-1/task-live\nTask Description: Cron: */5 * * * *, Prompt: patrol"
+                })
+            )
+            .unwrap();
+        }
+
+        // Wait well past the 70ms idle timeout: child #1 MUST remain alive!
+        tokio::time::sleep(Duration::from_millis(220)).await;
+        manager.prompt("agy-cron", "turn 2".to_string(), None).await;
+        let msgs2 = collect_until(&mut rx, is_turn_ended).await;
+        let pid2 = events_of(&msgs2)
+            .into_iter()
+            .find_map(|(_, ev)| match ev {
+                AgentEvent::AgentMessageChunk { text } => {
+                    Some(text.split_whitespace().next().unwrap().to_string())
+                }
+                _ => None,
+            })
+            .expect("turn 2 pid");
+        assert_eq!(pid1, pid2, "active schedule cron must block idle auto-release");
+
+        // Now cancel the cron; subsequent idle window MUST release child #1 cleanly.
+        {
+            use std::io::Write;
+            let mut f = std::fs::OpenOptions::new()
+                .append(true)
+                .open(&transcript_path)
+                .unwrap();
+            writeln!(
+                f,
+                "{}",
+                json!({
+                    "step_index": 3,
+                    "type": "GENERIC",
+                    "status": "DONE",
+                    "content": "Task \"agy-conv-1/task-live\" cancelled."
+                })
+            )
+            .unwrap();
+        }
+
+        tokio::time::sleep(Duration::from_millis(220)).await;
+        manager.prompt("agy-cron", "turn 3".to_string(), None).await;
+        let msgs3 = collect_until(&mut rx, is_turn_ended).await;
+        let pid3 = events_of(&msgs3)
+            .into_iter()
+            .find_map(|(_, ev)| match ev {
+                AgentEvent::AgentMessageChunk { text } => {
+                    Some(text.split_whitespace().next().unwrap().to_string())
+                }
+                _ => None,
+            })
+            .expect("turn 3 pid");
+        assert_ne!(
+            pid1, pid3,
+            "once schedule cron is cancelled, idle auto-release should reclaim child #1"
+        );
+
+        manager.kill("agy-cron").await;
+        collect_until(&mut rx, |m| matches!(m, MachineToHub::AgentSessionExited { .. })).await;
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn acp_serializes_overlapping_prompts_single_flight() {
+        let root = std::env::temp_dir().join(format!("offdesk-acp-queue-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let Some(script) = write_mock_agy_acp_script(&root) else {
+            let _ = std::fs::remove_dir_all(&root);
+            return;
+        };
+        let state_path = root.join("state.json");
+        let log_path = root.join("rpc.jsonl");
+        let brain_dir = root.join("brain");
+
+        let (tx, mut rx) = mpsc::channel(256);
+        let overrides = HashMap::from([(
+            "antigravity".to_string(),
+            vec!["python3".to_string(), script.to_string_lossy().into_owned()],
+        )]);
+        let manager = AcpManager::new(overrides, tx).with_antigravity_test_config(
+            Duration::from_secs(60),
+            crate::agy_acp_swarm::SwarmObserverConfig {
+                brain_dir: Some(brain_dir),
+                active_poll_interval: Duration::from_millis(50),
+                idle_poll_interval: Duration::from_millis(100),
+            },
+        );
+        let env_vars = HashMap::from([
+            ("MOCK_AGY_STATE".to_string(), state_path.to_string_lossy().into_owned()),
+            ("MOCK_AGY_LOG".to_string(), log_path.to_string_lossy().into_owned()),
+        ]);
+
+        manager
+            .start_session(
+                "agy-queue".to_string(),
+                AgentKind::Antigravity,
+                root.to_string_lossy().into_owned(),
+                true,
+                None,
+                None,
+                0,
+                env_vars,
+                None,
+                None,
+            )
+            .await;
+        collect_until(&mut rx, session_ready).await;
+
+        // Fire two prompts back-to-back without awaiting the first turn.
+        manager.prompt("agy-queue", "first prompt".to_string(), None).await;
+        manager.prompt("agy-queue", "second prompt".to_string(), None).await;
+
+        let msgs1 = collect_until(&mut rx, is_turn_ended).await;
+        let msgs2 = collect_until(&mut rx, is_turn_ended).await;
+        let all_replies: Vec<String> = events_of(&msgs1)
+            .into_iter()
+            .chain(events_of(&msgs2))
+            .filter_map(|(_, ev)| match ev {
+                AgentEvent::AgentMessageChunk { text } => Some(text.clone()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(all_replies.len(), 2, "both queued prompts must complete: {all_replies:?}");
+        assert!(all_replies[0].contains("first prompt"));
+        assert!(all_replies[1].contains("second prompt"));
+
+        manager.kill("agy-queue").await;
         collect_until(&mut rx, |m| matches!(m, MachineToHub::AgentSessionExited { .. })).await;
         let _ = std::fs::remove_dir_all(&root);
     }

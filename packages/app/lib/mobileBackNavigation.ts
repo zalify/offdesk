@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { isBundledOrigin, isTauriMobile } from "./platform";
+import { isBundledOrigin, isTauriAndroid, isTauriMobile } from "./platform";
 import { claimSamePagePops } from "./samePagePops";
 import type { PrecisionPrimaryView } from "@/components/PrecisionDesktopShell.web";
 
@@ -79,6 +79,134 @@ declare global {
   interface Window {
     __odkHandleNativeBack?: () => "handled" | "exit" | "unhandled";
   }
+}
+
+export interface NativeBackDispatchDeps {
+  handleNativeBack?: () => "handled" | "exit" | "unhandled";
+  hasOpenOverlay?: () => boolean;
+  dismissOverlay?: () => void;
+  hasSubViewHandler?: () => boolean;
+  invokeSubViewHandler?: () => boolean;
+  onExit: () => void;
+}
+
+/**
+ * Route an Android native Back button event (from Tauri 2.13+ `AppPlugin`'s
+ * `back-button` event) through the shell's JS back stack instead of letting
+ * `AppPlugin` blindly call `webView.goBack()` back into `tauri.localhost`.
+ */
+export function dispatchNativeBackButton(
+  deps: NativeBackDispatchDeps,
+): "handled" | "exit" {
+  const result = deps.handleNativeBack?.() ?? "unhandled";
+  if (result === "handled") {
+    return "handled";
+  }
+  if (result === "exit") {
+    deps.onExit();
+    return "exit";
+  }
+  if (deps.hasOpenOverlay?.()) {
+    deps.dismissOverlay?.();
+    return "handled";
+  }
+  if (deps.hasSubViewHandler?.()) {
+    deps.invokeSubViewHandler?.();
+    return "handled";
+  }
+  deps.onExit();
+  return "exit";
+}
+
+export interface AndroidBackBridgeDeps {
+  isAndroid?: () => boolean;
+  subscribeBackButton?: (
+    handler: () => void,
+  ) => Promise<{ unregister: () => Promise<void> }>;
+  exitApp?: () => Promise<void> | void;
+  getWindow?: () => Window | undefined;
+}
+
+/**
+ * Register a Tauri Android `app` plugin `back-button` listener once at app boot.
+ *
+ * In Tauri 2.13+, `AppPlugin` registers its own `OnBackPressedCallback` after
+ * `MainActivity.onCreate()` and takes priority over lower callbacks. Without a
+ * JS `back-button` listener, `AppPlugin` calls `webView.goBack()` whenever
+ * `canGoBack()` is true — which in `mobile_hub` mode pops straight back into
+ * `http://tauri.localhost/` (flashing the bundled connection / loading screen).
+ * Subscribing here keeps every Back press inside JS from tick 0.
+ */
+export function startAndroidBackButtonBridge(
+  deps: AndroidBackBridgeDeps = {},
+): () => void {
+  const isAndroid = deps.isAndroid ?? isTauriAndroid;
+  if (!isAndroid()) {
+    return () => {};
+  }
+
+  let disposed = false;
+  let listener: { unregister: () => Promise<void> } | null = null;
+
+  const exitApp =
+    deps.exitApp ??
+    (() =>
+      import("@tauri-apps/plugin-process")
+        .then(({ exit }) => exit(0))
+        .catch(() => {}));
+
+  const onBack = () => {
+    const win =
+      deps.getWindow !== undefined
+        ? deps.getWindow()
+        : typeof window !== "undefined"
+          ? window
+          : undefined;
+    dispatchNativeBackButton({
+      handleNativeBack:
+        typeof win?.__odkHandleNativeBack === "function"
+          ? win.__odkHandleNativeBack
+          : undefined,
+      hasOpenOverlay: () => hasOpenChildOverlayInDom(),
+      dismissOverlay: dismissTopChildOverlay,
+      hasSubViewHandler: hasRegisteredMobileBackHandler,
+      invokeSubViewHandler: invokeTopMobileBackHandler,
+      onExit: () => {
+        void Promise.resolve(exitApp()).catch(() => {});
+      },
+    });
+  };
+
+  const subscribe =
+    deps.subscribeBackButton ??
+    ((handler: () => void) =>
+      import("@tauri-apps/api/app").then(({ onBackButtonPress }) =>
+        onBackButtonPress(handler),
+      ));
+
+  try {
+    void Promise.resolve(subscribe(onBack))
+      .then((registered) => {
+        if (!registered) return;
+        if (disposed) {
+          void registered.unregister().catch(() => {});
+          return;
+        }
+        listener = registered;
+      })
+      .catch(() => {});
+  } catch {
+    // Ignore unsupported Tauri bridge environments
+  }
+
+  return () => {
+    disposed = true;
+    const current = listener;
+    listener = null;
+    if (current) {
+      void current.unregister().catch(() => {});
+    }
+  };
 }
 
 /**

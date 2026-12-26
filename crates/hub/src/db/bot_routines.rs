@@ -54,10 +54,11 @@ pub fn init_schema(conn: &Connection) -> rusqlite::Result<()> {
             user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
             bot_id TEXT NOT NULL REFERENCES terminal_bots(id) ON DELETE CASCADE,
             name TEXT NOT NULL,
-            schedule_kind TEXT NOT NULL, -- daily|every_hours
+            schedule_kind TEXT NOT NULL, -- daily|every_hours|every_minutes
             at_minute INTEGER NOT NULL DEFAULT 0, -- daily: minutes after local midnight (0..1439)
             weekdays INTEGER NOT NULL DEFAULT 127, -- daily: bit 0 = Monday .. bit 6 = Sunday
             every_hours INTEGER NOT NULL DEFAULT 0, -- every_hours: 1..=24
+            every_minutes INTEGER NOT NULL DEFAULT 0, -- every_minutes: 1..=1440
             utc_offset_minutes INTEGER NOT NULL DEFAULT 0,
             kind TEXT NOT NULL, -- remind|patrol|tidy
             prompt TEXT NOT NULL DEFAULT '',
@@ -85,7 +86,14 @@ pub fn init_schema(conn: &Connection) -> rusqlite::Result<()> {
         );
         CREATE INDEX IF NOT EXISTS idx_bot_routine_runs_routine ON bot_routine_runs(routine_id, slot DESC);
         ",
-    )
+    )?;
+    if !super::column_exists(conn, "bot_routines", "every_minutes")? {
+        conn.execute(
+            "ALTER TABLE bot_routines ADD COLUMN every_minutes INTEGER NOT NULL DEFAULT 0",
+            [],
+        )?;
+    }
+    Ok(())
 }
 
 // --- schedule ----------------------------------------------------------------------------
@@ -94,6 +102,8 @@ pub fn init_schema(conn: &Connection) -> rusqlite::Result<()> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Schedule {
     pub every_hours: bool,
+    /// `every_minutes`: the interval, 1..=1440 (when > 0, takes precedence over daily/every_hours).
+    pub every_minutes: i64,
     /// Daily: minutes after local midnight.
     pub at_minute: i64,
     /// Daily: bit 0 = Monday .. bit 6 = Sunday.
@@ -111,7 +121,11 @@ pub fn latest_due_slot(s: &Schedule, now_secs: i64) -> Option<i64> {
     let offset = s.utc_offset_minutes * 60;
     let local_now = now_secs + offset;
     let local_day = local_now.div_euclid(86_400);
-    let slot_local = if s.every_hours {
+    let slot_local = if s.every_minutes > 0 {
+        let step = s.every_minutes.clamp(1, 1_440) * 60;
+        let second_of_day = local_now.rem_euclid(86_400);
+        local_day * 86_400 + second_of_day / step * step
+    } else if s.every_hours {
         let step = s.hours.clamp(1, 24) * 3_600;
         let second_of_day = local_now.rem_euclid(86_400);
         local_day * 86_400 + second_of_day / step * step
@@ -173,7 +187,7 @@ pub struct RoutineRow {
     pub user_id: String,
     pub bot_id: String,
     pub name: String,
-    /// `daily` or `every_hours`.
+    /// `daily`, `every_hours`, or `every_minutes`.
     pub schedule_kind: String,
     /// Daily: minutes after local midnight.
     pub at_minute: i64,
@@ -182,6 +196,7 @@ pub struct RoutineRow {
     #[serde(skip)]
     pub weekday_mask: i64,
     pub every_hours: i64,
+    pub every_minutes: i64,
     pub utc_offset_minutes: i64,
     pub kind: String,
     pub prompt: String,
@@ -200,6 +215,11 @@ impl RoutineRow {
     pub fn schedule(&self) -> Schedule {
         Schedule {
             every_hours: self.schedule_kind == "every_hours",
+            every_minutes: if self.schedule_kind == "every_minutes" {
+                self.every_minutes
+            } else {
+                0
+            },
             at_minute: self.at_minute,
             weekdays: self.weekday_mask,
             hours: self.every_hours,
@@ -221,7 +241,7 @@ pub struct RunRow {
 }
 
 const COLUMNS: &str = "id, user_id, bot_id, name, schedule_kind, at_minute, weekdays, every_hours, utc_offset_minutes, \
-     kind, prompt, enabled, grace_minutes, armed_at, last_run_at, last_result, missed_count, created_at, updated_at";
+     kind, prompt, enabled, grace_minutes, armed_at, last_run_at, last_result, missed_count, created_at, updated_at, every_minutes";
 
 fn routine_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<RoutineRow> {
     let mask: i64 = row.get(6)?;
@@ -235,6 +255,7 @@ fn routine_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<RoutineRow> {
         weekdays: mask_days(mask),
         weekday_mask: mask,
         every_hours: row.get(7)?,
+        every_minutes: row.get(19)?,
         utc_offset_minutes: row.get(8)?,
         kind: row.get(9)?,
         prompt: row.get(10)?,
@@ -297,7 +318,7 @@ pub struct RoutineInput {
     pub name: String,
     #[serde(default)]
     pub kind: String,
-    /// `daily` or `every_hours`.
+    /// `daily`, `every_hours`, or `every_minutes`.
     #[serde(default)]
     pub schedule_kind: String,
     /// Daily: `HH:MM` local time.
@@ -308,6 +329,8 @@ pub struct RoutineInput {
     pub weekdays: Option<Vec<i64>>,
     #[serde(default)]
     pub every_hours: Option<i64>,
+    #[serde(default)]
+    pub every_minutes: Option<i64>,
     #[serde(default)]
     pub utc_offset_minutes: i64,
     #[serde(default)]
@@ -324,6 +347,7 @@ pub struct RoutinePatch {
     pub at: Option<String>,
     pub weekdays: Option<Vec<i64>>,
     pub every_hours: Option<i64>,
+    pub every_minutes: Option<i64>,
     pub utc_offset_minutes: Option<i64>,
     pub prompt: Option<String>,
     pub grace_minutes: Option<i64>,
@@ -338,6 +362,7 @@ struct Fields {
     at_minute: i64,
     weekday_mask: i64,
     every_hours: i64,
+    every_minutes: i64,
     utc_offset_minutes: i64,
     prompt: String,
     grace_minutes: i64,
@@ -370,7 +395,7 @@ fn validate(input: &RoutineInput) -> Result<Fields, BotError> {
     if !(1..=MAX_GRACE_MINUTES).contains(&grace_minutes) {
         return invalid(format!("grace_minutes must be between 1 and {MAX_GRACE_MINUTES}"));
     }
-    let (mut at_minute, mut weekday_mask, mut every_hours) = (0, ALL_WEEKDAYS, 0);
+    let (mut at_minute, mut weekday_mask, mut every_hours, mut every_minutes) = (0, ALL_WEEKDAYS, 0, 0);
     match input.schedule_kind.trim() {
         "daily" => {
             let at = input.at.as_deref().ok_or_else(|| BotError::Invalid("a daily routine needs `at` (HH:MM)".into()))?;
@@ -386,7 +411,14 @@ fn validate(input: &RoutineInput) -> Result<Fields, BotError> {
             }
             every_hours = n;
         }
-        _ => return invalid("schedule_kind must be `daily` or `every_hours`"),
+        "every_minutes" => {
+            let n = input.every_minutes.ok_or_else(|| BotError::Invalid("an every_minutes routine needs `every_minutes`".into()))?;
+            if !(1..=1_440).contains(&n) {
+                return invalid("every_minutes must be between 1 and 1440");
+            }
+            every_minutes = n;
+        }
+        _ => return invalid("schedule_kind must be `daily`, `every_hours`, or `every_minutes`"),
     }
     Ok(Fields {
         name,
@@ -395,6 +427,7 @@ fn validate(input: &RoutineInput) -> Result<Fields, BotError> {
         at_minute,
         weekday_mask,
         every_hours,
+        every_minutes,
         utc_offset_minutes: input.utc_offset_minutes,
         prompt,
         grace_minutes,
@@ -418,6 +451,7 @@ fn input_of(r: &RoutineRow) -> RoutineInput {
         at: (r.schedule_kind == "daily").then(|| fmt_at(r.at_minute)),
         weekdays: (r.schedule_kind == "daily").then(|| r.weekdays.clone()),
         every_hours: (r.schedule_kind == "every_hours").then_some(r.every_hours),
+        every_minutes: (r.schedule_kind == "every_minutes").then_some(r.every_minutes),
         utc_offset_minutes: r.utc_offset_minutes,
         prompt: r.prompt.clone(),
         grace_minutes: Some(r.grace_minutes),
@@ -464,9 +498,9 @@ pub fn create_routine(
     let now = now_ms();
     conn.execute(
         "INSERT INTO bot_routines
-            (id, user_id, bot_id, name, schedule_kind, at_minute, weekdays, every_hours, utc_offset_minutes,
+            (id, user_id, bot_id, name, schedule_kind, at_minute, weekdays, every_hours, every_minutes, utc_offset_minutes,
              kind, prompt, enabled, grace_minutes, armed_at, missed_count, created_at, updated_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, 1, ?12, ?13, 0, ?13, ?13)",
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, 1, ?13, ?14, 0, ?14, ?14)",
         params![
             id,
             user_id,
@@ -476,6 +510,7 @@ pub fn create_routine(
             f.at_minute,
             f.weekday_mask,
             f.every_hours,
+            f.every_minutes,
             f.utc_offset_minutes,
             f.kind,
             f.prompt,
@@ -520,6 +555,9 @@ pub fn update_routine(
     if let Some(v) = patch.every_hours {
         input.every_hours = Some(v);
     }
+    if let Some(v) = patch.every_minutes {
+        input.every_minutes = Some(v);
+    }
     if let Some(v) = patch.utc_offset_minutes {
         input.utc_offset_minutes = v;
     }
@@ -535,13 +573,14 @@ pub fn update_routine(
         || f.at_minute != current.at_minute
         || f.weekday_mask != current.weekday_mask
         || f.every_hours != current.every_hours
+        || f.every_minutes != current.every_minutes
         || f.utc_offset_minutes != current.utc_offset_minutes;
     let rearm = schedule_changed || (enabled && !current.enabled);
     let now = now_ms();
     conn.execute(
         "UPDATE bot_routines SET name = ?2, schedule_kind = ?3, at_minute = ?4, weekdays = ?5, every_hours = ?6,
-                utc_offset_minutes = ?7, kind = ?8, prompt = ?9, grace_minutes = ?10, enabled = ?11,
-                armed_at = CASE WHEN ?12 THEN ?13 ELSE armed_at END, updated_at = ?13
+                every_minutes = ?7, utc_offset_minutes = ?8, kind = ?9, prompt = ?10, grace_minutes = ?11, enabled = ?12,
+                armed_at = CASE WHEN ?13 THEN ?14 ELSE armed_at END, updated_at = ?14
          WHERE id = ?1",
         params![
             id,
@@ -550,6 +589,7 @@ pub fn update_routine(
             f.at_minute,
             f.weekday_mask,
             f.every_hours,
+            f.every_minutes,
             f.utc_offset_minutes,
             f.kind,
             f.prompt,
@@ -630,7 +670,17 @@ enum Outcome {
 fn execute(conn: &Connection, routine: &RoutineRow, run_id: &str, now: i64) -> rusqlite::Result<Outcome> {
     match routine.kind.as_str() {
         "remind" => {
-            let line = format!("[Offdesk] 定时提醒「{}」：{}", routine.name, routine.prompt);
+            let prefix = format!("[Offdesk] 定时提醒「{}」：", routine.name);
+            if routine.schedule_kind == "every_minutes"
+                && bot_messages::has_pending_notice_with_prefix(conn, &routine.bot_id, &prefix)?
+            {
+                return Ok(Outcome::Finished(
+                    "skipped",
+                    "上一次提醒尚未送达，跳过重复排队".into(),
+                    false,
+                ));
+            }
+            let line = format!("{prefix}{}", routine.prompt);
             if bot_messages::queue_line_notice(conn, &routine.user_id, &routine.bot_id, &line)? {
                 Ok(Outcome::Finished("done", "queued".into(), true))
             } else {
@@ -646,7 +696,24 @@ fn execute(conn: &Connection, routine: &RoutineRow, run_id: &str, now: i64) -> r
                 // Headless patrol/tidy/study runs on the node using cwd; accept hibernated
                 // terminals (`hibernated_at IS NOT NULL`) without waking their PTY.
                 Some(t) if t.destroyed_at.is_none() || t.hibernated_at.is_some() => t.cwd,
-                _ => return failed("the Bot's terminal is gone, so there is no directory to run in"),
+                _ => match bot
+                    .structured_session_id
+                    .as_deref()
+                    .filter(|_| bot.runtime_mode == "structured")
+                    .and_then(|sid| {
+                        crate::db::agent_sessions::find_session(conn, sid)
+                            .ok()
+                            .flatten()
+                    })
+                    .filter(|s| !s.cwd.trim().is_empty())
+                {
+                    Some(s) => s.cwd,
+                    None => {
+                        return failed(
+                            "the Bot's terminal is gone, so there is no directory to run in",
+                        );
+                    }
+                },
             };
             if kind == "study" {
                 let since = now - 86_400_000;
@@ -949,7 +1016,12 @@ pub fn tick(conn: &Connection, now: i64) -> rusqlite::Result<TickReport> {
         if exists {
             continue;
         }
-        if now_secs - slot <= routine.grace_minutes * 60 {
+        let effective_grace_minutes = if routine.schedule_kind == "every_minutes" && routine.every_minutes > 0 {
+            routine.grace_minutes.min(routine.every_minutes)
+        } else {
+            routine.grace_minutes
+        };
+        if now_secs - slot <= effective_grace_minutes * 60 {
             if let Some((run, queued, job)) = claim_and_run(conn, &routine, slot, now)? {
                 match run.status.as_str() {
                     "done" => report.done += 1,
@@ -999,6 +1071,7 @@ mod tests {
     fn daily(at: &str, weekdays: i64, offset: i64) -> Schedule {
         Schedule {
             every_hours: false,
+            every_minutes: 0,
             at_minute: parse_at(at).unwrap(),
             weekdays,
             hours: 0,
@@ -1008,7 +1081,51 @@ mod tests {
     }
 
     fn every(hours: i64, offset: i64) -> Schedule {
-        Schedule { every_hours: true, at_minute: 0, weekdays: ALL_WEEKDAYS, hours, utc_offset_minutes: offset, anchor_secs: 0 }
+        Schedule { every_hours: true, every_minutes: 0, at_minute: 0, weekdays: ALL_WEEKDAYS, hours, utc_offset_minutes: offset, anchor_secs: 0 }
+    }
+
+    fn every_mins(minutes: i64, offset: i64) -> Schedule {
+        Schedule { every_hours: false, every_minutes: minutes, at_minute: 0, weekdays: ALL_WEEKDAYS, hours: 0, utc_offset_minutes: offset, anchor_secs: 0 }
+    }
+
+    #[test]
+    fn every_minutes_schedule_and_remind_dedup_work() {
+        // 5-minute slots anchored at local midnight (UTC+8 = 480)
+        let s = every_mins(5, 480);
+        assert_eq!(latest_due_slot(&s, utc(2026, 12, 5, 1, 7)), Some(utc(2026, 12, 5, 1, 5)));
+        assert_eq!(latest_due_slot(&s, utc(2026, 12, 5, 1, 10)), Some(utc(2026, 12, 5, 1, 10)));
+
+        let conn = test_conn();
+        let bot = adopt(&conn, "t1", "PatrolBot");
+        let r = create_routine(
+            &conn,
+            "u1",
+            &Actor::Owner,
+            &bot,
+            &RoutineInput {
+                name: "5分钟巡检".into(),
+                kind: "remind".into(),
+                schedule_kind: "every_minutes".into(),
+                every_minutes: Some(5),
+                prompt: "检查未回复队列".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(r.schedule_kind, "every_minutes");
+        assert_eq!(r.every_minutes, 5);
+        conn.execute("UPDATE bot_routines SET armed_at = 0 WHERE id = ?1", params![r.id]).unwrap();
+
+        // First slot at 09:00 queues 1 reminder notice.
+        let r1 = tick(&conn, ms(utc(2026, 12, 5, 9, 0))).unwrap();
+        assert_eq!((r1.done, r1.queued_notices), (1, 1));
+
+        // Second slot at 09:05 while first notice is STILL undelivered skips duplicate queuing!
+        let r2 = tick(&conn, ms(utc(2026, 12, 5, 9, 5))).unwrap();
+        assert_eq!((r2.done, r2.queued_notices), (0, 0));
+        let all_runs = runs(&conn, &r.id);
+        assert_eq!(all_runs[0].status, "skipped");
+        assert_eq!(queued_lines(&conn).len(), 1);
     }
 
     #[test]
@@ -1393,6 +1510,46 @@ mod tests {
         let all = runs(&conn, &r.id);
         assert_eq!((all[0].status.as_str(), all[0].result.clone(), all[0].finished_at), ("running", None, None));
         assert_eq!(find_routine(&conn, "u1", &r.id).unwrap().unwrap().last_result.as_deref(), Some("running"));
+    }
+
+    #[test]
+    fn patrol_uses_structured_agent_session_cwd_when_terminal_row_destroyed() {
+        let conn = test_conn();
+        let bot = adopt(&conn, "t1", "StructProbe");
+        // Simulate a structured Bot whose legacy PTY terminal row was destroyed.
+        conn.execute(
+            "UPDATE terminal_sessions SET destroyed_at = 1, hibernated_at = NULL WHERE id = 't1'",
+            [],
+        )
+        .unwrap();
+        crate::db::agent_sessions::insert_session(
+            &conn,
+            "s-struct-patrol",
+            "u1",
+            "m1",
+            offdesk_protocol::AgentKind::Antigravity,
+            "/workspace/struct-bot",
+            "StructProbe",
+            offdesk_protocol::AgentSessionStatus::Idle,
+            true,
+            None,
+            None,
+        )
+        .unwrap();
+        crate::db::terminal_bots::update_bot_runtime_mode(
+            &conn,
+            &bot,
+            "structured",
+            Some("s-struct-patrol"),
+        )
+        .unwrap();
+
+        let _r = kind_routine(&conn, &bot, "patrol", "check structured bot");
+        let report = tick(&conn, ms(utc(2026, 12, 5, 9, 0))).unwrap();
+        assert_eq!((report.done, report.failed), (0, 0));
+        let job = only_job(&report);
+        assert_eq!(job.cwd, "/workspace/struct-bot");
+        assert_eq!(job.terminal_id, "t1");
         // The same slot never hands out a second job.
         assert!(tick(&conn, ms(utc(2026, 12, 5, 9, 0) + 30)).unwrap().jobs.is_empty());
         assert!(queued_lines(&conn).is_empty());

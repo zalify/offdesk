@@ -4,7 +4,7 @@
 import { orchRequest } from "./orchestrationApi";
 
 export type RoutineKind = "remind" | "patrol" | "tidy" | "study";
-export type RoutineScheduleKind = "daily" | "every_hours";
+export type RoutineScheduleKind = "daily" | "every_hours" | "every_minutes";
 export type RoutineRunStatus = "running" | "done" | "failed" | "missed" | "skipped";
 
 export interface BotRoutine {
@@ -19,6 +19,8 @@ export interface BotRoutine {
   weekdays: number[];
   /** `every_hours`: the interval, 1..=24, counted from local midnight. */
   every_hours: number;
+  /** `every_minutes`: the interval, 1..=1440, counted from local midnight. */
+  every_minutes?: number;
   /** Offset the times are in; fixed, daylight-saving changes are not followed. */
   utc_offset_minutes: number;
   prompt: string;
@@ -52,6 +54,7 @@ export interface RoutineInput {
   /** Daily: omit for every day. */
   weekdays?: number[];
   every_hours?: number;
+  every_minutes?: number;
   /** Defaults to this device's offset (see `localUtcOffsetMinutes`). */
   utc_offset_minutes?: number;
   prompt?: string;
@@ -78,10 +81,14 @@ export function formatWeekdays(weekdays: number[]): string | null {
 export const formatAt = (minute: number): string =>
   `${String(Math.floor(minute / 60)).padStart(2, "0")}:${String(minute % 60).padStart(2, "0")}`;
 
-/** 「每天 09:00（周一至周五）」 or 「每 4 小时」. */
+/** 「每天 09:00（周一至周五）」, 「每 4 小时」, or 「每 5 分钟」. */
 export function formatSchedule(
-  r: Pick<BotRoutine, "schedule_kind" | "at_minute" | "weekdays" | "every_hours">,
+  r: Pick<BotRoutine, "schedule_kind" | "at_minute" | "weekdays" | "every_hours" | "every_minutes">,
 ): string {
+  if (r.schedule_kind === "every_minutes") {
+    const mins = r.every_minutes || 5;
+    return mins === 1 ? "每分钟" : `每 ${mins} 分钟`;
+  }
   if (r.schedule_kind === "every_hours") {
     return r.every_hours === 1 ? "每小时" : `每 ${r.every_hours} 小时`;
   }

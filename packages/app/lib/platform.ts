@@ -2,6 +2,12 @@ export function isTauri(): boolean {
   return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 }
 
+/** The Android app (Tauri WebView running on Android). */
+export function isTauriAndroid(): boolean {
+  if (!isTauri() || typeof navigator === "undefined") return false;
+  return /Android/i.test(navigator.userAgent || "");
+}
+
 /** The iOS app (Tauri on iPhone/iPad, including iPadOS reporting as a Mac). */
 export function isTauriIos(): boolean {
   if (!isTauri() || typeof navigator === "undefined") return false;
