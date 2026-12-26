@@ -3825,6 +3825,71 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
     await fold.context().close();
   });
 
+  for (const viewport of [
+    { width: 390, height: 844 },
+    { width: 800, height: 900 },
+    { width: 1280, height: 800 },
+  ]) {
+    test(`The message list starts whole, never as half a list (${viewport.width}px)`, async ({ browser }) => {
+      const context = await browser.newContext({ viewport, locale: "zh-CN" });
+      const page = await context.newPage();
+      await setupApiMocks(page);
+      await hideFeedbackHint(page, { "pinned.threads": JSON.stringify(["term-11"]) });
+      // The Hub keeps a number for sessions that ended long ago
+      await page.route("**/api/local-task-refs", (route) =>
+        route.fulfill({
+          status: 200,
+          contentType: "application/json",
+          body: JSON.stringify(
+            ["gone-1", "gone-2"].map((id, i) => ({
+              local_ref: `ODK-${900 + i}`,
+              seq: 900 + i,
+              session_id: id,
+              title: `早就结束的对话 ${i}`,
+              promoted_cloud_ref: null,
+              promoted_list_id: null,
+              created_at: Date.now(),
+              updated_at: Date.now(),
+            })),
+          ),
+        }),
+      );
+      const rows = page.locator('[data-testid^="message-row-"]');
+      const loading = page.getByTestId("list-loading");
+      await page.goto(`${baseUrl}/?token=layout-guard`, { waitUntil: "domcontentloaded" });
+      await expect(rows.first()).toBeVisible();
+      const whole = await rows.count();
+      await expect(page.getByText("早就结束的对话")).toHaveCount(0);
+
+      // Every reload, while the conversations or the agents are still on their way
+      for (const slow of [/\/api\/bootstrap/, /\/api\/(terminal-)?bots(\?|$)/, /\/api\/settings/]) {
+        let answer = () => {};
+        const held = new Promise<void>((resolve) => (answer = resolve));
+        const hold = async (route: import("@playwright/test").Route) => {
+          await held;
+          await route.fallback();
+        };
+        await page.route(slow, hold);
+        await page.reload({ waitUntil: "domcontentloaded" });
+        await expect(loading, `${slow}`).toBeVisible();
+        await page.waitForTimeout(700);
+        await expect(rows, `${slow}`).toHaveCount(0);
+        await expect(loading, `${slow}`).toBeVisible();
+        answer();
+        await expect(loading, `${slow}`).toHaveCount(0);
+        await expect(rows, `${slow}`).toHaveCount(whole);
+        await page.unroute(slow, hold);
+      }
+
+      // The conversations can't be had: what is known, after a moment
+      await page.route(/\/api\/(bootstrap|terminal-bots|settings)/, (route) => route.abort());
+      await page.reload({ waitUntil: "domcontentloaded" });
+      await expect(rows.first()).toBeVisible({ timeout: 8_000 });
+      await expect(loading).toHaveCount(0);
+      await context.close();
+    });
+  }
+
   test("In the iPhone app a swipe in from the edge goes back", async ({ browser }) => {
     const context = await browser.newContext({
       ...devices["iPhone 13"],
@@ -3865,7 +3930,8 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
     // The arrow comes in with the finger
     await swipe(across, false);
     await expect(arrow).toHaveAttribute("data-armed", "");
-    expect((await arrow.boundingBox())!.x).toBeGreaterThan(5);
+    // The browser may hand over the last move a little later
+    await expect.poll(async () => (await arrow.boundingBox())!.x).toBeGreaterThan(5);
     if (process.env.LAYOUT_SHOTS) await page.screenshot({ path: path.join(process.env.LAYOUT_SHOTS, "edge-back.png") });
     await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
     await expect(list).toBeVisible();

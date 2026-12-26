@@ -124,6 +124,8 @@ export interface PrecisionMobileShellProps {
   ) => Promise<LocalAgentTaskRecord | null | void> | void;
   agents?: readonly PrecisionAgentMember[];
   hubLoading?: boolean;
+  /** The first load isn't in yet: 消息 and the agents say so, not the half there is. */
+  listLoading?: boolean;
   spaces?: readonly SpaceInfo[];
   botGroups?: readonly BotGroupSummary[];
   activeBotGroupId?: string | null;
@@ -241,6 +243,7 @@ export function PrecisionMobileShell({
   onStartAgentThread,
   agents = [],
   hubLoading = false,
+  listLoading = false,
   spaces = [],
   botGroups = [],
   activeBotGroupId: controlledBotGroupId,
@@ -1069,6 +1072,7 @@ export function PrecisionMobileShell({
         create={createChoices}
         welcome={welcome}
         messages={{
+          loading: listLoading,
           threads: regularThreads,
           agents: scopedAgents,
           botGroups: scopedBotGroups,
@@ -1096,6 +1100,7 @@ export function PrecisionMobileShell({
           onDeleteThread,
         }}
         agents={{
+          loading: listLoading,
           agents: scopedAgents,
           archivedAgents,
           threadLiveActivityById,

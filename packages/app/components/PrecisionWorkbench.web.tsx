@@ -219,6 +219,8 @@ export interface PrecisionWorkbenchProps {
   agents?: readonly PrecisionAgentMember[];
   /** True while the initial Hub bootstrap/agents sync is still in flight. */
   hubLoading?: boolean;
+  /** The first load of the message list isn't in yet. */
+  listLoading?: boolean;
   /** Live per-thread AI activity map (working/waiting/error) for sidebar loaders & tickers. */
   threadLiveActivityById?: ReadonlyMap<string, ThreadLiveActivity>;
   /** Temporary engine-switch links (child → parent) used to nest chats. */
@@ -479,6 +481,7 @@ export function PrecisionWorkbench({
   onNewAgent,
   agents,
   hubLoading = false,
+  listLoading = false,
   threadLiveActivityById,
   threadForks,
   spaces,
@@ -1641,6 +1644,7 @@ export function PrecisionWorkbench({
           onStartAgentThread={onStartAgentSession}
           agents={agents}
           hubLoading={hubLoading}
+          listLoading={listLoading}
           spaces={spaces}
           botGroups={botGroups}
           activeBotGroupId={selectedBotGroupId}
@@ -1713,6 +1717,7 @@ export function PrecisionWorkbench({
         onStartAgentThread={onStartAgentSession}
         agents={agents}
         hubLoading={hubLoading}
+        listLoading={listLoading}
         threadLiveActivityById={threadLiveActivityById}
         threadForks={threadForks}
         spaces={spaces}

@@ -123,6 +123,7 @@ export function PrecisionSidebar({
 const NO_GROUPS: NonNullable<PrecisionMessageListProps["botGroups"]> = [];
 
 function Glances({
+  loading,
   threads,
   agents,
   pinnedThreadIds,
@@ -142,7 +143,7 @@ function Glances({
     isZh,
   });
   const rows = glanceRows(all);
-  if (rows.length === 0) return null;
+  if (loading || rows.length === 0) return null;
   return (
     <div
       data-testid="sidebar-glances"

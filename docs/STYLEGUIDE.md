@@ -82,7 +82,8 @@ A page is built from the named parts in `odk-ui/layout.tsx` and `odk-ui/actions.
 | `ListHost` | The one thing such a list is about, over its links: who is there (`figures`, not on the desktop), its name, its state and its `Meters`. Pressing it opens how it is doing |
 | `ListLinks`, `ListLink` | A short, fixed set of places to go in one card: the parts of a computer, its folders. Each has its icon, name and how it is doing |
 | `ListNotice` | A banner at the top of the rows: the computer is away |
-| `ListEmpty` | In place of the rows: loading, nothing there yet, or what went wrong, and what to do |
+| `ListLoading` | In place of the rows on the first load: rows without their words, never half a list |
+| `ListEmpty` | In place of the rows: loading again, nothing there yet, or what went wrong, and what to do |
 | `DetailBar` | The row over what is open. Back, expand and close come by themselves; the page gives the name (`DetailTitle`) or segments, `actions` and `menu`. A `DetailBarAction` with `text` leads somewhere else: icon and word where there is room, the icon where not |
 | `DetailBarAction`, `DetailBarButton`, `DetailBarMenu` | An icon; a button with text (at most one is `primary`); ⋯, with Delete last |
 | `DetailTitle`, `DetailTitleField`, `DetailSaveState` | The name (pressing it renames; with `picture` and `meta` it also says who made it and when), the name while writing, 保存中 / 已保存 |
