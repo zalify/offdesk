@@ -10,6 +10,7 @@ import {
   Badge,
   ComposerActions,
   ComposerCard,
+  ComposerField,
   ComposerSendButton,
   ComposerTextarea,
   FileInput,
@@ -241,9 +242,9 @@ export function TaskCommentComposer({
   isZh: boolean;
   /** Images, videos and files to post with the comment (absent: a local task, text only). */
   files?: StagedTaskFiles;
-  /** Who did the task, on the box: a `ComposerSeat`. */
+  /** Who did the task, first in the box: a `ComposerSeat`. */
   seat?: React.ReactNode;
-  /** What waits for the person, first in the box: a `ComposerAsk`. */
+  /** What waits for the person, over the text: a `ComposerAsk`. */
   ask?: React.ReactNode;
 }) {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -310,15 +311,15 @@ export function TaskCommentComposer({
           }}
         />
       ) : null}
-      {seat}
-      <ComposerCard compact={!ask} dragging={dragging}>
+      <ComposerCard compact dragging={dragging}>
+        {seat}
         {ask}
         {files && (fileCount > 0 || files.problem) ? (
           <div className="px-3 pt-2.5">
             <StagedTaskFileList staged={files} isZh={isZh} disabled={busy} />
           </div>
         ) : null}
-        <div className={cn("relative", ask && "py-1")}>
+        <ComposerField compact>
           <ComposerTextarea
             compact
             flushStart={!files}
@@ -346,7 +347,7 @@ export function TaskCommentComposer({
             placeholder={hint}
           />
           {/* The buttons stay on the last line as the text grows */}
-          <ComposerActions compact className="items-end pb-1.5">
+          <ComposerActions compact className="items-end pb-[9px]">
             {files ? (
               <IconButton
                 variant="ghost"
@@ -371,7 +372,7 @@ export function TaskCommentComposer({
               data-testid="task-comment-send"
             />
           </ComposerActions>
-        </div>
+        </ComposerField>
       </ComposerCard>
     </div>
   );

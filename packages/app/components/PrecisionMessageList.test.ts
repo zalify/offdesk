@@ -254,6 +254,22 @@ describe("PrecisionMessageList", () => {
     expect(onlyPinned).not.toContain('data-testid="message-list-empty"');
   });
 
+  it("says in words which chats are being worked on, in place of the time", () => {
+    const html = render({
+      threadLiveActivityById: new Map<string, ThreadLiveActivity>([
+        ...liveActivity,
+        ["term-alpha", { state: "working", summary: "正在改首页导航" }],
+      ]),
+    });
+    const rowOf = (id: string) => html.slice(at(html, `message-row-${id}`)).split('role="listitem"')[0];
+    expect(rowOf("term-alpha")).toContain("工作中");
+    expect(rowOf("term-alpha")).toContain("正在改首页导航");
+    expect(rowOf("term-delta")).toContain("唤醒中");
+    // Waiting for the person is not work
+    expect(rowOf("term-beta")).not.toContain('data-testid="list-working"');
+    expect(rowOf("term-gamma")).not.toContain('data-testid="list-working"');
+  });
+
   it("offers answers only with what they are about", () => {
     const html = render();
     expect(html).toContain("Beta 审批官 等你");

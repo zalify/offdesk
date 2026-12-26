@@ -980,7 +980,7 @@ export function PrecisionComposerControls({
                 size="sm"
                 disabled={disabled}
                 data-testid="composer-model-trigger"
-                className="h-8 min-w-0 shrink max-w-[280px] gap-1 rounded-lg px-2 text-xs hover:bg-surface-hover/70"
+                className="h-8 min-w-0 shrink max-w-[280px] gap-1 rounded-lg px-2 text-xs sm:text-[length:var(--odk-text-sub)] hover:bg-surface-hover/70"
                 title={
                   isZh
                     ? `配置 ${spec.engineLabel} 模型与思考强度`

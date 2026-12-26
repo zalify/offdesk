@@ -31,9 +31,8 @@ export const ComposerDock = React.forwardRef<
 ComposerDock.displayName = "ComposerDock";
 
 /**
- * Who the chat is with, at the composer's upper edge while there is something to say: an
- * `AgentFigure` on its plate, what it is doing, and what can be done about it. Goes right before
- * the `ComposerCard`.
+ * Who the chat is with, first in the `ComposerCard` while there is something to say: an
+ * `AgentFigure` on its plate, what it is doing, and what can be done about it, in one row.
  */
 export function ComposerSeat({
   testId,
@@ -48,11 +47,14 @@ export function ComposerSeat({
   children: React.ReactNode;
 }): React.ReactElement {
   return (
-    <div data-testid={testId} className="-mb-1.5 flex min-w-0 items-end gap-2.5 px-3.5">
-      <span aria-hidden="true" className="flex h-13 w-17 shrink-0">
+    <div
+      data-testid={testId}
+      className="@container/seat flex h-11 min-w-0 shrink-0 items-end gap-2.5 border-b border-border pr-1.5 pl-3.5"
+    >
+      <span aria-hidden="true" className="flex h-9 w-12 shrink-0">
         {figure}
       </span>
-      <div className="flex h-11 min-w-0 flex-1 items-center gap-2 text-[13.5px]">
+      <div className="flex h-full min-w-0 flex-1 items-center gap-2 text-[length:var(--odk-text-sub)]">
         <div className="flex min-w-0 flex-1 items-center gap-2">{children}</div>
         {action}
       </div>
@@ -182,7 +184,7 @@ export function ComposerChoiceMore({
 }
 
 /**
- * What waits for the person, on top of the box in the same `ComposerCard`: it is answered here, or
+ * What waits for the person, over the text in the same `ComposerCard`: it is answered here, or
  * by writing something else. A long one scrolls between its title and `footer`, so the box and the
  * buttons stay in view.
  */
@@ -205,15 +207,15 @@ export function ComposerAsk({
     <section
       data-testid={testId}
       aria-live="polite"
-      className="flex max-h-[45dvh] min-w-0 flex-col gap-2.5 rounded-t-[15px] border-b border-border bg-muted/50 py-3.5"
+      className="flex max-h-[45dvh] min-w-0 flex-col gap-2.5 pt-3 pb-1.5"
     >
       {title ? (
-        <h3 className="shrink-0 px-3.5 text-[14.5px] font-semibold leading-snug text-foreground [overflow-wrap:anywhere]">
+        <h3 className="shrink-0 px-3.5 text-[length:var(--odk-text-body)] font-semibold leading-snug text-foreground [overflow-wrap:anywhere]">
           {title}
         </h3>
       ) : null}
       {detail ? (
-        <p className="shrink-0 px-3.5 text-[13px] leading-normal text-muted-foreground [overflow-wrap:anywhere]">
+        <p className="shrink-0 px-3.5 text-[length:var(--odk-text-sub)] leading-normal text-muted-foreground [overflow-wrap:anywhere]">
           {detail}
         </p>
       ) : null}
@@ -222,7 +224,7 @@ export function ComposerAsk({
           {children}
         </div>
       ) : null}
-      {footer ? <div className="flex shrink-0 flex-wrap items-center gap-2 px-3.5">{footer}</div> : null}
+      {footer ? <div className="flex shrink-0 flex-wrap items-center gap-2 px-3.5 [&_button]:text-[length:var(--odk-text-sub)]">{footer}</div> : null}
     </section>
   );
 }
@@ -257,7 +259,7 @@ export function ComposerAskOption({
       onClick={onChoose}
       className="flex min-h-11 min-w-0 flex-col justify-center rounded-[10px] border border-border bg-card px-3 py-2 text-left shadow-xs/5 transition-colors hover:border-foreground/25 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring active:bg-accent disabled:opacity-60"
     >
-      <span className="text-[13.5px] font-semibold leading-snug text-foreground [overflow-wrap:anywhere]">
+      <span className="text-[length:var(--odk-text-sub)] font-semibold leading-snug text-foreground [overflow-wrap:anywhere]">
         {label}
       </span>
       {detail ? (
@@ -273,7 +275,7 @@ export interface ComposerCardProps extends React.HTMLAttributes<HTMLDivElement> 
   ref?: React.Ref<HTMLDivElement>;
   /** Files are being dragged over the card. */
   dragging?: boolean;
-  /** One row: text area and actions side by side (an empty box on a phone). */
+  /** Rounder, around a `ComposerField` of one row (an empty box on a phone). */
   compact?: boolean;
 }
 
@@ -289,12 +291,27 @@ export function ComposerCard({
       data-compact={compact ? "" : undefined}
       className={cn(
         "relative flex min-w-0 flex-col border bg-clip-padding shadow-lg/5 transition-all duration-150 focus-within:border-foreground/30 focus-within:ring-[3px] focus-within:ring-foreground/[0.08]",
-        compact ? "rounded-[26px] py-[3px]" : "rounded-2xl",
+        compact ? "rounded-[26px]" : "rounded-2xl",
         dragging ? "border-brand bg-brand-soft" : "border-border bg-surface",
         className,
       )}
       {...props}
     />
+  );
+}
+
+/** The text and its buttons, last in the `ComposerCard`; in one row when `compact`. */
+export function ComposerField({
+  compact = false,
+  children,
+}: {
+  compact?: boolean;
+  children: React.ReactNode;
+}): React.ReactElement {
+  return (
+    <div data-slot="composer-field" className={cn("relative min-w-0", compact && "py-[3px]")}>
+      {children}
+    </div>
   );
 }
 
@@ -343,7 +360,7 @@ export function ComposerTextarea({
       rows={1}
       value={value}
       className={cn(
-        "block w-full [&_textarea]:block [&_textarea]:box-border [&_textarea]:max-h-[180px] [&_textarea]:min-h-[44px] [&_textarea]:max-sm:min-h-[44px] [&_textarea]:w-full [&_textarea]:resize-none [&_textarea]:border-0 [&_textarea]:bg-transparent [&_textarea]:px-3.5 [&_textarea]:pt-3 [&_textarea]:pb-1.5 [&_textarea]:font-sans [&_textarea]:text-sm [&_textarea]:leading-normal [&_textarea]:text-foreground [&_textarea]:outline-none [&_textarea]:placeholder:text-foreground-muted [&_textarea]:placeholder:overflow-hidden [&_textarea]:placeholder:text-ellipsis [&_textarea]:placeholder:whitespace-nowrap",
+        "block w-full [&_textarea]:block [&_textarea]:box-border [&_textarea]:max-h-[180px] [&_textarea]:min-h-[44px] [&_textarea]:max-sm:min-h-[44px] [&_textarea]:w-full [&_textarea]:resize-none [&_textarea]:border-0 [&_textarea]:bg-transparent [&_textarea]:px-3.5 [&_textarea]:pt-3 [&_textarea]:pb-1.5 [&_textarea]:font-sans [&_textarea]:text-[length:var(--odk-text-body)] [&_textarea]:leading-normal [&_textarea]:text-foreground [&_textarea]:outline-none [&_textarea]:placeholder:text-foreground-muted [&_textarea]:placeholder:overflow-hidden [&_textarea]:placeholder:text-ellipsis [&_textarea]:placeholder:whitespace-nowrap",
         compact && "[&_textarea]:pr-14",
         compact && (flushStart ? "[&_textarea]:pl-4" : "[&_textarea]:pl-12"),
       )}
@@ -427,7 +444,7 @@ export function ComposerStopButton({
     <Button
       variant="outline"
       size="sm"
-      className="shrink-0"
+      className="shrink-0 rounded-[10px] text-[length:var(--odk-text-sub)] shadow-none before:shadow-none sm:text-[length:var(--odk-text-sub)]"
       data-testid={testId}
       disabled={stopping}
       onClick={onClick}

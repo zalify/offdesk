@@ -242,6 +242,7 @@ export function PrecisionMessageList({
         picture={<RowPicture row={row} />}
         title={row.title}
         time={formatInboxTime(row.lastActivityMs, nowMs, isZh) || undefined}
+        working={workingLabel(row, isZh)}
         meta={
           row.author
             ? `${row.author}${isZh ? "：" : ": "}${row.preview || row.statusLabel}`
@@ -505,8 +506,16 @@ const unreadOf = (row: ImInboxRow) =>
 const unreadLabel = (count: number, isZh: boolean) =>
   isZh ? `${count} 条未读` : `${count} unread`;
 
+/** Said at the end of the row: a portrait that types is easy to miss. */
+function workingLabel(row: ImInboxRow, isZh: boolean): string | undefined {
+  if (row.statusTone === "working") return isZh ? "工作中" : "Working";
+  if (row.statusTone === "waking") return isZh ? "唤醒中" : "Waking";
+  return undefined;
+}
+
 function rowTone(row: ImInboxRow): ListTone {
   if (row.statusTone === "error") return "danger";
+  if (row.statusTone === "working") return "live";
   return unreadOf(row) > 0 ? "new" : "default";
 }
 

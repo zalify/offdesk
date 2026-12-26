@@ -110,7 +110,7 @@ export function Elapsed({ startedAtMs, isZh }: { startedAtMs: number; isZh: bool
   );
 }
 
-const LINE = "flex max-w-full min-w-0 items-center gap-2 py-0.5 text-[13px]";
+const LINE = "flex max-w-full min-w-0 items-center gap-2 py-0.5 text-[length:var(--odk-text-sub)]";
 
 /** The person's own message on its way, as the last line on their side. */
 export function ChatSendingLine({ isZh }: { isZh: boolean }) {

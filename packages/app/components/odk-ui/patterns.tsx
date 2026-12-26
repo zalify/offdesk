@@ -333,7 +333,7 @@ export function ChatLetter({
           </Badge>
         ) : null}
       </div>
-      <div className="max-w-full min-w-0 rounded-[5px_16px_16px_16px] border border-border-outline bg-background px-3.5 py-2.5 text-sm leading-[1.55] text-foreground">
+      <div className="max-w-full min-w-0 rounded-[5px_16px_16px_16px] border border-border-outline bg-background px-3.5 py-2.5 text-[length:var(--odk-text-body)] leading-[1.55] text-foreground">
         <div
           className={cn(
             "min-w-0",

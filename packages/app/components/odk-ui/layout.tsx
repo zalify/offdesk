@@ -636,7 +636,7 @@ export function ListHeader({
             data-tauri-drag-region
             className={cn(
               "m-0 min-w-0 flex-1 truncate px-2 font-semibold text-foreground",
-              touch ? "text-[17px]" : "text-[15px]",
+              touch ? "text-[17px]" : "text-sm",
             )}
           >
             {title}
@@ -736,7 +736,7 @@ export function ListTitleMenu({
   const touch = usePageFrame().density === "touch";
   const look = cn(
     "inline-flex max-w-full items-center rounded-lg px-2 text-left font-semibold text-foreground",
-    touch ? "h-9 gap-2 text-[17px]" : "h-8 gap-1.5 text-[15px]",
+    touch ? "h-9 gap-2 text-[17px]" : "h-8 gap-1.5 text-sm",
   );
   const name = (
     <>
@@ -800,7 +800,7 @@ function Chip({
         "inline-flex shrink-0 items-center justify-center whitespace-nowrap font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
         touch
           ? "h-9 rounded-[11px] px-3 text-sm @max-[380px]:px-2.5"
-          : "h-7 rounded-[9px] px-2.5 text-[13px]",
+          : "h-7 rounded-[9px] px-2.5 text-[12.5px]",
         on ? "bg-foreground/6 text-foreground" : "text-muted-foreground hover:text-foreground",
         onOpenActions && "select-none [-webkit-touch-callout:none]",
       )}
@@ -928,13 +928,18 @@ export function ListTile({
             <span
               className={cn(
                 "truncate leading-tight font-medium text-foreground",
-                touch ? "text-sm" : "text-[13px]",
+                touch ? "text-sm" : "text-[12.5px]",
               )}
             >
               {title}
             </span>
             {meta ? (
-              <span className="truncate text-xs leading-tight tabular-nums text-muted-foreground">
+              <span
+                className={cn(
+                  "truncate leading-tight tabular-nums text-muted-foreground",
+                  touch ? "text-xs" : "text-[11.5px]",
+                )}
+              >
                 {meta}
               </span>
             ) : null}
@@ -1103,7 +1108,7 @@ export function ListSectionHeading({
             className={cn(
               "m-0 min-w-0 truncate font-normal",
               tone === "danger" ? "text-danger" : "text-muted-foreground",
-              touch ? "text-xs" : "text-[11.5px]",
+              touch ? "text-xs" : "text-[11px]",
             )}
           >
             {label}
@@ -1118,7 +1123,7 @@ export function ListSectionHeading({
         className={cn(
           "m-0 shrink-0 font-normal",
           tone === "danger" ? "text-danger" : "text-muted-foreground",
-          touch ? "px-[18px] pt-3 pb-1 text-xs" : "px-3.5 pt-2.5 pb-1 text-[11.5px]",
+          touch ? "px-[18px] pt-3 pb-1 text-xs" : "px-3.5 pt-2.5 pb-1 text-[11px]",
         )}
       >
         {label}
@@ -1135,7 +1140,7 @@ export function ListSectionHeading({
         "flex shrink-0 items-center text-left text-muted-foreground transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
         touch
           ? "mx-2 mt-1.5 min-h-11 gap-1.5 rounded-xl px-2.5 text-[13px]"
-          : "mx-1.5 mt-1.5 min-h-8 gap-1.5 rounded-[10px] px-2 text-xs",
+          : "mx-1.5 mt-1.5 min-h-8 gap-1.5 rounded-[10px] px-2 text-[11.5px]",
         onOpenActions && "select-none [-webkit-touch-callout:none]",
       )}
     >
@@ -1144,7 +1149,7 @@ export function ListSectionHeading({
         className={cn(
           "min-w-0 truncate",
           named && "font-semibold text-foreground",
-          named && (touch ? "text-sm" : "text-[12.5px]"),
+          named && (touch ? "text-sm" : "text-xs"),
         )}
       >
         {label}
@@ -1192,7 +1197,7 @@ export function ListSection({
         <p
           className={cn(
             "m-0 text-muted-foreground",
-            touch ? "px-[18px] py-2 text-[13px]" : "px-3.5 py-1.5 text-xs",
+            touch ? "px-[18px] py-2 text-[13px]" : "px-3.5 py-1.5 text-[11.5px]",
           )}
         >
           {empty}
@@ -1204,7 +1209,7 @@ export function ListSection({
 
 const AVATAR_SIZE = {
   touch: { xs: 26, sm: 36, md: 44, lg: 54 },
-  dense: { xs: 22, sm: 32, md: 36, lg: 44 },
+  dense: { xs: 22, sm: 28, md: 32, lg: 44 },
 } as const;
 
 /** A folder's name short enough for a tile: "acme-shop" → "acme". */
@@ -1314,6 +1319,7 @@ export function ListRow({
   title,
   badge,
   time,
+  working,
   meta,
   metaTone = "default",
   metaEnd,
@@ -1340,6 +1346,8 @@ export function ListRow({
   badge?: React.ReactNode;
   /** At the end of the first line: when it last changed. */
   time?: string;
+  /** In place of `time`, that it is being worked on right now: 工作中. */
+  working?: string;
   /** Who and when, or what is happening. */
   meta?: React.ReactNode;
   /** `live`: it is happening now. `attention`: it waits for the person. */
@@ -1436,18 +1444,22 @@ export function ListRow({
             <span
               className={cn(
                 "min-w-0 truncate font-medium leading-tight",
-                touch ? "text-[15px]" : "text-[13.5px]",
+                touch ? "text-[15px]" : "text-[12.5px]",
                 ended ? "text-muted-foreground line-through" : "text-foreground",
               )}
             >
               {title}
             </span>
             {badge}
-            {time ? (
+            {working ? (
+              <span className={cn("ml-auto flex shrink-0 pl-0.5", underMore)}>
+                <ListWorking>{working}</ListWorking>
+              </span>
+            ) : time ? (
               <span
                 className={cn(
                   "ml-auto shrink-0 pl-0.5 leading-tight tabular-nums text-muted-foreground",
-                  touch ? "text-xs" : "text-[11.5px]",
+                  touch ? "text-xs" : "text-[11px]",
                   underMore,
                 )}
               >
@@ -1461,7 +1473,7 @@ export function ListRow({
                 "flex min-w-0 items-center gap-2 leading-tight",
                 // As tall with a `ListCount` as without
                 picture && "min-h-[18px]",
-                touch ? "text-[13px]" : "text-xs",
+                touch ? "text-[13px]" : "text-[11.5px]",
                 LIST_TONE[metaTone],
               )}
             >
@@ -1482,7 +1494,7 @@ export function ListRow({
             </span>
           ) : null}
         </span>
-        {trailing && more && !time ? (
+        {trailing && more && !time && !working ? (
           <span className={cn("flex shrink-0 items-center", underMore)}>{trailing}</span>
         ) : (
           trailing
@@ -1503,13 +1515,35 @@ export function ListRow({
           }}
           className={cn(
             "absolute right-1.5 text-muted-foreground opacity-0 hover:text-foreground focus-visible:opacity-100 group-hover/listrow:opacity-100",
-            time ? "top-1" : "top-1/2 -translate-y-1/2",
+            time || working ? "top-1" : "top-1/2 -translate-y-1/2",
           )}
         >
           <MoreHorizontal />
         </IconButton>
       ) : null}
     </div>
+  );
+}
+
+/** Three dots that take turns, and a word: it is being worked on right now. */
+export function ListWorking({ children }: { children: string }) {
+  const touch = usePageFrame().density === "touch";
+  return (
+    <span
+      data-testid="list-working"
+      className={cn(
+        "inline-flex shrink-0 items-center gap-1.5 leading-tight font-medium",
+        touch ? "text-xs" : "text-[11px]",
+        LIST_TONE.live,
+      )}
+    >
+      <span aria-hidden="true" className="odk-working-dots">
+        <i />
+        <i />
+        <i />
+      </span>
+      {children}
+    </span>
   );
 }
 
@@ -1527,7 +1561,7 @@ export function ListState({
   return (
     <span
       data-testid={testId}
-      className={cn("shrink-0", touch ? "text-[13px]" : "text-xs", LIST_TONE[tone])}
+      className={cn("shrink-0", touch ? "text-[13px]" : "text-[11.5px]", LIST_TONE[tone])}
     >
       {children}
     </span>
@@ -1674,7 +1708,7 @@ export function ListHost({
         </span>
       ) : null}
       <span className={cn("flex w-full min-w-0 flex-col gap-0.5 px-3 pt-2.5 pb-3", touch && "px-3.5")}>
-        <span className={cn("truncate font-semibold", touch ? "text-[15px]" : "text-[13.5px]")}>
+        <span className={cn("truncate font-semibold", touch ? "text-[15px]" : "text-[12.5px]")}>
           {title}
         </span>
         {meta ? (
@@ -1746,7 +1780,7 @@ export function ListLink({
         "flex w-full min-w-0 shrink-0 items-center border-t border-border text-left text-foreground transition-colors first:border-t-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
         touch
           ? "min-h-[50px] gap-3 px-3.5 text-[15px] [&>svg]:size-[19px]"
-          : "min-h-10 gap-2.5 px-3 text-[13.5px] [&>svg]:size-4",
+          : "min-h-10 gap-2.5 px-3 text-[12.5px] [&>svg]:size-4",
         "[&>svg]:shrink-0 [&>svg]:stroke-[1.7]",
         on
           ? "bg-muted"
@@ -1760,7 +1794,7 @@ export function ListLink({
         <span
           className={cn(
             "max-w-[60%] shrink-0 truncate font-normal",
-            touch ? "text-[13px]" : "text-xs",
+            touch ? "text-[13px]" : "text-[11.5px]",
             tone === "danger" ? "text-danger" : "text-muted-foreground",
           )}
         >
@@ -2063,7 +2097,7 @@ export function DetailTitle({
   const touch = density === "touch";
   const text = cn(
     "min-w-0 truncate font-semibold text-foreground",
-    touch ? "text-base" : "text-sm",
+    touch ? "text-base" : "text-[13px]",
   );
   if (draft !== null && onRename) {
     return (
@@ -2241,7 +2275,7 @@ export function DetailProperty({
         <span
           className={cn(
             "flex w-full min-w-0 items-center gap-1.5 leading-5 font-medium text-foreground [&_svg]:shrink-0",
-            touch ? "text-sm" : "text-[13px]",
+            touch ? "text-sm" : "text-[12.5px]",
           )}
         >
           {children}
