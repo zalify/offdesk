@@ -3786,6 +3786,98 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
     });
   }
 
+  test("The back button leaves one step at a time", async ({ browser }) => {
+    const back = (page: Page) => page.evaluate(() => (window as unknown as { __odkHandleNativeBack: () => string }).__odkHandleNativeBack());
+    const open = async (width: number, height: number) => {
+      const context = await browser.newContext({ viewport: { width, height }, locale: "zh-CN", isMobile: true, hasTouch: true });
+      const page = await context.newPage();
+      await setupApiMocks(page);
+      await setupCloudMocks(page);
+      await page.goto(`${baseUrl}/?token=layout-guard`, { waitUntil: "domcontentloaded" });
+      return page;
+    };
+
+    // A phone: a terminal, the terminals, then the computer's own page
+    const phone = await open(390, 844);
+    await phone.getByTestId("precision-nav-files").tap();
+    await phone.getByTestId("computer-section-terminals").tap();
+    const terminals = phone.getByTestId("computer-terminals");
+    await phone.locator('[data-testid^="computer-terminal-term"]').first().getByRole("button").first().tap();
+    await expect(terminals).toBeHidden();
+    await back(phone);
+    await expect(terminals).toBeVisible();
+    await back(phone);
+    await expect(terminals).toHaveCount(0);
+    await expect(phone.getByTestId("computer-section-terminals")).toBeVisible();
+    await phone.context().close();
+
+    // A foldable: a task over the whole width gives the list back, and stays open
+    const fold = await open(820, 1000);
+    await fold.getByTestId("precision-nav-tasks").tap();
+    await pickTaskList(fold, "OFF");
+    await fold.getByTestId("task-row-OFF-1").getByText("Offdesk 任务 1").tap();
+    await fold.getByTestId("detail-expand").tap();
+    const list = fold.getByTestId("tasks-list");
+    await expect(list).toBeHidden();
+    await back(fold);
+    await expect(list).toBeVisible();
+    await expect(fold.getByTestId("task-comment-input")).toBeVisible();
+    await fold.context().close();
+  });
+
+  test("In the iPhone app a swipe in from the edge goes back", async ({ browser }) => {
+    const context = await browser.newContext({
+      ...devices["iPhone 13"],
+      defaultBrowserType: undefined,
+      viewport: { width: 390, height: 844 },
+      locale: "zh-CN",
+    } as Parameters<typeof browser.newContext>[0]);
+    const page = await context.newPage();
+    await setupApiMocks(page);
+    await page.goto(`${baseUrl}/?token=layout-guard`, { waitUntil: "domcontentloaded" });
+    const list = page.getByTestId("message-list");
+    await expect(list).toBeVisible();
+    // The shell looks for Tauri when it renders: the next render is the app's
+    await page.evaluate(() => {
+      Object.assign(window, { __TAURI_INTERNALS__: { invoke: async () => null, transformCallback: () => 0 } });
+    });
+    const cdp = await context.newCDPSession(page);
+    const swipe = async (points: [number, number][], letGo = true) => {
+      const [first, ...rest] = points;
+      await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: first![0], y: first![1] }] });
+      for (const [x, y] of rest) {
+        await cdp.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ x, y }] });
+        await page.waitForTimeout(40);
+      }
+      if (letGo) await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+    };
+    const across: [number, number][] = [[6, 420], [30, 421], [70, 423], [130, 425]];
+    const arrow = page.getByTestId("edge-back");
+
+    await page.locator('[data-testid^="message-row-"]').first().tap();
+    await expect(list).toBeHidden();
+    await expect(arrow).toBeAttached();
+    // From the middle, up and down, or taken back, it stays
+    await swipe([[120, 420], [180, 421], [260, 423]]);
+    await swipe([[6, 420], [8, 460], [90, 520]]);
+    await swipe([...across, [60, 425], [12, 425]]);
+    await expect(list).toBeHidden();
+    // The arrow comes in with the finger
+    await swipe(across, false);
+    await expect(arrow).toHaveAttribute("data-armed", "");
+    expect((await arrow.boundingBox())!.x).toBeGreaterThan(5);
+    if (process.env.LAYOUT_SHOTS) await page.screenshot({ path: path.join(process.env.LAYOUT_SHOTS, "edge-back.png") });
+    await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+    await expect(list).toBeVisible();
+    await expect.poll(async () => (await arrow.boundingBox())!.x).toBeLessThan(-40);
+    // On the list there is nowhere to go back to
+    await swipe(across, false);
+    await expect(arrow).not.toHaveAttribute("data-armed", "");
+    await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+    await expect(page.getByTestId("precision-mobile-exit-hint")).toHaveCount(0);
+    await context.close();
+  });
+
   test("Task dates are picked in one calendar, by mouse and by keyboard (OFF-207)", async ({ browser }) => {
     const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, locale: "zh-CN" });
     const page = await context.newPage();
