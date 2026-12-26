@@ -268,6 +268,14 @@ import {
   PrecisionConnectionDialog,
 } from "./PrecisionConnectionDialog.web";
 import { ChatSendersContext } from "@/lib/chatSenders";
+import {
+  popStackedChat,
+  popStackedChatToIndex,
+  pruneStackedChats,
+  pushStackedChat,
+  resolveAgentThreadId,
+} from "@/lib/stackedChatStack";
+import { PrecisionStackedChatDrawer } from "./PrecisionStackedChatDrawer.web";
 import { PrecisionLiveChatHeader } from "./PrecisionLiveChatHeader.web";
 import { buildBotSessionTabs } from "./PrecisionBotSessionTabs.web";
 import { ChatSummaryPanel, type ChatOverview } from "./PrecisionChatSummary.web";
@@ -738,15 +746,44 @@ export function PrecisionLiveBridge({
 
   const commandGridMode = useOdkUiStore((s) => s.commandGridMode);
   const commandGridSlotIds = useOdkUiStore((s) => s.commandGridSlotIds);
+  const [stackedChatIds, setStackedChatIds] = useState<string[]>([]);
+
+  // Prune any deleted thread or entry matching the newly-selected main base thread.
+  useEffect(() => {
+    setStackedChatIds((prev) => {
+      if (prev.length === 0) return prev;
+      const validIds = new Set(records.map((r) => r.id));
+      const next = pruneStackedChats(prev, validIds, effectiveActiveThread?.id ?? null);
+      if (
+        next.length === prev.length &&
+        next.every((id, idx) => id === prev[idx])
+      ) {
+        return prev;
+      }
+      return next;
+    });
+  }, [effectiveActiveThread?.id, records]);
+
+  const openStackedChat = useCallback(
+    (threadId: string) => {
+      setStackedChatIds((prev) =>
+        pushStackedChat(prev, threadId, effectiveActiveThread?.id ?? null),
+      );
+    },
+    [effectiveActiveThread?.id],
+  );
+
   const extraVisibleGridThreads = useMemo(() => {
-    if (commandGridMode === "single" || commandGridSlotIds.length === 0) {
+    const activeId = effectiveActiveThread?.id ?? null;
+    const gridIds =
+      commandGridMode === "single" ? [] : commandGridSlotIds;
+    if (gridIds.length === 0 && stackedChatIds.length === 0) {
       return EMPTY_GRID_THREADS;
     }
-    const activeId = effectiveActiveThread?.id ?? null;
     const byId = new Map(records.map((r) => [r.id, r] as const));
     const out: LocalAgentTaskRecord[] = [];
     const seen = new Set<string>();
-    for (const id of commandGridSlotIds) {
+    for (const id of [...gridIds, ...stackedChatIds]) {
       if (!id || id === activeId || seen.has(id)) continue;
       const rec = byId.get(id);
       if (rec) {
@@ -755,7 +792,13 @@ export function PrecisionLiveBridge({
       }
     }
     return out;
-  }, [commandGridMode, commandGridSlotIds, effectiveActiveThread?.id, records]);
+  }, [
+    commandGridMode,
+    commandGridSlotIds,
+    effectiveActiveThread?.id,
+    records,
+    stackedChatIds,
+  ]);
 
   const {
     transcriptsByThread,
@@ -3419,6 +3462,7 @@ export function PrecisionLiveBridge({
   /** What the chat's title menu and its 摘要 tab list, on every end. */
   const openChatById = useCallback(
     (threadId: string) => {
+      setStackedChatIds([]);
       const record = records.find((r) => r.id === threadId);
       const owner = record ? chatAgentOf(record) : null;
       if (owner) useOdkUiStore.getState().setSelectedAgentId(owner.id);
@@ -3718,7 +3762,7 @@ export function PrecisionLiveBridge({
                   agents: agentMembers,
                   agentOf: chatAgentOf,
                   titleOf: (thread) => cleanConversationTitle(thread.title, ""),
-                  onOpen: openChatById,
+                  onOpen: openStackedChat,
                 }}
               >
                 <PrecisionChatPane
@@ -3934,6 +3978,19 @@ export function PrecisionLiveBridge({
                   onOpenAgent={(targetAgent, opts) => {
                     const ui = useOdkUiStore.getState();
                     const prevThreadId = activeThread?.id ?? ui.activeThreadId;
+                    if (
+                      ui.commandGridMode !== "stack" &&
+                      !(opts?.openBeside && isDesktopFormFactor)
+                    ) {
+                      const targetThreadId = resolveAgentThreadId(
+                        targetAgent,
+                        records,
+                      );
+                      if (targetThreadId) {
+                        openStackedChat(targetThreadId);
+                        return;
+                      }
+                    }
                     ui.setSelectedAgentId(targetAgent.id);
                     selectAgent(targetAgent);
                     const nextActiveId = useOdkUiStore.getState().activeThreadId;
@@ -4039,6 +4096,7 @@ export function PrecisionLiveBridge({
       primaryMachine,
       reloadAvailabilityFor,
       openChatById,
+      openStackedChat,
       threadOrigins,
       records,
       hubSnapshot?.agent_runs,
@@ -4640,6 +4698,29 @@ export function PrecisionLiveBridge({
           await handleSwitchThreadRuntime(switchRuntimeThread, options);
         }}
       />
+      <PrecisionStackedChatDrawer
+        stack={stackedChatIds}
+        records={records}
+        chatAgentOf={chatAgentOf}
+        renderStackedChat={(thread) =>
+          renderChat({
+            activeThread: thread,
+            activeStageTab: "summary",
+            onSelectStageTab: () => {},
+            stageOpen: false,
+            onToggleStage: () => {},
+            hideHeader: true,
+          })
+        }
+        onPop={() => setStackedChatIds((prev) => popStackedChat(prev))}
+        onPopToIndex={(idx) =>
+          setStackedChatIds((prev) => popStackedChatToIndex(prev, idx))
+        }
+        onCloseAll={() => setStackedChatIds([])}
+        onExpandToMain={(threadId) => openChatById(threadId)}
+        isZh={isZh}
+      />
+
       {browserPill && formFactor === "desktop" ? (
         <div className="fixed bottom-4 right-4 z-40">{browserPill}</div>
       ) : null}

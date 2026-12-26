@@ -1183,8 +1183,14 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
     await expect(letters.nth(1)).toContainText("这里只有前面一部分");
     expect(await auditLayout(page, `${scr.name}/letters-open`)).toEqual([]);
 
-    // The name leads to the chat it came from
+    // Clicking a sender's name opens that conversation in a stacked peek sheet without replacing the main chat;
+    // clicking "主窗口打开" promotes it to the main view and closes the stacked sheet.
     await letters.nth(0).getByRole("button", { name: "打开「手机统一路由器（A）」" }).click();
+    const stackedSheet = page.locator('[data-testid="stacked-chat-top-sheet"]');
+    await expect(stackedSheet).toBeVisible();
+    await expect(stackedSheet).toContainText("手机统一路由器（A）");
+    await stackedSheet.locator('[data-testid="stacked-chat-expand"]').click();
+    await expect(stackedSheet).toHaveCount(0);
     await expect(page.locator('[data-testid="precision-chat-title"]')).toContainText("手机统一路由器（A）");
     await context.close();
   });

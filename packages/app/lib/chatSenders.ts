@@ -75,5 +75,19 @@ export function resolveChatSender(
   const agent = runId || upstream
     ? null
     : (senders.agents.find((a) => same(a.handle, label) || same(a.name, label)) ?? null);
-  return { name: agent?.name ?? unknown, agent, thread: null };
+  const agentThread = agent
+    ? (() => {
+        const candidates = [
+          ...(agent.terminalId ? [agent.terminalId] : []),
+          ...(agent.sessionIds ?? []),
+        ];
+        for (const tid of candidates) {
+          if (!tid || tid === senders.threadId) continue;
+          const found = senders.threads.find((t) => t.id === tid);
+          if (found) return found;
+        }
+        return null;
+      })()
+    : null;
+  return { name: agent?.name ?? unknown, agent, thread: agentThread };
 }

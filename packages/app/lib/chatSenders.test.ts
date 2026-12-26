@@ -38,9 +38,17 @@ describe("resolveChatSender", () => {
     expect(resolveChatSender("deadbeef", null, false).name).toBe("Another agent");
   });
 
-  it("finds an Agent by its handle", () => {
-    expect(resolveChatSender("@dev", senders, true)).toMatchObject({ name: "开发", agent: dev, thread: null });
-    expect(resolveChatSender("@gone", senders, true).name).toBe("gone");
+  it("finds an Agent by its handle and resolves its live thread", () => {
+    expect(resolveChatSender("@dev", senders, true)).toMatchObject({
+      name: "开发",
+      agent: dev,
+      thread: { id: "t-dev" },
+    });
+    expect(resolveChatSender("@gone", senders, true)).toMatchObject({
+      name: "gone",
+      agent: null,
+      thread: null,
+    });
   });
 
   it("knows the person", () => {
