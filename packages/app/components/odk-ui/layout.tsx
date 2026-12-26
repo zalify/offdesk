@@ -1059,12 +1059,14 @@ export function ListHeader({
         {children}
       </div>
       {search && searchOpen ? (
-        <div className={cn("flex items-center gap-2 pb-2", touch ? "px-3.5 pt-0.5" : "px-2.5")}>
+        <div className={cn("flex items-center gap-1.5 pb-2", touch ? "px-3.5 pt-0.5" : "px-2.5")}>
           <SearchInput
             groupClassName="min-w-0 flex-1"
             size={touch ? undefined : "sm"}
             value={search.query}
             onChange={(e) => search.onQueryChange(e.target.value)}
+            onClear={() => search.onQueryChange("")}
+            clearLabel={locale === "zh-CN" ? "清空搜索" : "Clear search"}
             onKeyDown={(e) => {
               if (e.key === "Escape" && !isImeComposingEvent(e)) closeSearch();
             }}
@@ -1073,6 +1075,16 @@ export function ListHeader({
             autoFocus
             data-testid={`${testId}-search`}
           />
+          <Button
+            type="button"
+            variant="ghost"
+            size={touch ? "sm" : "xs"}
+            onClick={closeSearch}
+            data-testid={`${testId}-search-cancel`}
+            className="shrink-0 px-2 text-foreground-secondary hover:text-foreground"
+          >
+            {locale === "zh-CN" ? "取消" : "Cancel"}
+          </Button>
         </div>
       ) : null}
     </div>
