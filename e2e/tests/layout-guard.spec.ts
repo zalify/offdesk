@@ -3422,6 +3422,17 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
       };
       await expect(rows).toHaveCount(4);
       await expect(page.getByTestId("detail-placeholder")).toHaveCount(phone ? 0 : 1);
+      // The kinds keep the same room under them as over them; the list scrolls under that room
+      {
+        const header = (await page.getByTestId("outputs-list-header").boundingBox())!;
+        const chip = (await page.getByTestId("outputs-filter-all").boundingBox())!;
+        const list = (await page.getByTestId("outputs-list").boundingBox())!;
+        const first = (await rows.first().boundingBox())!;
+        const over = chip.y - (header.y + header.height);
+        expect(over).toBeGreaterThanOrEqual(8);
+        expect(list.y - (chip.y + chip.height)).toBeCloseTo(over, 0);
+        expect(first.y - list.y).toBeLessThanOrEqual(1);
+      }
       await audit("list");
       await page.getByTestId("outputs-filter-table").click();
       await expect(rows).toHaveCount(1);
