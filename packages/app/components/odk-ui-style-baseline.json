@@ -60,14 +60,14 @@
     "shadow": 1
   },
   "components/DraftArtifactStage.web.tsx": {
-    "font-size": 6,
+    "font-size": 5,
     "shadow": 1
   },
   "components/HubPickerPanel.tsx": {
     "font-size": 1
   },
   "components/LiveCanvasStage.web.tsx": {
-    "font-size": 5,
+    "font-size": 3,
     "shadow": 2
   },
   "components/MediaLightbox.web.tsx": {

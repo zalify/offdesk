@@ -2573,11 +2573,23 @@ export function DetailBarButton({
 export function DetailBarMenu({
   testId,
   anchorRef,
+  label,
+  busy = false,
+  marked = false,
+  active = false,
   children,
 }: {
   testId?: string;
   /** For something that opens where the menu was. */
   anchorRef?: React.Ref<HTMLButtonElement>;
+  /** Said in place of 更多操作, when the dot needs saying too. */
+  label?: string;
+  /** Something started from it is still going. */
+  busy?: boolean;
+  /** A dot: something in it is on (a link is shared). */
+  marked?: boolean;
+  /** Something opened from it is open. */
+  active?: boolean;
   children: React.ReactNode;
 }) {
   const { locale } = useI18n();
@@ -2587,12 +2599,21 @@ export function DetailBarMenu({
         ref={anchorRef}
         render={
           <DetailBarAction
-            label={locale === "zh-CN" ? "更多操作" : "More actions"}
+            label={label ?? (locale === "zh-CN" ? "更多操作" : "More actions")}
             data-testid={testId}
+            active={active}
+            className="relative"
           />
         }
       >
-        <MoreHorizontal />
+        {busy ? <Loader2 className="animate-spin" /> : <MoreHorizontal />}
+        {marked ? (
+          <span
+            aria-hidden="true"
+            data-testid={testId ? `${testId}-mark` : undefined}
+            className="pointer-events-none absolute top-1.5 right-1.5 size-1.5 rounded-full bg-brand"
+          />
+        ) : null}
       </MenuTrigger>
       <MenuPopup align="end" className="min-w-[190px]">
         {children}

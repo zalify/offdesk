@@ -187,7 +187,9 @@ import {
   ChatEventCard,
   ChatEventDisclosure,
   ChatEventRow,
+  DetailBarAction,
   DetailPanel,
+  useDetailFrame,
 } from "@/components/odk-ui";
 import type { SessionUsageSummary } from "@/lib/composerEngineControls";
 import {
@@ -2829,13 +2831,11 @@ export function PrecisionChatPane({
     openChatArtifact,
   ]);
 
-  // One preview over the whole chat needs no row of tabs. Whichever row is on top has the only
-  // buttons to widen and close.
-  const viewerHasTabs = !(
-    previewCoversChat &&
-    viewerState.tabs.length === 1 &&
-    activeViewerTab?.kind !== "file"
-  );
+  // One preview needs no row of tabs: its own bar says what it is, widens and closes it. (A
+  // file has no bar of its own.) Whichever row is on top has the only buttons to widen and close.
+  const viewerHasTabs = !(viewerState.tabs.length === 1 && activeViewerTab?.kind !== "file");
+  // As large as the rest of the screen: for a finger on a phone or a foldable
+  const viewerDensity = useDetailFrame().density;
   const viewerControls =
     viewerHasTabs || !activeViewerTab
       ? {}
@@ -2844,28 +2844,30 @@ export function PrecisionChatPane({
           onClose: () => handleCloseViewerTab(activeViewerTab.key),
         };
 
-  const artifactSwitcherSlot =
+  const switchArtifactLabel = isZh
+    ? `切换产物 (${unifiedArtifacts.length})`
+    : `Switch artifact (${unifiedArtifacts.length})`;
+  /** The chat's other outputs: before the title in a preview's own bar, or before the tabs. */
+  const artifactSwitcher = (inBar: boolean) =>
     unifiedArtifacts.length > 1 ? (
       <Menu>
         <MenuTrigger
           render={
-            <IconButton
-              variant="ghost"
-              size="icon-xs"
-              aria-label={
-                isZh
-                  ? `切换产物 (${unifiedArtifacts.length})`
-                  : `Switch artifact (${unifiedArtifacts.length})`
-              }
-              title={
-                isZh
-                  ? `切换产物 (${unifiedArtifacts.length})`
-                  : `Switch artifact (${unifiedArtifacts.length})`
-              }
-              data-testid="chat-artifact-stage-switcher"
-            >
-              <Layers size={13} className="text-brand" />
-            </IconButton>
+            inBar ? (
+              <DetailBarAction label={switchArtifactLabel} data-testid="chat-artifact-stage-switcher">
+                <Layers />
+              </DetailBarAction>
+            ) : (
+              <IconButton
+                variant="ghost"
+                size="icon-xs"
+                aria-label={switchArtifactLabel}
+                title={switchArtifactLabel}
+                data-testid="chat-artifact-stage-switcher"
+              >
+                <Layers size={13} />
+              </IconButton>
+            )
           }
         />
         <MenuPopup align="start" className="max-h-[320px] min-w-[240px] max-w-[320px] overflow-y-auto">
@@ -4043,7 +4045,7 @@ export function PrecisionChatPane({
               activeKey={activeViewerTab.key}
               expanded={openArtifactExpanded}
               isZh={isZh}
-              leadingSlot={artifactSwitcherSlot}
+              leadingSlot={artifactSwitcher(false)}
               onSelectTab={handleSelectViewerTab}
               onCloseTab={handleCloseViewerTab}
               onToggleExpanded={() => setOpenArtifactExpanded((v) => !v)}
@@ -4078,7 +4080,7 @@ export function PrecisionChatPane({
             >
               <React.Suspense fallback={<PaneLoading />}>
                 <DetailPanel
-                  density={previewCoversChat ? "touch" : "dense"}
+                  density={viewerDensity}
                   expanded={openArtifactExpanded}
                   {...viewerControls}
                 >
@@ -4121,7 +4123,7 @@ export function PrecisionChatPane({
                   compact={previewCoversChat}
                   activeMachineId={machineId}
                   initialView={activeViewerTab.initialView ?? "preview"}
-                  leadingSlot={viewerHasTabs ? undefined : artifactSwitcherSlot}
+                  leadingSlot={viewerHasTabs ? undefined : artifactSwitcher(true)}
                   {...viewerControls}
                   onOpenInArtifacts={onOpenDraft}
                   onDraftUpdated={onDraftUpdated}
@@ -4142,7 +4144,7 @@ export function PrecisionChatPane({
             >
               <React.Suspense fallback={<PaneLoading />}>
                 <DetailPanel
-                  density={previewCoversChat ? "touch" : "dense"}
+                  density={viewerDensity}
                   expanded={openArtifactExpanded}
                   {...viewerControls}
                 >

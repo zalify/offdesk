@@ -30,13 +30,17 @@ function header(props: { compact?: boolean; content?: string }): string[] {
       onDraftDeleted: () => {},
     }),
   );
-  return [...html.matchAll(/data-testid="draft-artifact-stage-([a-z-]+)"/g)].map((m) => m[1]);
+  // The bar's own buttons, and what the panel adds to it (detail-expand, detail-close)
+  return [...html.matchAll(/data-testid="(?:draft-artifact-stage|detail)-([a-z-]+)"/g)].map((m) => m[1]);
 }
 
 describe("DraftArtifactStage header", () => {
   it("keeps comments, ⋯, expand and close beside the chat", () => {
     const ids = header({});
-    for (const id of ["comments-btn", "more", "expand", "close"]) expect(ids).toContain(id);
+    for (const id of ["bar", "title", "comments-btn", "more", "expand", "close"]) expect(ids).toContain(id);
+    // One bar, with ⋯ before closing
+    expect(ids.filter((id) => id === "bar")).toHaveLength(1);
+    expect(ids.indexOf("more")).toBeLessThan(ids.indexOf("close"));
     // Everything else opens from ⋯
     for (const id of ["open-full", "copy", "delete", "export"]) expect(ids).not.toContain(id);
   });

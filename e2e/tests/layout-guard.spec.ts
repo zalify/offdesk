@@ -2760,7 +2760,9 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
       await shot("artifact-doc");
 
       // 全屏 takes the app's top bar too, and gives it back
-      const topBar = page.locator('[data-testid="precision-live-chat"] [data-testid="detail-bar"]');
+      const topBar = page.locator(
+        '[data-testid="precision-live-chat"] [data-testid="detail-bar"]:not([data-testid="draft-artifact-stage"] *)',
+      );
       const more = page.locator('[data-testid="draft-artifact-stage-more"]');
       const expandItem = page.locator('[data-testid="draft-artifact-stage-expand-item"]');
       // The header keeps one row: the title, 预览 / 编辑 / 源码, ⋯ and close
@@ -2786,7 +2788,7 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
       await more.click();
       await expandItem.click();
       await expect(topBar).toBeVisible();
-      await page.locator('[data-testid="draft-artifact-stage-close"]').click();
+      await stage.getByTestId("detail-close").click();
       await expect(stage).toHaveCount(0);
       await expect(page.locator('[data-testid="precision-chat-composer"]').first()).toBeVisible();
 
@@ -2843,6 +2845,20 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
           created_at: nowSec - 100,
           updated_at: nowSec - 50,
         },
+        {
+          id: "27cacdca-second",
+          title: "第二份线稿：首页导航改成四个入口",
+          content: "# 第二份线稿\n\n四个入口：消息、任务、产出、电脑。",
+          status: "active",
+          user_id: "u1",
+          project_group: "ODK",
+          source_terminal_id: "term-11",
+          pinned: false,
+          archived: false,
+          tags: [],
+          created_at: nowSec - 300,
+          updated_at: nowSec - 200,
+        },
       ]);
       await hideFeedbackHint(page);
       await page.goto(`${baseUrl}/?token=layout-guard`, { waitUntil: "networkidle" });
@@ -2874,8 +2890,11 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
       const findings: LayoutFinding[] = [];
       findings.push(...(await auditLayout(page, `${name}/artifact-stage`)));
       await shot("stage");
-      const header = (await stage.locator('[data-testid="draft-artifact-stage-header"]').boundingBox())!;
-      expect(header.height).toBeLessThanOrEqual(50);
+      // One bar, the same as over any other detail: no row of tabs over a single output
+      await expect(page.getByTestId("unified-content-viewer-bar")).toHaveCount(0);
+      const header = (await stage.getByTestId("detail-bar").boundingBox())!;
+      expect(header.height).toBe(44);
+      expect(header.y).toBe((await page.getByTestId("chat-unified-content-viewer").boundingBox())!.y);
       const title = (await stage.locator('[data-testid="draft-artifact-stage-title"]').boundingBox())!;
       expect(title.width).toBeGreaterThan(100);
       for (const id of ["comments-btn", "more"]) {
@@ -2883,11 +2902,13 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
         expect(b.x + b.width).toBeLessThanOrEqual(width);
       }
 
-      // Widening and closing are in the row of tabs, and nowhere else
-      await expect(page.getByTestId("unified-viewer-expand-toggle")).toBeVisible();
-      await expect(page.getByTestId("unified-viewer-close-all")).toBeVisible();
-      await expect(stage.getByTestId("draft-artifact-stage-expand")).toHaveCount(0);
-      await expect(stage.getByTestId("draft-artifact-stage-close")).toHaveCount(0);
+      // Widening and closing are in that bar, after its own buttons
+      const close = (await stage.getByTestId("detail-close").boundingBox())!;
+      const expand = (await stage.getByTestId("detail-expand").boundingBox())!;
+      expect(expand.x).toBeLessThan(close.x);
+      expect(close.x + close.width).toBeLessThanOrEqual(width);
+      // Nothing under the canvas or the page: no strip of hints
+      await expect(stage.locator("footer")).toHaveCount(0);
 
       const more = stage.locator('[data-testid="draft-artifact-stage-more"]');
       await more.click();
@@ -2911,6 +2932,25 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
         await page.keyboard.press("Escape");
         await expect(popover).toHaveCount(0);
       }
+
+      // A second output: now a row of tabs, which alone widens and closes
+      await openOutput(page, "第二份线稿");
+      const tabs = page.getByTestId("unified-content-viewer-bar");
+      await expect(tabs).toBeVisible();
+      await expect(tabs.getByRole("tab")).toHaveCount(2);
+      await expect(page.getByTestId("unified-viewer-expand-toggle")).toBeVisible();
+      await expect(page.getByTestId("unified-viewer-close-all")).toBeVisible();
+      await expect(stage.getByTestId("detail-expand")).toHaveCount(0);
+      await expect(stage.getByTestId("detail-close")).toHaveCount(0);
+      await expect(stage.getByTestId("draft-artifact-stage-title")).toContainText("第二份线稿");
+      await page.waitForTimeout(300);
+      findings.push(...(await auditLayout(page, `${name}/artifact-tabs`)));
+      await shot("tabs");
+      // Closing one leaves a single output, and its one bar
+      await tabs.getByRole("tab").first().click();
+      await page.locator('[data-testid^="unified-viewer-tab-close-"]').first().click();
+      await expect(tabs).toHaveCount(0);
+      await expect(stage.getByTestId("detail-close")).toBeVisible();
 
       await context.close();
       expect(findings).toEqual([]);

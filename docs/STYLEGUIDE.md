@@ -112,7 +112,7 @@ A page is built from the named parts in `odk-ui/layout.tsx` and `odk-ui/actions.
 | `Meters` | How much of each is used, side by side: a percentage, a bar, and in red what is nearly full |
 | `DetailRows` | `ListRow`s as the content of a detail |
 | `DetailStep` | Around something opened within a detail (a terminal in the list of terminals): back leads to where it was opened, with the back button and the swipe too |
-| `DetailPanel` | Around a detail shown in a chat's side panel |
+| `DetailPanel` | Around a detail shown in a chat's side panel. What is shown there (an output, a table, a board) has one `DetailBar` and nothing else over or under it: no bar written by hand, no strip of hints at the foot. A row of tabs comes over it only when several are open |
 | `DetailPane` | Around the `DetailBar` of what the shell itself holds (a chat, its side panel, Settings): `onBack` (with how many others are `waiting`), `onToggleExpanded`, `onClose` |
 | `DetailTabs` | The views of a side panel, in its `DetailBar`, with how many there are in one |
 | `ConfirmDialog`, `ConfirmDeleteDialog` | Asks once before something that can't be undone; the second one before deleting |

@@ -12,14 +12,12 @@ import {
   MessageSquare,
   Minimize2,
   Monitor,
-  MoreHorizontal,
   Pencil,
   RotateCcw,
   Save,
   Send,
   Share2,
   Smartphone,
-  Sparkles,
   Tablet,
   Trash2,
   X,
@@ -52,19 +50,20 @@ import { showNotice } from "@/lib/workspaceToast";
 import {
   Button,
   ConfirmDeleteDialog,
+  DetailBar,
+  DetailBarAction,
+  DetailBarMenu,
+  DetailPanel,
+  DetailTitle,
   IconButton,
-  Input,
-  Menu,
   MenuItem,
-  MenuPopup,
   MenuSeparator,
-  MenuTrigger,
   NoticeBanner,
   SegmentedControl,
   SegmentedControlItem,
   Textarea,
-  UnstyledAction,
   useConfirmDelete,
+  useDetailFrame,
 } from "@/components/odk-ui";
 import { ArtifactFrame } from "./ArtifactFrame.web";
 import { DraftArtifactPreview } from "./DraftArtifactPreview.web";
@@ -147,6 +146,8 @@ export function DraftArtifactStage({
   onSendToAgent,
 }: DraftArtifactStageProps) {
   const instanceId = useId();
+  // As large as the rest of the screen: for a finger on a phone or a foldable
+  const { density } = useDetailFrame();
   const [hydratedDraft, setHydratedDraft] = useState<DraftInfo | null>(null);
   const [hydrating, setHydrating] = useState<boolean>(Boolean(draft.summary_only));
 
@@ -184,7 +185,6 @@ export function DraftArtifactStage({
       .then((full) => {
         if (cancelled) return;
         setHydratedDraft(full);
-        setTitleDraft(full.title || "");
         setContentDraft(full.content || "");
         setHydrating(false);
         onDraftUpdated?.(full);
@@ -201,9 +201,7 @@ export function DraftArtifactStage({
   const [viewport, setViewport] = useState<ArtifactViewport>("desktop");
   const [runtimeError, setRuntimeError] = useState<string | null>(null);
 
-  // Inline title & content editing state
-  const [editingTitle, setEditingTitle] = useState(false);
-  const [titleDraft, setTitleDraft] = useState(effectiveDraft.title || "");
+  // Inline content editing state
   const [contentDraft, setContentDraft] = useState(effectiveDraft.content || "");
   const [saving, setSaving] = useState(false);
   const [deleteOpen, setDeleteOpen] = useState(false);
@@ -255,8 +253,6 @@ export function DraftArtifactStage({
   // Reset per-draft local UI state when switching drafts
   useEffect(() => {
     setRuntimeError(null);
-    setEditingTitle(false);
-    setTitleDraft(effectiveDraft.title || "");
     setContentDraft(effectiveDraft.content || "");
     setViewingVersion(null);
     setView(isCanvasFile ? "preview" : initialView);
@@ -265,7 +261,6 @@ export function DraftArtifactStage({
   // Keep contentDraft synced when external agent edits arrive (unless user has unsaved local edits)
   useEffect(() => {
     setRuntimeError(null);
-    setTitleDraft((prev) => (editingTitle ? prev : effectiveDraft.title || ""));
     setContentDraft((prev) =>
       view === "edit" && !effectiveDraft.summary_only && prev !== effectiveDraft.content
         ? prev
@@ -275,8 +270,6 @@ export function DraftArtifactStage({
     effectiveDraft.updated_at,
     effectiveDraft.content,
     effectiveDraft.summary_only,
-    effectiveDraft.title,
-    editingTitle,
     view,
   ]);
 
@@ -318,22 +311,20 @@ export function DraftArtifactStage({
     return () => window.removeEventListener("message", onMessage);
   }, [draft, instanceId, isZh, onSendToAgent, stage.kind]);
 
-  const handleSaveTitle = useCallback(async () => {
-    setEditingTitle(false);
-    const clean = titleDraft.trim();
-    if (clean === (draft.title || "").trim()) {
-      setTitleDraft(draft.title || "");
-      return;
-    }
-    try {
-      const updated = await updateDraft(draft.id, { title: clean });
-      onDraftUpdated?.(updated);
-      showNotice(isZh ? "标题已更新" : "Title updated");
-    } catch {
-      setTitleDraft(draft.title || "");
-      showNotice(isZh ? "保存标题失败" : "Failed to save title");
-    }
-  }, [draft.id, draft.title, isZh, onDraftUpdated, titleDraft]);
+  const handleSaveTitle = useCallback(
+    async (next: string) => {
+      const clean = next.trim();
+      if (clean === (draft.title || "").trim()) return;
+      try {
+        const updated = await updateDraft(draft.id, { title: clean });
+        onDraftUpdated?.(updated);
+        showNotice(isZh ? "标题已更新" : "Title updated");
+      } catch {
+        showNotice(isZh ? "保存标题失败" : "Failed to save title");
+      }
+    },
+    [draft.id, draft.title, isZh, onDraftUpdated],
+  );
 
   const handleSaveContent = useCallback(async () => {
     if (saving || !isDirty || effectiveDraft.summary_only) return;
@@ -427,13 +418,6 @@ export function DraftArtifactStage({
 
   const viewportWidth = ARTIFACT_VIEWPORTS[viewport].width;
   const commentsLabel = isZh ? "评论与批注" : "Comments";
-  const expandLabel = expanded
-    ? isZh
-      ? "还原宽度"
-      : "Restore width"
-    : isZh
-      ? "加宽预览"
-      : "Expand";
   const moreLabel = shareActive
     ? isZh
       ? "更多操作（分享链接生效中）"
@@ -444,332 +428,252 @@ export function DraftArtifactStage({
   const toggleComments = () => setCommentsOpen((prev) => !prev);
 
   return (
+    <DetailPanel
+      density={density}
+      expanded={expanded}
+      // On a phone widening is in ⋯
+      onToggleExpanded={compact ? undefined : onToggleExpanded}
+      onClose={onClose}
+    >
     <div
       data-testid="draft-artifact-stage"
       data-draft-id={draft.id}
       className="@container flex h-full min-h-0 flex-col bg-surface text-foreground"
     >
-      {/* Top bar */}
-      <div
-        data-testid="draft-artifact-stage-header"
-        className="flex shrink-0 items-center justify-between gap-2 border-b border-border-outline bg-background-secondary px-3 py-2"
-      >
-        <div className="flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden">
-          {leadingSlot}
-          {!leadingSlot ? (
-            <Sparkles size={14} strokeWidth={1.85} className="shrink-0 text-brand" />
-          ) : null}
-
-          {editingTitle && !viewingVersion ? (
-            <div className="w-48 min-w-0 shrink">
-              <Input
-                size="sm"
-                value={titleDraft}
-                onChange={(e) => setTitleDraft(e.target.value)}
-                onBlur={() => void handleSaveTitle()}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter") void handleSaveTitle();
-                  if (e.key === "Escape") {
-                    setTitleDraft(draft.title || "");
-                    setEditingTitle(false);
-                  }
-                }}
-                autoFocus
-              />
-            </div>
-          ) : (
-            <UnstyledAction
-              data-testid="draft-artifact-stage-title"
-              onClick={() => {
-                if (!viewingVersion) setEditingTitle(true);
-              }}
-              title={isZh ? `${title}（点击重命名）` : `${title} (click to rename)`}
-              className="group inline-flex min-w-0 flex-1 items-center gap-1 overflow-hidden rounded px-1 py-0.5 text-left transition-colors hover:bg-surface-hover/70"
-            >
-              <span className="truncate text-[13px] font-semibold">{title}</span>
-              {!viewingVersion ? (
-                <Pencil
-                  size={11}
-                  className="shrink-0 text-foreground-muted opacity-0 transition-opacity group-hover:opacity-80"
-                />
-              ) : null}
-            </UnstyledAction>
-          )}
-        </div>
-
-        <div className="flex shrink-0 items-center gap-1">
-          {stage.kind === "html" && !showCanvas && view === "preview" ? (
-            <SegmentedControl size="sm">
-              <SegmentedControlItem
-                aria-pressed={viewport === "desktop"}
-                aria-label="Desktop"
-                title={ARTIFACT_VIEWPORTS.desktop.label}
-                onClick={() => setViewport("desktop")}
-                className="px-1.5"
-              >
-                <Monitor size={12} />
-              </SegmentedControlItem>
-              <SegmentedControlItem
-                aria-pressed={viewport === "tablet"}
-                aria-label="Tablet"
-                title={ARTIFACT_VIEWPORTS.tablet.label}
-                onClick={() => setViewport("tablet")}
-                className="px-1.5"
-              >
-                <Tablet size={12} />
-              </SegmentedControlItem>
-              <SegmentedControlItem
-                aria-pressed={viewport === "mobile"}
-                aria-label="Mobile"
-                title={ARTIFACT_VIEWPORTS.mobile.label}
-                onClick={() => setViewport("mobile")}
-                className="px-1.5"
-              >
-                <Smartphone size={12} />
-              </SegmentedControlItem>
-            </SegmentedControl>
-          ) : null}
-
-          {!isCanvasFile ? (
-            <SegmentedControl size="sm">
-              <SegmentedControlItem
-                aria-pressed={view === "preview"}
-                onClick={() => setView("preview")}
-                aria-label={isZh ? "预览" : "Preview"}
-                title={isZh ? "预览" : "Preview"}
-                data-testid="draft-artifact-stage-preview"
-                className="gap-1 px-2 text-xs"
-              >
-                <Eye size={12} />
-                <span className="hidden @min-[540px]:inline">{isZh ? "预览" : "Preview"}</span>
-              </SegmentedControlItem>
-              {!viewingVersion ? (
+      {/* The bar: what it is, how it is shown, comments, then widening, ⋯ and closing */}
+      <DetailBar
+        actions={
+          <>
+            {stage.kind === "html" && !showCanvas && view === "preview" ? (
+              <SegmentedControl size="sm">
                 <SegmentedControlItem
-                  aria-pressed={view === "edit"}
-                  onClick={() => setView("edit")}
-                  aria-label={isZh ? "编辑" : "Edit"}
-                  title={isZh ? "编辑正文" : "Edit content"}
-                  data-testid="draft-artifact-stage-edit"
+                  aria-pressed={viewport === "desktop"}
+                  aria-label="Desktop"
+                  title={ARTIFACT_VIEWPORTS.desktop.label}
+                  onClick={() => setViewport("desktop")}
+                  className="px-1.5"
+                >
+                  <Monitor size={12} />
+                </SegmentedControlItem>
+                <SegmentedControlItem
+                  aria-pressed={viewport === "tablet"}
+                  aria-label="Tablet"
+                  title={ARTIFACT_VIEWPORTS.tablet.label}
+                  onClick={() => setViewport("tablet")}
+                  className="px-1.5"
+                >
+                  <Tablet size={12} />
+                </SegmentedControlItem>
+                <SegmentedControlItem
+                  aria-pressed={viewport === "mobile"}
+                  aria-label="Mobile"
+                  title={ARTIFACT_VIEWPORTS.mobile.label}
+                  onClick={() => setViewport("mobile")}
+                  className="px-1.5"
+                >
+                  <Smartphone size={12} />
+                </SegmentedControlItem>
+              </SegmentedControl>
+            ) : null}
+  
+            {!isCanvasFile ? (
+              <SegmentedControl size="sm">
+                <SegmentedControlItem
+                  aria-pressed={view === "preview"}
+                  onClick={() => setView("preview")}
+                  aria-label={isZh ? "预览" : "Preview"}
+                  title={isZh ? "预览" : "Preview"}
+                  data-testid="draft-artifact-stage-preview"
                   className="gap-1 px-2 text-xs"
                 >
-                  <Pencil size={12} />
-                  <span className="hidden @min-[540px]:inline">{isZh ? "编辑" : "Edit"}</span>
+                  <Eye size={12} />
+                  <span className="hidden @min-[540px]:inline">{isZh ? "预览" : "Preview"}</span>
                 </SegmentedControlItem>
-              ) : null}
-              <SegmentedControlItem
-                aria-pressed={view === "source"}
-                onClick={() => setView("source")}
-                aria-label={isZh ? "源码" : "Source"}
-                title={isZh ? "源码" : "Source"}
-                data-testid="draft-artifact-stage-source"
-                className="gap-1 px-2 text-xs"
-              >
-                <Code2 size={12} />
-                <span className="hidden @min-[540px]:inline">{isZh ? "源码" : "Source"}</span>
-              </SegmentedControlItem>
-            </SegmentedControl>
-          ) : null}
-
-          {/* On a phone comments and full screen move into ⋯, so the title keeps its room */}
-          {!compact ? (
-            <IconButton
-              variant="ghost"
-              size="icon-sm"
-              active={commentsOpen}
-              aria-label={commentsLabel}
-              title={comments.length > 0 ? `${commentsLabel} (${comments.length})` : commentsLabel}
-              onClick={toggleComments}
-              data-testid="draft-artifact-stage-comments-btn"
-              className="relative"
-            >
-              <MessageSquare size={14} />
-              {comments.length > 0 ? (
-                <span className="absolute -top-0.5 -right-0.5 flex h-3.5 min-w-[14px] items-center justify-center rounded-full bg-brand px-0.5 font-mono text-[9px] font-semibold text-white">
-                  {comments.length}
-                </span>
-              ) : null}
-            </IconButton>
-          ) : null}
-
-          <Menu>
-            <MenuTrigger
-              render={
-                <IconButton
-                  ref={moreRef}
-                  variant="ghost"
-                  size="icon-sm"
-                  active={morePanel !== null}
-                  aria-label={moreLabel}
-                  title={moreLabel}
-                  data-testid="draft-artifact-stage-more"
-                  className="relative"
-                />
-              }
-            >
-              {exporter.busy ? (
-                <Loader2 size={14} className="animate-spin" />
-              ) : (
-                <MoreHorizontal size={15} />
-              )}
-              {shareActive ? (
-                <span
-                  data-testid="draft-share-marker"
-                  className="absolute top-1 right-1 size-1.5 rounded-full bg-brand"
-                />
-              ) : null}
-            </MenuTrigger>
-            <MenuPopup align="end" className="min-w-[200px]">
-              {compact ? (
-                <>
-                  <MenuItem
-                    data-testid="draft-artifact-stage-comments-item"
-                    onClick={toggleComments}
+                {!viewingVersion ? (
+                  <SegmentedControlItem
+                    aria-pressed={view === "edit"}
+                    onClick={() => setView("edit")}
+                    aria-label={isZh ? "编辑" : "Edit"}
+                    title={isZh ? "编辑正文" : "Edit content"}
+                    data-testid="draft-artifact-stage-edit"
+                    className="gap-1 px-2 text-xs"
                   >
-                    <MessageSquare size={14} />
-                    <span className="flex-1">{commentsLabel}</span>
-                    {comments.length > 0 ? (
-                      <span className="text-[11px] text-foreground-muted">{comments.length}</span>
-                    ) : null}
+                    <Pencil size={12} />
+                    <span className="hidden @min-[540px]:inline">{isZh ? "编辑" : "Edit"}</span>
+                  </SegmentedControlItem>
+                ) : null}
+                <SegmentedControlItem
+                  aria-pressed={view === "source"}
+                  onClick={() => setView("source")}
+                  aria-label={isZh ? "源码" : "Source"}
+                  title={isZh ? "源码" : "Source"}
+                  data-testid="draft-artifact-stage-source"
+                  className="gap-1 px-2 text-xs"
+                >
+                  <Code2 size={12} />
+                  <span className="hidden @min-[540px]:inline">{isZh ? "源码" : "Source"}</span>
+                </SegmentedControlItem>
+              </SegmentedControl>
+            ) : null}
+            {/* On a phone comments and full screen move into ⋯, so the title keeps its room */}
+            {!compact ? (
+              <DetailBarAction
+                label={comments.length > 0 ? `${commentsLabel} (${comments.length})` : commentsLabel}
+                active={commentsOpen}
+                onClick={toggleComments}
+                data-testid="draft-artifact-stage-comments-btn"
+                className="relative"
+              >
+                <MessageSquare />
+                {comments.length > 0 ? (
+                  <span className="absolute -top-0.5 -right-0.5 flex h-3.5 min-w-[14px] items-center justify-center rounded-full bg-brand px-0.5 font-mono text-[9px] font-semibold text-white">
+                    {comments.length}
+                  </span>
+                ) : null}
+              </DetailBarAction>
+            ) : null}
+          </>
+        }
+        menu={
+          <DetailBarMenu
+            testId="draft-artifact-stage-more"
+            anchorRef={moreRef}
+            label={moreLabel}
+            busy={exporter.busy}
+            marked={shareActive}
+            active={morePanel !== null}
+          >
+            {compact ? (
+              <>
+                <MenuItem
+                  data-testid="draft-artifact-stage-comments-item"
+                  onClick={toggleComments}
+                >
+                  <MessageSquare size={14} />
+                  <span className="flex-1">{commentsLabel}</span>
+                  {comments.length > 0 ? (
+                    <span className="text-[11px] text-foreground-muted">{comments.length}</span>
+                  ) : null}
+                </MenuItem>
+                {onToggleExpanded ? (
+                  <MenuItem
+                    data-testid="draft-artifact-stage-expand-item"
+                    onClick={onToggleExpanded}
+                  >
+                    {expanded ? <Minimize2 size={14} /> : <Maximize2 size={14} />}
+                    <span>
+                      {expanded
+                        ? isZh
+                          ? "退出全屏"
+                          : "Exit full screen"
+                        : isZh
+                          ? "全屏"
+                          : "Full screen"}
+                    </span>
                   </MenuItem>
-                  {onToggleExpanded ? (
-                    <MenuItem
-                      data-testid="draft-artifact-stage-expand-item"
-                      onClick={onToggleExpanded}
-                    >
-                      {expanded ? <Minimize2 size={14} /> : <Maximize2 size={14} />}
-                      <span>
-                        {expanded
-                          ? isZh
-                            ? "退出全屏"
-                            : "Exit full screen"
-                          : isZh
-                            ? "全屏"
-                            : "Full screen"}
-                      </span>
-                    </MenuItem>
-                  ) : null}
-                  <MenuSeparator />
-                </>
-              ) : null}
-              {sharesState.available !== false ? (
-                <MenuItem data-testid="draft-share-button" onClick={() => setMorePanel("share")}>
-                  <Share2 size={14} />
-                  <span className="flex-1">{isZh ? "分享链接" : "Share link"}</span>
-                  {shareActive ? (
-                    <span className="text-[11px] text-brand">{isZh ? "生效中" : "Active"}</span>
-                  ) : null}
-                </MenuItem>
-              ) : null}
-              {versionsState.available !== false ? (
-                <MenuItem
-                  data-testid="draft-history-button"
-                  onClick={() => {
-                    setMorePanel("history");
-                    void versionsState.load();
-                  }}
-                >
-                  <History size={14} />
-                  <span>{isZh ? "历史版本" : "Version history"}</span>
-                </MenuItem>
-              ) : null}
-              {onOpenInArtifacts ? (
-                <MenuItem
-                  onClick={() => onOpenInArtifacts(draft)}
-                  data-testid="draft-artifact-stage-open-full"
-                >
-                  <ExternalLink size={14} />
-                  <span>{isZh ? "在产出中打开" : "Open in Artifacts"}</span>
-                </MenuItem>
-              ) : null}
-              <MenuSeparator />
-              <ArtifactExportMenuItems
-                kind="doc"
-                isZh={isZh}
-                busy={exporter.busy}
-                runExport={exporter.runExport}
-              />
-              <MenuSeparator />
+                ) : null}
+                <MenuSeparator />
+              </>
+            ) : null}
+            {sharesState.available !== false ? (
+              <MenuItem data-testid="draft-share-button" onClick={() => setMorePanel("share")}>
+                <Share2 size={14} />
+                <span className="flex-1">{isZh ? "分享链接" : "Share link"}</span>
+                {shareActive ? (
+                  <span className="text-[11px] text-brand">{isZh ? "生效中" : "Active"}</span>
+                ) : null}
+              </MenuItem>
+            ) : null}
+            {versionsState.available !== false ? (
               <MenuItem
-                data-testid="draft-artifact-stage-copy"
-                onClick={() => void handleCopy(displayedContent)}
+                data-testid="draft-history-button"
+                onClick={() => {
+                  setMorePanel("history");
+                  void versionsState.load();
+                }}
               >
-                <Copy size={14} />
-                <span>{isZh ? "复制内容" : "Copy content"}</span>
+                <History size={14} />
+                <span>{isZh ? "历史版本" : "Version history"}</span>
               </MenuItem>
-              <MenuItem onClick={() => void handleCopy(draft.id)}>
-                <Hash size={14} />
-                <span className="flex-1">{isZh ? "复制 ID" : "Copy ID"}</span>
-                <span className="font-mono text-[11px] text-foreground-muted">
-                  {draft.id.slice(0, 8)}
-                </span>
+            ) : null}
+            {onOpenInArtifacts ? (
+              <MenuItem
+                onClick={() => onOpenInArtifacts(draft)}
+                data-testid="draft-artifact-stage-open-full"
+              >
+                <ExternalLink size={14} />
+                <span>{isZh ? "在产出中打开" : "Open in Artifacts"}</span>
               </MenuItem>
-              {onDraftDeleted ? (
-                <>
-                  <MenuSeparator />
-                  <MenuItem
-                    variant="destructive"
-                    data-testid="draft-artifact-stage-delete"
-                    onClick={() => setDeleteOpen(true)}
-                  >
-                    <Trash2 size={14} />
-                    <span>{isZh ? "删除产物" : "Delete artifact"}</span>
-                  </MenuItem>
-                </>
-              ) : null}
-            </MenuPopup>
-          </Menu>
-
-          {!compact && onToggleExpanded ? (
-            <IconButton
-              variant="ghost"
-              size="icon-sm"
-              aria-label={expandLabel}
-              title={expandLabel}
-              onClick={onToggleExpanded}
-              data-testid="draft-artifact-stage-expand"
-            >
-              {expanded ? <Minimize2 size={14} /> : <Maximize2 size={14} />}
-            </IconButton>
-          ) : null}
-
-          {onClose ? (
-            <IconButton
-              variant="ghost"
-              size="icon-sm"
-              aria-label={isZh ? "关闭预览" : "Close preview"}
-              title={isZh ? "关闭预览" : "Close preview"}
-              onClick={onClose}
-              data-testid="draft-artifact-stage-close"
-            >
-              <X size={14} />
-            </IconButton>
-          ) : null}
-
-          {morePanel === "share" ? (
-            <ShareOverlay
-              kind="draft"
-              targetId={draft.id}
-              compact={compact}
-              state={sharesState}
-              anchor={moreRef.current}
-              onClose={() => setMorePanel(null)}
+            ) : null}
+            <MenuSeparator />
+            <ArtifactExportMenuItems
+              kind="doc"
+              isZh={isZh}
+              busy={exporter.busy}
+              runExport={exporter.runExport}
             />
-          ) : morePanel === "history" ? (
-            <HistoryOverlay
-              draftId={draft.id}
-              currentTitle={draft.title}
-              compact={compact}
-              state={versionsState}
-              anchor={moreRef.current}
-              onClose={() => setMorePanel(null)}
-              onView={(ver) => {
-                setViewingVersion(ver);
-                setView("preview");
-              }}
-            />
-          ) : null}
-        </div>
-      </div>
+            <MenuSeparator />
+            <MenuItem
+              data-testid="draft-artifact-stage-copy"
+              onClick={() => void handleCopy(displayedContent)}
+            >
+              <Copy size={14} />
+              <span>{isZh ? "复制内容" : "Copy content"}</span>
+            </MenuItem>
+            <MenuItem onClick={() => void handleCopy(draft.id)}>
+              <Hash size={14} />
+              <span className="flex-1">{isZh ? "复制 ID" : "Copy ID"}</span>
+              <span className="font-mono text-[11px] text-foreground-muted">
+                {draft.id.slice(0, 8)}
+              </span>
+            </MenuItem>
+            {onDraftDeleted ? (
+              <>
+                <MenuSeparator />
+                <MenuItem
+                  variant="destructive"
+                  data-testid="draft-artifact-stage-delete"
+                  onClick={() => setDeleteOpen(true)}
+                >
+                  <Trash2 size={14} />
+                  <span>{isZh ? "删除产物" : "Delete artifact"}</span>
+                </MenuItem>
+              </>
+            ) : null}
+          </DetailBarMenu>
+        }
+      >
+        {leadingSlot}
+        <DetailTitle
+          value={title}
+          testId="draft-artifact-stage-title"
+          onRename={viewingVersion ? undefined : (next) => void handleSaveTitle(next)}
+        />
+      </DetailBar>
+
+    {morePanel === "share" ? (
+      <ShareOverlay
+        kind="draft"
+        targetId={draft.id}
+        compact={compact}
+        state={sharesState}
+        anchor={moreRef.current}
+        onClose={() => setMorePanel(null)}
+      />
+    ) : morePanel === "history" ? (
+      <HistoryOverlay
+        draftId={draft.id}
+        currentTitle={draft.title}
+        compact={compact}
+        state={versionsState}
+        anchor={moreRef.current}
+        onClose={() => setMorePanel(null)}
+        onView={(ver) => {
+          setViewingVersion(ver);
+          setView("preview");
+        }}
+      />
+    ) : null}
 
       {/* Historical version banner */}
       {viewingVersion ? (
@@ -783,7 +687,6 @@ export function DraftArtifactStage({
             onRestored={(restored) => {
               setViewingVersion(null);
               setContentDraft(restored.content);
-              setTitleDraft(restored.title);
               onDraftUpdated?.(restored);
               showNotice(isZh ? "已恢复到所选版本" : "Restored version");
             }}
@@ -898,7 +801,6 @@ export function DraftArtifactStage({
         ) : showCanvas ? (
           <LiveCanvasStage
             key={draft.id}
-            version={draft.project_group || undefined}
             artboards={canvasArtboards}
             hideFullscreenButton
           />
@@ -1063,5 +965,6 @@ export function DraftArtifactStage({
       />
       {confirmDeleteDialog}
     </div>
+    </DetailPanel>
   );
 }

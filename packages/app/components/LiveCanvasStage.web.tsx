@@ -11,7 +11,6 @@ import {
   Plus,
   Scan,
   Send,
-  Sparkles,
 } from "lucide-react";
 import { cn } from "@/lib/cn";
 import { useI18n } from "@/lib/i18n";
@@ -25,7 +24,6 @@ import {
   DialogTitle,
   IconButton,
   Input,
-  StatusDot,
 } from "@/components/odk-ui";
 import { ArtifactFrame } from "./ArtifactFrame.web";
 import { RunArtifactButton } from "./RunArtifactButton.web";
@@ -47,7 +45,6 @@ export interface CanvasArtboard {
 export interface LiveCanvasStageProps {
   title?: string;
   taskRef?: string;
-  version?: string;
   artboards?: CanvasArtboard[];
   activeArtboardId?: string;
   onSelectArtboard?: (id: string) => void;
@@ -55,8 +52,6 @@ export interface LiveCanvasStageProps {
   zoom?: CanvasZoomLevel;
   defaultZoom?: CanvasZoomLevel;
   onZoomChange?: (zoom: CanvasZoomLevel) => void;
-  note?: string;
-  syncState?: "synced" | "updating" | "idle";
   onSendInstruction?: (instruction: string, artboardLabel: string) => void;
   /** Suppresses the internal fullscreen trigger when already hosted inside a fullscreen Dialog. */
   hideFullscreenButton?: boolean;
@@ -633,7 +628,6 @@ function InfiniteCanvasViewport({
 export function LiveCanvasStage({
   title,
   taskRef,
-  version,
   artboards = [],
   activeArtboardId,
   onSelectArtboard,
@@ -641,8 +635,6 @@ export function LiveCanvasStage({
   zoom,
   defaultZoom = 100,
   onZoomChange,
-  note,
-  syncState = "synced",
   onSendInstruction,
   hideFullscreenButton = false,
   className,
@@ -693,19 +685,6 @@ export function LiveCanvasStage({
     setJustSent(true);
     window.setTimeout(() => setJustSent(false), 1800);
   };
-
-  const dotTone =
-    syncState === "updating"
-      ? "run"
-      : syncState === "synced"
-        ? "ok"
-        : "idle";
-
-  const resolvedNote =
-    note ??
-    (isZh
-      ? "双指捏合缩放 · 拖动平移 · 双击聚焦单张画板"
-      : "Pinch to zoom · drag to pan · double-tap to focus");
 
   return (
     <section
@@ -762,34 +741,6 @@ export function LiveCanvasStage({
           </Button>
         </div>
       ) : null}
-
-      {/* Compact single-line status footer */}
-      <footer
-        data-testid="canvas-note-strip"
-        className="flex shrink-0 items-center justify-between gap-2 border-t border-border-outline bg-surface px-3 py-1.5 font-sans text-[11px] text-foreground-muted"
-      >
-        <div className="flex min-w-0 items-center gap-1.5">
-          <StatusDot tone={dotTone} size="xs" />
-          <span className="truncate">{resolvedNote}</span>
-        </div>
-        <div className="inline-flex shrink-0 items-center gap-1.5 font-mono text-[11px]">
-          {version ? (
-            <Badge
-              variant="mono"
-              data-testid="canvas-version-pill"
-              className="border-brand/30 bg-brand-soft text-brand"
-            >
-              {version}
-            </Badge>
-          ) : null}
-          {placedBoards.length > 0 ? (
-            <span className="inline-flex items-center gap-1">
-              <Sparkles size={11} strokeWidth={1.75} />
-              {placedBoards.length}
-            </span>
-          ) : null}
-        </div>
-      </footer>
 
       {/* True edge-to-edge Fullscreen Infinite Canvas Dialog */}
       <Dialog
