@@ -9,6 +9,7 @@ import React, {
 import { useQueryClient } from "@tanstack/react-query";
 import type { EarlierMessagesStatus } from "@/lib/usePrecisionTranscripts";
 import {
+  AlertTriangle,
   ArrowDown,
   Bell,
   Check,
@@ -19,9 +20,11 @@ import {
   Layers,
   Loader2,
   Paperclip,
+  RefreshCw,
   RotateCcw,
   Send,
   SquareTerminal,
+  WifiOff,
   Wrench,
   Globe,
   FilePenLine,
@@ -164,7 +167,11 @@ import {
   ActionChip,
   Badge,
   Button,
+  ComposerAsk,
+  ComposerAskOption,
+  ComposerAskOptions,
   IconButton,
+  Input,
   Menu,
   MenuItem,
   MenuPopup,
@@ -1497,6 +1504,240 @@ function useJustFinished(chat: string, busy: boolean, over: boolean): boolean {
   return finishedIn === chat && !busy && !over;
 }
 
+export interface PendingStructuredQuestionOption {
+  id: string;
+  label: string;
+  detail?: string;
+}
+
+export interface PendingStructuredQuestion {
+  requestId: string;
+  prompt: string;
+  options: readonly PendingStructuredQuestionOption[];
+  receivedAtMs: number;
+}
+
+export interface StructuredQuestionCardViewProps {
+  question: PendingStructuredQuestion;
+  isZh: boolean;
+  customText: string;
+  submitting: boolean;
+  submitError: string | null;
+  disabled?: boolean;
+  onCustomTextChange: (next: string) => void;
+  onChooseOption: (optionId: string) => void;
+  onSubmitCustomText: () => void;
+}
+
+export function StructuredQuestionCardView({
+  question,
+  isZh,
+  customText,
+  submitting,
+  submitError,
+  disabled = false,
+  onCustomTextChange,
+  onChooseOption,
+  onSubmitCustomText,
+}: StructuredQuestionCardViewProps) {
+  const controlsDisabled = disabled || submitting;
+  const trimmedCustom = customText.trim();
+  const title =
+    question.prompt.trim() ||
+    (isZh ? "智能体正在等待你的回复" : "Agent is waiting for your reply");
+
+  return (
+    <ComposerAsk
+      testId={`chat-structured-question-${question.requestId}`}
+      title={title}
+    >
+      {question.options.length > 0 ? (
+        <ComposerAskOptions>
+          {question.options.map((opt) => (
+            <ComposerAskOption
+              key={opt.id}
+              testId={`structured-question-option-${opt.id}`}
+              label={opt.label}
+              detail={opt.detail}
+              disabled={controlsDisabled}
+              onChoose={() => onChooseOption(opt.id)}
+            />
+          ))}
+        </ComposerAskOptions>
+      ) : null}
+
+      <div className="flex min-w-0 items-center gap-2">
+        <Input
+          size="sm"
+          className="min-w-0 flex-1"
+          data-testid={`structured-question-input-${question.requestId}`}
+          aria-label={
+            question.options.length === 0
+              ? isZh
+                ? "回复内容"
+                : "Reply"
+              : isZh
+                ? "自定义回复"
+                : "Custom answer"
+          }
+          placeholder={
+            question.options.length === 0
+              ? isZh
+                ? "输入你的回复…"
+                : "Type your reply…"
+              : isZh
+                ? "或输入自定义回复…"
+                : "Or type a custom answer…"
+          }
+          value={customText}
+          disabled={controlsDisabled}
+          onChange={(e) => onCustomTextChange(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+              e.preventDefault();
+              if (!controlsDisabled && trimmedCustom.length > 0) {
+                onSubmitCustomText();
+              }
+            }
+          }}
+        />
+        <Button
+          variant="default"
+          size="sm"
+          className="shrink-0"
+          data-testid={`structured-question-submit-${question.requestId}`}
+          disabled={controlsDisabled || trimmedCustom.length === 0}
+          onClick={onSubmitCustomText}
+        >
+          {submitting ? (
+            <Loader2 size={13} className="animate-spin" />
+          ) : (
+            <Send size={13} />
+          )}
+          <span>
+            {submitting
+              ? isZh
+                ? "提交中…"
+                : "Submitting…"
+              : isZh
+                ? "发送"
+                : "Submit"}
+          </span>
+        </Button>
+      </div>
+
+      {submitError ? (
+        <NoticeBanner
+          tone="danger"
+          data-testid="structured-question-error-banner"
+          title={submitError}
+        />
+      ) : null}
+    </ComposerAsk>
+  );
+}
+
+export async function dispatchStructuredQuestionAnswer(params: {
+  requestId: string;
+  optionId?: string;
+  text?: string;
+  isZh: boolean;
+  inFlightRef: { current: boolean };
+  onAnswer?: (
+    requestId: string,
+    optionId?: string,
+    text?: string,
+  ) => Promise<void> | void;
+  setSubmitting: (submitting: boolean) => void;
+  setSubmitError: (error: string | null) => void;
+  onSuccess?: () => void;
+}): Promise<boolean> {
+  if (!params.onAnswer || params.inFlightRef.current) return false;
+  params.inFlightRef.current = true;
+  params.setSubmitting(true);
+  params.setSubmitError(null);
+  try {
+    await params.onAnswer(params.requestId, params.optionId, params.text);
+    params.onSuccess?.();
+    return true;
+  } catch (err) {
+    const message =
+      err instanceof Error && err.message.trim()
+        ? err.message.trim()
+        : params.isZh
+          ? "提交回复失败，请重试"
+          : "Failed to submit answer. Please try again.";
+    params.setSubmitError(message);
+    return false;
+  } finally {
+    params.inFlightRef.current = false;
+    params.setSubmitting(false);
+  }
+}
+
+export function StructuredQuestionCard({
+  question,
+  isZh,
+  onAnswer,
+}: {
+  question: PendingStructuredQuestion;
+  isZh: boolean;
+  onAnswer?: (
+    requestId: string,
+    optionId?: string,
+    text?: string,
+  ) => Promise<void> | void;
+}) {
+  const [customText, setCustomText] = useState("");
+  const [submitting, setSubmitting] = useState(false);
+  const [submitError, setSubmitError] = useState<string | null>(null);
+  const inFlightRef = useRef(false);
+
+  const handleChooseOption = useCallback(
+    (optionId: string) => {
+      void dispatchStructuredQuestionAnswer({
+        requestId: question.requestId,
+        optionId,
+        isZh,
+        inFlightRef,
+        onAnswer,
+        setSubmitting,
+        setSubmitError,
+      });
+    },
+    [isZh, onAnswer, question.requestId],
+  );
+
+  const handleSubmitCustomText = useCallback(() => {
+    const trimmed = customText.trim();
+    if (!trimmed) return;
+    void dispatchStructuredQuestionAnswer({
+      requestId: question.requestId,
+      text: trimmed,
+      isZh,
+      inFlightRef,
+      onAnswer,
+      setSubmitting,
+      setSubmitError,
+      onSuccess: () => setCustomText(""),
+    });
+  }, [customText, isZh, onAnswer, question.requestId]);
+
+  return (
+    <StructuredQuestionCardView
+      question={question}
+      isZh={isZh}
+      customText={customText}
+      submitting={submitting}
+      submitError={submitError}
+      disabled={!onAnswer}
+      onCustomTextChange={setCustomText}
+      onChooseOption={handleChooseOption}
+      onSubmitCustomText={handleSubmitCustomText}
+    />
+  );
+}
+
 export interface PrecisionChatPaneProps {
   activeThread: LocalAgentTaskRecord | null;
   displayRef: string;
@@ -1515,8 +1756,22 @@ export interface PrecisionChatPaneProps {
   queuedPrompts?: readonly ChatQueuedPrompt[];
   /** True when the prompt queue is paused (e.g. after Stop). */
   queuePaused?: boolean;
-  /** Current live status for a structured `agent_session` (e.g. `disconnected`, `error`). */
+  /** Current live status for a structured `agent_session` (e.g. `disconnected`, `error`, `asked`). */
   structuredSessionStatus?: string | null;
+  /** Pending structured `AgentEvent::Question` prompts awaiting user action. */
+  pendingStructuredQuestions?: readonly PendingStructuredQuestion[];
+  /** Submits an answer (optionId and/or free-text) for a pending structured question. */
+  onAnswerStructuredQuestion?: (
+    requestId: string,
+    optionId?: string,
+    text?: string,
+  ) => Promise<void> | void;
+  /** True while the client is reconciling session state with the node after reconnect. */
+  reconciling?: boolean;
+  /** Non-empty notice explaining that provider context was reset/reconstructed. */
+  contextResetNotice?: string | null;
+  /** Optional dismiss handler for `contextResetNotice`. */
+  onDismissContextResetNotice?: () => void;
   onSteerQueuedPrompt?: (id: string, body: string) => void;
   onRemoveQueuedPrompt?: (id: string) => void;
   onInterrupt?: () => void;
@@ -1652,6 +1907,11 @@ export function PrecisionChatPane({
   queuedPrompts = [],
   queuePaused = false,
   structuredSessionStatus = null,
+  pendingStructuredQuestions = [],
+  onAnswerStructuredQuestion,
+  reconciling = false,
+  contextResetNotice = null,
+  onDismissContextResetNotice,
   onSteerQueuedPrompt,
   onRemoveQueuedPrompt,
   onInterrupt,
@@ -3291,9 +3551,13 @@ export function PrecisionChatPane({
     ),
   );
   const helpersAtWork = workingHelpers(swarmMembers) > 0;
+  const hasPendingStructuredQuestion = pendingStructuredQuestions.length > 0;
   const seatState = useMemo((): ChatSeatState | null => {
-    if (askedMessage || activeWaitingRequest) {
-      const kind = askedMessage ? "question" : activeWaitingRequest?.kind;
+    if (hasPendingStructuredQuestion || askedMessage || activeWaitingRequest) {
+      const kind =
+        hasPendingStructuredQuestion || askedMessage
+          ? "question"
+          : activeWaitingRequest?.kind;
       return {
         pose: "asking",
         text:
@@ -3310,6 +3574,13 @@ export function PrecisionChatPane({
                 : "Waiting for you",
       };
     }
+    if (
+      reconciling ||
+      structuredSessionStatus === "disconnected" ||
+      structuredSessionStatus === "error"
+    ) {
+      return null;
+    }
     if (agentActivity?.busy && !agentActivity.sending) {
       return {
         pose: "working",
@@ -3322,7 +3593,18 @@ export function PrecisionChatPane({
       return { pose: "working", text: isZh ? "帮手还在做" : "Helpers are still at it" };
     }
     return finished ? { pose: "done", text: isZh ? "做完了" : "Done" } : null;
-  }, [activeWaitingRequest, agentActivity, askedMessage, finished, helpersAtWork, isZh, working]);
+  }, [
+    activeWaitingRequest,
+    agentActivity,
+    askedMessage,
+    finished,
+    hasPendingStructuredQuestion,
+    helpersAtWork,
+    isZh,
+    reconciling,
+    structuredSessionStatus,
+    working,
+  ]);
 
   const mcpDiagnostic = useMemo(
     () => detectMcpDisconnectError(transcriptMessages, agentActivity?.sendError),
@@ -3372,35 +3654,100 @@ export function PrecisionChatPane({
               scrollRef={scrollRef}
               rows={blocks.length > 0 ? visibleBlocks : visibleFallbackMessages}
               seated={seatState !== null}
-              askedId={askedMessage?.id ?? activeWaitingRequest?.id ?? null}
+              askedId={
+                pendingStructuredQuestions[0]?.requestId ??
+                askedMessage?.id ??
+                activeWaitingRequest?.id ??
+                null
+              }
             >
               {renderedMessages}
             </ChatScrollAnchor>
+
+            {contextResetNotice && contextResetNotice.trim() ? (
+              <NoticeBanner
+                tone="brand"
+                data-testid="chat-context-reset-banner"
+                icon={<RotateCcw size={15} className="text-brand" />}
+                title={
+                  isZh
+                    ? "会话上下文已重建"
+                    : "Session context was reconstructed"
+                }
+                description={contextResetNotice.trim()}
+                actions={
+                  onDismissContextResetNotice ? (
+                    <Button
+                      variant="ghost"
+                      size="xs"
+                      data-testid="chat-context-reset-dismiss"
+                      onClick={onDismissContextResetNotice}
+                    >
+                      {isZh ? "知道了" : "Dismiss"}
+                    </Button>
+                  ) : null
+                }
+              />
+            ) : null}
+
+            {reconciling ? (
+              <NoticeBanner
+                tone="neutral"
+                data-testid="chat-session-reconciling-banner"
+                icon={<RefreshCw size={15} className="text-foreground-muted" />}
+                title={
+                  isZh
+                    ? "正在与节点核对最新状态"
+                    : "Reconciling session state with node"
+                }
+                description={
+                  isZh
+                    ? "连接已恢复，正在同步最新消息与执行结果。"
+                    : "Connection restored. Verifying the latest messages and command outcomes."
+                }
+              />
+            ) : null}
 
             {agentActivity?.sending ? (
               <ChatSendingLine isZh={isZh} />
             ) : !agentActivity?.busy && agentActivity?.interruptedAtMs ? (
               <ChatStoppedLine atMs={agentActivity.interruptedAtMs} isZh={isZh} />
-            ) : !agentActivity?.busy &&
-              (structuredSessionStatus === "disconnected" ||
-                structuredSessionStatus === "error") &&
-              (() => {
-                const lastBlock = blocks[blocks.length - 1];
-                if (!lastBlock) return false;
-                if (lastBlock.kind === "tool-group") return true;
-                return lastBlock.message.id.startsWith("hub-error-");
-              })() ? (
+            ) : null}
+
+            {!agentActivity?.sending &&
+            !reconciling &&
+            (structuredSessionStatus === "disconnected" ||
+              structuredSessionStatus === "error") ? (
               <NoticeBanner
                 tone={structuredSessionStatus === "error" ? "danger" : "neutral"}
                 data-testid="chat-session-interrupted-banner"
+                icon={
+                  structuredSessionStatus === "error" ? (
+                    <AlertTriangle size={15} className="text-danger" />
+                  ) : (
+                    <WifiOff size={15} className="text-foreground-muted" />
+                  )
+                }
                 title={
                   structuredSessionStatus === "error"
                     ? isZh
                       ? "本轮对话异常中断，可点击继续恢复上下文"
                       : "This turn ended with an error. Continue to resume context."
-                    : isZh
-                      ? "连接曾断开，本轮未完整结束（上下文已保留）"
-                      : "Session disconnected before this turn finished (context preserved)."
+                    : (() => {
+                        const lastBlock = blocks[blocks.length - 1];
+                        const interruptedMidTurn = Boolean(
+                          lastBlock &&
+                            (lastBlock.kind === "tool-group" ||
+                              lastBlock.message.id.startsWith("hub-error-")),
+                        );
+                        return interruptedMidTurn
+                          ? isZh
+                            ? "连接曾断开，本轮未完整结束（上下文已保留）"
+                            : "Session disconnected before this turn finished (context preserved)."
+                          : isZh
+                            ? "会话连接已断开，发消息或点击继续可重新连接"
+                            : "Session disconnected. Send a message or click Continue to reconnect.";
+                      })()
                 }
                 actions={
                   <Button
@@ -3565,6 +3912,7 @@ export function PrecisionChatPane({
         sessionModels={sessionModels}
         sessionUsage={sessionUsage}
         agentActivity={agentActivity}
+        structuredSessionStatus={structuredSessionStatus}
         queuedPrompts={queuedPrompts}
         queuePaused={queuePaused}
         onSteerQueuedPrompt={onSteerQueuedPrompt}
@@ -3591,7 +3939,21 @@ export function PrecisionChatPane({
           ) : null
         }
         ask={
-          askedMessage?.questions ? (
+          hasPendingStructuredQuestion ? (
+            <div
+              data-testid="chat-structured-questions"
+              className="flex flex-col divide-y divide-border"
+            >
+              {pendingStructuredQuestions.map((question) => (
+                <StructuredQuestionCard
+                  key={`${threadKey}:${question.requestId}`}
+                  question={question}
+                  isZh={isZh}
+                  onAnswer={onAnswerStructuredQuestion}
+                />
+              ))}
+            </div>
+          ) : askedMessage?.questions ? (
             <PrecisionQuestionCard
               key={askedMessage.id}
               atComposer

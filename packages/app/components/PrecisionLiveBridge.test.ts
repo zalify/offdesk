@@ -19,6 +19,7 @@ import {
   promoteLocalSessionToCloud,
   resolveRelayStatus,
   seedDefaultLocalSessions,
+  shouldAdvanceHubSnapshotFetchedAt,
 } from "./PrecisionLiveBridge.web";
 
 describe("session-to-ODK-* binding helpers", () => {
@@ -236,6 +237,64 @@ describe("isTerminalBackedThread", () => {
         },
         [],
       ),
+    ).toBe(true);
+  });
+});
+
+describe("shouldAdvanceHubSnapshotFetchedAt", () => {
+  const makeSession = (id: string, status: "idle" | "working" = "idle") => ({
+    id,
+    machine_id: "m1",
+    agent_kind: "claude" as const,
+    cwd: "/repo",
+    title: id,
+    status,
+    auto_run: true,
+    last_event_seq: 1,
+    created_at_ms: 1_000,
+  });
+
+  it("advances only for genuine Hub snapshot refreshes and NEVER for local WS-patched agent_sessions arrays", () => {
+    const localPatched = new WeakSet<readonly ReturnType<typeof makeSession>[]>();
+    const initial = [makeSession("sess-a", "idle"), makeSession("sess-b", "idle")];
+
+    // Initial snapshot from Hub advances fetchedAt
+    expect(
+      shouldAdvanceHubSnapshotFetchedAt({
+        prevSessions: undefined,
+        nextSessions: initial,
+        localPatchedSessions: localPatched,
+      }),
+    ).toBe(true);
+
+    // Same reference is a no-op
+    expect(
+      shouldAdvanceHubSnapshotFetchedAt({
+        prevSessions: initial,
+        nextSessions: initial,
+        localPatchedSessions: localPatched,
+      }),
+    ).toBe(false);
+
+    // Local WS patch for Session A must NOT advance hubSnapshotFetchedAtMs (would clobber Session B!)
+    const wsPatchedForA = [makeSession("sess-a", "working"), initial[1]];
+    localPatched.add(wsPatchedForA);
+    expect(
+      shouldAdvanceHubSnapshotFetchedAt({
+        prevSessions: initial,
+        nextSessions: wsPatchedForA,
+        localPatchedSessions: localPatched,
+      }),
+    ).toBe(false);
+
+    // Genuine fresh Hub snapshot refresh DOES advance hubSnapshotFetchedAtMs
+    const freshFromHub = [makeSession("sess-a", "working"), makeSession("sess-b", "idle")];
+    expect(
+      shouldAdvanceHubSnapshotFetchedAt({
+        prevSessions: wsPatchedForA,
+        nextSessions: freshFromHub,
+        localPatchedSessions: localPatched,
+      }),
     ).toBe(true);
   });
 });

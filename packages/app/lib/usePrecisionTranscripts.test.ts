@@ -4,21 +4,32 @@ import { ApiError } from "@/lib/api";
 import {
   FAST_INITIAL_TRANSCRIPT_LIMIT,
   FULL_TRANSCRIPT_LIMIT,
+  STALE_SWARM_MEMBER_MS,
   appendOptimisticUserMessage,
   applyStructuredSessionEvent,
   classifySteerError,
+  computeBotEventsTailFromSeq,
   computeThreadAgentActivity,
+  computeWsReconnectReset,
+  extractPendingStructuredQuestionsFromEvents,
+  extractPendingStructuredQuestionsFromTranscript,
+  fetchTailBotSessionEvents,
   formatRecallErrorMessage,
   formatSendErrorMessage,
   hasConfirmedRecentUserPrompt,
   isStructuredSessionThread,
   mergeTranscriptDelta,
   readCachedTranscriptTails,
+  reconcileStructuredStatusFromSessionView,
+  reducePendingStructuredQuestions,
+  reducePendingStructuredQuestionsForStatus,
   removeOptimisticUserMessage,
+  resolveEffectiveStructuredStatus,
   resolveInitialTranscriptLimit,
   resolveThreadSleepState,
   runVouchesForSentMessage,
   shouldAutoDrainPromptQueue,
+  sweepOrphanedLiveTools,
   writeCachedTranscriptTail,
 } from "./usePrecisionTranscripts";
 import {
@@ -321,6 +332,18 @@ describe("shouldAutoDrainPromptQueue", () => {
         paused: false,
         botSleepState: "active",
         headIsWakeQueued: true,
+      }),
+    ).toBe(false);
+    // Hub owns draining queues for structured `agent_sessions` authoritatively;
+    // client auto-drain must NEVER pop/re-steer structured session queues.
+    expect(
+      shouldAutoDrainPromptQueue({
+        hasActiveThread: true,
+        busy: false,
+        queuedCount: 2,
+        paused: false,
+        botSleepState: "active",
+        isStructuredSession: true,
       }),
     ).toBe(false);
   });
@@ -851,6 +874,542 @@ describe("applyStructuredSessionEvent real-time WS streaming & canonical replace
     );
     expect(readCachedTranscriptTails(fakeStorage)["sess-1"]).toEqual([
       { id: "10:0", role: "user", text: "saved", at_ms: 1000 },
+    ]);
+  });
+});
+
+describe("Wave 3 state-machine resilience", () => {
+  it("clears structuredStatusByThread and lastBotEventSeqByThread on WS reconnect and triggers Hub resync", () => {
+    // No-op when wsOpenGen did not change
+    expect(
+      computeWsReconnectReset({
+        prevWsOpenGen: 1,
+        nextWsOpenGen: 1,
+        visibleThreadIds: ["sess-1"],
+      }),
+    ).toBeNull();
+
+    // Initial WS open (0 -> 1): clears maps without triggering redundant reconnect resync
+    expect(
+      computeWsReconnectReset({
+        prevWsOpenGen: 0,
+        nextWsOpenGen: 1,
+        visibleThreadIds: ["sess-1"],
+      }),
+    ).toEqual({
+      structuredStatusByThread: {},
+      lastBotEventSeqByThread: {},
+      reconcilingThreadIds: [],
+      shouldResyncHub: false,
+    });
+
+    // True WS reconnect (1 -> 2): clears maps, marks visible threads reconciling, and triggers Hub resync
+    expect(
+      computeWsReconnectReset({
+        prevWsOpenGen: 1,
+        nextWsOpenGen: 2,
+        visibleThreadIds: ["sess-1", "sess-2"],
+      }),
+    ).toEqual({
+      structuredStatusByThread: {},
+      lastBotEventSeqByThread: {},
+      reconcilingThreadIds: ["sess-1", "sess-2"],
+      shouldResyncHub: true,
+    });
+  });
+
+  it("fences structuredStatusByThread against hubSnapshotFetchedAtMs and sessionView requestStartedAtMs", () => {
+    const thread = makeThread("sess-fence");
+    const idleSnap = {
+      snapshot_seq: 10,
+      machines: [],
+      terminals: [],
+      machine_stats: [],
+      control_leases: [],
+      agent_runs: [],
+      agent_sessions: [
+        {
+          id: thread.id,
+          machine_id: "mac-1",
+          agent_kind: "claude" as const,
+          cwd: "/work/site",
+          title: "Fence",
+          status: "idle" as const,
+          auto_run: true,
+          last_event_seq: 12,
+          created_at_ms: NOW - 60_000,
+        },
+      ],
+    };
+
+    // Stale local `working` (updatedAtMs < hubSnapshotFetchedAtMs) MUST NOT shadow fresher `idle` snapshot
+    const staleLocalActivity = computeThreadAgentActivity({
+      thread,
+      transcriptsByThread: {},
+      backgroundTailByThread: {},
+      pendingTurnSinceByThread: {},
+      sendingByThread: {},
+      sendErrorByThread: {},
+      unconfirmedTextByThread: {},
+      stoppingByThread: {},
+      interruptedAtByThread: {},
+      answeredQuestions: {},
+      hubSnapshot: idleSnap,
+      hubSnapshotFetchedAtMs: NOW - 1_000,
+      structuredStatusByThread: {
+        [thread.id]: { status: "working", updatedAtMs: NOW - 8_000 },
+      },
+      isZh: false,
+      nowMs: NOW,
+    });
+    expect(staleLocalActivity.busy).toBe(false);
+    expect(staleLocalActivity.phase).toBe("idle");
+
+    // Newer live WS `working` (updatedAtMs >= hubSnapshotFetchedAtMs) wins over older snapshot
+    const freshLocalActivity = computeThreadAgentActivity({
+      thread,
+      transcriptsByThread: {},
+      backgroundTailByThread: {},
+      pendingTurnSinceByThread: {},
+      sendingByThread: {},
+      sendErrorByThread: {},
+      unconfirmedTextByThread: {},
+      stoppingByThread: {},
+      interruptedAtByThread: {},
+      answeredQuestions: {},
+      hubSnapshot: idleSnap,
+      hubSnapshotFetchedAtMs: NOW - 1_000,
+      structuredStatusByThread: {
+        [thread.id]: { status: "working", updatedAtMs: NOW },
+      },
+      isZh: false,
+      nowMs: NOW,
+    });
+    expect(freshLocalActivity.busy).toBe(true);
+    expect(
+      resolveEffectiveStructuredStatus({
+        liveEntry: { status: "working", updatedAtMs: NOW },
+        snapshotStatus: "idle",
+        hubSnapshotFetchedAtMs: NOW,
+      }),
+    ).toBe("working");
+
+    // Slow >1.5s RTT GET /session-view returning `idle` MUST NOT clobber a WS `working` event
+    // that arrived AFTER `requestStartedAtMs`!
+    const requestStartedAtMs = NOW - 2_500;
+    const newerWsWorking = { status: "working" as const, updatedAtMs: NOW - 2_000 };
+    expect(
+      reconcileStructuredStatusFromSessionView({
+        current: newerWsWorking,
+        snapshotStatus: "idle",
+        activity: "idle",
+        requestStartedAtMs,
+      }),
+    ).toBe(newerWsWorking);
+
+    // Reconciles ALL sessionView.activity values when no newer WS update arrived
+    expect(
+      reconcileStructuredStatusFromSessionView({
+        current: { status: "idle", updatedAtMs: requestStartedAtMs - 1_000 },
+        snapshotStatus: "idle",
+        activity: "thinking",
+        requestStartedAtMs,
+      }),
+    ).toEqual({ status: "working", updatedAtMs: requestStartedAtMs });
+    expect(
+      reconcileStructuredStatusFromSessionView({
+        current: { status: "idle", updatedAtMs: requestStartedAtMs - 1_000 },
+        snapshotStatus: "idle",
+        activity: "tooling",
+        requestStartedAtMs,
+      }),
+    ).toEqual({ status: "working", updatedAtMs: requestStartedAtMs });
+    expect(
+      reconcileStructuredStatusFromSessionView({
+        current: { status: "working", updatedAtMs: requestStartedAtMs - 1_000 },
+        snapshotStatus: "working",
+        activity: "waiting_user",
+        requestStartedAtMs,
+      }),
+    ).toEqual({ status: "asked", updatedAtMs: requestStartedAtMs });
+    expect(
+      reconcileStructuredStatusFromSessionView({
+        current: { status: "working", updatedAtMs: requestStartedAtMs - 1_000 },
+        snapshotStatus: "working",
+        activity: "idle",
+        requestStartedAtMs,
+      }),
+    ).toEqual({ status: "idle", updatedAtMs: requestStartedAtMs });
+
+    // Does NOT overwrite terminal `disconnected` / `error` status with `idle`
+    const discEntry = { status: "disconnected" as const, updatedAtMs: requestStartedAtMs - 1_000 };
+    expect(
+      reconcileStructuredStatusFromSessionView({
+        current: discEntry,
+        snapshotStatus: "disconnected",
+        activity: "idle",
+        requestStartedAtMs,
+      }),
+    ).toBe(discEntry);
+  });
+
+  it("sweeps orphaned live-tool-* placeholders on turn_ended and error while preserving live assistant text", () => {
+    const msgs: TerminalTranscriptMessage[] = [
+      { id: "10:0", role: "user", text: "Run checks", at_ms: NOW - 5_000 },
+      { id: "live-tool-tc-1", role: "tool", tool_name: "bash", text: "vitest", at_ms: NOW - 3_000 },
+      { id: "live-agent-turn-5", role: "agent", text: "All checks passed.", at_ms: NOW - 1_000 },
+    ];
+
+    const onTurnEnded = applyStructuredSessionEvent({
+      existing: msgs,
+      seq: 6,
+      event: { type: "turn_ended", stop_reason: "end_turn" },
+      nowMs: NOW,
+    });
+    expect(onTurnEnded.changed).toBe(true);
+    expect(onTurnEnded.impliedStatus).toBe("idle");
+    expect(onTurnEnded.messages.map((m) => m.id)).toEqual([
+      "10:0",
+      "live-agent-turn-5",
+    ]);
+
+    const onError = applyStructuredSessionEvent({
+      existing: msgs,
+      seq: 7,
+      event: { type: "error", message: "Provider crashed" },
+      nowMs: NOW,
+    });
+    expect(onError.changed).toBe(true);
+    expect(onError.impliedStatus).toBe("error");
+    expect(onError.errorMessage).toBe("Provider crashed");
+    expect(onError.messages.map((m) => m.id)).toEqual([
+      "10:0",
+      "live-agent-turn-5",
+    ]);
+
+    const clean = [msgs[0], msgs[2]];
+    expect(sweepOrphanedLiveTools(clean)).toBe(clean);
+  });
+
+  it("manages pendingStructuredQuestions lifecycle across question, question_resolved, turn_ended, error, disconnected, and transcript/event seeding", () => {
+    // 1. Add on `question`
+    const q1 = reducePendingStructuredQuestions(
+      [],
+      {
+        type: "question",
+        request_id: "req-1",
+        prompt: "Approve deployment?",
+        options: [
+          { id: "approve", label: "Approve", detail: "Deploy to staging" },
+          { id: "deny", label: "Deny" },
+        ],
+      },
+      NOW,
+    );
+    expect(q1).toEqual([
+      {
+        requestId: "req-1",
+        prompt: "Approve deployment?",
+        options: [
+          { id: "approve", label: "Approve", detail: "Deploy to staging" },
+          { id: "deny", label: "Deny" },
+        ],
+        receivedAtMs: NOW,
+      },
+    ]);
+
+    // 2. Second concurrent question appends cleanly
+    const q2 = reducePendingStructuredQuestions(
+      q1,
+      {
+        type: "question",
+        request_id: "req-2",
+        prompt: "Enter release tag",
+        options: [],
+      },
+      NOW + 100,
+    );
+    expect(q2.map((q) => q.requestId)).toEqual(["req-1", "req-2"]);
+
+    // 3. Remove specific question on `question_resolved`
+    const afterResolve = reducePendingStructuredQuestions(
+      q2,
+      { type: "question_resolved", request_id: "req-1" },
+      NOW + 200,
+    );
+    expect(afterResolve.map((q) => q.requestId)).toEqual(["req-2"]);
+
+    // 4. Clear remaining questions on `turn_ended` / `error` / terminal status
+    expect(
+      reducePendingStructuredQuestions(
+        afterResolve,
+        { type: "turn_ended", stop_reason: "end_turn" },
+        NOW + 300,
+      ),
+    ).toEqual([]);
+    expect(
+      reducePendingStructuredQuestions(
+        q2,
+        { type: "error", message: "boom" },
+        NOW + 300,
+      ),
+    ).toEqual([]);
+    expect(reducePendingStructuredQuestionsForStatus(q2, "disconnected")).toEqual([]);
+    expect(reducePendingStructuredQuestionsForStatus(q2, "error")).toEqual([]);
+    expect(reducePendingStructuredQuestionsForStatus(q2, "asked")).toBe(q2);
+
+    // 5. Seed unresolved questions from durable event history
+    const seededFromEvents = extractPendingStructuredQuestionsFromEvents(
+      [
+        {
+          seq: 1,
+          event: { type: "question", request_id: "r-old", prompt: "Old?", options: [] },
+        },
+        { seq: 2, event: { type: "question_resolved", request_id: "r-old" } },
+        {
+          seq: 3,
+          event: {
+            type: "question",
+            request_id: "r-open",
+            prompt: "Proceed with migration?",
+            options: [{ id: "yes", label: "Yes" }],
+          },
+        },
+      ],
+      NOW,
+    );
+    expect(seededFromEvents).toEqual([
+      {
+        requestId: "r-open",
+        prompt: "Proceed with migration?",
+        options: [{ id: "yes", label: "Yes" }],
+        receivedAtMs: NOW,
+      },
+    ]);
+
+    // 6. Seed unresolved structured question from fetched transcript (and ignore once agent replies)
+    const transcriptWithOpenQ: TerminalTranscriptMessage[] = [
+      { id: "10:0", role: "user", text: "Deploy", at_ms: NOW - 5_000 },
+      {
+        id: "20:0",
+        role: "tool",
+        tool_name: "question",
+        text: "Approve?",
+        at_ms: NOW - 1_000,
+        questions: [
+          {
+            request_id: "req-t1",
+            question: "Approve?",
+            options: [{ id: "ok", label: "OK", description: "Run now" }],
+          },
+        ],
+      },
+    ];
+    expect(
+      extractPendingStructuredQuestionsFromTranscript(transcriptWithOpenQ, NOW),
+    ).toEqual([
+      {
+        requestId: "req-t1",
+        prompt: "Approve?",
+        options: [{ id: "ok", label: "OK", detail: "Run now" }],
+        receivedAtMs: NOW - 1_000,
+      },
+    ]);
+    expect(
+      extractPendingStructuredQuestionsFromTranscript(
+        [
+          ...transcriptWithOpenQ,
+          { id: "30:0", role: "agent", text: "Deployed.", at_ms: NOW },
+        ],
+        NOW,
+      ),
+    ).toEqual([]);
+
+    // 7. Pending structured question forces non-busy idle so the composer/question card isn't blocked
+    const thread = makeThread("sess-q");
+    const activityWithQuestion = computeThreadAgentActivity({
+      thread,
+      transcriptsByThread: {},
+      backgroundTailByThread: {},
+      pendingTurnSinceByThread: { [thread.id]: NOW - 2_000 },
+      sendingByThread: {},
+      sendErrorByThread: {},
+      unconfirmedTextByThread: {},
+      stoppingByThread: {},
+      interruptedAtByThread: {},
+      answeredQuestions: {},
+      hubSnapshot: null,
+      structuredStatusByThread: {
+        [thread.id]: { status: "working", updatedAtMs: NOW - 500 },
+      },
+      pendingStructuredQuestionsByThread: {
+        [thread.id]: q1,
+      },
+      isZh: false,
+      nowMs: NOW,
+    });
+    expect(activityWithQuestion.busy).toBe(false);
+    expect(activityWithQuestion.phase).toBe("idle");
+  });
+
+  it("integrates active working swarmMembers into computeThreadAgentActivity and stops spinning after deadline expiry", () => {
+    const thread = makeThread("sess-swarm");
+    const activeSwarm = [
+      {
+        name: "verifier",
+        conversation_id: "conv-v",
+        state: "working" as const,
+        activity: "Running vitest",
+        activity_at_ms: NOW - 5_000,
+      },
+    ];
+    const expiredSwarm = [
+      {
+        name: "verifier",
+        conversation_id: "conv-v",
+        state: "working" as const,
+        activity: "Running vitest",
+        activity_at_ms: NOW - STALE_SWARM_MEMBER_MS - 1_000,
+      },
+    ];
+
+    const busyFromSwarm = computeThreadAgentActivity({
+      thread,
+      transcriptsByThread: {},
+      backgroundTailByThread: {},
+      pendingTurnSinceByThread: {},
+      sendingByThread: {},
+      sendErrorByThread: {},
+      unconfirmedTextByThread: {},
+      stoppingByThread: {},
+      interruptedAtByThread: {},
+      answeredQuestions: {},
+      hubSnapshot: null,
+      structuredStatusByThread: {
+        [thread.id]: { status: "idle", updatedAtMs: NOW - 10_000 },
+      },
+      swarmMembersByThread: { [thread.id]: activeSwarm },
+      isZh: false,
+      nowMs: NOW,
+    });
+    expect(busyFromSwarm.busy).toBe(true);
+    expect(busyFromSwarm.detail).toBe("verifier: Running vitest");
+
+    const idleAfterExpiry = computeThreadAgentActivity({
+      thread,
+      transcriptsByThread: {},
+      backgroundTailByThread: {},
+      pendingTurnSinceByThread: {},
+      sendingByThread: {},
+      sendErrorByThread: {},
+      unconfirmedTextByThread: {},
+      stoppingByThread: {},
+      interruptedAtByThread: {},
+      answeredQuestions: {},
+      hubSnapshot: null,
+      structuredStatusByThread: {
+        [thread.id]: { status: "idle", updatedAtMs: NOW - 10_000 },
+      },
+      swarmMembersByThread: { [thread.id]: expiredSwarm },
+      isZh: false,
+      nowMs: NOW,
+    });
+    expect(idleAfterExpiry.busy).toBe(false);
+
+    // Terminal disconnected ignores swarm members
+    const disconnectedIgnoresSwarm = computeThreadAgentActivity({
+      thread,
+      transcriptsByThread: {},
+      backgroundTailByThread: {},
+      pendingTurnSinceByThread: {},
+      sendingByThread: {},
+      sendErrorByThread: {},
+      unconfirmedTextByThread: {},
+      stoppingByThread: {},
+      interruptedAtByThread: {},
+      answeredQuestions: {},
+      hubSnapshot: null,
+      structuredStatusByThread: {
+        [thread.id]: { status: "disconnected", updatedAtMs: NOW },
+      },
+      swarmMembersByThread: { [thread.id]: activeSwarm },
+      isZh: false,
+      nowMs: NOW,
+    });
+    expect(disconnectedIgnoresSwarm.busy).toBe(false);
+  });
+
+  it("fetches tail window in fetchTailBotSessionEvents for sessions with >200 events", async () => {
+    expect(computeBotEventsTailFromSeq(0, 200)).toBe(0);
+    expect(computeBotEventsTailFromSeq(150, 200)).toBe(0);
+    expect(computeBotEventsTailFromSeq(520, 200)).toBe(320);
+
+    // Case 1: knownLastSeq is already known (>200) -> single tail fetch starting at 320
+    const calls1: Array<[number, number]> = [];
+    const events1 = await fetchTailBotSessionEvents(
+      async (fromSeq, limit) => {
+        calls1.push([fromSeq, limit]);
+        return {
+          last_seq: 520,
+          events: [
+            {
+              seq: 520,
+              event: {
+                type: "question",
+                request_id: "q-tail",
+                prompt: "Approve tail action?",
+                options: [],
+              },
+            },
+          ],
+        };
+      },
+      520,
+      200,
+    );
+    expect(calls1).toEqual([[320, 200]]);
+    expect(extractPendingStructuredQuestionsFromEvents(events1, NOW)).toMatchObject([
+      { requestId: "q-tail", prompt: "Approve tail action?" },
+    ]);
+
+    // Case 2: knownLastSeq was 0/stale -> first page returns seq 1..200 with last_seq=650 -> catches up from 450
+    const calls2: Array<[number, number]> = [];
+    const events2 = await fetchTailBotSessionEvents<{
+      seq: number;
+      event: Record<string, unknown>;
+    }>(
+      async (fromSeq, limit) => {
+        calls2.push([fromSeq, limit]);
+        if (fromSeq === 0) {
+          return {
+            last_seq: 650,
+            events: [{ seq: 200, event: { type: "agent_message_chunk", text: "old" } }],
+          };
+        }
+        return {
+          last_seq: 650,
+          events: [
+            {
+              seq: 650,
+              event: {
+                type: "question",
+                request_id: "q-catchup",
+                prompt: "Catchup question?",
+                options: [],
+              },
+            },
+          ],
+        };
+      },
+      0,
+      200,
+    );
+    expect(calls2).toEqual([
+      [0, 200],
+      [450, 200],
+    ]);
+    expect(extractPendingStructuredQuestionsFromEvents(events2, NOW)).toMatchObject([
+      { requestId: "q-catchup", prompt: "Catchup question?" },
     ]);
   });
 });

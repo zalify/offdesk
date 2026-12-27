@@ -191,6 +191,63 @@ describe("unwrapHubWsFrame & routeHubWsEvent", () => {
     });
   });
 
+  it("routes terminal_queue_updated directly to queue-updated and requires_resync to state-sync", () => {
+    const queueRouted = routeHubWsEvent({
+      seq: 70,
+      event: {
+        type: "terminal_queue_updated",
+        terminal_id: "sess-1",
+        paused: true,
+        pause_reason: "user_stopped",
+        items: [
+          {
+            id: "q-1",
+            terminal_id: "sess-1",
+            machine_id: "mac-1",
+            body: "next prompt",
+            position: 0,
+            status: "queued",
+            created_at: 1000,
+            updated_at: 1000,
+          },
+        ],
+      },
+    });
+
+    expect(queueRouted).toEqual({
+      kind: "queue-updated",
+      seq: 70,
+      terminalId: "sess-1",
+      paused: true,
+      pauseReason: "user_stopped",
+      items: [
+        {
+          id: "q-1",
+          terminal_id: "sess-1",
+          machine_id: "mac-1",
+          body: "next prompt",
+          position: 0,
+          status: "queued",
+          created_at: 1000,
+          updated_at: 1000,
+        },
+      ],
+    });
+
+    expect(
+      routeHubWsEvent({
+        seq: 71,
+        event: { type: "requires_resync", terminal_id: "sess-1" },
+      }),
+    ).toEqual({
+      kind: "state-sync",
+      seq: 71,
+      eventType: "requires_resync",
+      domains: ["hub", "transcript"],
+      terminalId: "sess-1",
+    });
+  });
+
   it("scopes Hub sync requests by event domain so heavy drafts never refetch on terminal/agent chatter", () => {
     expect(hubSyncScopeForEvent("terminal_updated")).toEqual({ core: true });
     expect(hubSyncScopeForEvent("agent_run_updated")).toEqual({

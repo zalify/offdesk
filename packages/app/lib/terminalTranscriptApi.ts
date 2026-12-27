@@ -7,11 +7,13 @@ import { isSecureConnection, secureFetch } from "./secureTransport";
 export type TerminalTranscriptRole = "user" | "agent" | "tool";
 
 export interface TerminalTranscriptQuestionOption {
+  id?: string;
   label: string;
   description?: string;
 }
 
 export interface TerminalTranscriptQuestion {
+  request_id?: string;
   question: string;
   header?: string;
   multi_select?: boolean;
@@ -221,6 +223,45 @@ export async function getTerminalSessionView(
   return (await res.json()) as TerminalSessionViewResponse;
 }
 
+export interface AnswerBotSessionBody {
+  request_id: string;
+  option_id?: string;
+  text?: string;
+  device_id?: string;
+}
+
+/**
+ * Answers a pending structured `AgentEvent::Question` on a Hub `agent_session`.
+ */
+export async function answerBotSession(
+  machineId: string,
+  sessionId: string,
+  body: AnswerBotSessionBody,
+  signal?: AbortSignal,
+): Promise<void> {
+  const path = `/api/machines/${encodeURIComponent(machineId)}/agent-sessions/${encodeURIComponent(sessionId)}/answer`;
+  const headers: Record<string, string> = {
+    "Content-Type": "application/json",
+  };
+  const token = currentAuthToken();
+  if (token) headers["Authorization"] = `Bearer ${token}`;
+  const serialized = JSON.stringify(body);
+
+  const res = isSecureConnection()
+    ? await secureFetch("POST", path, serialized, signal)
+    : await fetch(`${getBaseUrl()}${path}`, {
+        method: "POST",
+        headers,
+        body: serialized,
+        signal,
+      });
+
+  if (!res.ok) {
+    const text = await res.text();
+    throw new ApiError(res.status, text);
+  }
+}
+
 export function parseOffsetId(id: string): [number, number] | null {
   const sep = id.indexOf(":");
   if (sep <= 0) return null;
@@ -397,6 +438,8 @@ export function matchesOptimisticUserPrompt(
   );
 }
 
+/** Maximum clock skew allowed when matching an optimistic send against a confirmed user message. */
+export const OPTIMISTIC_CLOCK_SKEW_MS = 15_000;
 /** A later confirmed user turn (>= 5s newer) retires any older unconfirmed optimistic bubble. */
 const STALE_OPTIMISTIC_NEWER_USER_MS = 5_000;
 /** Confirmed conversation activity >= 90s newer retires any lingering optimistic bubble. */
@@ -405,7 +448,9 @@ const STALE_OPTIMISTIC_NEWER_ACTIVITY_MS = 90_000;
 /**
  * Decide whether an optimistic user placeholder should be retired given the
  * confirmed transcript messages currently present:
- * 1. A confirmed user message matches its text (including whitespace-stripped echoes).
+ * 1. A confirmed user message matches its text (including whitespace-stripped echoes)
+ *    AND its timestamp is not older than `optimistic.at_ms - OPTIMISTIC_CLOCK_SKEW_MS`
+ *    (so repeating an earlier prompt hours later is never falsely pruned).
  * 2. A strictly newer confirmed user message (>= 5s later) has already landed.
  * 3. Confirmed transcript activity >= 90s newer than the optimistic send exists.
  */
@@ -420,7 +465,13 @@ export function shouldPruneOptimisticMessage(
   for (const c of confirmed) {
     if (c.id.startsWith("optimistic-")) continue;
     if (c.role === "user" && matchesOptimisticUserPrompt(c.text, optimistic.text)) {
-      return true;
+      if (
+        optAt === null ||
+        typeof c.at_ms !== "number" ||
+        c.at_ms >= optAt - OPTIMISTIC_CLOCK_SKEW_MS
+      ) {
+        return true;
+      }
     }
     if (optAt !== null && typeof c.at_ms === "number") {
       if (c.role === "user" && c.at_ms >= optAt + STALE_OPTIMISTIC_NEWER_USER_MS) {

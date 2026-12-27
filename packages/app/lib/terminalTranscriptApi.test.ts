@@ -1,11 +1,13 @@
 import { describe, expect, it } from "vitest";
 import {
+  OPTIMISTIC_CLOCK_SKEW_MS,
   applyTranscriptTail,
   buildTerminalTranscriptPath,
   lastTranscriptCursor,
   liveMessagesBase,
   matchesOptimisticUserPrompt,
   mergeTranscriptMessages,
+  shouldPruneOptimisticMessage,
   typedPromptShape,
   type TerminalTranscriptMessage,
 } from "./terminalTranscriptApi";
@@ -348,5 +350,63 @@ describe("the Hub's event log standing in for the agent's file", () => {
     expect(
       ids(mergeTranscriptMessages(waiting, [{ ...second, id: "12000:0", at_ms: t0 + 21_000 }])),
     ).toEqual(["3284:0", "12000:0"]);
+  });
+});
+
+describe("shouldPruneOptimisticMessage timestamp skew guard", () => {
+  const now = 1_800_000_000_000;
+
+  it("does NOT prune a new optimistic send against an hours-old transcript entry with identical text", () => {
+    const oldConfirmed: TerminalTranscriptMessage = {
+      id: "100:0",
+      role: "user",
+      text: "continue",
+      at_ms: now - 2 * 3_600_000,
+    };
+    const justOutsideSkew: TerminalTranscriptMessage = {
+      id: "200:0",
+      role: "user",
+      text: "continue",
+      at_ms: now - OPTIMISTIC_CLOCK_SKEW_MS - 1,
+    };
+    const newOptimistic: TerminalTranscriptMessage = {
+      id: `optimistic-send-${now}`,
+      role: "user",
+      text: "continue",
+      at_ms: now,
+    };
+
+    expect(shouldPruneOptimisticMessage(newOptimistic, [oldConfirmed])).toBe(false);
+    expect(shouldPruneOptimisticMessage(newOptimistic, [justOutsideSkew])).toBe(false);
+
+    const merged = mergeTranscriptMessages(
+      [oldConfirmed, { id: "150:0", role: "agent", text: "Done earlier", at_ms: now - 3_600_000 }, newOptimistic],
+      [oldConfirmed, { id: "150:0", role: "agent", text: "Done earlier", at_ms: now - 3_600_000 }],
+    );
+    expect(merged.map((m) => m.id)).toContain(newOptimistic.id);
+  });
+
+  it("prunes an optimistic send when a matching confirmed user message is within OPTIMISTIC_CLOCK_SKEW_MS or newer", () => {
+    const newOptimistic: TerminalTranscriptMessage = {
+      id: `optimistic-send-${now}`,
+      role: "user",
+      text: "continue",
+      at_ms: now,
+    };
+    const withinSkew: TerminalTranscriptMessage = {
+      id: "300:0",
+      role: "user",
+      text: "continue",
+      at_ms: now - OPTIMISTIC_CLOCK_SKEW_MS,
+    };
+    const slightlyNewer: TerminalTranscriptMessage = {
+      id: "310:0",
+      role: "user",
+      text: "continue",
+      at_ms: now + 500,
+    };
+
+    expect(shouldPruneOptimisticMessage(newOptimistic, [withinSkew])).toBe(true);
+    expect(shouldPruneOptimisticMessage(newOptimistic, [slightlyNewer])).toBe(true);
   });
 });

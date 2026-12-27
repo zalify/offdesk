@@ -200,6 +200,10 @@ export interface UsePrecisionHubChatResult {
   sendingThreadId: string | null;
   /** Incremented every time `/ws/events` connects/reconnects. */
   wsOpenGen: number;
+  /** True while `/ws/events` WebSocket is currently open. */
+  wsConnected: boolean;
+  /** True after a previously open `/ws/events` socket dropped and is reconnecting. */
+  wsReconnecting: boolean;
   /** Sends a JSON frame over the active `/ws/events` socket. */
   sendWsMessage: (payload: Record<string, unknown>) => boolean;
   refresh: () => Promise<ProbeHubMachinesResult>;
@@ -1038,6 +1042,8 @@ export function usePrecisionHubChat(
 
   const wsRef = useRef<WebSocket | null>(null);
   const [wsOpenGen, setWsOpenGen] = useState(0);
+  const [wsConnected, setWsConnected] = useState(false);
+  const [wsReconnecting, setWsReconnecting] = useState(false);
 
   const sendWsMessage = useCallback((payload: Record<string, unknown>): boolean => {
     const socket = wsRef.current;
@@ -1064,6 +1070,7 @@ export function usePrecisionHubChat(
     let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
     let attempt = 0;
     let lastWsSeq = 0;
+    let openedOnce = false;
 
     const buildWsUrl = (): string => {
       const afterSeq = lastWsSeq > 0 ? lastWsSeq : undefined;
@@ -1098,7 +1105,10 @@ export function usePrecisionHubChat(
 
       ws.onopen = () => {
         attempt = 0;
+        openedOnce = true;
         if (!disposed) {
+          setWsConnected(true);
+          setWsReconnecting(false);
           setWsOpenGen((g) => g + 1);
         }
       };
@@ -1110,13 +1120,23 @@ export function usePrecisionHubChat(
           const raw = JSON.parse(event.data) as unknown;
           if (raw && typeof raw === "object") {
             const record = raw as Record<string, unknown>;
-            if (typeof record.seq === "number" && Number.isFinite(record.seq) && record.seq > lastWsSeq) {
+            const unwrapped = unwrapHubWsFrame(record);
+            if (
+              unwrapped.eventType === "requires_resync" ||
+              record.requires_resync === true
+            ) {
+              // Reset WS replay cursor so subsequent reconnects start cleanly from live tail.
+              lastWsSeq = 0;
+            } else if (
+              typeof record.seq === "number" &&
+              Number.isFinite(record.seq) &&
+              record.seq > lastWsSeq
+            ) {
               lastWsSeq = record.seq;
             }
             if (onHubEventRef.current) {
               onHubEventRef.current(record);
             }
-            const unwrapped = unwrapHubWsFrame(record);
             dispatchBotSyncEventFrame(record);
             if (unwrapped.eventType === "machine_upgrade_progress") {
               emitMachineUpgradeProgress(
@@ -1140,6 +1160,10 @@ export function usePrecisionHubChat(
           wsRef.current = null;
         }
         if (disposed) return;
+        setWsConnected(false);
+        if (openedOnce) {
+          setWsReconnecting(true);
+        }
         // If Hub closed immediately when we supplied `after_seq` (gap/resync), drop the stale
         // cursor so the next reconnect subscribes cleanly at the live tail instead of looping.
         if (usedAfterSeq && !receivedAnyFrame) {
@@ -1364,6 +1388,8 @@ export function usePrecisionHubChat(
     messagesByThread,
     sendingThreadId,
     wsOpenGen,
+    wsConnected,
+    wsReconnecting,
     sendWsMessage,
     refresh,
     sendMessage,

@@ -2,7 +2,7 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { extractLatestPlanSteps } from "@/lib/planSteps";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   extractClickableFilePath,
   linkifyFilePathsInHtml,
@@ -11,11 +11,13 @@ import {
 import {
   INITIAL_VISIBLE_TURNS,
   PrecisionChatPane,
+  StructuredQuestionCardView,
   VISIBLE_TURNS_STEP,
   bottomWaitingRequest,
   cleanToolDisplayText,
   composeMessageWithAttachments,
   computeVisibleMessageWindow,
+  dispatchStructuredQuestionAnswer,
   extractAllAttachments,
   formatAttachmentSize,
   formatLatestToolPreview,
@@ -25,6 +27,7 @@ import {
   linkifyTaskRefsInMarkdown,
   parseFileHrefPath,
   renderSafeMarkdownHtml,
+  type PendingStructuredQuestion,
 } from "./PrecisionChatPane.web";
 import type { AgentRunRequest } from "@offdesk/shared";
 import {
@@ -1360,5 +1363,347 @@ describe("PrecisionChatPane helpers", () => {
     expect(disconnectedHtml).toContain('data-testid="chat-session-continue-btn"');
     expect(disconnectedHtml).toContain('data-testid="coss-queue-strip"');
     expect(disconnectedHtml).toContain("Queue paused (1)");
+  });
+
+  describe("Wave 3 structured question cards and honest NoticeBanner states", () => {
+    function collectElements(
+      node: unknown,
+      out: Array<{ type: unknown; props: Record<string, unknown> }> = [],
+    ) {
+      if (!node || typeof node !== "object") return out;
+      if (Array.isArray(node)) {
+        for (const child of node) collectElements(child, out);
+        return out;
+      }
+      const el = node as { type?: unknown; props?: Record<string, unknown> };
+      if (el.props) {
+        out.push({ type: el.type, props: el.props });
+        collectElements(el.props.children, out);
+      }
+      return out;
+    }
+
+    const baseThread = {
+      id: "term-struct-q",
+      ref: "ODK-401" as const,
+      title: "Structured Agent",
+      machineId: "m-1",
+      cwd: "/workspace/repo",
+      agentKind: "claude" as const,
+      status: "in-progress" as const,
+      createdAt: 1000,
+      updatedAt: 2000,
+    };
+
+    it("renders pending structured Question cards with options (label + detail) and free-text input", () => {
+      const queryClient = new QueryClient({
+        defaultOptions: { queries: { retry: false } },
+      });
+      const questions: PendingStructuredQuestion[] = [
+        {
+          requestId: "req-approve-1",
+          prompt: "Approve running database migration?",
+          options: [
+            {
+              id: "allow_once",
+              label: "Allow once",
+              detail: "Run migration in staging only",
+            },
+            {
+              id: "deny",
+              label: "Deny",
+              detail: "Skip migration step",
+            },
+          ],
+          receivedAtMs: 1_700_000_000_000,
+        },
+        {
+          requestId: "req-free-2",
+          prompt: "Enter target release tag:",
+          options: [],
+          receivedAtMs: 1_700_000_001_000,
+        },
+      ];
+
+      const html = renderToStaticMarkup(
+        createElement(
+          QueryClientProvider,
+          { client: queryClient },
+          createElement(PrecisionChatPane, {
+            activeThread: baseThread,
+            displayRef: "ODK-401",
+            transcriptMessages: [
+              { id: "u1", role: "user", text: "Deploy staging", at_ms: 1000 },
+            ],
+            fallbackMessages: [],
+            isLoadingTranscript: false,
+            structuredSessionStatus: "asked",
+            pendingStructuredQuestions: questions,
+            onAnswerStructuredQuestion: async () => {},
+            composerValue: "",
+            onComposerChange: () => {},
+            onSend: () => {},
+            onSubmitQuestions: () => {},
+            answeredQuestions: {},
+          }),
+        ),
+      );
+
+      expect(html).toContain('data-testid="chat-structured-questions"');
+      expect(html).toContain('data-testid="chat-structured-question-req-approve-1"');
+      expect(html).toContain("Approve running database migration?");
+      expect(html).toContain('data-testid="structured-question-option-allow_once"');
+      expect(html).toContain("Allow once");
+      expect(html).toContain("Run migration in staging only");
+      expect(html).toContain('data-testid="structured-question-option-deny"');
+      expect(html).toContain('data-testid="structured-question-input-req-approve-1"');
+      expect(html).toContain('data-testid="structured-question-submit-req-approve-1"');
+
+      // Second concurrent free-text-only question renders cleanly alongside it
+      expect(html).toContain('data-testid="chat-structured-question-req-free-2"');
+      expect(html).toContain("Enter target release tag:");
+      expect(html).toContain('data-testid="structured-question-input-req-free-2"');
+      expect(html).toContain('data-testid="structured-question-submit-req-free-2"');
+    });
+
+    it("wires option click, free-text submit, submitting disabled state, and NoticeBanner errors in StructuredQuestionCardView", () => {
+      const question: PendingStructuredQuestion = {
+        requestId: "req-9",
+        prompt: "Choose rollout strategy",
+        options: [
+          { id: "canary", label: "Canary 10%", detail: "Gradual rollout" },
+          { id: "all", label: "Full rollout" },
+        ],
+        receivedAtMs: 1_700_000_000_000,
+      };
+      const onChooseOption = vi.fn();
+      const onSubmitCustomText = vi.fn();
+      const onCustomTextChange = vi.fn();
+
+      const tree = StructuredQuestionCardView({
+        question,
+        isZh: false,
+        customText: "Canary 25%",
+        submitting: false,
+        submitError: null,
+        onCustomTextChange,
+        onChooseOption,
+        onSubmitCustomText,
+      });
+      const elements = collectElements(tree);
+
+      const canaryOption = elements.find(
+        (el) => el.props.testId === "structured-question-option-canary",
+      );
+      expect(canaryOption).toBeDefined();
+      expect(canaryOption!.props.disabled).toBe(false);
+      (canaryOption!.props.onChoose as () => void)();
+      expect(onChooseOption).toHaveBeenCalledWith("canary");
+
+      const submitBtn = elements.find(
+        (el) => el.props["data-testid"] === "structured-question-submit-req-9",
+      );
+      expect(submitBtn).toBeDefined();
+      expect(submitBtn!.props.disabled).toBe(false);
+      (submitBtn!.props.onClick as () => void)();
+      expect(onSubmitCustomText).toHaveBeenCalledTimes(1);
+
+      // Submitting state disables options, input, and submit button
+      const submittingHtml = renderToStaticMarkup(
+        createElement(StructuredQuestionCardView, {
+          question,
+          isZh: false,
+          customText: "Canary 25%",
+          submitting: true,
+          submitError: null,
+          onCustomTextChange,
+          onChooseOption,
+          onSubmitCustomText,
+        }),
+      );
+      expect(submittingHtml).toContain("Submitting…");
+      expect(submittingHtml).toContain("disabled");
+
+      // Error surfaces via odk-ui NoticeBanner
+      const errorHtml = renderToStaticMarkup(
+        createElement(StructuredQuestionCardView, {
+          question,
+          isZh: false,
+          customText: "",
+          submitting: false,
+          submitError: "Session rejected answer (409)",
+          onCustomTextChange,
+          onChooseOption,
+          onSubmitCustomText,
+        }),
+      );
+      expect(errorHtml).toContain('data-testid="structured-question-error-banner"');
+      expect(errorHtml).toContain('data-slot="odk-notice-banner"');
+      expect(errorHtml).toContain("Session rejected answer (409)");
+    });
+
+    it("guards duplicate rapid clicks and surfaces rejection errors in dispatchStructuredQuestionAnswer", async () => {
+      let resolveFirst!: () => void;
+      const onAnswer = vi.fn(
+        () =>
+          new Promise<void>((resolve) => {
+            resolveFirst = resolve;
+          }),
+      );
+      const inFlightRef = { current: false };
+      const setSubmitting = vi.fn();
+      const setSubmitError = vi.fn();
+      const onSuccess = vi.fn();
+
+      const firstPromise = dispatchStructuredQuestionAnswer({
+        requestId: "req-1",
+        optionId: "allow",
+        isZh: false,
+        inFlightRef,
+        onAnswer,
+        setSubmitting,
+        setSubmitError,
+        onSuccess,
+      });
+
+      // Rapid duplicate click while first request is still in flight is dropped
+      const duplicateResult = await dispatchStructuredQuestionAnswer({
+        requestId: "req-1",
+        optionId: "allow",
+        isZh: false,
+        inFlightRef,
+        onAnswer,
+        setSubmitting,
+        setSubmitError,
+        onSuccess,
+      });
+      expect(duplicateResult).toBe(false);
+      expect(onAnswer).toHaveBeenCalledTimes(1);
+      expect(onAnswer).toHaveBeenCalledWith("req-1", "allow", undefined);
+
+      resolveFirst();
+      expect(await firstPromise).toBe(true);
+      expect(inFlightRef.current).toBe(false);
+      expect(setSubmitting).toHaveBeenNthCalledWith(1, true);
+      expect(setSubmitting).toHaveBeenLastCalledWith(false);
+      expect(onSuccess).toHaveBeenCalledTimes(1);
+
+      // Free-text submission rejection surfaces error message and releases lock
+      const failingAnswer = vi.fn(async () => {
+        throw new Error("Node offline");
+      });
+      const setSubmitting2 = vi.fn();
+      const setSubmitError2 = vi.fn();
+      const ok = await dispatchStructuredQuestionAnswer({
+        requestId: "req-2",
+        text: "Use staging config",
+        isZh: false,
+        inFlightRef,
+        onAnswer: failingAnswer,
+        setSubmitting: setSubmitting2,
+        setSubmitError: setSubmitError2,
+      });
+      expect(ok).toBe(false);
+      expect(failingAnswer).toHaveBeenCalledWith(
+        "req-2",
+        undefined,
+        "Use staging config",
+      );
+      expect(setSubmitError2).toHaveBeenLastCalledWith("Node offline");
+      expect(inFlightRef.current).toBe(false);
+      expect(setSubmitting2).toHaveBeenLastCalledWith(false);
+    });
+
+    it("renders honest non-spinning NoticeBanners for disconnected, reconciling, and contextResetNotice states", () => {
+      const queryClient = new QueryClient({
+        defaultOptions: { queries: { retry: false } },
+      });
+      const normalMessages: TerminalTranscriptMessage[] = [
+        { id: "u1", role: "user", text: "Check status", at_ms: 1000 },
+        { id: "a1", role: "agent", text: "Service is healthy.", at_ms: 2000 },
+      ];
+
+      // 1. Disconnected with normal agent tail (NOT hidden just because tail isn't a tool-group!)
+      const disconnectedHtml = renderToStaticMarkup(
+        createElement(
+          QueryClientProvider,
+          { client: queryClient },
+          createElement(PrecisionChatPane, {
+            activeThread: baseThread,
+            displayRef: "ODK-401",
+            transcriptMessages: normalMessages,
+            fallbackMessages: [],
+            isLoadingTranscript: false,
+            agentActivity: { busy: false, phase: "idle", startedAtMs: null },
+            structuredSessionStatus: "disconnected",
+            composerValue: "",
+            onComposerChange: () => {},
+            onSend: () => {},
+            onSubmitQuestions: () => {},
+            answeredQuestions: {},
+          }),
+        ),
+      );
+      expect(disconnectedHtml).toContain('data-testid="chat-session-interrupted-banner"');
+      expect(disconnectedHtml).toContain('data-slot="odk-notice-banner"');
+      expect(disconnectedHtml).toContain('data-testid="chat-session-continue-btn"');
+      expect(disconnectedHtml).not.toContain("animate-spin");
+
+      // 2. Reconciling renders clear non-spinning NoticeBanner and hides disconnected banner
+      const reconcilingHtml = renderToStaticMarkup(
+        createElement(
+          QueryClientProvider,
+          { client: queryClient },
+          createElement(PrecisionChatPane, {
+            activeThread: baseThread,
+            displayRef: "ODK-401",
+            transcriptMessages: normalMessages,
+            fallbackMessages: [],
+            isLoadingTranscript: false,
+            agentActivity: { busy: true, phase: "thinking", startedAtMs: 1000 },
+            structuredSessionStatus: "disconnected",
+            reconciling: true,
+            composerValue: "",
+            onComposerChange: () => {},
+            onSend: () => {},
+            onSubmitQuestions: () => {},
+            answeredQuestions: {},
+          }),
+        ),
+      );
+      expect(reconcilingHtml).toContain('data-testid="chat-session-reconciling-banner"');
+      expect(reconcilingHtml).toContain('data-slot="odk-notice-banner"');
+      expect(reconcilingHtml).not.toContain('data-testid="chat-session-interrupted-banner"');
+      expect(reconcilingHtml).not.toContain('data-testid="coss-agent-thinking"');
+      expect(reconcilingHtml).not.toContain("animate-spin");
+
+      // 3. Context reset notice renders NoticeBanner with description & optional dismiss button
+      const contextResetHtml = renderToStaticMarkup(
+        createElement(
+          QueryClientProvider,
+          { client: queryClient },
+          createElement(PrecisionChatPane, {
+            activeThread: baseThread,
+            displayRef: "ODK-401",
+            transcriptMessages: normalMessages,
+            fallbackMessages: [],
+            isLoadingTranscript: false,
+            contextResetNotice:
+              "Previous provider session expired; recent conversation history was replayed into a fresh session.",
+            onDismissContextResetNotice: () => {},
+            composerValue: "",
+            onComposerChange: () => {},
+            onSend: () => {},
+            onSubmitQuestions: () => {},
+            answeredQuestions: {},
+          }),
+        ),
+      );
+      expect(contextResetHtml).toContain('data-testid="chat-context-reset-banner"');
+      expect(contextResetHtml).toContain('data-slot="odk-notice-banner"');
+      expect(contextResetHtml).toContain("Previous provider session expired");
+      expect(contextResetHtml).toContain('data-testid="chat-context-reset-dismiss"');
+      expect(contextResetHtml).not.toContain("animate-spin");
+    });
   });
 });
