@@ -86,6 +86,14 @@ export function CloudWebPublicChrome({
           </div>
           <div className="flex items-center gap-4">
             <a
+              href="https://offdesk.so/discord"
+              target="_blank"
+              rel="noreferrer"
+              className="text-muted-foreground no-underline hover:text-foreground"
+            >
+              Discord
+            </a>
+            <a
               href="https://github.com/zalify/Offdesk"
               target="_blank"
               rel="noreferrer"

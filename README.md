@@ -12,7 +12,7 @@
   <a href="#get-started">Get started</a> ·
   <a href="#design-decisions">Design decisions</a> ·
   <a href="#architecture">Architecture</a> ·
-  <a href="https://github.com/zalify/offdesk/issues">Issues</a>
+  <a href="https://offdesk.so/discord">Discord</a>
 </p>
 
 <p align="center">
@@ -215,4 +215,4 @@ The interface is built with [Coss UI](https://coss.com/ui), an MIT-licensed comp
 
 ## Contributing
 
-Build instructions are in [docs/building.md](docs/building.md), and repository layout, local setup, and tests are in [CONTRIBUTING.md](CONTRIBUTING.md). File bugs and ask questions on [GitHub Issues](https://github.com/zalify/offdesk/issues).
+Build instructions are in [docs/building.md](docs/building.md), and repository layout, local setup, and tests are in [CONTRIBUTING.md](CONTRIBUTING.md). File bugs on [Issues](https://github.com/zalify/offdesk/issues) and ask questions on [Discord](https://offdesk.so/discord).

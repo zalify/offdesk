@@ -41,7 +41,7 @@ const en = {
       signIn: "Sign in",
       signUp: "Sign up",
       community: "Company",
-      support: "Get help",
+      discord: "Discord community",
       madeBy: "Made by Zalify",
       privacy: "Privacy",
       terms: "Terms",

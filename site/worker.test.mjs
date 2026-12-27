@@ -1,6 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync, readdirSync } from "node:fs";
 import worker, {
+  DISCORD_INVITE,
   apkTarget, contentTypeFor, desktopTarget, isSafeSegment, newestAppRelease, newestDesktopRelease, parseRange,
 } from "./worker.js";
 
@@ -580,4 +582,21 @@ test("the Mac install guide is a page of the site, not a release file", async ()
   }
   const other = await worker.fetch(new Request("https://offdesk.so/download/macos"), env);
   assert.equal(other.status, 404);
+});
+
+test("/discord goes to the Discord invite, and nothing links to an invite directly", async () => {
+  const env = { ASSETS: { fetch: async () => new Response("page") } };
+  for (const path of ["/discord", "/discord/"]) {
+    const got = await worker.fetch(new Request(`https://offdesk.so${path}`), env);
+    assert.equal(got.status, 302, path);
+    assert.equal(got.headers.get("location"), DISCORD_INVITE, path);
+  }
+  const legacy = await worker.fetch(new Request("https://offdesk.dev/discord"), env);
+  assert.equal(legacy.headers.get("location"), "https://offdesk.so/discord");
+  const root = new URL("../", import.meta.url);
+  const readmes = readdirSync(root).filter((name) => /^README.*\.md$/.test(name));
+  assert.ok(readmes.length > 1);
+  for (const file of [...readmes, "site/src/components/Footer.astro"]) {
+    assert.doesNotMatch(readFileSync(new URL(file, root), "utf8"), /discord\.gg/, file);
+  }
 });

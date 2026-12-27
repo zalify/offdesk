@@ -44,7 +44,7 @@
 
 このリポジトリのコードは **MIT ライセンス**です（[ライセンス](#ライセンス)）。セルフホストにベンダーのアカウントは不要です。オプションのホスト型 **Offdesk**（[offdesk.so](https://offdesk.so)）は、マネージドなリモートアクセスを提供する別のクローズドソースのサービスです。そのオープンソースのローカルコネクタは暗号化された経路の到達性を確認し、トンネルの障害が続いた場合は自動で再起動します（障害が長引く場合はバックオフします）。
 
-質問、うまくいかなかったセットアップ、ほしい機能などは [GitHub Issues](https://github.com/zalify/offdesk/issues) へどうぞ。
+質問、うまくいかなかったセットアップ、ほしい機能などは[Discord](https://offdesk.so/discord) へどうぞ。
 
 ## ダウンロード
 
@@ -365,7 +365,7 @@ Hub が表示するサインインリンクは、持っている人なら誰で�
 
 ## コミュニティ
 
-質問やセットアップの相談、バグの報告は [GitHub Issues](https://github.com/zalify/offdesk/issues) へどうぞ。
+質問やセットアップの相談は [Discord](https://offdesk.so/discord) へ、バグは GitHub の [issues](https://github.com/zalify/offdesk/issues) へどうぞ。
 
 ## ライセンス
 
