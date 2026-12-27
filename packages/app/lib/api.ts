@@ -557,7 +557,7 @@ export interface DraftShareAsset {
 export interface DraftShare {
   id: string;
   url: string;
-  kind: "draft" | "database";
+  kind: "draft" | "database" | "open_artifact";
   target_id: string;
   target_title: string;
   mode: "snapshot" | "live";
@@ -594,7 +594,7 @@ export async function listDraftShares(targetId?: string): Promise<DraftShare[] |
 }
 
 export const createDraftShare = (payload: {
-  kind: "draft" | "database";
+  kind: "draft" | "database" | "open_artifact";
   target_id: string;
   mode?: "snapshot" | "live";
   view_id?: string;

@@ -65,6 +65,7 @@ import {
 } from "@/components/odk-ui";
 
 import { OpenArtifactTypeIcon } from "./OpenArtifactTypeIcon.web";
+import { ShareControl } from "./draftdb/ShareControl.web";
 import { OutputChatAction, type OutputMade } from "./PrecisionOutputsParts.web";
 import { SlideDeckViewer, useSlideDeck } from "./SlideDeckViewer.web";
 export { OpenArtifactTypeIcon };
@@ -270,6 +271,14 @@ export function OpenArtifactStage({
         actions={
           <>
             <OutputChatAction made={maker} />
+            {session ? (
+              <ShareControl
+                kind="open_artifact"
+                targetId={session.artifact.id}
+                compact={false}
+                size="icon-sm"
+              />
+            ) : null}
             {canAskAgent && session ? (
               <Popover open={askOpen} onOpenChange={setAskOpen}>
                 <PopoverTrigger

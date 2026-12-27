@@ -1158,6 +1158,100 @@
     });
   }
 
+  // --------------------------------------------------------- open artifacts
+
+  function startOpenArtifact(data) {
+    stopPolling();
+    document.body.className = '';
+    var title = data.title || 'Shared Artifact';
+    document.title = title;
+    clear(appEl);
+
+    if (data.artifact_type === 'page' && data.page_url) {
+      var bar = h('header', {
+        style: 'display:flex;align-items:center;justify-content:space-between;padding:10px 16px;border-bottom:1px solid rgba(128,128,128,.2);font-size:13px;'
+      }, [
+        h('strong', { text: title, style: 'overflow:hidden;text-overflow:ellipsis;white-space:nowrap;' }),
+        h('span', { text: 'Shared with Offdesk', style: 'opacity:.6;font-size:12px;flex-shrink:0;margin-left:12px;' })
+      ]);
+      var frame = h('iframe', {
+        src: data.page_url,
+        sandbox: 'allow-scripts allow-forms',
+        referrerpolicy: 'no-referrer',
+        style: 'border:0;width:100%;flex:1;min-height:0;background:#fff;'
+      });
+      var shell = h('div', { style: 'display:flex;flex-direction:column;height:100vh;width:100vw;overflow:hidden;' }, [bar, frame]);
+      appEl.appendChild(shell);
+      return;
+    }
+
+    if (data.artifact_type === 'slides' && Array.isArray(data.slides) && data.slides.length > 0) {
+      var idx = 0;
+      var total = data.slides.length;
+      var counter = h('span', { style: 'font-variant-numeric:tabular-nums;font-size:13px;opacity:.75;' });
+      var prevBtn = h('button', { class: 'btn', type: 'button', text: '← Prev' });
+      var nextBtn = h('button', { class: 'btn', type: 'button', text: 'Next →' });
+      var stage = h('div', {
+        style: 'position:relative;width:min(96vw,1200px);aspect-ratio:16/9;background:#fff;color:#18181b;border-radius:12px;overflow:hidden;box-shadow:0 12px 40px rgba(0,0,0,.14);'
+      });
+      var styleEl = data.css ? h('style', { text: data.css }) : null;
+
+      function renderSlide() {
+        var slide = data.slides[idx] || { html: '' };
+        counter.textContent = (idx + 1) + ' / ' + total;
+        prevBtn.disabled = idx <= 0;
+        nextBtn.disabled = idx >= total - 1;
+        clear(stage);
+        if (styleEl) stage.appendChild(styleEl.cloneNode(true));
+        var wrap = h('div', { style: 'width:100%;height:100%;overflow:auto;' });
+        wrap.innerHTML = window.DOMPurify.sanitize(slide.html || '', { USE_PROFILES: { html: true, svg: true } });
+        stage.appendChild(wrap);
+      }
+
+      prevBtn.addEventListener('click', function () { if (idx > 0) { idx--; renderSlide(); } });
+      nextBtn.addEventListener('click', function () { if (idx < total - 1) { idx++; renderSlide(); } });
+      document.addEventListener('keydown', function (e) {
+        if (e.key === 'ArrowLeft' && idx > 0) { idx--; renderSlide(); }
+        else if ((e.key === 'ArrowRight' || e.key === ' ') && idx < total - 1) { idx++; renderSlide(); }
+      });
+
+      var header = h('header', {
+        style: 'display:flex;align-items:center;justify-content:space-between;width:min(96vw,1200px);margin-bottom:14px;gap:12px;'
+      }, [
+        h('strong', { text: title, style: 'font-size:15px;' }),
+        h('div', { style: 'display:flex;align-items:center;gap:8px;' }, [prevBtn, counter, nextBtn])
+      ]);
+      var deckShell = h('main', {
+        style: 'min-height:100vh;display:flex;flex-direction:column;align-items:center;justify-content:center;padding:24px 16px;'
+      }, [
+        header,
+        stage,
+        h('div', { class: 'footer', style: 'margin-top:16px;', text: 'Shared with Offdesk' })
+      ]);
+      appEl.appendChild(deckShell);
+      renderSlide();
+      return;
+    }
+
+    var body = h('main', { class: 'doc', style: 'max-width:780px;margin:0 auto;padding:32px 20px;' }, [
+      h('h1', { text: title }),
+      data.updated_at ? h('p', { style: 'opacity:.6;font-size:13px;', text: fmtTime(data.updated_at) }) : null
+    ]);
+    if (data.artifact_type === 'docs' && Array.isArray(data.tabs) && data.tabs.length > 0) {
+      data.tabs.forEach(function (tab) {
+        if (data.tabs.length > 1) body.appendChild(h('h2', { text: tab.name || 'Tab' }));
+        var md = window.DOMPurify.sanitize(window.marked.parse(tab.text || ''));
+        var sec = h('section', { class: 'markdown-body' });
+        sec.innerHTML = md;
+        body.appendChild(sec);
+      });
+    } else if (data.excerpt) {
+      body.appendChild(h('p', { text: data.excerpt }));
+    }
+    body.appendChild(h('div', { class: 'footer', style: 'margin-top:36px;', text: 'Shared with Offdesk' }));
+    appEl.appendChild(body);
+  }
+
   // ------------------------------------------------------------------ boot
 
   function boot() {
@@ -1170,6 +1264,7 @@
     getJSON('/data').then(function (data) {
       if (data && data.kind === 'database') startDatabase(data);
       else if (data && data.kind === 'draft') startDraft(data);
+      else if (data && data.kind === 'open_artifact') startOpenArtifact(data);
       else showStatus('Something went wrong', 'This share has an unknown format.');
     }, function (err) { showFailure(err, boot); });
   }
