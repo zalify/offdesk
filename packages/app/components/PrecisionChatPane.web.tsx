@@ -169,6 +169,7 @@ import {
   MenuItem,
   MenuPopup,
   MenuTrigger,
+  NoticeBanner,
   PaneLoading,
   Radio,
   RadioGroup,
@@ -3389,28 +3390,29 @@ export function PrecisionChatPane({
                 if (lastBlock.kind === "tool-group") return true;
                 return lastBlock.message.id.startsWith("hub-error-");
               })() ? (
-              <div
+              <NoticeBanner
+                tone={structuredSessionStatus === "error" ? "danger" : "neutral"}
                 data-testid="chat-session-interrupted-banner"
-                className="flex items-center justify-between gap-3 rounded-xl border border-border-outline bg-surface px-3.5 py-2.5 text-xs text-foreground-secondary"
-              >
-                <span className="min-w-0 flex-1">
-                  {structuredSessionStatus === "error"
+                title={
+                  structuredSessionStatus === "error"
                     ? isZh
                       ? "本轮对话异常中断，可点击继续恢复上下文"
                       : "This turn ended with an error. Continue to resume context."
                     : isZh
                       ? "连接曾断开，本轮未完整结束（上下文已保留）"
-                      : "Session disconnected before this turn finished (context preserved)."}
-                </span>
-                <Button
-                  variant="outline"
-                  size="xs"
-                  data-testid="chat-session-continue-btn"
-                  onClick={() => void onSend(isZh ? "继续" : "Continue")}
-                >
-                  {isZh ? "继续" : "Continue"}
-                </Button>
-              </div>
+                      : "Session disconnected before this turn finished (context preserved)."
+                }
+                actions={
+                  <Button
+                    variant="outline"
+                    size="xs"
+                    data-testid="chat-session-continue-btn"
+                    onClick={() => void onSend(isZh ? "继续" : "Continue")}
+                  >
+                    {isZh ? "继续" : "Continue"}
+                  </Button>
+                }
+              />
             ) : null}
 
             {openBotAsks.length > 0 ? (
