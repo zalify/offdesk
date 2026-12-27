@@ -182,4 +182,41 @@ describe("AgentPortrait SSR rendering", () => {
     expect(approvalHtml).toContain('data-mood="approval"');
     expect(approvalHtml).toContain("odk-avatar-img-approval");
   });
+
+  it("draws an Agent of the glass set as a picture with eyes behind the desk, moving by what it does", () => {
+    const glass = (mood?: "thinking" | "approval") =>
+      renderToStaticMarkup(
+        createElement(AgentPortrait, {
+          agent: { id: "a5", name: "开发助手", status: "idle" },
+          previewSet: "glass",
+          mood,
+        }),
+      );
+    const still = glass();
+    expect(still).toContain('data-avatar="glass:sphere-blue"');
+    expect(still).toContain('data-state="static"');
+    expect(still).toContain("odk-glass-desk");
+    expect(still.match(/odk-glass-eye/g)).toHaveLength(2);
+    expect(still).not.toContain("odk-avatar-head");
+    expect(glass("thinking")).toContain('data-state="working"');
+    expect(glass("approval")).toContain('data-state="asking"');
+
+    // A picked character, and a picture of the Agent's own over any set
+    const picked = renderToStaticMarkup(
+      createElement(AgentPortrait, {
+        agent: { id: "a5", name: "开发助手" },
+        previewSet: "glass",
+        previewGlass: "clover-violet",
+      }),
+    );
+    expect(picked).toContain('data-avatar="glass:clover-violet"');
+    const own = renderToStaticMarkup(
+      createElement(AgentPortrait, {
+        agent: { id: "a5", name: "开发助手" },
+        previewSet: "glass",
+        previewImageUrl: SAMPLE_CUSTOM_PNG,
+      }),
+    );
+    expect(own).toContain('data-avatar="custom"');
+  });
 });

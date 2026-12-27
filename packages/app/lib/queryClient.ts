@@ -40,6 +40,8 @@ export const odkQueryKeys = {
   hubSpaces: () => ["odk", "hub", "spaces"] as const,
   /** Portraits picked for Agents (the `agent.avatars` Hub setting). */
   hubAgentAvatars: () => ["odk", "hub", "agent-avatars"] as const,
+  /** Which set of portraits is in use, and who is who in it (the `agent.avatarSet` Hub setting). */
+  hubAgentAvatarSet: () => ["odk", "hub", "agent-avatar-set"] as const,
   hubBotAsks: () => ["odk", "hub", "bot-asks"] as const,
   /** A thread card's latest reply on an Agent's page, per last activity. */
   threadPreview: (machineId: string, terminalId: string, updatedAt: number) =>

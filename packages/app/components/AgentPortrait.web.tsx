@@ -1,6 +1,12 @@
 import { buildAnimatedAgentAvatarParts } from "@/lib/agentAvatars";
 import { resolveAgentAvatar, useAgentAvatarChoices } from "@/lib/agentAvatarChoice";
+import {
+  resolveGlassAvatar,
+  useAgentAvatarSet,
+  type AgentAvatarSetId,
+} from "@/lib/agentAvatarSets";
 import { cn } from "@/lib/cn";
+import { AgentGlass } from "./AgentGlass.web";
 
 export type AgentPortraitMood = "idle" | "thinking" | "approval" | "static";
 
@@ -35,8 +41,8 @@ export function resolveAgentPortraitMood(
 }
 
 /**
- * An Agent's portrait: the one picked for it, else one chosen from its name and role,
- * paired with a per-Agent background color so Agents sharing a role stay distinct.
+ * An Agent's portrait, in the set of portraits in use (`lib/agentAvatarSets.ts`): the one picked
+ * for it, else one chosen from its name and role. A picture of its own is shown in every set.
  * Fills its parent, which sets the size and the corner radius (`overflow-hidden`).
  */
 export function AgentPortrait({
@@ -45,6 +51,8 @@ export function AgentPortrait({
   preview,
   previewBg,
   previewImageUrl,
+  previewSet,
+  previewGlass,
   className,
 }: {
   agent: AgentPortraitAgent;
@@ -56,17 +64,38 @@ export function AgentPortrait({
   previewBg?: string | null;
   /** A custom avatar image data URL not saved yet, or `null` to preview without custom image. */
   previewImageUrl?: string | null;
+  /** A set of portraits not saved yet. */
+  previewSet?: AgentAvatarSetId;
+  /** A glass character not saved yet: its id, or `null` for the automatic one. */
+  previewGlass?: string | null;
   className?: string;
 }) {
   const choices = useAgentAvatarChoices();
+  const set = useAgentAvatarSet();
   const resolved = resolveAgentAvatar(choices, agent, {
     ...(preview !== undefined ? { avatarId: preview } : {}),
     ...(previewBg !== undefined ? { bg: previewBg } : {}),
     ...(previewImageUrl !== undefined ? { imageUrl: previewImageUrl } : {}),
   });
   const isPreview =
-    preview !== undefined || previewBg !== undefined || previewImageUrl !== undefined;
+    preview !== undefined ||
+    previewBg !== undefined ||
+    previewImageUrl !== undefined ||
+    previewSet !== undefined ||
+    previewGlass !== undefined;
   const effectiveMood = resolveAgentPortraitMood(agent, { isPreview, mood });
+
+  if ((previewSet ?? set.set) === "glass" && !resolved.isCustomImage) {
+    return (
+      <AgentGlass
+        def={resolveGlassAvatar(set, agent, previewGlass)}
+        state={
+          effectiveMood === "thinking" ? "working" : effectiveMood === "approval" ? "asking" : "static"
+        }
+        className={className}
+      />
+    );
+  }
 
   if (effectiveMood === "idle" || effectiveMood === "static") {
     return (

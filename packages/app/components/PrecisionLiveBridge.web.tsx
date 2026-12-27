@@ -122,6 +122,7 @@ import {
   doneThreadIds,
 } from "@/lib/threadForks";
 import { seedAgentAvatarChoices } from "@/lib/agentAvatarChoice";
+import { seedAgentAvatarSet } from "@/lib/agentAvatarSets";
 import {
   buildMentionDispatchPrompt,
   resolveAgentHandle,
@@ -1339,6 +1340,7 @@ export function PrecisionLiveBridge({
         if (listSeededRef.current) return;
         listSeededRef.current = true;
         seedAgentAvatarChoices(res?.settings);
+        seedAgentAvatarSet(res?.settings);
         seedThreadForkLinks(res?.settings);
       })
       .catch(() => {})

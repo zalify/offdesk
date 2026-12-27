@@ -1,5 +1,6 @@
 import type { CSSProperties, ReactNode } from "react";
 import { resolveAgentAvatar, useAgentAvatarChoices } from "@/lib/agentAvatarChoice";
+import { resolveGlassAvatar, useAgentAvatarSet } from "@/lib/agentAvatarSets";
 import { cn } from "@/lib/cn";
 import type { OutputItem } from "@/lib/outputsList";
 import type { AgentPortraitAgent } from "./AgentPortrait.web";
@@ -18,7 +19,12 @@ export function OutputCover({
   agent?: AgentPortraitAgent | null;
 }) {
   const choices = useAgentAvatarChoices();
-  const colour = agent ? resolveAgentAvatar(choices, agent).bg : "#B9BCC4";
+  const set = useAgentAvatarSet();
+  const colour = !agent
+    ? "#B9BCC4"
+    : set.set === "glass"
+      ? resolveGlassAvatar(set, agent).tint
+      : resolveAgentAvatar(choices, agent).bg;
   const plate = { "--c": colour } as CSSProperties;
   const text = item.excerpt?.trim();
 
