@@ -4424,7 +4424,8 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
         const { lists, tiles } = await seen();
         expect(lists, `${slow}`).toHaveLength(1);
         expect(lists[0]).toContain("发布小组");
-        expect(lists[0]).toContain("#123456");
+        // The portraits too: the colour picked for them, or in the glass set the glass itself
+        expect(lists[0]).toContain(AVATAR_SET["agent.avatarSet"] ? "#A6C6E9" : "#123456");
         expect(tiles, `${slow}`).toEqual(["D"]);
         await page.unroute(slow, wait);
       }
