@@ -16,9 +16,11 @@ use offdesk_protocol::{
     AgentEvent, AgentKind, AgentModelInfo, AgentQuestionOption, AgentSessionStatus,
     HeadlessSandboxConfig, LiveAgentSessionSummary, MachineToHub,
 };
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-use tokio::process::{Child, ChildStdin};
 use tokio::sync::mpsc;
+
+use crate::agent_transport::{
+    AgentDaemonClient, AgentSpawnSpec, AgentTransport, ReattachSnapshot, RelayedAgentHandle,
+};
 
 /// initialize/session-new/session-load must answer within this window or the
 /// session fails with an Error event. The npx-wrapped adapters are slow cold:
@@ -31,8 +33,6 @@ const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(150);
 /// keeping `acp_session_id` ready for transparent `session/resume` on the next
 /// prompt.
 const DEFAULT_AGY_IDLE_RELEASE_TIMEOUT: Duration = Duration::from_secs(15 * 60);
-/// Grace window after closing stdin on idle auto-release before force-killing.
-const IDLE_RELEASE_EXIT_GRACE: Duration = Duration::from_secs(2);
 /// Quiet window before an autonomous `agy acp` wakeup (cron/background task
 /// emitting `session/update` without `session/prompt`) settles back to `Idle`.
 const AUTONOMOUS_TURN_IDLE_SETTLE: Duration = Duration::from_secs(20);
@@ -109,6 +109,22 @@ fn agent_kind_key(kind: AgentKind) -> &'static str {
         AgentKind::Antigravity => "antigravity",
         AgentKind::Grok => "grok",
         AgentKind::Kimi => "kimi",
+    }
+}
+
+fn acp_daemon_agent_kind(kind: AgentKind) -> String {
+    format!("acp:{}", agent_kind_key(kind))
+}
+
+fn parse_acp_daemon_agent_kind(raw: &str) -> AgentKind {
+    let trimmed = raw.strip_prefix("acp:").unwrap_or(raw);
+    match trimmed {
+        "claude" => AgentKind::Claude,
+        "codex" => AgentKind::Codex,
+        "antigravity" => AgentKind::Antigravity,
+        "grok" => AgentKind::Grok,
+        "kimi" => AgentKind::Kimi,
+        _ => AgentKind::Antigravity,
     }
 }
 
@@ -204,20 +220,15 @@ pub(crate) enum SessionCommand {
     },
     Cancel,
     Kill,
+    /// Disconnect from `agent-daemon` IPC for node restart/upgrade without
+    /// killing the managed child process or emitting `AgentSessionExited`.
+    Detach,
 }
 
-/// Everything the session actor reacts to: hub commands, child stdout lines,
-/// child exit, handshake watchdogs, idle auto-release ticks, and Swarm updates.
+/// Everything the session actor reacts to: hub commands, handshake watchdogs,
+/// idle auto-release ticks, and Swarm updates.
 enum ActorMsg {
     Command(SessionCommand),
-    Line {
-        generation: u64,
-        line: String,
-    },
-    Eof {
-        generation: u64,
-        reason: String,
-    },
     HandshakeTimeout {
         generation: u64,
         rpc_id: u64,
@@ -274,6 +285,24 @@ impl AcpOutboundBroker {
                 status: AgentSessionStatus::Starting,
                 acp_session_id,
                 last_seq: initial_seq,
+            },
+        );
+    }
+
+    fn record_session_recovered(
+        &mut self,
+        session_id: String,
+        status: AgentSessionStatus,
+        acp_session_id: Option<String>,
+        last_seq: u64,
+    ) {
+        self.live_states.insert(
+            session_id.clone(),
+            LiveAgentSessionSummary {
+                session_id,
+                status,
+                acp_session_id,
+                last_seq,
             },
         );
     }
@@ -348,6 +377,7 @@ pub struct AcpManager {
     sessions: std::sync::Mutex<HashMap<String, AcpSessionHandle>>,
     outbound: mpsc::Sender<MachineToHub>,
     broker: Option<Arc<tokio::sync::Mutex<AcpOutboundBroker>>>,
+    agent_daemon: Option<AgentDaemonClient>,
     agy_idle_release_timeout: Duration,
     agy_swarm_config: crate::agy_acp_swarm::SwarmObserverConfig,
     #[cfg(test)]
@@ -369,6 +399,7 @@ impl AcpManager {
             sessions: std::sync::Mutex::new(HashMap::new()),
             outbound,
             broker: None,
+            agent_daemon: None,
             agy_idle_release_timeout: default_agy_idle_release_timeout(),
             agy_swarm_config: crate::agy_acp_swarm::SwarmObserverConfig::default(),
             #[cfg(test)]
@@ -416,6 +447,15 @@ impl AcpManager {
     /// memory across Hub WS disconnects and replayed automatically when
     /// `attach_hub` is called on reconnect.
     pub fn new_persistent(overrides: HashMap<String, Vec<String>>) -> Arc<Self> {
+        let daemon = crate::agent_transport::agent_daemon_enabled()
+            .then(AgentDaemonClient::new);
+        Self::new_persistent_with_daemon(overrides, daemon)
+    }
+
+    pub(crate) fn new_persistent_with_daemon(
+        overrides: HashMap<String, Vec<String>>,
+        agent_daemon: Option<AgentDaemonClient>,
+    ) -> Arc<Self> {
         let (tx, mut rx) = mpsc::channel::<MachineToHub>(512);
         let broker = Arc::new(tokio::sync::Mutex::new(AcpOutboundBroker::new()));
         let broker_task = broker.clone();
@@ -452,6 +492,7 @@ impl AcpManager {
             sessions: std::sync::Mutex::new(HashMap::new()),
             outbound: tx,
             broker: Some(broker),
+            agent_daemon,
             agy_idle_release_timeout: default_agy_idle_release_timeout(),
             agy_swarm_config: crate::agy_acp_swarm::SwarmObserverConfig::default(),
             #[cfg(test)]
@@ -590,32 +631,38 @@ impl AcpManager {
         };
         if let Some(binary) = direct_binary {
             let handle = match agent_kind {
-                AgentKind::Claude => crate::claude_stream_json::spawn_claude_stream_json_session(
-                    session_id.clone(),
-                    binary,
-                    cwd,
-                    auto_run,
-                    resume_acp_session_id,
-                    requested_model_id,
-                    initial_seq,
-                    env_vars,
-                    system_prompt_extra,
-                    sandbox,
-                    self.outbound.clone(),
-                ),
-                AgentKind::Codex => crate::codex_app_server::spawn_codex_app_server_session(
-                    session_id.clone(),
-                    binary,
-                    cwd,
-                    auto_run,
-                    resume_acp_session_id,
-                    requested_model_id,
-                    initial_seq,
-                    env_vars,
-                    system_prompt_extra,
-                    sandbox,
-                    self.outbound.clone(),
-                ),
+                AgentKind::Claude => {
+                    crate::claude_stream_json::spawn_claude_stream_json_session_with_daemon(
+                        session_id.clone(),
+                        binary,
+                        cwd,
+                        auto_run,
+                        resume_acp_session_id,
+                        requested_model_id,
+                        initial_seq,
+                        env_vars,
+                        system_prompt_extra,
+                        sandbox,
+                        self.agent_daemon.clone(),
+                        self.outbound.clone(),
+                    )
+                }
+                AgentKind::Codex => {
+                    crate::codex_app_server::spawn_codex_app_server_session_with_daemon(
+                        session_id.clone(),
+                        binary,
+                        cwd,
+                        auto_run,
+                        resume_acp_session_id,
+                        requested_model_id,
+                        initial_seq,
+                        env_vars,
+                        system_prompt_extra,
+                        sandbox,
+                        self.agent_daemon.clone(),
+                        self.outbound.clone(),
+                    )
+                }
                 _ => crate::headless_agent::spawn_headless_session(
                     session_id.clone(),
                     agent_kind,
@@ -647,15 +694,22 @@ impl AcpManager {
         let (actor_tx, actor_rx) = mpsc::channel::<ActorMsg>(256);
         let ended = Arc::new(AtomicBool::new(false));
 
-        let process = match spawn_acp_child(
+        let (process, reattach_snapshot) = match spawn_acp_process(
             &session_id,
             agent_kind,
             &argv,
             &cwd,
             &env_vars,
+            auto_run,
+            resume_acp_session_id.as_deref(),
+            requested_model_id.as_deref(),
+            linked_terminal_id.as_deref(),
+            initial_seq,
             1,
-            actor_tx.clone(),
-        ) {
+            self.agent_daemon.as_ref(),
+        )
+        .await
+        {
             Ok(proc) => proc,
             Err(error) => {
                 tracing::error!(
@@ -666,13 +720,7 @@ impl AcpManager {
                 self.emit_event(
                     &session_id,
                     initial_seq.saturating_add(1),
-                    AgentEvent::Error {
-                        message: crate::headless_agent::spawn_error_message(
-                            &argv.join(" "),
-                            &cwd,
-                            &error,
-                        ),
-                    },
+                    AgentEvent::Error { message: error },
                 )
                 .await;
                 let _ = self
@@ -802,6 +850,9 @@ impl AcpManager {
             autonomous_turn_idle_settle,
             stop_grace,
             resume_retry_delay,
+            agent_daemon: self.agent_daemon.clone(),
+            reattach_snapshot,
+            recovered_max_client_rpc_id: 0,
             outbound: self.outbound.clone(),
             self_tx: actor_tx,
             ended: ended.clone(),
@@ -870,12 +921,275 @@ impl AcpManager {
         }
     }
 
-    /// Kill every session (hub connection dropped or machine shutting down).
+    /// Kill every session (hub connection dropped or machine shutting down without daemon).
     pub async fn kill_all(&self) {
         let handles: Vec<AcpSessionHandle> =
             self.sessions.lock().unwrap().drain().map(|(_, h)| h).collect();
         for handle in handles {
             let _ = handle.cmd_tx.send(SessionCommand::Kill).await;
+        }
+    }
+
+    /// Gracefully detach every session from `agent-daemon` IPC before node
+    /// restart/upgrade so managed agent children stay alive, keep spooling
+    /// output, and do not emit `AgentSessionExited`.
+    pub async fn detach_all_for_restart(&self) {
+        let handles: Vec<AcpSessionHandle> =
+            self.sessions.lock().unwrap().drain().map(|(_, h)| h).collect();
+        let ended_flags: Vec<Arc<AtomicBool>> = handles.iter().map(|h| h.ended.clone()).collect();
+        for handle in handles {
+            let _ = handle.cmd_tx.send(SessionCommand::Detach).await;
+        }
+        // Wait briefly for actors to flush final checkpoints and DetachClient RPCs.
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+        while tokio::time::Instant::now() < deadline {
+            if ended_flags.iter().all(|f| f.load(Ordering::Acquire)) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+
+    /// Crash-only startup recovery (Ch 15): list live and recently-exited
+    /// sessions held by `agent-daemon`, reattach the matching driver actor
+    /// starting at `last_hub_seq` + replaying buffered lines + restoring
+    /// pending permission requests, and seed `AcpOutboundBroker::live_states`
+    /// so `ExistingAgentSessions` immediately reports recovered sessions on WS connect.
+    pub async fn recover_from_daemon(&self) -> usize {
+        let Some(daemon) = self.agent_daemon.clone() else {
+            return 0;
+        };
+        let summaries = match daemon.list_sessions_for_recovery().await {
+            Ok(list) => list,
+            Err(err) => {
+                tracing::warn!("agent-daemon recovery listing failed: {err}");
+                return 0;
+            }
+        };
+        let mut recovered = 0usize;
+        for summary in summaries {
+            let sid = summary.meta.session_id.clone();
+            if self.sessions.lock().unwrap().contains_key(&sid) {
+                continue;
+            }
+            let after_seq = summary.meta.acked_spool_seq;
+            let (relayed, snapshot) = match daemon.attach_existing(&sid, after_seq).await {
+                Ok(pair) => pair,
+                Err(err) => {
+                    tracing::warn!(
+                        session_id = %sid,
+                        "failed to reattach recovered agent-daemon session: {err}"
+                    );
+                    continue;
+                }
+            };
+            let linked_terminal_id = snapshot.meta.linked_terminal_id.clone();
+            let initial_status = if !snapshot.pending_requests.is_empty() {
+                AgentSessionStatus::Asked
+            } else if !snapshot.replayed_lines.is_empty() {
+                AgentSessionStatus::Working
+            } else {
+                AgentSessionStatus::Idle
+            };
+
+            if snapshot.meta.exited.is_none() {
+                if let Some(broker) = &self.broker {
+                    broker.lock().await.record_session_recovered(
+                        sid.clone(),
+                        initial_status,
+                        snapshot.meta.acp_session_id.clone(),
+                        snapshot.meta.last_hub_seq,
+                    );
+                }
+            }
+
+            let handle = match snapshot.meta.agent_kind.as_str() {
+                "claude_stream_json" => {
+                    let h = crate::claude_stream_json::reattach_claude_stream_json_session(
+                        relayed,
+                        snapshot,
+                        daemon.clone(),
+                        self.outbound.clone(),
+                    );
+                    AcpSessionHandle {
+                        cmd_tx: h.cmd_tx,
+                        ended: h.ended,
+                        linked_terminal_id,
+                    }
+                }
+                "codex_app_server" => {
+                    let h = crate::codex_app_server::reattach_codex_app_server_session(
+                        relayed,
+                        snapshot,
+                        daemon.clone(),
+                        self.outbound.clone(),
+                    );
+                    AcpSessionHandle {
+                        cmd_tx: h.cmd_tx,
+                        ended: h.ended,
+                        linked_terminal_id,
+                    }
+                }
+                _ => self.spawn_reattached_acp_actor(
+                    relayed,
+                    snapshot,
+                    daemon.clone(),
+                    linked_terminal_id,
+                ),
+            };
+            self.sessions.lock().unwrap().insert(sid, handle);
+            recovered += 1;
+        }
+        recovered
+    }
+
+    fn spawn_reattached_acp_actor(
+        &self,
+        relayed: RelayedAgentHandle,
+        snapshot: ReattachSnapshot,
+        daemon: AgentDaemonClient,
+        linked_terminal_id: Option<String>,
+    ) -> AcpSessionHandle {
+        let meta = &snapshot.meta;
+        let agent_kind = parse_acp_daemon_agent_kind(&meta.agent_kind);
+        let (cmd_tx, cmd_rx) = mpsc::channel::<SessionCommand>(64);
+        let (actor_tx, actor_rx) = mpsc::channel::<ActorMsg>(256);
+        let ended = Arc::new(AtomicBool::new(false));
+
+        {
+            let actor_tx = actor_tx.clone();
+            tokio::spawn(async move {
+                let mut cmd_rx = cmd_rx;
+                while let Some(cmd) = cmd_rx.recv().await {
+                    if actor_tx.send(ActorMsg::Command(cmd)).await.is_err() {
+                        break;
+                    }
+                }
+            });
+        }
+
+        let mut env_vars = HashMap::new();
+        if let Some(ref tid) = linked_terminal_id {
+            env_vars.insert("OFFDESK_TERMINAL_ID".to_string(), tid.clone());
+            env_vars.insert("OFFDESK_SESSION".to_string(), tid.clone());
+        }
+
+        let idle_release_timeout = if agent_kind == AgentKind::Antigravity {
+            Some(self.agy_idle_release_timeout)
+        } else {
+            None
+        };
+
+        #[cfg(test)]
+        let set_model_timeout = self.test_set_model_timeout.unwrap_or(SET_MODEL_TIMEOUT);
+        #[cfg(not(test))]
+        let set_model_timeout = SET_MODEL_TIMEOUT;
+
+        #[cfg(test)]
+        let cancel_timeout = self.test_cancel_timeout.unwrap_or(CANCEL_TIMEOUT);
+        #[cfg(not(test))]
+        let cancel_timeout = CANCEL_TIMEOUT;
+
+        #[cfg(test)]
+        let autonomous_turn_idle_settle = self
+            .test_autonomous_turn_idle_settle
+            .unwrap_or(AUTONOMOUS_TURN_IDLE_SETTLE);
+        #[cfg(not(test))]
+        let autonomous_turn_idle_settle = AUTONOMOUS_TURN_IDLE_SETTLE;
+
+        #[cfg(test)]
+        let stop_grace = self.test_stop_grace.unwrap_or(STOP_GRACE);
+        #[cfg(not(test))]
+        let stop_grace = STOP_GRACE;
+
+        #[cfg(test)]
+        let resume_retry_delay = self.test_resume_retry_delay.unwrap_or(RESUME_RETRY_DELAY);
+        #[cfg(not(test))]
+        let resume_retry_delay = RESUME_RETRY_DELAY;
+
+        let initial_status = if !snapshot.pending_requests.is_empty() {
+            AgentSessionStatus::Asked
+        } else if !snapshot.replayed_lines.is_empty() {
+            AgentSessionStatus::Working
+        } else {
+            AgentSessionStatus::Idle
+        };
+
+        let actor = SessionActor {
+            session_id: meta.session_id.clone(),
+            agent_kind,
+            spawn_argv: meta.argv.clone(),
+            cwd: meta.cwd.clone(),
+            env_vars,
+            system_prompt_extra: None,
+            system_prompt_applied: true,
+            auto_run: meta.auto_run,
+            seq: meta.last_hub_seq,
+            acp_session_id: meta.acp_session_id.clone(),
+            resume_acp_session_id: meta.acp_session_id.clone(),
+            was_resumed_session: false,
+            suppress_updates: false,
+            failed: false,
+            pending_question: None,
+            queued_commands: std::collections::VecDeque::new(),
+            pending: HashMap::new(),
+            next_rpc_id: meta.max_client_rpc_id.saturating_add(1).max(1),
+            supports_load_session: false,
+            supports_session_resume: false,
+            supports_agy_system_prompt_meta: false,
+            advertised_auth_methods: Vec::new(),
+            authenticated: true,
+            mid_session_auth_retried: false,
+            available_models: Vec::new(),
+            current_model_id: meta.current_model_id.clone(),
+            desired_model_id: meta.current_model_id.clone(),
+            supports_models: false,
+            requested_model_id: None,
+            flush_after_set_model: false,
+            retried_empty_catalog: false,
+            retried_transient_resume: false,
+            modes: None,
+            current_status: initial_status,
+            idle_since: None,
+            idle_release_timeout,
+            idle_timer_seq: 0,
+            autonomous_working: false,
+            autonomous_settle_seq: 0,
+            cancel_grace_until: None,
+            cancel_watchdog_seq: 0,
+            provisional_failure_notice: None,
+            idle_released: false,
+            reopening: false,
+            next_generation: 2,
+            process: Some(ChildProcess {
+                generation: 1,
+                transport: AgentTransport::Relayed(relayed),
+            }),
+            active_tool_calls: std::collections::HashSet::new(),
+            in_turn_background_calls: HashMap::new(),
+            swarm_observer: None,
+            swarm_observer_config: self.agy_swarm_config.clone(),
+            swarm_has_active_workers: false,
+            last_swarm_plan_event: None,
+            background_task_tracker: None,
+            set_model_timeout,
+            cancel_timeout,
+            autonomous_turn_idle_settle,
+            stop_grace,
+            resume_retry_delay,
+            agent_daemon: Some(daemon),
+            recovered_max_client_rpc_id: meta.max_client_rpc_id,
+            reattach_snapshot: Some(snapshot),
+            outbound: self.outbound.clone(),
+            self_tx: actor_tx,
+            ended: ended.clone(),
+        };
+        tokio::spawn(actor.run(actor_rx));
+
+        AcpSessionHandle {
+            cmd_tx,
+            ended,
+            linked_terminal_id,
         }
     }
 
@@ -949,20 +1263,66 @@ fn apply_default_session_identity_env(
 /// One running ACP child process owned by [`SessionActor`].
 struct ChildProcess {
     generation: u64,
-    stdin: ChildStdin,
-    child: Child,
-    stderr_tail: crate::agent_io::StderrRingBuffer,
+    transport: AgentTransport,
 }
 
-fn spawn_acp_child(
+#[allow(clippy::too_many_arguments)]
+async fn spawn_acp_process(
     session_id: &str,
     agent_kind: AgentKind,
     argv: &[String],
     cwd: &str,
     env_vars: &HashMap<String, String>,
+    auto_run: bool,
+    acp_session_id: Option<&str>,
+    current_model_id: Option<&str>,
+    linked_terminal_id: Option<&str>,
+    last_hub_seq: u64,
     generation: u64,
-    actor_tx: mpsc::Sender<ActorMsg>,
-) -> std::io::Result<ChildProcess> {
+    agent_daemon: Option<&AgentDaemonClient>,
+) -> Result<(ChildProcess, Option<ReattachSnapshot>), String> {
+    if let Some(daemon) = agent_daemon {
+        let mut env_vec = Vec::with_capacity(env_vars.len() + 3);
+        env_vec.push(("OFFDESK_BOT_SESSION_ID".to_string(), session_id.to_string()));
+        if !env_vars.contains_key("PATH") {
+            if let Some(path) = crate::agent_launch::augmented_user_path() {
+                env_vec.push(("PATH".to_string(), path.to_string_lossy().into_owned()));
+            }
+        }
+        for (k, v) in env_vars {
+            if k == "CLAUDECODE" || k == "CLAUDE_CODE_ENTRYPOINT" {
+                continue;
+            }
+            env_vec.push((k.clone(), v.clone()));
+        }
+        if agent_kind == AgentKind::Antigravity {
+            env_vec.push((
+                "AGY_CLI_DISABLE_AUTO_UPDATE".to_string(),
+                "true".to_string(),
+            ));
+        }
+        let spec = AgentSpawnSpec {
+            session_id: session_id.to_string(),
+            agent_kind: acp_daemon_agent_kind(agent_kind),
+            cwd: cwd.to_string(),
+            argv: argv.to_vec(),
+            env: env_vec,
+            auto_run,
+            acp_session_id: acp_session_id.map(str::to_string),
+            current_model_id: current_model_id.map(str::to_string),
+            linked_terminal_id: linked_terminal_id.map(str::to_string),
+            last_hub_seq,
+        };
+        let (relayed, snapshot, reattached) = daemon.spawn_or_attach(spec, 0).await?;
+        return Ok((
+            ChildProcess {
+                generation,
+                transport: AgentTransport::Relayed(relayed),
+            },
+            reattached.then_some(snapshot),
+        ));
+    }
+
     let mut cmd = tokio::process::Command::new(&argv[0]);
     crate::agent_io::configure_process_group(&mut cmd);
     cmd.args(&argv[1..])
@@ -988,75 +1348,18 @@ fn spawn_acp_child(
     if agent_kind == AgentKind::Antigravity {
         cmd.env("AGY_CLI_DISABLE_AUTO_UPDATE", "true");
     }
-    let mut child = cmd.spawn()?;
-    let stdin = child.stdin.take().expect("stdin was piped");
-    let stdout = child.stdout.take().expect("stdout was piped");
-    let stderr = child.stderr.take().expect("stderr was piped");
+    let child = cmd
+        .spawn()
+        .map_err(|error| crate::headless_agent::spawn_error_message(&argv.join(" "), cwd, &error))?;
+    let transport = AgentTransport::from_direct_child(child)?;
+    Ok((ChildProcess { generation, transport }, None))
+}
 
-    let stderr_tail = crate::agent_io::StderrRingBuffer::default();
-    let stderr_tail_writer = stderr_tail.clone();
-    tokio::spawn(async move {
-        let mut lines = BufReader::new(stderr).lines();
-        while let Ok(Some(line)) = lines.next_line().await {
-            stderr_tail_writer.push_line(&line);
-        }
-    });
-
-    // Reader: child stdout → actor. Bounded ndjson, one JSON-RPC message per line.
-    let sid_for_reader = session_id.to_string();
-    tokio::spawn(async move {
-        let mut reader = BufReader::new(stdout);
-        loop {
-            match crate::agent_io::read_bounded_ndjson_line(
-                &mut reader,
-                crate::agent_io::MAX_NDJSON_LINE_BYTES,
-            )
-            .await
-            {
-                Ok(crate::agent_io::BoundedLine::Line(line)) => {
-                    if actor_tx
-                        .send(ActorMsg::Line { generation, line })
-                        .await
-                        .is_err()
-                    {
-                        return;
-                    }
-                }
-                Ok(crate::agent_io::BoundedLine::Oversized { dropped_bytes }) => {
-                    tracing::warn!(
-                        session_id = %sid_for_reader,
-                        dropped_bytes,
-                        "skipping oversized ACP stdout line exceeding cap"
-                    );
-                }
-                Ok(crate::agent_io::BoundedLine::Eof) => {
-                    let _ = actor_tx
-                        .send(ActorMsg::Eof {
-                            generation,
-                            reason: "agent process closed stdout".to_string(),
-                        })
-                        .await;
-                    return;
-                }
-                Err(error) => {
-                    let _ = actor_tx
-                        .send(ActorMsg::Eof {
-                            generation,
-                            reason: format!("stdout read failed: {error}"),
-                        })
-                        .await;
-                    return;
-                }
-            }
-        }
-    });
-
-    Ok(ChildProcess {
-        generation,
-        stdin,
-        child,
-        stderr_tail,
-    })
+async fn next_acp_line(process: &mut Option<ChildProcess>) -> Option<Result<String, String>> {
+    match process.as_mut() {
+        Some(proc) => proc.transport.next_line().await,
+        None => std::future::pending().await,
+    }
 }
 
 /// What an in-flight JSON-RPC request is waiting for.
@@ -1198,6 +1501,9 @@ struct SessionActor {
     autonomous_turn_idle_settle: Duration,
     stop_grace: Duration,
     resume_retry_delay: Duration,
+    agent_daemon: Option<AgentDaemonClient>,
+    reattach_snapshot: Option<ReattachSnapshot>,
+    recovered_max_client_rpc_id: u64,
     outbound: mpsc::Sender<MachineToHub>,
     self_tx: mpsc::Sender<ActorMsg>,
     ended: Arc<AtomicBool>,
@@ -1205,44 +1511,64 @@ struct SessionActor {
 
 impl SessionActor {
     async fn run(mut self, mut rx: mpsc::Receiver<ActorMsg>) {
-        self.begin().await;
-        while let Some(msg) = rx.recv().await {
-            match msg {
-                ActorMsg::Command(cmd) => self.handle_command(cmd).await,
-                ActorMsg::Line { generation, line } => {
-                    if self.is_current_generation(generation) {
-                        self.handle_line(&line).await;
-                    }
-                }
-                ActorMsg::Eof { generation, reason } => {
-                    if self.is_current_generation(generation) {
-                        self.on_eof(reason).await;
+        if let Some(snapshot) = self.reattach_snapshot.take() {
+            self.apply_reattach_snapshot(snapshot).await;
+            if self.ended.load(Ordering::Acquire) {
+                return;
+            }
+        } else {
+            self.begin().await;
+        }
+        loop {
+            tokio::select! {
+                maybe_msg = rx.recv() => {
+                    let Some(msg) = maybe_msg else {
                         break;
+                    };
+                    match msg {
+                        ActorMsg::Command(SessionCommand::Detach) => {
+                            self.detach_for_restart().await;
+                            return;
+                        }
+                        ActorMsg::Command(cmd) => self.handle_command(cmd).await,
+                        ActorMsg::HandshakeTimeout { generation, rpc_id } => {
+                            if self.is_current_generation(generation) {
+                                self.on_handshake_timeout(rpc_id).await;
+                            }
+                        }
+                        ActorMsg::SetModelTimeout { generation, rpc_id } => {
+                            if self.is_current_generation(generation) {
+                                self.on_set_model_timeout(rpc_id).await;
+                            }
+                        }
+                        ActorMsg::CancelTimeout { generation, seq } => {
+                            if self.is_current_generation(generation) {
+                                self.on_cancel_timeout(seq).await;
+                            }
+                        }
+                        ActorMsg::ResumeRetry { generation } => {
+                            if self.is_current_generation(generation) {
+                                self.on_resume_retry().await;
+                            }
+                        }
+                        ActorMsg::IdleCheck(timer_seq) => self.on_idle_check(timer_seq).await,
+                        ActorMsg::AutonomousIdleSettle(seq) => self.on_autonomous_idle_settle(seq).await,
+                        ActorMsg::SwarmUpdate(snapshot) => self.on_swarm_update(snapshot).await,
                     }
                 }
-                ActorMsg::HandshakeTimeout { generation, rpc_id } => {
-                    if self.is_current_generation(generation) {
-                        self.on_handshake_timeout(rpc_id).await;
+                maybe_line = next_acp_line(&mut self.process), if self.process.is_some() => {
+                    match maybe_line {
+                        Some(Ok(line)) => self.handle_line(&line).await,
+                        Some(Err(reason)) => {
+                            self.on_eof(reason).await;
+                            break;
+                        }
+                        None => {
+                            self.on_eof("agent process closed stdout".to_string()).await;
+                            break;
+                        }
                     }
                 }
-                ActorMsg::SetModelTimeout { generation, rpc_id } => {
-                    if self.is_current_generation(generation) {
-                        self.on_set_model_timeout(rpc_id).await;
-                    }
-                }
-                ActorMsg::CancelTimeout { generation, seq } => {
-                    if self.is_current_generation(generation) {
-                        self.on_cancel_timeout(seq).await;
-                    }
-                }
-                ActorMsg::ResumeRetry { generation } => {
-                    if self.is_current_generation(generation) {
-                        self.on_resume_retry().await;
-                    }
-                }
-                ActorMsg::IdleCheck(timer_seq) => self.on_idle_check(timer_seq).await,
-                ActorMsg::AutonomousIdleSettle(seq) => self.on_autonomous_idle_settle(seq).await,
-                ActorMsg::SwarmUpdate(snapshot) => self.on_swarm_update(snapshot).await,
             }
             if self.ended.load(Ordering::Acquire) {
                 break;
@@ -1251,7 +1577,80 @@ impl SessionActor {
         self.stop_swarm_observer();
         // Never leave the agent or its process group running past its session.
         if let Some(mut proc) = self.process.take() {
-            crate::agent_io::kill_process_group(&mut proc.child).await;
+            let _ = proc.transport.kill().await;
+        }
+    }
+
+    async fn apply_reattach_snapshot(&mut self, snapshot: ReattachSnapshot) {
+        if let Some(ref init_raw) = snapshot.meta.initialize_response {
+            if let Ok(val) = serde_json::from_str::<Value>(init_raw) {
+                if let Some(result) = val.get("result") {
+                    self.adopt_initialize_capabilities(result);
+                }
+            }
+        }
+        if let Some(ref start_raw) = snapshot.meta.session_start_response {
+            if let Ok(val) = serde_json::from_str::<Value>(start_raw) {
+                if let Some(result) = val.get("result") {
+                    self.adopt_session_config(result, true);
+                    if self.acp_session_id.is_none() {
+                        self.acp_session_id = result
+                            .get("sessionId")
+                            .and_then(Value::as_str)
+                            .map(str::to_string);
+                    }
+                }
+            }
+        }
+        if self.acp_session_id.is_some() {
+            self.start_swarm_observer();
+        }
+        for line in &snapshot.replayed_lines {
+            self.handle_line(line).await;
+        }
+        for req in &snapshot.pending_requests {
+            if req.get("method").and_then(Value::as_str) == Some("session/request_permission") {
+                if let Some(rpc_id) = req.get("id").cloned() {
+                    let request_id = rpc_id_string(&rpc_id);
+                    if self.pending_question.as_ref().map(|(id, _)| id.as_str())
+                        != Some(request_id.as_str())
+                    {
+                        self.pending_question = Some((request_id, rpc_id));
+                        self.current_status = AgentSessionStatus::Asked;
+                        self.clear_idle_timer();
+                    }
+                }
+            }
+        }
+        if let Some(reason) = snapshot.meta.exited {
+            self.on_eof(reason).await;
+        } else {
+            self.maybe_arm_idle_timer();
+        }
+    }
+
+    async fn detach_for_restart(&mut self) {
+        self.stop_swarm_observer();
+        self.clear_idle_timer();
+        self.checkpoint_daemon().await;
+        if let Some(mut proc) = self.process.take() {
+            let _ = proc.transport.detach().await;
+        }
+        self.ended.store(true, Ordering::Release);
+    }
+
+    async fn checkpoint_daemon(&self) {
+        if let Some(ref proc) = self.process {
+            if proc.transport.is_relayed() {
+                let _ = proc
+                    .transport
+                    .checkpoint(
+                        self.seq,
+                        self.acp_session_id.as_deref(),
+                        self.current_model_id.as_deref(),
+                    )
+                    .await;
+            }
         }
     }
 
@@ -1276,18 +1675,34 @@ impl SessionActor {
         .await;
     }
 
-    async fn try_write_message_raw(&mut self, value: &Value) -> Result<(), (std::io::Error, String)> {
+    async fn try_write_message_raw(&mut self, value: &Value) -> Result<(), (String, String)> {
         let Some(proc) = self.process.as_mut() else {
             return Ok(());
         };
-        let mut line = serde_json::to_vec(value).expect("JSON-RPC messages serialize");
-        line.push(b'\n');
-        if let Err(error) = proc.stdin.write_all(&line).await {
-            let tail = proc.stderr_tail.snapshot();
+        let line = serde_json::to_vec(value).expect("JSON-RPC messages serialize");
+        if let Err(error) = proc.transport.write_line(&line).await {
+            let tail = proc.transport.stderr_snapshot();
             return Err((error, tail));
         }
-        if let Err(error) = proc.stdin.flush().await {
-            let tail = proc.stderr_tail.snapshot();
+        Ok(())
+    }
+
+    async fn try_write_answer_raw(
+        &mut self,
+        request_id: &str,
+        value: &Value,
+    ) -> Result<(), (String, String)> {
+        let Some(proc) = self.process.as_mut() else {
+            return Ok(());
+        };
+        let line = serde_json::to_vec(value).expect("JSON-RPC messages serialize");
+        let res = if proc.transport.is_relayed() {
+            proc.transport.write_answer_line(request_id, &line).await
+        } else {
+            proc.transport.write_line(&line).await
+        };
+        if let Err(error) = res {
+            let tail = proc.transport.stderr_snapshot();
             return Err((error, tail));
         }
         Ok(())
@@ -1445,7 +1860,7 @@ impl SessionActor {
                 SessionCommand::Cancel => {
                     self.cancel_grace_until = Some(tokio::time::Instant::now() + self.stop_grace);
                 }
-                SessionCommand::Answer { .. } | SessionCommand::Kill => {}
+                SessionCommand::Answer { .. } | SessionCommand::Kill | SessionCommand::Detach => {}
             }
             return;
         }
@@ -1538,11 +1953,14 @@ impl SessionActor {
                 if let Some((request_id, rpc_id)) = self.pending_question.take() {
                     had_question = true;
                     let _ = self
-                        .try_write_message_raw(&json!({
-                            "jsonrpc": "2.0",
-                            "id": rpc_id,
-                            "result": {"outcome": {"outcome": "cancelled"}},
-                        }))
+                        .try_write_answer_raw(
+                            &request_id,
+                            &json!({
+                                "jsonrpc": "2.0",
+                                "id": rpc_id,
+                                "result": {"outcome": {"outcome": "cancelled"}},
+                            }),
+                        )
                         .await;
                     self.emit_event(AgentEvent::QuestionResolved { request_id })
                         .await;
@@ -1569,6 +1987,7 @@ impl SessionActor {
                 }
             }
             SessionCommand::Kill => self.kill_child().await,
+            SessionCommand::Detach => self.detach_for_restart().await,
         }
     }
 
@@ -1600,17 +2019,20 @@ impl SessionActor {
     async fn kill_child(&mut self) {
         // Unblock a parked permission request so the agent's own teardown
         // path can run before we kill it.
-        if let Some((_, rpc_id)) = self.pending_question.take() {
+        if let Some((request_id, rpc_id)) = self.pending_question.take() {
             let _ = self
-                .try_write_message_raw(&json!({
-                    "jsonrpc": "2.0",
-                    "id": rpc_id,
-                    "result": {"outcome": {"outcome": "cancelled"}},
-                }))
+                .try_write_answer_raw(
+                    &request_id,
+                    &json!({
+                        "jsonrpc": "2.0",
+                        "id": rpc_id,
+                        "result": {"outcome": {"outcome": "cancelled"}},
+                    }),
+                )
                 .await;
         }
         if let Some(proc) = self.process.as_mut() {
-            crate::agent_io::kill_process_group(&mut proc.child).await;
+            let _ = proc.transport.kill().await;
         }
     }
 
@@ -1794,11 +2216,14 @@ impl SessionActor {
             }
         };
         if let Err((error, stderr_tail)) = self
-            .try_write_message_raw(&json!({
-                "jsonrpc": "2.0",
-                "id": rpc_id,
-                "result": {"outcome": outcome},
-            }))
+            .try_write_answer_raw(
+                &request_id,
+                &json!({
+                    "jsonrpc": "2.0",
+                    "id": rpc_id,
+                    "result": {"outcome": outcome},
+                }),
+            )
             .await
         {
             self.emit_event(AgentEvent::QuestionResolved { request_id })
@@ -2082,12 +2507,16 @@ impl SessionActor {
                 Some(option_id) => json!({"outcome": "selected", "optionId": option_id}),
                 None => json!({"outcome": "cancelled"}),
             };
+            let req_id = rpc_id_string(&rpc_id);
             let _ = self
-                .write_message(&json!({
-                    "jsonrpc": "2.0",
-                    "id": rpc_id,
-                    "result": {"outcome": outcome},
-                }))
+                .try_write_answer_raw(
+                    &req_id,
+                    &json!({
+                        "jsonrpc": "2.0",
+                        "id": rpc_id,
+                        "result": {"outcome": outcome},
+                    }),
+                )
                 .await;
             return;
         }
@@ -2127,8 +2556,27 @@ impl SessionActor {
     }
 
     async fn handle_response(&mut self, id: u64, message: &Value) {
-        let Some(kind) = self.pending.remove(&id) else {
-            return;
+        let kind = match self.pending.remove(&id) {
+            Some(kind) => kind,
+            None => {
+                // Recover completion of a `session/prompt` RPC sent prior to a
+                // node restart/reattach via `agent-daemon`.
+                let is_recovered_prompt_resp = id <= self.recovered_max_client_rpc_id
+                    && (message
+                        .get("result")
+                        .and_then(|r| r.get("stopReason"))
+                        .and_then(Value::as_str)
+                        .is_some()
+                        || (message.get("error").is_some()
+                            && self.current_status == AgentSessionStatus::Working));
+                if is_recovered_prompt_resp {
+                    PendingRpc::Prompt {
+                        wire_text: String::new(),
+                    }
+                } else {
+                    return;
+                }
+            }
         };
         if let Some(error) = message.get("error") {
             let err_info = parse_rpc_error(error);
@@ -2205,6 +2653,7 @@ impl SessionActor {
                         current_model_id: self.current_model_id.clone(),
                     })
                     .await;
+                self.checkpoint_daemon().await;
                 self.start_swarm_observer();
                 self.apply_requested_model_then_flush().await;
                 self.maybe_arm_idle_timer();
@@ -2271,6 +2720,7 @@ impl SessionActor {
                             current_model_id: self.current_model_id.clone(),
                         })
                         .await;
+                    self.checkpoint_daemon().await;
                     self.start_swarm_observer();
                     self.apply_requested_model_then_flush().await;
                     self.maybe_arm_idle_timer();
@@ -2333,6 +2783,7 @@ impl SessionActor {
                         current_model_id: Some(model_id),
                     })
                     .await;
+                self.checkpoint_daemon().await;
                 if self.flush_after_set_model {
                     self.flush_after_set_model = false;
                     self.flush_queued_commands().await;
@@ -2995,22 +3446,20 @@ impl SessionActor {
             self.was_resumed_session = false;
             self.system_prompt_applied = false;
         }
-        let Some(proc) = self.process.take() else {
+        let Some(mut proc) = self.process.take() else {
             return;
         };
-        let ChildProcess {
-            stdin, mut child, ..
-        } = proc;
-        drop(stdin);
         tokio::spawn(async move {
-            if force_kill
-                || tokio::time::timeout(IDLE_RELEASE_EXIT_GRACE, child.wait())
-                    .await
-                    .is_err()
-            {
-                crate::agent_io::kill_process_group(&mut child).await;
-                let _ = child.wait().await;
+            if !force_kill {
+                if let AgentTransport::Direct(ref mut h) = proc.transport {
+                    h.close_stdin();
+                    let _ = tokio::time::timeout(Duration::from_secs(2), async {
+                        while h.next_line().await.is_some() {}
+                    })
+                    .await;
+                }
             }
+            let _ = proc.transport.kill().await;
         });
     }
 
@@ -3034,26 +3483,33 @@ impl SessionActor {
 
         let generation = self.next_generation;
         self.next_generation += 1;
-        match spawn_acp_child(
+        let linked_terminal_id = self
+            .env_vars
+            .get("OFFDESK_TERMINAL_ID")
+            .or_else(|| self.env_vars.get("OFFDESK_SESSION"))
+            .map(String::as_str);
+        match spawn_acp_process(
             &self.session_id,
             self.agent_kind,
             &self.spawn_argv,
             &self.cwd,
             &self.env_vars,
+            self.auto_run,
+            self.resume_acp_session_id.as_deref(),
+            self.desired_model_id.as_deref(),
+            linked_terminal_id,
+            self.seq,
             generation,
-            self.self_tx.clone(),
-        ) {
-            Ok(proc) => {
+            self.agent_daemon.as_ref(),
+        )
+        .await
+        {
+            Ok((proc, _)) => {
                 self.process = Some(proc);
                 self.begin().await;
             }
-            Err(error) => {
+            Err(msg) => {
                 self.reopening = false;
-                let msg = crate::headless_agent::spawn_error_message(
-                    &self.spawn_argv.join(" "),
-                    &self.cwd,
-                    &error,
-                );
                 self.fail(msg).await;
                 self.on_eof("respawn failed".to_string()).await;
             }
@@ -3083,7 +3539,7 @@ impl SessionActor {
         self.emit_event(AgentEvent::Error { message }).await;
         self.send_status(AgentSessionStatus::Error).await;
         if let Some(proc) = self.process.as_mut() {
-            crate::agent_io::kill_process_group(&mut proc.child).await;
+            let _ = proc.transport.kill().await;
         }
     }
 
@@ -3094,23 +3550,22 @@ impl SessionActor {
         self.stop_swarm_observer();
         self.clear_idle_timer();
         self.queued_commands.clear();
-        let (status, stderr_tail) = if let Some(proc) = self.process.as_mut() {
-            let status = proc
-                .child
-                .try_wait()
-                .ok()
-                .flatten()
-                .map(|status| format!(" ({status})"))
-                .unwrap_or_default();
-            let tail = proc.stderr_tail.snapshot();
-            (status, tail)
+        let stderr_tail = if let Some(proc) = self.process.as_mut() {
+            if !proc.transport.is_relayed() {
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+            let tail = proc.transport.stderr_snapshot();
+            if !proc.transport.is_relayed() {
+                let _ = proc.transport.kill().await;
+            }
+            tail
         } else {
-            (String::new(), String::new())
+            String::new()
         };
         let detail = if stderr_tail.is_empty() {
-            format!("{reason}{status}")
+            reason
         } else {
-            format!("{reason}{status}: {stderr_tail}")
+            format!("{reason}: {stderr_tail}")
         };
         let _ = self
             .outbound
@@ -3131,6 +3586,7 @@ impl SessionActor {
                 event,
             })
             .await;
+        self.checkpoint_daemon().await;
     }
 
     async fn send_status(&mut self, status: AgentSessionStatus) {
@@ -3146,6 +3602,7 @@ impl SessionActor {
                 current_model_id: None,
             })
             .await;
+        self.checkpoint_daemon().await;
     }
 }
 
@@ -7521,6 +7978,325 @@ for raw in sys.stdin:
 
         manager.kill("agy-qcancel").await;
         collect_until(&mut rx, |m| matches!(m, MachineToHub::AgentSessionExited { .. })).await;
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn agent_daemon_detach_recover_replays_turn_and_answers_pending_permission() {
+        let root = std::env::temp_dir().join(format!(
+            "offdesk-wave4-e2e-{}",
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+
+        let paths = crate::agent_transport::AgentDaemonPaths {
+            socket_path: root.join("agent-daemon.sock"),
+            lock_path: root.join("agent-daemon.lock"),
+            spool_dir: root.join("agent-spools"),
+        };
+        let daemon_paths = paths.clone();
+        let daemon_task = tokio::spawn(async move {
+            let _ = crate::agent_daemon::run_agent_daemon_with_paths(daemon_paths).await;
+        });
+
+        let client = crate::agent_transport::AgentDaemonClient::with_paths(paths);
+        let mut ready = false;
+        for _ in 0..100 {
+            if client.ping().await.is_ok() {
+                ready = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(ready, "isolated agent-daemon did not become ready");
+
+        let trigger = root.join("continue_after_detach");
+        let script = root.join("mock-acp-e2e.py");
+        std::fs::write(
+            &script,
+            format!(
+                r#"import json, os, sys, time
+
+trigger = {trigger:?}
+sid = "acp-e2e-1"
+
+def send(obj):
+    sys.stdout.write(json.dumps(obj) + "\n")
+    sys.stdout.flush()
+
+pending_prompt_id = None
+
+for raw in sys.stdin:
+    raw = raw.strip()
+    if not raw:
+        continue
+    msg = json.loads(raw)
+    mid = msg.get("id")
+    method = msg.get("method")
+    if method == "initialize":
+        send({{
+            "jsonrpc": "2.0",
+            "id": mid,
+            "result": {{
+                "protocolVersion": 1,
+                "agentCapabilities": {{"loadSession": False}},
+            }},
+        }})
+    elif method == "session/new":
+        send({{
+            "jsonrpc": "2.0",
+            "id": mid,
+            "result": {{
+                "sessionId": sid,
+                "models": {{
+                    "currentModelId": "m1",
+                    "availableModels": [{{"modelId": "m1", "name": "M1"}}],
+                }},
+            }},
+        }})
+    elif method == "session/prompt":
+        pending_prompt_id = mid
+        send({{
+            "jsonrpc": "2.0",
+            "method": "session/update",
+            "params": {{
+                "sessionId": sid,
+                "update": {{
+                    "sessionUpdate": "agent_message_chunk",
+                    "content": {{"type": "text", "text": "part-1-before-detach "}},
+                }},
+            }},
+        }})
+        deadline = time.time() + 10.0
+        while not os.path.exists(trigger) and time.time() < deadline:
+            time.sleep(0.02)
+        send({{
+            "jsonrpc": "2.0",
+            "method": "session/update",
+            "params": {{
+                "sessionId": sid,
+                "update": {{
+                    "sessionUpdate": "agent_message_chunk",
+                    "content": {{"type": "text", "text": "part-2-while-detached "}},
+                }},
+            }},
+        }})
+        send({{
+            "jsonrpc": "2.0",
+            "id": "perm-e2e-1",
+            "method": "session/request_permission",
+            "params": {{
+                "sessionId": sid,
+                "toolCall": {{"toolCallId": "tc-1", "title": "Approve deploy step"}},
+                "options": [
+                    {{"optionId": "allow-once", "name": "Allow", "kind": "allow_once"}},
+                    {{"optionId": "deny", "name": "Deny", "kind": "reject_once"}},
+                ],
+            }},
+        }})
+    elif mid == "perm-e2e-1" and "result" in msg:
+        outcome = msg["result"].get("outcome", {{}})
+        if outcome.get("optionId") == "allow-once":
+            send({{
+                "jsonrpc": "2.0",
+                "method": "session/update",
+                "params": {{
+                    "sessionId": sid,
+                    "update": {{
+                        "sessionUpdate": "agent_message_chunk",
+                        "content": {{"type": "text", "text": "part-3-after-permission"}},
+                    }},
+                }},
+            }})
+        send({{
+            "jsonrpc": "2.0",
+            "id": pending_prompt_id,
+            "result": {{"stopReason": "end_turn"}},
+        }})
+"#,
+                trigger = trigger.to_string_lossy()
+            ),
+        )
+        .unwrap();
+
+        let overrides = HashMap::from([(
+            "kimi".to_string(),
+            vec!["python3".to_string(), script.to_string_lossy().into_owned()],
+        )]);
+
+        // 1. First AcpManager starts the session through agent-daemon and begins a prompt.
+        let mgr1 = AcpManager::new_persistent_with_daemon(overrides.clone(), Some(client.clone()));
+        let (hub_tx1, mut hub_rx1) = mpsc::channel(256);
+        mgr1.attach_hub(hub_tx1).await;
+
+        mgr1.start_session(
+            "e2e-sess-1".to_string(),
+            AgentKind::Kimi,
+            root.to_string_lossy().into_owned(),
+            false,
+            None,
+            None,
+            0,
+            HashMap::new(),
+            None,
+            None,
+        )
+        .await;
+
+        collect_until(&mut hub_rx1, |m| {
+            matches!(
+                m,
+                MachineToHub::AgentSessionUpdate {
+                    status: Some(AgentSessionStatus::Idle),
+                    acp_session_id: Some(ref sid),
+                    ..
+                } if sid == "acp-e2e-1"
+            )
+        })
+        .await;
+
+        mgr1.prompt("e2e-sess-1", "run multi-step task".to_string(), None)
+            .await;
+
+        let before_msgs = collect_until(&mut hub_rx1, |m| {
+            matches!(
+                m,
+                MachineToHub::AgentSessionEvent {
+                    event: AgentEvent::AgentMessageChunk { ref text },
+                    ..
+                } if text == "part-1-before-detach "
+            )
+        })
+        .await;
+        let seq_before_detach = before_msgs
+            .iter()
+            .filter_map(|m| match m {
+                MachineToHub::AgentSessionEvent { seq, .. } => Some(*seq),
+                _ => None,
+            })
+            .max()
+            .expect("expected seq before detach");
+
+        // 2. Simulate node restart: detach cleanly without killing child or emitting AgentSessionExited.
+        mgr1.detach_all_for_restart().await;
+        drop(mgr1);
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        while let Ok(msg) = hub_rx1.try_recv() {
+            assert!(
+                !matches!(msg, MachineToHub::AgentSessionExited { .. }),
+                "detach_all_for_restart must NOT emit AgentSessionExited: {msg:?}"
+            );
+        }
+
+        // 3. While NO AcpManager is attached, trigger the child to emit part-2 + permission request.
+        std::fs::write(&trigger, "go").unwrap();
+        let mut saw_pending = false;
+        for _ in 0..100 {
+            if let Ok(sessions) = client.list_sessions().await {
+                if sessions
+                    .iter()
+                    .any(|s| s.meta.session_id == "e2e-sess-1" && s.pending_request_count == 1)
+                {
+                    saw_pending = true;
+                    break;
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(
+            saw_pending,
+            "detached agent child should have spooled part-2 and pending permission"
+        );
+
+        // 4. Create a BRAND-NEW AcpManager, recover from daemon, and attach a fresh Hub channel.
+        let mgr2 = AcpManager::new_persistent_with_daemon(overrides, Some(client.clone()));
+        let recovered_count = mgr2.recover_from_daemon().await;
+        assert_eq!(recovered_count, 1, "should recover the live detached session");
+
+        let (hub_tx2, mut hub_rx2) = mpsc::channel(256);
+        mgr2.attach_hub(hub_tx2).await;
+
+        let mut saw_existing = false;
+        let mut saw_part2 = false;
+        let mut saw_question = false;
+        let mut part2_seq = 0u64;
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        while !(saw_existing && saw_part2 && saw_question) {
+            let msg = tokio::time::timeout_at(deadline, hub_rx2.recv())
+                .await
+                .expect("timed out waiting for replayed output and pending permission")
+                .expect("hub_rx2 closed");
+            match msg {
+                MachineToHub::ExistingAgentSessions { sessions } => {
+                    if let Some(s) = sessions.iter().find(|s| s.session_id == "e2e-sess-1") {
+                        assert_eq!(s.acp_session_id.as_deref(), Some("acp-e2e-1"));
+                        saw_existing = true;
+                    }
+                }
+                MachineToHub::AgentSessionEvent {
+                    seq,
+                    event: AgentEvent::AgentMessageChunk { text },
+                    ..
+                } if text == "part-2-while-detached " => {
+                    part2_seq = seq;
+                    saw_part2 = true;
+                }
+                MachineToHub::AgentSessionEvent {
+                    event: AgentEvent::Question { request_id, .. },
+                    ..
+                } if request_id == "perm-e2e-1" => {
+                    saw_question = true;
+                }
+                _ => {}
+            }
+        }
+        assert!(
+            part2_seq > seq_before_detach,
+            "recovered seq ({part2_seq}) must continue monotonically past pre-detach seq ({seq_before_detach})"
+        );
+
+        // 5. Answer the recovered pending permission and receive part-3 + TurnEnded seamlessly!
+        mgr2.answer(
+            "e2e-sess-1",
+            "perm-e2e-1".to_string(),
+            Some("allow-once".to_string()),
+            None,
+        )
+        .await;
+
+        let tail_msgs = collect_until(&mut hub_rx2, is_turn_ended).await;
+        let tail_events = events_of(&tail_msgs);
+        assert!(
+            tail_events.iter().any(|(_, ev)| matches!(
+                ev,
+                AgentEvent::QuestionResolved { request_id } if request_id == "perm-e2e-1"
+            )),
+            "expected QuestionResolved: {tail_msgs:?}"
+        );
+        assert!(
+            tail_events.iter().any(|(_, ev)| matches!(
+                ev,
+                AgentEvent::AgentMessageChunk { text } if text == "part-3-after-permission"
+            )),
+            "expected part-3-after-permission: {tail_msgs:?}"
+        );
+        assert!(
+            tail_events.iter().any(|(_, ev)| matches!(
+                ev,
+                AgentEvent::TurnEnded { stop_reason } if stop_reason == "end_turn"
+            )),
+            "expected TurnEnded(end_turn): {tail_msgs:?}"
+        );
+
+        // 6. Explicit kill terminates the child inside agent-daemon and emits AgentSessionExited.
+        mgr2.kill("e2e-sess-1").await;
+        collect_until(&mut hub_rx2, |m| {
+            matches!(m, MachineToHub::AgentSessionExited { .. })
+        })
+        .await;
+
+        daemon_task.abort();
         let _ = std::fs::remove_dir_all(&root);
     }
 }

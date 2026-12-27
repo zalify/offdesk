@@ -1,9 +1,12 @@
 mod acp;
+mod agent_daemon;
 mod agent_io;
+mod agent_transport;
 mod agy_acp_swarm;
 mod bwrap_sandbox;
 mod claude_stream_json;
 mod codex_app_server;
+mod daemon_common;
 mod headless_agent;
 mod kitik_auth;
 mod agent_detect;
@@ -112,6 +115,13 @@ enum Command {
         #[arg(long)]
         socket: Option<std::path::PathBuf>,
     },
+
+    /// Run the standalone persistent structured-agent daemon (or emergency-stop all managed agents)
+    AgentDaemon {
+        /// Emergency kill switch: stop all managed and flock-locked agent sessions and exit
+        #[arg(long, default_value_t = false)]
+        stop_all: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -187,6 +197,22 @@ async fn node_main() {
             let sock = socket.unwrap_or_else(pty_daemon::default_socket_path);
             if let Err(e) = pty_daemon::run_server(&sock) {
                 eprintln!("error: pty-daemon failed: {}", e);
+                std::process::exit(1);
+            }
+        }
+        Some(Command::AgentDaemon { stop_all }) => {
+            if stop_all {
+                match agent_daemon::stop_all_via_daemon().await {
+                    Ok(count) => {
+                        println!("Stopped {count} managed agent session(s).");
+                    }
+                    Err(e) => {
+                        eprintln!("error: agent-daemon --stop-all failed: {}", e);
+                        std::process::exit(1);
+                    }
+                }
+            } else if let Err(e) = agent_daemon::run_agent_daemon().await {
+                eprintln!("error: agent-daemon failed: {}", e);
                 std::process::exit(1);
             }
         }
@@ -520,6 +546,17 @@ async fn run_start(hub_url: Option<String>, name: Option<String>, id: Option<Str
             .unwrap_or_default(),
     );
 
+    // Crash-only structured-agent recovery (Ch 15): reconcile any live or
+    // recently-exited sessions from `agent-daemon` BEFORE connecting to Hub so
+    // `ExistingAgentSessions` reports them immediately on WS auth.
+    let recovered_agents = acp_manager.recover_from_daemon().await;
+    if recovered_agents > 0 {
+        tracing::info!(
+            "Recovered {} structured agent session(s) from agent-daemon",
+            recovered_agents
+        );
+    }
+
     // Agents' hooks and reports come in on the agent socket; each hub connection
     // passes them on while it's up
     let (agent_signals, _) = tokio::sync::broadcast::channel(256);
@@ -564,7 +601,11 @@ async fn run_start(hub_url: Option<String>, name: Option<String>, id: Option<Str
         }
     }
     agent_browser.shutdown().await;
-    acp_manager.kill_all().await;
+    if agent_transport::agent_daemon_enabled() {
+        acp_manager.detach_all_for_restart().await;
+    } else {
+        acp_manager.kill_all().await;
+    }
 }
 
 async fn shutdown_signal() {

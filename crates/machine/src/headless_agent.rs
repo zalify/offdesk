@@ -181,7 +181,7 @@ impl HeadlessActor {
                 SessionCommand::Answer { .. } | SessionCommand::Cancel => {
                     // Nothing running right now.
                 }
-                SessionCommand::Kill => {
+                SessionCommand::Kill | SessionCommand::Detach => {
                     break;
                 }
             }
@@ -249,7 +249,7 @@ impl HeadlessActor {
                                     .await;
                                 return false;
                             }
-                            Some(SessionCommand::Kill) | None => {
+                            Some(SessionCommand::Kill | SessionCommand::Detach) | None => {
                                 return true;
                             }
                             Some(SessionCommand::SetModel { model_id }) => {
@@ -344,7 +344,7 @@ impl HeadlessActor {
                             let _ = child.kill().await;
                             break;
                         }
-                        Some(SessionCommand::Kill) | None => {
+                        Some(SessionCommand::Kill | SessionCommand::Detach) | None => {
                             killed = true;
                             let _ = child.kill().await;
                             break;
