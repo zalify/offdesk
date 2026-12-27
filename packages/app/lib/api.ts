@@ -1771,6 +1771,8 @@ export const createBotSession = (
     space_id?: string;
     handle?: string;
     persistent?: boolean;
+    bot?: boolean;
+    external_ref?: string;
   },
 ) =>
   request<BotSessionInfo>(

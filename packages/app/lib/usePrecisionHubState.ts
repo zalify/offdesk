@@ -2774,6 +2774,9 @@ export function usePrecisionHubState({
           ? `${options.taskRef} · ${agent.name}`
           : `${agent.name} · ${isZh ? "新对话" : "New chat"}`);
       const label = sanitizeAgentStartLabel(rawLabel) ?? agent.name;
+      const externalRef = sanitizeAgentStartLabel(
+        options?.externalRef ?? options?.taskRef,
+      );
 
       let initialPrompt: string | undefined;
       const userPrompt = options?.initialPrompt?.trim() ?? "";
@@ -2810,6 +2813,8 @@ export function usePrecisionHubState({
         model_id: structuredModelId,
         device_id: deviceId,
         space_id: agent.spaceId ?? undefined,
+        bot: true,
+        ...(externalRef ? { external_ref: externalRef } : {}),
       });
 
       const link = {
@@ -2895,10 +2900,14 @@ export function usePrecisionHubState({
       );
 
       if (initialPrompt?.trim()) {
-        void promptBotSession(targetMachineId, session.id, {
-          text: initialPrompt.trim(),
-          device_id: deviceId,
-        }).catch(() => {});
+        try {
+          await promptBotSession(targetMachineId, session.id, {
+            text: initialPrompt.trim(),
+            device_id: deviceId,
+          });
+        } catch {
+          // Best-effort initial prompt dispatch; session is already created & open.
+        }
       }
 
       if (!options?.background) setActiveThreadId(session.id);

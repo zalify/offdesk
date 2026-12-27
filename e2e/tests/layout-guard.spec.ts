@@ -614,10 +614,10 @@ async function setupCloudMocks(page: Page, delayMs: (teamId: string | null) => n
 
 /** The Hub starting Agents (`POST /api/agent-runs`), which takes a moment, or refusing while `online` is false. */
 async function mockAgentStarts(page: Page) {
-  const hub = { online: true, starts: [] as { external_ref?: string }[] };
+  const hub = { online: true, starts: [] as { external_ref?: string; label?: string; prompt?: string; bot?: boolean }[] };
   await page.route("**/api/agent-runs", async (route) => {
     if (route.request().method() !== "POST") return route.fallback();
-    const body = route.request().postDataJSON() as { external_ref?: string; label: string; cwd: string };
+    const body = route.request().postDataJSON() as { external_ref?: string; label: string; cwd: string; prompt?: string; bot?: boolean };
     hub.starts.push(body);
     await new Promise((resolve) => setTimeout(resolve, 400));
     if (!hub.online) {
@@ -632,6 +632,56 @@ async function mockAgentStarts(page: Page) {
         run: { id: "run-new", machine_id: "m1", terminal_id: "term-new", agent: "claude", status: "starting", external_ref: body.external_ref, started_at_ms: now, updated_at_ms: now },
       }),
     });
+  });
+  await page.route(/\/api\/machines\/[^/]+\/agent-sessions$/, async (route) => {
+    if (route.request().method() !== "POST") return route.fallback();
+    const body = route.request().postDataJSON() as {
+      agent_kind?: string;
+      cwd: string;
+      title?: string;
+      bot?: boolean;
+      external_ref?: string;
+      space_id?: string;
+    };
+    const entry: { external_ref?: string; label?: string; prompt?: string; bot?: boolean } = {
+      label: body.title,
+      bot: body.bot ?? true,
+      external_ref: body.external_ref,
+    };
+    hub.starts.push(entry);
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    if (!hub.online) {
+      return route.fulfill({ status: 503, contentType: "application/json", body: JSON.stringify({ error: "machine offline" }) });
+    }
+    const now = Date.now();
+    return route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({
+        id: "term-new",
+        machine_id: "m1",
+        agent_kind: body.agent_kind ?? "claude",
+        cwd: body.cwd,
+        title: body.title ?? body.cwd,
+        status: "starting",
+        auto_run: true,
+        acp_session_id: null,
+        available_models: [],
+        current_model_id: null,
+        last_event_seq: 0,
+        created_at_ms: now,
+        space_id: body.space_id ?? null,
+      }),
+    });
+  });
+  await page.route(/\/api\/machines\/[^/]+\/agent-sessions\/[^/]+\/prompt$/, async (route) => {
+    if (route.request().method() !== "POST") return route.fallback();
+    const body = route.request().postDataJSON() as { text?: string };
+    const latest = hub.starts[hub.starts.length - 1];
+    if (latest && body?.text) {
+      latest.prompt = body.text;
+    }
+    return route.fulfill({ status: 204, body: "" });
   });
   return hub;
 }
