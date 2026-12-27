@@ -159,6 +159,7 @@ pub(crate) fn spawn_claude_stream_json_session_with_timeouts(
         pending_control_requests: HashMap::new(),
         queued_prompts: VecDeque::new(),
         idle_deadline: None,
+        bg_tasks: ClaudeBackgroundTaskTracker::default(),
     };
     tokio::spawn(actor.run(cmd_rx));
 
@@ -197,6 +198,194 @@ struct TurnParseState {
     saw_turn_end: bool,
 }
 
+/// Tracks live Claude Code background tasks, scheduled wakeups/crons, and in-flight
+/// foreground tool calls so idle-release NEVER kills a child process while async work
+/// (e.g. `run_in_background: true` Bash/Agent subagents, `CronCreate`, `ScheduleWakeup`,
+/// or `system.task_started`) is still running inside it.
+#[derive(Default, Debug)]
+struct ClaudeBackgroundTaskTracker {
+    /// Active background `task_id` / `tool_use_id` values waiting for completion.
+    bg_tasks: HashSet<String>,
+    /// Active recurring `CronCreate` jobs (`CronDelete` decrements).
+    cron_count: usize,
+    /// Pending one-shot `ScheduleWakeup` / `Monitor` waits.
+    pending_wakeups: usize,
+    /// In-flight tool calls in the current turn (cleared on `tool_result` or `result`).
+    active_tool_calls: HashSet<String>,
+}
+
+impl ClaudeBackgroundTaskTracker {
+    fn has_active_work(&self) -> bool {
+        !self.bg_tasks.is_empty()
+            || self.cron_count > 0
+            || self.pending_wakeups > 0
+            || !self.active_tool_calls.is_empty()
+    }
+
+    fn clear_all(&mut self) {
+        self.bg_tasks.clear();
+        self.cron_count = 0;
+        self.pending_wakeups = 0;
+        self.active_tool_calls.clear();
+    }
+
+    fn clear_in_flight_tools(&mut self) {
+        self.active_tool_calls.clear();
+    }
+
+    fn on_autonomous_turn_started(&mut self) {
+        if self.pending_wakeups > 0 {
+            self.pending_wakeups -= 1;
+        }
+    }
+
+    fn observe_emitted_event(&mut self, event: &AgentEvent) {
+        match event {
+            AgentEvent::ToolCall { tool_call_id, .. } => {
+                self.active_tool_calls.insert(tool_call_id.clone());
+            }
+            AgentEvent::ToolCallUpdate {
+                tool_call_id,
+                status,
+                ..
+            } => {
+                let done = status
+                    .as_deref()
+                    .is_some_and(|s| matches!(s, "completed" | "error" | "failed" | "cancelled"));
+                if done {
+                    self.active_tool_calls.remove(tool_call_id);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn observe_frame(&mut self, value: &Value) {
+        let kind = value.get("type").and_then(Value::as_str).unwrap_or("");
+        match kind {
+            "system" => {
+                let subtype = value.get("subtype").and_then(Value::as_str).unwrap_or("");
+                match subtype {
+                    "task_started" => {
+                        if let Some(id) = value.get("task_id").and_then(Value::as_str) {
+                            if !id.is_empty() {
+                                self.bg_tasks.insert(id.to_string());
+                            }
+                        }
+                        if let Some(id) = value.get("tool_use_id").and_then(Value::as_str) {
+                            if !id.is_empty() {
+                                self.bg_tasks.insert(id.to_string());
+                            }
+                        }
+                    }
+                    "task_notification" => {
+                        if let Some(id) = value.get("task_id").and_then(Value::as_str) {
+                            self.bg_tasks.remove(id);
+                        }
+                        if let Some(id) = value.get("tool_use_id").and_then(Value::as_str) {
+                            self.bg_tasks.remove(id);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            "assistant" => {
+                if let Some(blocks) = value
+                    .get("message")
+                    .and_then(|m| m.get("content"))
+                    .and_then(Value::as_array)
+                {
+                    for block in blocks {
+                        if block.get("type").and_then(Value::as_str) != Some("tool_use") {
+                            continue;
+                        }
+                        let name = block.get("name").and_then(Value::as_str).unwrap_or("");
+                        let id = block.get("id").and_then(Value::as_str).unwrap_or("");
+                        let input = block.get("input");
+                        let run_in_background = input
+                            .and_then(|i| i.get("run_in_background"))
+                            .and_then(Value::as_bool)
+                            .unwrap_or(false);
+                        if run_in_background && !id.is_empty() {
+                            self.bg_tasks.insert(id.to_string());
+                        }
+                        match name {
+                            "CronCreate" => {
+                                self.cron_count = self.cron_count.saturating_add(1);
+                            }
+                            "CronDelete" => {
+                                self.cron_count = self.cron_count.saturating_sub(1);
+                            }
+                            "ScheduleWakeup" | "Monitor" => {
+                                self.pending_wakeups = self.pending_wakeups.saturating_add(1);
+                            }
+                            "TaskStop" => {
+                                if let Some(tid) = input
+                                    .and_then(|i| i.get("task_id"))
+                                    .and_then(Value::as_str)
+                                {
+                                    self.bg_tasks.remove(tid);
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+            }
+            "user" => {
+                if let Some(text) = value
+                    .get("message")
+                    .and_then(|m| m.get("content"))
+                    .and_then(Value::as_str)
+                {
+                    if text.contains("<task-notification>") {
+                        if let Some(tid) = extract_xml_tag(text, "task-id") {
+                            self.bg_tasks.remove(tid);
+                        }
+                        if let Some(uid) = extract_xml_tag(text, "tool-use-id") {
+                            self.bg_tasks.remove(uid);
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn extract_xml_tag<'a>(text: &'a str, tag: &str) -> Option<&'a str> {
+    let open = format!("<{tag}>");
+    let close = format!("</{tag}>");
+    let start = text.find(&open)? + open.len();
+    let end = text[start..].find(&close)?;
+    let inner = text[start..start + end].trim();
+    (!inner.is_empty()).then_some(inner)
+}
+
+fn frame_indicates_autonomous_turn(value: &Value, kind: &str) -> bool {
+    match kind {
+        "stream_event" | "assistant" => true,
+        "user" => {
+            let content = value.get("message").and_then(|m| m.get("content"));
+            if let Some(text) = content.and_then(Value::as_str) {
+                text.contains("<task-notification>")
+            } else {
+                content.and_then(Value::as_array).is_some_and(|arr| {
+                    arr.iter()
+                        .any(|b| b.get("type").and_then(Value::as_str) == Some("tool_result"))
+                })
+            }
+        }
+        "system" => {
+            let subtype = value.get("subtype").and_then(Value::as_str).unwrap_or("");
+            matches!(subtype, "task_notification" | "compact_boundary")
+                || (subtype == "status"
+                    && value.get("status").and_then(Value::as_str) == Some("compacting"))
+        }
+        _ => false,
+    }
+}
+
 struct ClaudeStreamJsonActor {
     session_id: String,
     binary: String,
@@ -222,6 +411,7 @@ struct ClaudeStreamJsonActor {
     pending_control_requests: HashMap<String, OutgoingControlKind>,
     queued_prompts: VecDeque<(String, Option<String>)>,
     idle_deadline: Option<Instant>,
+    bg_tasks: ClaudeBackgroundTaskTracker,
 }
 
 impl ClaudeStreamJsonActor {
@@ -631,7 +821,21 @@ impl ClaudeStreamJsonActor {
 
     async fn handle_idle_release(&mut self) {
         self.idle_deadline = None;
-        if self.active_turn || self.pending_permission.is_some() || self.live.is_none() {
+        if self.active_turn
+            || self.pending_permission.is_some()
+            || self.live.is_none()
+            || self.bg_tasks.has_active_work()
+        {
+            if self.bg_tasks.has_active_work() {
+                tracing::debug!(
+                    session_id = %self.session_id,
+                    bg_tasks = self.bg_tasks.bg_tasks.len(),
+                    crons = self.bg_tasks.cron_count,
+                    wakeups = self.bg_tasks.pending_wakeups,
+                    active_tools = self.bg_tasks.active_tool_calls.len(),
+                    "skipping claude stream-json idle release while background work is active"
+                );
+            }
             return;
         }
         tracing::info!(
@@ -647,6 +851,7 @@ impl ClaudeStreamJsonActor {
             return;
         };
         self.idle_deadline = None;
+        self.bg_tasks.clear_all();
         self.pending_control_requests.clear();
 
         let mut child = live.child;
@@ -722,6 +927,30 @@ impl ClaudeStreamJsonActor {
         }
 
         let kind = value.get("type").and_then(Value::as_str).unwrap_or("");
+        self.bg_tasks.observe_frame(&value);
+
+        // Any autonomous turn woken inside the live Claude process (e.g. a background
+        // subagent or background Bash `<task-notification>`, scheduled wakeup, or
+        // compaction) MUST cancel any stale idle timer and mark the session Working so
+        // `handle_idle_release` never kills the child mid-execution.
+        if !self.active_turn && frame_indicates_autonomous_turn(&value, kind) {
+            tracing::info!(
+                session_id = %self.session_id,
+                kind = %kind,
+                "autonomous claude stream-json turn detected; cancelling idle release and marking Working"
+            );
+            self.active_turn = true;
+            self.idle_deadline = None;
+            self.turn_state = TurnParseState::default();
+            self.bg_tasks.on_autonomous_turn_started();
+            self.send_update(Some(AgentSessionStatus::Working), new_sid.take(), None)
+                .await;
+        } else if self.idle_deadline.is_some() {
+            // Any live stdout traffic refreshes (or disarms, if bg work is now active)
+            // the idle release countdown so an active child is never killed prematurely.
+            self.arm_idle_timer();
+        }
+
         match kind {
             "control_request" => {
                 if let Some(sid) = new_sid {
@@ -787,6 +1016,7 @@ impl ClaudeStreamJsonActor {
         let events = parse_claude_stream_events(&value, &mut self.turn_state, self.pending_cancel.is_some());
         let mut saw_result = false;
         for event in events {
+            self.bg_tasks.observe_emitted_event(&event);
             if matches!(event, AgentEvent::TurnEnded { .. }) {
                 self.turn_state.saw_turn_end = true;
                 saw_result = true;
@@ -807,6 +1037,7 @@ impl ClaudeStreamJsonActor {
             self.active_turn = false;
             self.active_turn_permit = None;
             self.pending_cancel = None;
+            self.bg_tasks.clear_in_flight_tools();
             if let Some(pending) = self.pending_permission.take() {
                 self.emit(AgentEvent::QuestionResolved {
                     request_id: pending.request_id,
@@ -1127,6 +1358,7 @@ impl ClaudeStreamJsonActor {
 
     async fn stop_live_process(&mut self, force_kill: bool) {
         self.idle_deadline = None;
+        self.bg_tasks.clear_all();
         self.pending_control_requests.clear();
         let Some(mut live) = self.live.take() else {
             return;
@@ -1150,6 +1382,13 @@ impl ClaudeStreamJsonActor {
     }
 
     fn arm_idle_timer(&mut self) {
+        if self.active_turn
+            || self.pending_permission.is_some()
+            || self.bg_tasks.has_active_work()
+        {
+            self.idle_deadline = None;
+            return;
+        }
         self.idle_deadline = Some(Instant::now() + self.idle_release_timeout);
     }
 
@@ -2712,6 +2951,7 @@ log({"event": "eof_exit"})
             pending_control_requests: HashMap::new(),
             queued_prompts: VecDeque::new(),
             idle_deadline: None,
+            bg_tasks: ClaudeBackgroundTaskTracker::default(),
         };
 
         let args = actor.build_claude_args();
@@ -2791,6 +3031,7 @@ log({"event": "eof_exit"})
             pending_control_requests: HashMap::new(),
             queued_prompts: VecDeque::new(),
             idle_deadline: None,
+            bg_tasks: ClaudeBackgroundTaskTracker::default(),
         };
 
         let out = actor.redact(
@@ -2817,5 +3058,143 @@ log({"event": "eof_exit"})
         assert!(!sys.contains("OFFDESK_SANDBOX_SCOPE_TYPE"));
         assert!(!sys.contains("OFFDESK_SANDBOX_PARTITION_KEY"));
         assert!(!sys.contains("OFFDESK_KITIK_AUTH_LOCK_FILE"));
+    }
+
+    #[tokio::test]
+    async fn autonomous_task_notification_cancels_stale_idle_timer_and_marks_working() {
+        let (tx, mut rx) = mpsc::channel(32);
+        let mut actor = ClaudeStreamJsonActor {
+            session_id: "s-auto".to_string(),
+            binary: "/usr/local/bin/claude".to_string(),
+            cwd: "/tmp".to_string(),
+            auto_run: true,
+            cli_session_id: Some("cli-1".to_string()),
+            model_id: None,
+            seq: 0,
+            env_vars: HashMap::new(),
+            system_prompt_extra: None,
+            sandbox: None,
+            idle_release_timeout: Duration::from_secs(60),
+            interrupt_grace: DEFAULT_INTERRUPT_GRACE,
+            outbound: tx,
+            ended: Arc::new(AtomicBool::new(false)),
+            live: None,
+            active_turn: false,
+            active_turn_permit: None,
+            pending_permission: None,
+            pending_cancel: None,
+            turn_state: TurnParseState::default(),
+            next_control_req_id: 1,
+            pending_control_requests: HashMap::new(),
+            queued_prompts: VecDeque::new(),
+            idle_deadline: Some(Instant::now() + Duration::from_secs(5)),
+            bg_tasks: ClaudeBackgroundTaskTracker::default(),
+        };
+
+        // Background subagent completes while actor had a stale idle_deadline armed.
+        let notif = json!({
+            "type": "user",
+            "message": {
+                "role": "user",
+                "content": "<task-notification><task-id>bg-1</task-id><tool-use-id>toolu_bg1</tool-use-id><status>completed</status></task-notification>"
+            }
+        });
+        actor.handle_stdout_line(&notif.to_string()).await;
+        assert!(actor.active_turn, "autonomous wakeup must promote active_turn");
+        assert!(
+            actor.idle_deadline.is_none(),
+            "stale idle_deadline must be cancelled immediately on autonomous wakeup"
+        );
+
+        let update = rx.try_recv().expect("Working status update");
+        assert!(matches!(
+            update,
+            MachineToHub::AgentSessionUpdate {
+                status: Some(AgentSessionStatus::Working),
+                ..
+            }
+        ));
+
+        // Tool call emitted during autonomous turn keeps active_turn=true & idle_deadline=None.
+        let tool_use = json!({
+            "type": "assistant",
+            "message": {
+                "role": "assistant",
+                "content": [{"type": "tool_use", "id": "toolu_cmd1", "name": "Bash", "input": {"command": "echo hi"}}]
+            }
+        });
+        actor.handle_stdout_line(&tool_use.to_string()).await;
+        assert!(actor.active_turn);
+        assert!(actor.idle_deadline.is_none());
+        assert!(actor.bg_tasks.active_tool_calls.contains("toolu_cmd1"));
+
+        // When result arrives, active_turn returns to false and status returns to Idle.
+        let result_frame = json!({
+            "type": "result",
+            "subtype": "success",
+            "is_error": false,
+            "stop_reason": "end_turn"
+        });
+        actor.handle_stdout_line(&result_frame.to_string()).await;
+        assert!(!actor.active_turn);
+        assert!(actor.bg_tasks.active_tool_calls.is_empty());
+    }
+
+    #[test]
+    fn background_tasks_and_crons_suppress_idle_timer_until_completed() {
+        let mut tracker = ClaudeBackgroundTaskTracker::default();
+        assert!(!tracker.has_active_work());
+
+        // 1. run_in_background: true tool_use suppresses idle release
+        tracker.observe_frame(&json!({
+            "type": "assistant",
+            "message": {
+                "role": "assistant",
+                "content": [{
+                    "type": "tool_use",
+                    "id": "toolu_bg_bash",
+                    "name": "Bash",
+                    "input": {"command": "sleep 600", "run_in_background": true}
+                }]
+            }
+        }));
+        assert!(tracker.has_active_work());
+
+        // 2. system task_started also tracks task_id
+        tracker.observe_frame(&json!({
+            "type": "system",
+            "subtype": "task_started",
+            "task_id": "task-42",
+            "tool_use_id": "toolu_bg_bash"
+        }));
+        assert!(tracker.has_active_work());
+
+        // 3. XML <task-notification> clears both task-id and tool-use-id
+        tracker.observe_frame(&json!({
+            "type": "user",
+            "message": {
+                "role": "user",
+                "content": "<task-notification>\n<task-id>task-42</task-id>\n<tool-use-id>toolu_bg_bash</tool-use-id>\n</task-notification>"
+            }
+        }));
+        assert!(!tracker.has_active_work());
+
+        // 4. CronCreate / CronDelete lifecycle
+        tracker.observe_frame(&json!({
+            "type": "assistant",
+            "message": {
+                "role": "assistant",
+                "content": [{"type": "tool_use", "id": "toolu_cron1", "name": "CronCreate", "input": {}}]
+            }
+        }));
+        assert!(tracker.has_active_work());
+        tracker.observe_frame(&json!({
+            "type": "assistant",
+            "message": {
+                "role": "assistant",
+                "content": [{"type": "tool_use", "id": "toolu_cron_del", "name": "CronDelete", "input": {}}]
+            }
+        }));
+        assert!(!tracker.has_active_work());
     }
 }

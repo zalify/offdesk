@@ -403,6 +403,9 @@ impl CodexAppServerActor {
                 maybe_line = recv_server_line(&mut self.server), if self.server.is_some() => {
                     match maybe_line {
                         Some(Some(line)) => {
+                            // Any live output from Codex refreshes the idle countdown so
+                            // autonomous/background work is never killed by a stale timer.
+                            idle_armed = false;
                             self.handle_line(&line).await;
                         }
                         Some(None) | None => {
@@ -1321,14 +1324,25 @@ impl CodexAppServerActor {
     async fn handle_notification(&mut self, method: &str, params: &Value) {
         match method {
             "turn/started" => {
-                if let Some(turn_id) = extract_turn_id(params) {
-                    if let Some(ref mut turn) = self.active_turn {
-                        if turn.turn_id.is_none() {
-                            turn.turn_id = Some(turn_id);
-                        }
+                let turn_id = extract_turn_id(params);
+                if let Some(ref mut turn) = self.active_turn {
+                    if turn.turn_id.is_none() {
+                        turn.turn_id = turn_id;
                     }
-                    self.maybe_send_deferred_interrupt().await;
+                } else {
+                    tracing::info!(
+                        session_id = %self.session_id,
+                        turn_id = ?turn_id,
+                        "autonomous codex turn/started detected; marking Working"
+                    );
+                    self.active_turn = Some(ActiveTurnState {
+                        turn_id,
+                        ..ActiveTurnState::default()
+                    });
+                    self.send_update(Some(AgentSessionStatus::Working), None, None)
+                        .await;
                 }
+                self.maybe_send_deferred_interrupt().await;
             }
             "item/agentMessage/delta"
             | "item/message/delta"
@@ -3474,5 +3488,48 @@ log({"event": "exit"})
         let out = actor.redact("tid=term-codex-uuid-9876 key=codex-secret-token".to_string());
         assert!(out.contains("term-codex-uuid-9876"));
         assert!(out.contains("[REDACTED:SECRET_TOKEN]"));
+    }
+
+    #[tokio::test]
+    async fn autonomous_turn_started_promotes_active_turn_and_marks_working() {
+        let (tx, mut rx) = mpsc::channel(16);
+        let mut actor = CodexAppServerActor {
+            session_id: "s-codex-auto".to_string(),
+            binary: "codex".to_string(),
+            cwd: "/tmp".to_string(),
+            auto_run: true,
+            thread_id: Some("thread-1".to_string()),
+            current_model_spec: None,
+            current_model: None,
+            current_effort: None,
+            seq: 0,
+            env_vars: HashMap::new(),
+            system_prompt_extra: None,
+            sandbox: None,
+            idle_release_timeout: DEFAULT_IDLE_RELEASE_TIMEOUT,
+            outbound: tx,
+            ended: Arc::new(AtomicBool::new(false)),
+            server: None,
+            active_turn: None,
+            pending_approvals: HashMap::new(),
+            queued_prompts: VecDeque::new(),
+            initial_ready_emitted: true,
+        };
+
+        actor
+            .handle_notification("turn/started", &json!({ "turnId": "turn-auto-1" }))
+            .await;
+        assert_eq!(
+            actor.active_turn.as_ref().and_then(|t| t.turn_id.as_deref()),
+            Some("turn-auto-1")
+        );
+        let update = rx.try_recv().expect("Working status update");
+        assert!(matches!(
+            update,
+            MachineToHub::AgentSessionUpdate {
+                status: Some(AgentSessionStatus::Working),
+                ..
+            }
+        ));
     }
 }
