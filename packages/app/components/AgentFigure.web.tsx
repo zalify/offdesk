@@ -1,7 +1,9 @@
 import type { ReactNode } from "react";
 import { buildAnimatedAgentAvatarParts } from "@/lib/agentAvatars";
 import { resolveAgentAvatar, useAgentAvatarChoices } from "@/lib/agentAvatarChoice";
+import { resolveGlassAvatar, useAgentAvatarSet } from "@/lib/agentAvatarSets";
 import { cn } from "@/lib/cn";
+import { AgentGlass } from "./AgentGlass.web";
 import { WorkingHands, type AgentPortraitAgent } from "./AgentPortrait.web";
 import type { ConversationAgentBrand } from "./PrecisionAgentIcon.web";
 
@@ -27,6 +29,7 @@ export function AgentFigure({
   className?: string;
 }) {
   const choices = useAgentAvatarChoices();
+  const set = useAgentAvatarSet();
   const resolved = agent ? resolveAgentAvatar(choices, agent) : null;
   const plate = cn("flex size-full items-end justify-center overflow-hidden rounded-[10px]", className);
   if (resolved?.isCustomImage) {
@@ -41,6 +44,24 @@ export function AgentFigure({
             pose === "working" && "odk-avatar-img-thinking",
             pose === "asking" && "odk-avatar-img-approval",
           )}
+        />
+      </span>
+    );
+  }
+  if (agent && resolved && set.set === "glass") {
+    const def = resolveGlassAvatar(set, agent);
+    return (
+      // The glass fills the plate's width; what is above and below the plate is cut off, and the
+      // bar comes to lie at its lower edge
+      <span
+        data-pose={pose}
+        className={cn(plate, "relative block")}
+        style={{ backgroundColor: def.bg }}
+      >
+        <AgentGlass
+          def={def}
+          state={pose}
+          className="absolute inset-x-0 top-1/2 -translate-y-[54%]"
         />
       </span>
     );

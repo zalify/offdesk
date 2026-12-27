@@ -304,6 +304,15 @@ export function agentAvatarSrc(avatar: AgentAvatarDef, bg?: string | null): stri
 }
 
 /** ASCII keywords match whole words only, so "pm" does not match "development". */
+/** The portrait whose line of work an Agent's name or role names, if any. */
+export function agentAvatarByRole(name: string, role?: string | null): AgentAvatarDef | null {
+  const text = `${name} ${role ?? ""}`.toLowerCase();
+  for (const avatar of AGENT_AVATARS) {
+    if (avatar.keywords.some((keyword) => matches(text, keyword))) return avatar;
+  }
+  return null;
+}
+
 function matches(text: string, keyword: string): boolean {
   if (!/^[a-z0-9-]+$/.test(keyword)) return text.includes(keyword);
   return new RegExp(`(^|[^a-z0-9])${keyword}`).test(text);
@@ -314,10 +323,8 @@ function matches(text: string, keyword: string): boolean {
  * does, else a stable pick from its name, so the same Agent looks the same on every device.
  */
 export function autoAgentAvatar(name: string, role?: string | null): AgentAvatarDef {
-  const text = `${name} ${role ?? ""}`.toLowerCase();
-  for (const avatar of AGENT_AVATARS) {
-    if (avatar.keywords.some((keyword) => matches(text, keyword))) return avatar;
-  }
+  const byRole = agentAvatarByRole(name, role);
+  if (byRole) return byRole;
   let hash = 0;
   for (const ch of name.trim().toLowerCase()) {
     hash = (hash * 31 + (ch.codePointAt(0) ?? 0)) >>> 0;

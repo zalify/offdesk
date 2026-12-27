@@ -59,6 +59,8 @@ export const enUS: LocaleMessages = {
   "settings.appearanceLight": "Light",
   "settings.appearanceDark": "Dark",
   "settings.accentTheme": "Accent Theme",
+  "settings.agentAvatarSet": "Agent portraits",
+  "settings.agentAvatarSetHint": "Changes every agent at once; pick an agent's own character in its profile",
   "settings.terminalAlwaysDark": "Always use dark terminal surface",
   "settings.terminalAlwaysDarkHint": "Keep high-contrast dark terminal surface in Light mode",
   "settings.sidebarHoverSwitch": "Switch on hover",
