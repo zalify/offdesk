@@ -19,46 +19,42 @@ When `$OFFDESK_TERMINAL_ID` is set, you are running inside an **Offdesk** termin
 
 ## When to use which command
 
-- **Interactive UI wireframes, prototypes, dashboards, visual explainers & playgrounds** → `offdesk artifact` *(aliases: `offdesk art`, `offdesk wireframe`)*
+- **All rich / visual / interactive / editable Artifacts** (slides, UI designs, design systems, whiteboards, formula sheets, data dashboards, collaborative docs, motion videos, interactive HTML/SVG pages & wireframes) → `offdesk oa` *(1-command HTML/SVG shortcut: `offdesk artifact push`)*
 - **Actionable personal or follow-up tasks** (has a checkbox / due date / priority) → `offdesk task`
-- **Thoughts, notes, snippets, or rich markdown reports** (with images, diagrams, charts, or embedded tables) → `offdesk memo` / `offdesk note` *(alias: `offdesk draft`)*
-- **Multi-row structured datasets with typed columns** (standalone or embedded inside a Note) → `offdesk db`
+- **Everyday Markdown notes, reports, plans & quick memos** (fast text/code/mermaid/embedded tables) → `offdesk note` / `offdesk memo` *(alias: `offdesk draft`)*
+- **Structured multi-row business ledgers with typed columns, views & filters** (standalone or embedded inside a Note) → `offdesk db`
 - **Live coding-agent execution status / blockers** (not personal reminders) → `offdesk run`
 
-### 1. Interactive Artifacts, Wireframes & Prototypes → `offdesk artifact` *(aliases: `art`, `wireframe`)*
-When the user asks for UI wireframes, interactive prototypes, dashboards, visual explainers, SVG diagrams, or playgrounds, write a **self-contained HTML file** (inline CSS + vanilla JS, **zero external CDN dependencies** so it renders fast & offline everywhere) and push it to the live side-by-side **Artifact Stage**:
+### 1. Unified Open Artifacts (Slides, Design, Whiteboard, Sheets, Data, Docs, Motion, Interactive Pages & Wireframes) → `offdesk oa` & `offdesk artifact`
+Offdesk uses **Open Artifacts** as its single unified Artifact engine for every visual, interactive, or structured deliverable:
+- **Interactive HTML/SVG wireframes, prototypes, playgrounds & visual explainers** → `offdesk artifact push` *(aliases: `offdesk art`, `offdesk wireframe`, `offdesk oa push-page`)* creates/updates a native Open Artifact `page` by default (self-contained HTML with inline CSS + vanilla JS, **zero external CDN dependencies**):
 ```bash
 offdesk artifact push ./wireframe.html --title "Checkout Wireframe"
-# Re-run with the same title or --id to iterate v2 / v3 in-place (auto hot-reloads + saves history):
-offdesk artifact push ./wireframe.html --id <id>
+# Re-run with the same title or --id oa_... to iterate v2 / v3 in-place (live-reloads + saves history):
+offdesk artifact push ./wireframe.html --id <oa_id>
 # Or live-reload on every file save:
 offdesk artifact watch ./wireframe.html --title "Checkout Wireframe"
-offdesk artifact ls
-offdesk artifact open <id>             # focus/open in Artifact Stage on desktop & mobile
-offdesk artifact share <id>            # create a live public /s/... link (only when user asks)
+offdesk artifact ls                    # lists Open Artifacts (and any legacy #artifact drafts)
+offdesk artifact share <oa_id>         # create a public read-only /s/... link (only when user asks)
 ```
-- **Interactive feedback bridge**: Inside HTML artifacts, call `window.offdesk.sendPrompt("Use layout B with sticky header")` on buttons/choices so user clicks send structured feedback straight back into this terminal! (Also supports `window.offdesk.notify("Saved")`; runtime JS errors automatically surface a "Send Error to Terminal" button.)
-- Supports `.html`/`.htm`, `.svg`, and `.mmd`/`.mermaid` (auto-detected or via `--type html|svg|mermaid`); automatically tagged `#artifact`.
-- **One deliverable = one doc.** Every doc is also uploaded to the user's Offdesk docs list, and a push or write under a *new* title makes a *new* doc there. To rename, extend, or turn a note you already wrote into an artifact (e.g. a plan that now gets a wireframe), update the same id: `offdesk artifact push ./plan.html --id <id> --title "Plan & wireframe"` or `offdesk note edit <id> --title "…"`. Never re-create it under a changed title.
-
-### 1b. Rich Editable Open Artifacts (Slides, UI Design, Design System, Whiteboard, Sheets, Data Dashboard, Docs, Motion, Interactive Page) → `offdesk oa` *(alias: `offdesk artifact oa`)*
-When creating **slide decks (`slides`, exports native PPTX/PDF)**, **multi-artboard UI designs (`design`)**, **design systems (`design-system`)**, **whiteboards/diagrams (`whiteboard`)**, **formula spreadsheets (`sheets`)**, **data dashboards (`data`)**, **collaborative rich documents (`docs`)**, **motion animations (`motion`)**, or **interactive pages (`page`, supports `window.offdesk.sendPrompt` & `notify`)**, use Offdesk's built-in Open Artifacts engine:
+  - **Interactive feedback bridge**: Inside private HTML `page` artifacts, call `window.offdesk.sendPrompt("Use layout B with sticky header")` on buttons/choices so user clicks send structured feedback straight back into this terminal! (Also supports `window.offdesk.notify("Saved")`. Public `/s/...` shares never expose `window.offdesk`.)
+  - Passing `--type mermaid` / `.mmd`, `--legacy-draft`, or an existing legacy draft `--id` preserves backward compatibility with legacy `#artifact` drafts.
+- **Structured editable artifacts** (`slides` with native PPTX/PDF export, `design`, `design-system`, `whiteboard`, `sheets` with WASM formulas, `data`, `docs`, `motion`):
 ```bash
-# Always read the official authoring guide & schema before authoring a structured type!
+# ALWAYS read the official authoring guide & schema before authoring a structured type!
 offdesk oa guide slides                          # prints official SKILL.md + available reference docs
 offdesk oa guide slides --ref format.md          # prints specific reference / example.json
 offdesk oa create --type slides --title "Q3 Pitch Deck" [--tag sales/q3] [--dir ./my-deck]
-offdesk oa push-page ./demo.html --title "Interactive Comparison" [--tag visual]  # 1-command HTML/SVG -> OA `page`
 offdesk oa ls [--type slides]
 offdesk oa pull <oa_id> ./my-deck                # inspect/edit files locally
 offdesk oa push <oa_id> ./my-deck                # live-reloads open editor in Offdesk
 offdesk oa write <oa_id> project/slides/s1.html --file ./s1.html
 offdesk oa comments <oa_id>                      # read user comments left on the artifact
-offdesk oa share <oa_id> [--mode snapshot|live] [--expires 7d]  # create a read-only public /s/... link (only when user asks)
+offdesk oa share <oa_id> [--mode snapshot|live] [--expires 7d]  # read-only public /s/... link (only when user asks)
 offdesk oa shares [<oa_id>]                      # list active public share links
 offdesk oa unshare <share_id|oa_id>              # revoke share link immediately
 ```
-- Always include the returned `odk://open-artifact/<oa_id>` link in your chat reply so Offdesk renders a clickable card that opens the full interactive editor side-by-side in chat.
+- **One deliverable = one artifact.** Always reuse the same `--id` (or same title) when iterating instead of creating duplicates, and always include the returned `odk://open-artifact/<oa_id>` link in your chat reply so Offdesk renders a clickable card that opens the full interactive editor side-by-side in chat.
 
 ### 2. Tasks → `offdesk task` *(alias: `offdesk todo`)*
 One command and one numbering (`ODK-12`) for every task: the user's to-dos and what Bots took on. It works the same with or without Offdesk Cloud. Name a task by its number, its `odk://task/<id>` link or its id.
@@ -200,7 +196,7 @@ If `offdesk bot whoami` says you are a Bot (exit 1 = you are not; skip this sect
   - **The dispatcher (调度)**: each Space has one manager Bot the user talks to. `offdesk tell "<text>" [--space <name|id>]` (text `-` reads stdin; the user only, not from a Bot terminal) starts it with the text on the first call and queues the text for it afterwards.
   - **经理只派活**: if your dossier says you are the Space's manager (the dispatcher), you only split work, hand it off (`offdesk handoff`, with `--chat main` for a worker you just started; `offdesk bot spawn --name <n> --role "<r>" [--worktree] [--engine claude|codex|antigravity] [--model <id>] [--effort low|medium|high|xhigh]` to start a worker — omitting `--engine`/`--model` inherits your current engine & model automatically), review (`task accept`/`reject`) and report to the user in chat. Don't edit files or run other commands yourself; an Offdesk-started manager can't.
 - **Self model & engine switching (`offdesk bot model`)**: when the user asks you to switch model, reasoning effort, or underlying engine (Claude / Codex / Antigravity), inspect what is installed on your machine with `offdesk bot model --list`, then run `offdesk bot model <model> [--engine claude|codex|antigravity] [--effort low|medium|high|xhigh]`. You can only switch yourself (never another Bot); the switch queues automatically and takes effect as soon as you finish your brief reply (carrying recent context across engines).
-- **Routines (定时任务 — 持久化调度，防重启/休眠丢失)**: **NEVER rely on process-local / in-memory `schedule` or `CronCreate` for daily or recurring tasks** — structured Bot child processes exit on node restarts or idle release and wipe in-memory crons. Always register recurring schedules on the Hub with `offdesk routine add --name <n> --kind remind --daily HH:MM [--weekdays mon-fri] --prompt "<text>"` (or `--every-hours N` / `--every-minutes N`; `--bot` defaults to yourself inside a Bot terminal, prompts up to 4,000 chars, `--prompt -` reads stdin), and inspect/run/remove your own `remind` routines with `offdesk routine list|rm|run|runs`. Hub persists them in SQLite and automatically wakes/resumes you on schedule (arriving as `[Offdesk] 定时提醒「<name>」：`). The owner can also schedule headless `patrol`, `tidy`, and `study` routines. Times use the UTC offset at creation; a run missed by more than its grace window (default 120m) is skipped, never replayed.
+- **Routines (定时任务 — 持久化调度，防重启/休眠丢失)**: **NEVER rely on process-local / in-memory `schedule` or `CronCreate` for daily or recurring tasks** — structured Bot child processes exit on node restarts or idle release and wipe in-memory crons. Always register recurring schedules on the Hub with `offdesk routine add --name <n> --kind remind --daily HH:MM [--weekdays mon-fri] --prompt "<text>"` (or `--every-hours N` / `--every-minutes N`; `--bot` defaults to yourself inside a Bot terminal, prompts up to 4,000 chars, `--prompt -` reads stdin), and inspect/run/remove your own `remind` routines with `offdesk routine list|rm|run|runs`. Hub persists them in SQLite and automatically wakes/resumes you on schedule (arriving as `[Offdesk] 定时提醒「<name>」：`). The user can also schedule headless `patrol`, `tidy`, and `study` routines. Times use the UTC offset at creation; a run missed by more than its grace window (default 120m) is skipped, never replayed.
 
 ### 11. Clone chats (分身对话) → `offdesk chat`
 If your first message starts with `[支线对话]`, you are in a side chat: a branch of another conversation, opened to handle one thing without touching the main one.

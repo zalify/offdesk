@@ -1290,6 +1290,9 @@ enum ArtifactAction {
         /// Save without popping open or focusing the Artifact Stage on connected apps
         #[arg(long)]
         no_open: bool,
+        /// Force writing as a legacy `#artifact` Markdown draft instead of an Open Artifact `page`
+        #[arg(long = "legacy-draft")]
+        legacy_draft: bool,
         /// Machine-readable JSON on stdout
         #[arg(long)]
         json: bool,
@@ -1316,6 +1319,9 @@ enum ArtifactAction {
         /// Project group name (auto-inferred from current directory if omitted)
         #[arg(short, long)]
         project: Option<String>,
+        /// Force writing as a legacy `#artifact` Markdown draft instead of an Open Artifact `page`
+        #[arg(long = "legacy-draft")]
+        legacy_draft: bool,
         /// Poll interval in milliseconds (minimum 100)
         #[arg(long, default_value_t = 300)]
         interval: u64,
@@ -3914,6 +3920,7 @@ async fn run(cli: Cli) -> Result<(), CliError> {
                 project,
                 new,
                 no_open,
+                legacy_draft,
                 json,
             } => {
                 commands::artifact::push(
@@ -3928,6 +3935,7 @@ async fn run(cli: Cli) -> Result<(), CliError> {
                         project,
                         force_new: new,
                         no_open,
+                        legacy_draft,
                         json,
                     },
                 )
@@ -3941,6 +3949,7 @@ async fn run(cli: Cli) -> Result<(), CliError> {
                 tags,
                 space,
                 project,
+                legacy_draft,
                 interval,
             } => {
                 commands::artifact::watch(
@@ -3953,6 +3962,7 @@ async fn run(cli: Cli) -> Result<(), CliError> {
                         tags,
                         space,
                         project,
+                        legacy_draft,
                         interval_ms: interval,
                     },
                 )

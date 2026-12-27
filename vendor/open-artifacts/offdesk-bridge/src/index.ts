@@ -17,6 +17,7 @@ import {
   docFromDisk,
   docToDisk,
   newBlock,
+  parseMarkdown,
   suggestionAsOf,
 } from '@openartifactsai/docs-core';
 import {
@@ -95,6 +96,42 @@ function defaultDocManifest(artifactId: string, title: string): StoredDocManifes
       },
     ],
     enums: [],
+  };
+}
+
+/**
+ * Convert a Markdown document into initial Open Artifacts `docs` files
+ * (`doc/doc.json` + `doc/tabs/t1.json`) right in the browser using
+ * `@openartifactsai/docs-core`'s lenient Markdown parser.
+ */
+export function markdownToDocFiles(opts: {
+  title: string;
+  markdown: string;
+  actor?: HostActor;
+}): Record<string, string> {
+  const title = (opts.title || 'Untitled Doc').trim() || 'Untitled Doc';
+  const manifest = defaultDocManifest('doc', title);
+  let seq = 1;
+  const ids = { take: () => `md.${seq++}` };
+  let blocks: Block[] = [];
+  const raw = (opts.markdown || '').trim();
+  if (raw) {
+    try {
+      blocks = parseMarkdown(raw, ids, {}, {
+        lenient: true,
+        me: opts.actor ? { id: opts.actor.id, name: opts.actor.name } : undefined,
+      });
+    } catch {
+      blocks = [];
+    }
+  }
+  if (blocks.length === 0) {
+    blocks = [newBlock('paragraph', 'init.1')];
+  }
+  const tabDisk = docToDisk({ rev: 1, blocks });
+  return {
+    'doc/doc.json': JSON.stringify(manifest, null, 2) + '\n',
+    'doc/tabs/t1.json': JSON.stringify(tabDisk, null, 2) + '\n',
   };
 }
 
