@@ -25,10 +25,11 @@ export function ChatTimeBreak({ atMs, isZh }: { atMs: number; isZh: boolean }) {
 const ITS_OWN_TAP = "a, button, input, textarea, img, video, summary, [role='button']";
 
 /**
- * A message with what is only sometimes needed: its time, and the actions on it. With a
- * mouse they appear under the message on hover, in the gap to the next one, so nothing
- * moves. On a touch screen a tap on the message shows them and another hides them; a long
- * press still selects text.
+ * A message with a quiet timestamp always visible underneath it, plus optional
+ * per-message actions (e.g. Rewind / Improve) that stay out of the way until asked
+ * for: on desktop they fade in beside the time on hover without shifting layout;
+ * on touch screens a tap on the message reveals them and another hides them (a long
+ * press still selects text).
  */
 export function ChatMessage({
   align,
@@ -42,14 +43,15 @@ export function ChatMessage({
   time?: string;
   timeTitle?: string;
   actions?: React.ReactNode;
-  /** Keep them in view, e.g. while an action runs. */
+  /** Keep actions in view, e.g. while an action runs. */
   pinned?: boolean;
   children: React.ReactNode;
 }) {
   const [tapped, setTapped] = useState(false);
   const pointerRef = useRef("");
   const shown = tapped || pinned;
-  const hasMeta = Boolean(time || actions);
+  const hasActions = Boolean(actions);
+  const hasFooter = Boolean(time || hasActions);
   return (
     <div
       data-slot="chat-message"
@@ -61,7 +63,7 @@ export function ChatMessage({
         pointerRef.current = e.pointerType;
       }}
       onClick={(e) => {
-        if (!hasMeta || e.defaultPrevented) return;
+        if (!hasActions || e.defaultPrevented) return;
         // A trackpad on a tablet taps too: there is no hover style to show them there
         const mouse = pointerRef.current !== "touch" && !window.matchMedia("(pointer: coarse)").matches;
         if (mouse) return;
@@ -71,25 +73,52 @@ export function ChatMessage({
       }}
     >
       {children}
-      {hasMeta ? (
-        <div
-          data-slot="chat-message-meta"
-          data-shown={shown ? "" : undefined}
-          className={cn(
-            "flex items-center gap-1.5 text-[11.5px] text-foreground-muted",
-            align === "end" && "flex-row-reverse",
-            shown
-              ? "min-h-6"
-              : "pointer-events-none pointer-coarse:hidden absolute top-full z-10 h-5 opacity-0 transition-opacity duration-100 group-focus-within/msg:pointer-events-auto group-focus-within/msg:opacity-100 group-hover/msg:pointer-events-auto group-hover/msg:opacity-100",
-          )}
-        >
-          {time ? (
-            <span className="whitespace-nowrap px-0.5 tabular-nums" title={timeTitle}>
+      {hasFooter ? (
+        time ? (
+          <div
+            className={cn(
+              "flex min-h-5 items-center gap-1.5 text-[11px] leading-4 text-foreground-muted/80",
+              align === "end" && "flex-row-reverse",
+            )}
+          >
+            <span
+              data-slot="chat-message-time"
+              className="select-none whitespace-nowrap px-0.5 tabular-nums"
+              title={timeTitle}
+            >
               {time}
             </span>
-          ) : null}
-          {actions}
-        </div>
+            {hasActions ? (
+              <div
+                data-slot="chat-message-meta"
+                data-shown={shown ? "" : undefined}
+                className={cn(
+                  "flex items-center gap-1 text-[11.5px] text-foreground-muted",
+                  align === "end" && "flex-row-reverse",
+                  shown
+                    ? "min-h-6"
+                    : "pointer-events-none pointer-coarse:hidden opacity-0 transition-opacity duration-100 group-focus-within/msg:pointer-events-auto group-focus-within/msg:opacity-100 group-hover/msg:pointer-events-auto group-hover/msg:opacity-100",
+                )}
+              >
+                {actions}
+              </div>
+            ) : null}
+          </div>
+        ) : (
+          <div
+            data-slot="chat-message-meta"
+            data-shown={shown ? "" : undefined}
+            className={cn(
+              "flex items-center gap-1.5 text-[11.5px] text-foreground-muted",
+              align === "end" && "flex-row-reverse",
+              shown
+                ? "min-h-6"
+                : "pointer-events-none pointer-coarse:hidden absolute top-full z-10 h-5 opacity-0 transition-opacity duration-100 group-focus-within/msg:pointer-events-auto group-focus-within/msg:opacity-100 group-hover/msg:pointer-events-auto group-hover/msg:opacity-100",
+            )}
+          >
+            {actions}
+          </div>
+        )
       ) : null}
     </div>
   );

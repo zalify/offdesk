@@ -367,22 +367,26 @@ pub(crate) fn extract_structured_session_messages(
     conn: &Connection,
     session_id: &str,
 ) -> Vec<AgentMessage> {
-    let events = match agent_sessions::events_page(conn, session_id, 0, 2000) {
+    let events = match agent_sessions::events_page_with_timestamps(conn, session_id, 0, 2000) {
         Ok(rows) => rows,
         Err(_) => return Vec::new(),
     };
     let mut messages: Vec<AgentMessage> = Vec::new();
     let mut assistant_buf = String::new();
     let mut assistant_start_seq: Option<u64> = None;
+    let mut assistant_at_ms: Option<i64> = None;
 
-    let flush_assistant = |buf: &mut String, start_seq: &mut Option<u64>, out: &mut Vec<AgentMessage>| {
+    let flush_assistant = |buf: &mut String,
+                           start_seq: &mut Option<u64>,
+                           at_ms: &mut Option<i64>,
+                           out: &mut Vec<AgentMessage>| {
         let trimmed = buf.trim();
         if !trimmed.is_empty() {
             out.push(AgentMessage {
                 id: format!("seq-{}", start_seq.unwrap_or(0)),
                 role: AgentMessageRole::Agent,
                 text: trimmed.to_string(),
-                at_ms: None,
+                at_ms: at_ms.filter(|&t| t > 0),
                 tool_name: None,
                 questions: None,
                 plan: None,
@@ -390,22 +394,28 @@ pub(crate) fn extract_structured_session_messages(
         }
         buf.clear();
         *start_seq = None;
+        *at_ms = None;
     };
 
-    for (seq, raw_json) in events {
+    for (seq, raw_json, created_at_ms) in events {
         let Ok(ev) = serde_json::from_str::<AgentEvent>(&raw_json) else {
             continue;
         };
         match ev {
             AgentEvent::UserMessage { text } => {
-                flush_assistant(&mut assistant_buf, &mut assistant_start_seq, &mut messages);
+                flush_assistant(
+                    &mut assistant_buf,
+                    &mut assistant_start_seq,
+                    &mut assistant_at_ms,
+                    &mut messages,
+                );
                 let trimmed = text.trim();
                 if !trimmed.is_empty() {
                     messages.push(AgentMessage {
                         id: format!("seq-{seq}"),
                         role: AgentMessageRole::User,
                         text: trimmed.to_string(),
-                        at_ms: None,
+                        at_ms: (created_at_ms > 0).then_some(created_at_ms),
                         tool_name: None,
                         questions: None,
                         plan: None,
@@ -416,15 +426,31 @@ pub(crate) fn extract_structured_session_messages(
                 if assistant_start_seq.is_none() {
                     assistant_start_seq = Some(seq);
                 }
+                if created_at_ms > 0 {
+                    assistant_at_ms = Some(created_at_ms);
+                }
                 assistant_buf.push_str(&text);
             }
             AgentEvent::TurnEnded { .. } => {
-                flush_assistant(&mut assistant_buf, &mut assistant_start_seq, &mut messages);
+                if created_at_ms > 0 && assistant_at_ms.is_none() {
+                    assistant_at_ms = Some(created_at_ms);
+                }
+                flush_assistant(
+                    &mut assistant_buf,
+                    &mut assistant_start_seq,
+                    &mut assistant_at_ms,
+                    &mut messages,
+                );
             }
             _ => {}
         }
     }
-    flush_assistant(&mut assistant_buf, &mut assistant_start_seq, &mut messages);
+    flush_assistant(
+        &mut assistant_buf,
+        &mut assistant_start_seq,
+        &mut assistant_at_ms,
+        &mut messages,
+    );
     messages
 }
 

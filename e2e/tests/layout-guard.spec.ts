@@ -1370,6 +1370,7 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
     const last = page.locator('[data-slot="chat-message"]').last();
     const recall = last.locator('[data-testid="precision-recall-message"]');
     const meta = last.locator('[data-slot="chat-message-meta"]');
+    await expect(last.locator('[data-slot="chat-message-time"]')).toBeVisible();
     if (scr.touch) await expect(meta).toBeHidden();
     else await expect(meta).toHaveCSS("opacity", "0");
     const before = (await last.boundingBox())!;
