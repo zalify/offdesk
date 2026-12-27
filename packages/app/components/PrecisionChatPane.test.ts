@@ -1317,5 +1317,48 @@ describe("PrecisionChatPane helpers", () => {
       ),
     );
     expect(completedHtml).not.toContain('data-testid="precision-tool-latest-preview"');
+
+    // Disconnected structured session with trailing unfinished tool group:
+    // hides live "Latest:" preview and surfaces an explicit disconnected + Continue banner.
+    const disconnectedHtml = renderToStaticMarkup(
+      createElement(
+        QueryClientProvider,
+        { client: queryClient },
+        createElement(PrecisionChatPane, {
+          activeThread: {
+            id: "term-disconnected",
+            ref: "ODK-303",
+            title: "Disconnected Run",
+            machineId: "m-1",
+            cwd: "/tmp",
+            agentKind: "antigravity",
+            status: "in-progress",
+            createdAt: 1000,
+            updatedAt: 5000,
+          },
+          displayRef: "ODK-303",
+          transcriptMessages: [
+            { id: "u1", role: "user", text: "Watch CI", at_ms: 1000 },
+            ...multi,
+          ],
+          fallbackMessages: [],
+          isLoadingTranscript: false,
+          agentActivity: { busy: false, phase: "idle", startedAtMs: null },
+          structuredSessionStatus: "disconnected",
+          queuedPrompts: [{ id: "q1", body: "Check deployment blocker", status: "queued" }],
+          queuePaused: true,
+          composerValue: "",
+          onComposerChange: () => {},
+          onSend: () => {},
+          onSubmitQuestions: () => {},
+          answeredQuestions: {},
+        }),
+      ),
+    );
+    expect(disconnectedHtml).not.toContain('data-testid="precision-tool-latest-preview"');
+    expect(disconnectedHtml).toContain('data-testid="chat-session-interrupted-banner"');
+    expect(disconnectedHtml).toContain('data-testid="chat-session-continue-btn"');
+    expect(disconnectedHtml).toContain('data-testid="coss-queue-strip"');
+    expect(disconnectedHtml).toContain("Queue paused (1)");
   });
 });

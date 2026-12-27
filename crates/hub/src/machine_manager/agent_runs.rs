@@ -763,7 +763,7 @@ impl MachineManager {
                         .machine_supports(machine_id, LOCAL_SESSIONS_CAPABILITY)
                         .await
                     {
-                        if let Ok(conv) = self
+                        if let Ok(mut conv) = self
                             .local_session_conversation(
                                 user_id,
                                 machine_id,
@@ -775,6 +775,56 @@ impl MachineManager {
                             )
                             .await
                         {
+                            // Preserve Hub-synthesized trailing interruption/error notices
+                            // (e.g. `本轮生成被中断（服务重启或连接断开）`) that do not exist in
+                            // the agent's local on-disk transcript file.
+                            if before.is_none() {
+                                if let Some(err_msg) = self.db.get().ok().and_then(|conn| {
+                                    let (seq, raw_json, created_at_ms) =
+                                        crate::db::agent_sessions::latest_event_with_timestamp(
+                                            &conn, &sess_id,
+                                        )
+                                        .ok()
+                                        .flatten()?;
+                                    let ev = serde_json::from_str::<offdesk_protocol::AgentEvent>(
+                                        &raw_json,
+                                    )
+                                    .ok()?;
+                                    let offdesk_protocol::AgentEvent::Error { message } = ev else {
+                                        return None;
+                                    };
+                                    let trimmed = message.trim();
+                                    if trimmed.is_empty() {
+                                        return None;
+                                    }
+                                    let err_id = format!("hub-error-{seq}");
+                                    if after.as_deref() == Some(err_id.as_str()) {
+                                        return None;
+                                    }
+                                    let last_disk_at = conv
+                                        .messages
+                                        .last()
+                                        .and_then(|m| m.at_ms)
+                                        .unwrap_or(0);
+                                    if created_at_ms > 0 && last_disk_at > created_at_ms + 2_000 {
+                                        return None;
+                                    }
+                                    Some(offdesk_protocol::AgentMessage {
+                                        id: err_id,
+                                        role: offdesk_protocol::AgentMessageRole::Agent,
+                                        text: format!("⚠️ {trimmed}"),
+                                        at_ms: (created_at_ms > 0).then_some(created_at_ms),
+                                        tool_name: None,
+                                        questions: None,
+                                        plan: None,
+                                    })
+                                }) {
+                                    if !conv.messages.iter().any(|m| m.id == err_msg.id) {
+                                        conv.messages.push(err_msg);
+                                        conv.found = true;
+                                    }
+                                }
+                            }
                             if conv.found && (!conv.messages.is_empty() || after.is_some()) {
                                 return Ok(conv);
                             }

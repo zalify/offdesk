@@ -926,6 +926,13 @@ async fn cancel_agent_session(
             );
         }
     }
+    // Preserve any user-queued prompts in the Queue Strip (paused so they don't
+    // fire behind the user's back after an explicit Stop, and never silently dropped).
+    state.manager.pause_prompt_queue_if_non_empty(
+        &access.owner_user_id,
+        &session_id,
+        "Interrupted by user",
+    );
     state
         .manager
         .send_to_machine(&machine_id, HubToMachine::AgentSessionCancel { session_id })

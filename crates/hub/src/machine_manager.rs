@@ -4775,44 +4775,56 @@ impl MachineManager {
                 available_models,
                 current_model_id,
             } => {
-                let Ok(db_conn) = self.db.get() else {
-                    tracing::warn!("No DB connection for agent session update");
-                    return;
+                let idle_dispatch = {
+                    let Ok(db_conn) = self.db.get() else {
+                        tracing::warn!("No DB connection for agent session update");
+                        return;
+                    };
+                    if let Err(e) = crate::db::agent_sessions::apply_update(
+                        &db_conn,
+                        &session_id,
+                        status,
+                        title.as_deref(),
+                        acp_session_id.as_deref(),
+                        available_models.as_deref(),
+                        current_model_id.as_deref(),
+                    ) {
+                        tracing::warn!("Failed to persist agent session update: {}", e);
+                        return;
+                    }
+                    match crate::db::agent_sessions::find_session(&db_conn, &session_id) {
+                        Ok(Some(row)) => {
+                            if let Some(st) = status {
+                                let _ = self.agent_session_event_tx.send(
+                                    AgentSessionLiveEvent::Status {
+                                        session_id: session_id.clone(),
+                                        status: st,
+                                    },
+                                );
+                            }
+                            self.send_event(
+                                Some(row.user_id.clone()),
+                                BrowserEvent::AgentSessionUpdated {
+                                    session: crate::db::agent_sessions::row_to_info(&row),
+                                },
+                            );
+                            if status == Some(offdesk_protocol::AgentSessionStatus::Idle) {
+                                crate::bot_ask_delivery::wake_delivery();
+                                Some((row.user_id, row.machine_id))
+                            } else {
+                                None
+                            }
+                        }
+                        Ok(None) => None, // deleted or unknown session: ignore
+                        Err(e) => {
+                            tracing::warn!("Failed to reload agent session {}: {}", session_id, e);
+                            None
+                        }
+                    }
                 };
-                if let Err(e) = crate::db::agent_sessions::apply_update(
-                    &db_conn,
-                    &session_id,
-                    status,
-                    title.as_deref(),
-                    acp_session_id.as_deref(),
-                    available_models.as_deref(),
-                    current_model_id.as_deref(),
-                ) {
-                    tracing::warn!("Failed to persist agent session update: {}", e);
-                    return;
-                }
-                match crate::db::agent_sessions::find_session(&db_conn, &session_id) {
-                    Ok(Some(row)) => {
-                        if let Some(st) = status {
-                            let _ = self.agent_session_event_tx.send(AgentSessionLiveEvent::Status {
-                                session_id: session_id.clone(),
-                                status: st,
-                            });
-                        }
-                        self.send_event(
-                            Some(row.user_id.clone()),
-                            BrowserEvent::AgentSessionUpdated {
-                                session: crate::db::agent_sessions::row_to_info(&row),
-                            },
-                        );
-                        if status == Some(offdesk_protocol::AgentSessionStatus::Idle) {
-                            crate::bot_ask_delivery::wake_delivery();
-                        }
-                    }
-                    Ok(None) => {} // deleted or unknown session: ignore
-                    Err(e) => {
-                        tracing::warn!("Failed to reload agent session {}: {}", session_id, e)
-                    }
+                if let Some((uid, mid)) = idle_dispatch {
+                    self.try_dispatch_next_queued_prompt(&uid, &mid, &session_id)
+                        .await;
                 }
             }
             MachineToHub::AgentSessionEvent {

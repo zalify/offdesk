@@ -249,6 +249,35 @@ impl MachineManager {
             if !self.user_can_access_machine(owner, &machine_id).await {
                 return Err(AnswerError::Unavailable("The machine is offline"));
             }
+            // When the structured session is currently mid-turn (`working` / `starting`)
+            // or already has queued prompts waiting in Hub's queue, enqueue into
+            // `terminal_prompt_queue` instead of dispatching blindly into the node's
+            // hidden single-flight queue. That way:
+            // 1. The UI immediately shows the Queue Strip (`队列中 · 立即发送 / 撤回 / 取消`);
+            // 2. Clicking Stop pauses the queue instead of silently discarding the prompt;
+            // 3. `AgentSessionUpdate(Idle)` flushes the queue in order automatically.
+            let should_queue_in_hub = {
+                let conn = self.db.get().map_err(|_| AnswerError::Internal)?;
+                let busy = crate::db::agent_sessions::find_session(&conn, &session_id)
+                    .ok()
+                    .flatten()
+                    .is_some_and(|s| matches!(s.status.as_str(), "working" | "starting"));
+                let has_queued = db_queue::list_queued(&conn, owner, terminal_id)
+                    .map(|items| !items.is_empty())
+                    .unwrap_or(false);
+                busy || has_queued
+            };
+            if should_queue_in_hub {
+                let snapshot = {
+                    let conn = self.db.get().map_err(|_| AnswerError::Internal)?;
+                    db_queue::enqueue(&conn, owner, &machine_id, terminal_id, &formatted_body)
+                        .map_err(|_| AnswerError::Internal)?;
+                    db_queue::get_snapshot(&conn, owner, terminal_id)
+                        .map_err(|_| AnswerError::Internal)?
+                };
+                self.broadcast_prompt_queue(owner, terminal_id);
+                return Ok(snapshot);
+            }
             self.deliver_to_structured_session(owner, &session_id, formatted_body, None)
                 .await
                 .map_err(|err| match err {
@@ -391,6 +420,50 @@ impl MachineManager {
         if self.msg_wake_suppression_reason(terminal_id, None).is_some() {
             return false;
         }
+        // Structured `agent_sessions` dispatch directly through `deliver_to_structured_session`
+        // once the session is no longer `working` / `starting` / `asked`.
+        let structured_session = self.db.get().ok().and_then(|conn| {
+            crate::db::agent_sessions::find_session(&conn, terminal_id)
+                .ok()
+                .flatten()
+                .filter(|s| s.user_id == user_id)
+        });
+        if let Some(sess) = structured_session {
+            if matches!(sess.status.as_str(), "working" | "starting" | "asked") {
+                return false;
+            }
+            if !self.user_can_access_machine(user_id, &sess.machine_id).await {
+                return false;
+            }
+            let next = {
+                let Ok(conn) = self.db.get() else {
+                    return false;
+                };
+                match db_queue::pop_next_queued(&conn, user_id, terminal_id) {
+                    Ok(Some(item)) => item,
+                    _ => return false,
+                }
+            };
+            let send_res = self
+                .deliver_to_structured_session(user_id, &sess.id, next.body, None)
+                .await;
+            if send_res.is_err() {
+                if let Ok(conn) = self.db.get() {
+                    let _ = db_queue::mark_failed(&conn, user_id, &next.id, "Delivery failed");
+                    let _ = db_queue::set_paused(
+                        &conn,
+                        user_id,
+                        terminal_id,
+                        true,
+                        Some("Machine offline while dispatching queued prompt"),
+                    );
+                }
+                self.broadcast_prompt_queue(user_id, terminal_id);
+                return false;
+            }
+            self.broadcast_prompt_queue(user_id, terminal_id);
+            return true;
+        }
         if let Some(term) = self.find_user_terminal(user_id, terminal_id).await {
             if matches!(term.attention, Some(TerminalAttention::Confirmation)) {
                 return false;
@@ -498,6 +571,31 @@ impl MachineManager {
                 if !self.user_can_access_machine(owner, &machine_id).await {
                     return Err(AnswerError::Unavailable("The machine is offline"));
                 }
+                // True mid-turn steer ("立即发送 / 插队") on a busy structured session:
+                // cancel the in-flight turn FIRST on the same ordered machine channel so
+                // the driver (`acp`, `claude_stream_json`, `codex_app_server`) unwinds the
+                // current wait and immediately executes this steering prompt instead of
+                // blocking behind a long-running background task.
+                let is_working = self
+                    .db
+                    .get()
+                    .ok()
+                    .and_then(|conn| {
+                        crate::db::agent_sessions::find_session(&conn, &session_id)
+                            .ok()
+                            .flatten()
+                    })
+                    .is_some_and(|s| s.status == "working");
+                if is_working {
+                    let _ = self
+                        .send_to_machine(
+                            &machine_id,
+                            HubToMachine::AgentSessionCancel {
+                                session_id: session_id.clone(),
+                            },
+                        )
+                        .await;
+                }
                 self.deliver_to_structured_session(owner, &session_id, formatted_body, None)
                     .await
                     .map_err(|err| match err {
@@ -515,6 +613,12 @@ impl MachineManager {
                         }
                     })?;
                 let conn = self.db.get().map_err(|_| AnswerError::Internal)?;
+                if db_queue::list_queued(&conn, owner, terminal_id)
+                    .map(|items| items.is_empty())
+                    .unwrap_or(false)
+                {
+                    let _ = db_queue::set_paused(&conn, owner, terminal_id, false, None);
+                }
                 return db_queue::get_snapshot(&conn, owner, terminal_id)
                     .map_err(|_| AnswerError::Internal);
             }

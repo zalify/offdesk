@@ -949,6 +949,7 @@ export function PrecisionLiveBridge({
     answeredQuestionAt,
     questionErrorByMsgId,
     queuedByThread,
+    queuePausedByThread,
     canRewindByThread,
     earlierMessagesStatus,
     loadEarlierMessages,
@@ -4929,6 +4930,10 @@ export function PrecisionLiveBridge({
                   onSteerQueuedPrompt={(itemId, body) => {
                     if (activeThread) steerQueuedItem(activeThread, itemId, body);
                   }}
+                  queuePaused={Boolean(
+                    activeThread && queuePausedByThread[activeThread.id],
+                  )}
+                  structuredSessionStatus={activeAgentSession?.status ?? null}
                   onRemoveQueuedPrompt={(itemId) => {
                     if (activeThread) removeQueuedItem(activeThread, itemId);
                   }}
@@ -5361,6 +5366,7 @@ export function PrecisionLiveBridge({
       messagesByThread,
       openingTerminalSessionId,
       queuedByThread,
+      queuePausedByThread,
       removeQueuedItem,
       resolveThreadAgentActivity,
       setComposerValueForThread,

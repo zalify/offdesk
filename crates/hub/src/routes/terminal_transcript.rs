@@ -1100,4 +1100,130 @@ mod tests {
             other => panic!("expected AgentSessionPrompt, got {other:?}"),
         }
     }
+
+    #[tokio::test]
+    async fn structured_session_transcript_appends_hub_interrupted_error_over_disk_transcript() {
+        let (state, token) = test_state();
+        let (_conn_id, mut rx) = state
+            .manager
+            .register_machine_with_capabilities(
+                MachineInfo {
+                    id: "machine-1".into(),
+                    name: "dev".into(),
+                    os: "linux".into(),
+                    home_dir: "/home/dev".into(),
+                    production: false,
+                },
+                Some("user-1".into()),
+                vec![
+                    AGENT_TRANSCRIPT_CAPABILITY.to_string(),
+                    offdesk_protocol::LOCAL_SESSIONS_CAPABILITY.to_string(),
+                ],
+            )
+            .await;
+
+        let sess_id = "sess-interrupted-disk";
+        let native_ref = "92645e56-350b-4eeb-97be-5d7ba64be57b";
+        {
+            let conn = state.db.get().unwrap();
+            crate::db::agent_sessions::insert_session(
+                &conn,
+                sess_id,
+                "user-1",
+                "machine-1",
+                offdesk_protocol::AgentKind::Antigravity,
+                "/work/repo",
+                "Worker",
+                offdesk_protocol::AgentSessionStatus::Working,
+                true,
+                None,
+                None,
+            )
+            .unwrap();
+            crate::db::agent_sessions::apply_update(
+                &conn,
+                sess_id,
+                None,
+                None,
+                Some(native_ref),
+                None,
+                None,
+            )
+            .unwrap();
+            // Simulate disconnect recording the Hub interrupted-turn error event.
+            let outcomes =
+                crate::db::agent_sessions::mark_machine_sessions_disconnected_with_interruption(
+                    &conn,
+                    "machine-1",
+                )
+                .unwrap();
+            assert_eq!(outcomes.len(), 1);
+            assert!(outcomes[0].interrupted_event.is_some());
+        }
+
+        let manager = state.manager.clone();
+        let responder = tokio::spawn(async move {
+            match rx.recv().await {
+                Some(HubToMachine::LocalSessionTranscript { request_id, .. }) => {
+                    manager
+                        .handle_machine_message(
+                            "machine-1",
+                            MachineToHub::AgentTranscriptResult {
+                                request_id,
+                                found: true,
+                                usage: None,
+                                reset: false,
+                                has_earlier: Some(false),
+                                swarm_members: vec![],
+                                swarm_overview: None,
+                                messages: vec![AgentMessage {
+                                    id: "m1".into(),
+                                    role: AgentMessageRole::Tool,
+                                    text: "swarm_wait".into(),
+                                    at_ms: Some(1_000),
+                                    tool_name: Some("swarm_wait".into()),
+                                    questions: None,
+                                    plan: None,
+                                }],
+                            },
+                        )
+                        .await;
+                }
+                other => panic!("expected LocalSessionTranscript, got {other:?}"),
+            }
+        });
+
+        let app = router().with_state(state.clone());
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .uri(format!(
+                        "/api/machines/machine-1/terminals/{sess_id}/session-view"
+                    ))
+                    .header("authorization", format!("Bearer {token}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        responder.await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = response.into_body().collect().await.unwrap().to_bytes();
+        let view: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        let msgs = view["messages"].as_array().unwrap();
+        assert_eq!(
+            msgs.len(),
+            2,
+            "must include trailing Hub interrupted error: {msgs:?}"
+        );
+        assert_eq!(msgs[1]["id"], "hub-error-1");
+        assert!(
+            msgs[1]["text"]
+                .as_str()
+                .unwrap()
+                .contains("本轮生成被中断"),
+            "got {:?}",
+            msgs[1]
+        );
+    }
 }

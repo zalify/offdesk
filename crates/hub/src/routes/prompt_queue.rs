@@ -1165,4 +1165,133 @@ mod tests {
             vec![AgentKey::Text("别睡了，看下状态".into()), AgentKey::Enter]
         );
     }
+
+    #[tokio::test]
+    async fn structured_session_queues_while_working_flushes_on_idle_and_steers_with_cancel() {
+        let (state, token_a, _token_b) = test_state();
+        let (_, mut rx) = state
+            .manager
+            .register_machine_with_capabilities(
+                MachineInfo {
+                    id: "machine-a".into(),
+                    name: "machine-a".into(),
+                    os: "linux".into(),
+                    home_dir: "/tmp".into(),
+                    production: false,
+                },
+                Some("user-a".into()),
+                vec![AGENT_KEYS_CAPABILITY.to_string()],
+            )
+            .await;
+
+        let sess_id = "sess-structured-q";
+        {
+            let conn = state.db.get().unwrap();
+            crate::db::agent_sessions::insert_session(
+                &conn,
+                sess_id,
+                "user-a",
+                "machine-a",
+                offdesk_protocol::AgentKind::Antigravity,
+                "/work",
+                "Worker",
+                offdesk_protocol::AgentSessionStatus::Working,
+                true,
+                None,
+                None,
+            )
+            .unwrap();
+        }
+
+        // 1. Enqueue while `working` -> stays in Hub prompt queue (NO premature AgentSessionPrompt).
+        let (status, body) = call(
+            &state,
+            &token_a,
+            "POST",
+            &format!("/api/terminals/{sess_id}/queue"),
+            Some(serde_json::json!({ "body": "等会帮我看一下卡点" })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "got body: {body}");
+        let snap: TerminalQueueSnapshot = serde_json::from_str(&body).unwrap();
+        assert_eq!(snap.items.len(), 1);
+        assert_eq!(snap.items[0].body, "等会帮我看一下卡点");
+        assert!(
+            rx.try_recv().is_err(),
+            "busy structured session must queue in Hub rather than firing blindly into node"
+        );
+
+        // 2. User stops the turn -> queue is paused and preserves the item (never dropped).
+        state
+            .manager
+            .pause_prompt_queue_if_non_empty("user-a", sess_id, "Interrupted by user");
+        let (status, body) = call(
+            &state,
+            &token_a,
+            "GET",
+            &format!("/api/terminals/{sess_id}/queue"),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let paused_snap: TerminalQueueSnapshot = serde_json::from_str(&body).unwrap();
+        assert!(paused_snap.paused);
+        assert_eq!(paused_snap.items.len(), 1);
+
+        // 3. Explicit mid-turn steer ("立即发送 / 插队") while `working`:
+        //    must send `AgentSessionCancel` FIRST, followed immediately by `AgentSessionPrompt`!
+        let (status, body) = call(
+            &state,
+            &token_a,
+            "POST",
+            &format!("/api/terminals/{sess_id}/queue/steer"),
+            Some(serde_json::json!({ "body": "立即插队看卡点", "device_id": "cli-test" })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "got body: {body}");
+        match rx.try_recv().expect("expected AgentSessionCancel first") {
+            HubToMachine::AgentSessionCancel { session_id } => {
+                assert_eq!(session_id, sess_id);
+            }
+            other => panic!("expected AgentSessionCancel before steer prompt, got {other:?}"),
+        }
+        match rx.try_recv().expect("expected AgentSessionPrompt second") {
+            HubToMachine::AgentSessionPrompt {
+                session_id, text, ..
+            } => {
+                assert_eq!(session_id, sess_id);
+                assert_eq!(text, "立即插队看卡点");
+            }
+            other => panic!("expected AgentSessionPrompt after cancel, got {other:?}"),
+        }
+
+        // 4. Unpause queue and transition session to `Idle` -> Hub automatically flushes the queued item!
+        {
+            let conn = state.db.get().unwrap();
+            crate::db::prompt_queue::set_paused(&conn, "user-a", sess_id, false, None).unwrap();
+        }
+        state
+            .manager
+            .handle_machine_message(
+                "machine-a",
+                MachineToHub::AgentSessionUpdate {
+                    session_id: sess_id.into(),
+                    status: Some(offdesk_protocol::AgentSessionStatus::Idle),
+                    title: None,
+                    acp_session_id: None,
+                    available_models: None,
+                    current_model_id: None,
+                },
+            )
+            .await;
+        match rx.try_recv().expect("expected auto-flushed AgentSessionPrompt on Idle") {
+            HubToMachine::AgentSessionPrompt {
+                session_id, text, ..
+            } => {
+                assert_eq!(session_id, sess_id);
+                assert_eq!(text, "等会帮我看一下卡点");
+            }
+            other => panic!("expected queued prompt flushed on Idle, got {other:?}"),
+        }
+    }
 }

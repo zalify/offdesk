@@ -745,6 +745,10 @@ impl ClaudeStreamJsonActor {
             })
             .await;
         }
+        if let Some((next_text, next_delta)) = self.queued_prompts.pop_front() {
+            self.start_prompt_turn(next_text, next_delta).await;
+            return;
+        }
         self.send_update(Some(AgentSessionStatus::Idle), None, None)
             .await;
         if self.live.is_some() {

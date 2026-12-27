@@ -1241,7 +1241,12 @@ export function computeThreadAgentActivity({
       canRetrySend,
     };
   }
-  if (liveStructuredStatus === "idle") {
+  if (
+    liveStructuredStatus === "idle" ||
+    liveStructuredStatus === "disconnected" ||
+    liveStructuredStatus === "error" ||
+    liveStructuredStatus === "exited"
+  ) {
     return {
       busy: false,
       phase: "idle",
@@ -4145,6 +4150,7 @@ export function usePrecisionTranscripts({
     answeredQuestionAt,
     questionErrorByMsgId,
     queuedByThread,
+    queuePausedByThread,
     canRewindByThread,
     earlierMessagesStatus,
     loadEarlierMessages,

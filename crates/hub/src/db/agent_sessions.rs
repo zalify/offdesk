@@ -632,6 +632,29 @@ pub fn events_page_with_timestamps(
     rows.collect()
 }
 
+/// Return the single most recent `(seq, event_json, created_at_ms)` recorded
+/// in `agent_session_events` for `session_id`, if any.
+pub fn latest_event_with_timestamp(
+    conn: &Connection,
+    session_id: &str,
+) -> rusqlite::Result<Option<(u64, String, i64)>> {
+    conn.query_row(
+        "SELECT seq, event_json, created_at FROM agent_session_events
+         WHERE session_id = ?1
+         ORDER BY seq DESC
+         LIMIT 1",
+        params![session_id],
+        |row| {
+            Ok((
+                row.get::<_, i64>(0)?.max(0) as u64,
+                row.get::<_, String>(1)?,
+                row.get::<_, i64>(2)?,
+            ))
+        },
+    )
+    .optional()
+}
+
 /// Advance the user's read cursor, monotonically (never decreases); returns
 /// the effective cursor after the upsert.
 pub fn upsert_seen(

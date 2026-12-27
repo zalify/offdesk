@@ -1512,6 +1512,10 @@ export interface PrecisionChatPaneProps {
   swarmMembers?: readonly SwarmMemberInfo[];
   swarmOverview?: SwarmOverview | null;
   queuedPrompts?: readonly ChatQueuedPrompt[];
+  /** True when the prompt queue is paused (e.g. after Stop). */
+  queuePaused?: boolean;
+  /** Current live status for a structured `agent_session` (e.g. `disconnected`, `error`). */
+  structuredSessionStatus?: string | null;
   onSteerQueuedPrompt?: (id: string, body: string) => void;
   onRemoveQueuedPrompt?: (id: string) => void;
   onInterrupt?: () => void;
@@ -1645,6 +1649,8 @@ export function PrecisionChatPane({
   swarmMembers,
   swarmOverview,
   queuedPrompts = [],
+  queuePaused = false,
+  structuredSessionStatus = null,
   onSteerQueuedPrompt,
   onRemoveQueuedPrompt,
   onInterrupt,
@@ -3041,7 +3047,7 @@ export function PrecisionChatPane({
                 id={block.id}
                 tools={block.tools}
                 nextAssistantAtMs={nextAssistantAtMs}
-                showLatestPreview={!hasFollowingAgent}
+                showLatestPreview={!hasFollowingAgent && Boolean(agentActivity?.busy)}
                 open={Boolean(expandedToolGroups[block.id])}
                 isZh={isZh}
                 onToggle={handleToggleExpandedGroup}
@@ -3374,6 +3380,37 @@ export function PrecisionChatPane({
               <ChatSendingLine isZh={isZh} />
             ) : !agentActivity?.busy && agentActivity?.interruptedAtMs ? (
               <ChatStoppedLine atMs={agentActivity.interruptedAtMs} isZh={isZh} />
+            ) : !agentActivity?.busy &&
+              (structuredSessionStatus === "disconnected" ||
+                structuredSessionStatus === "error") &&
+              (() => {
+                const lastBlock = blocks[blocks.length - 1];
+                if (!lastBlock) return false;
+                if (lastBlock.kind === "tool-group") return true;
+                return lastBlock.message.id.startsWith("hub-error-");
+              })() ? (
+              <div
+                data-testid="chat-session-interrupted-banner"
+                className="flex items-center justify-between gap-3 rounded-xl border border-border-outline bg-surface px-3.5 py-2.5 text-xs text-foreground-secondary"
+              >
+                <span className="min-w-0 flex-1">
+                  {structuredSessionStatus === "error"
+                    ? isZh
+                      ? "本轮对话异常中断，可点击继续恢复上下文"
+                      : "This turn ended with an error. Continue to resume context."
+                    : isZh
+                      ? "连接曾断开，本轮未完整结束（上下文已保留）"
+                      : "Session disconnected before this turn finished (context preserved)."}
+                </span>
+                <Button
+                  variant="outline"
+                  size="xs"
+                  data-testid="chat-session-continue-btn"
+                  onClick={() => void onSend(isZh ? "继续" : "Continue")}
+                >
+                  {isZh ? "继续" : "Continue"}
+                </Button>
+              </div>
             ) : null}
 
             {openBotAsks.length > 0 ? (
@@ -3527,6 +3564,7 @@ export function PrecisionChatPane({
         sessionUsage={sessionUsage}
         agentActivity={agentActivity}
         queuedPrompts={queuedPrompts}
+        queuePaused={queuePaused}
         onSteerQueuedPrompt={onSteerQueuedPrompt}
         onRemoveQueuedPrompt={onRemoveQueuedPrompt}
         onInterrupt={onInterrupt}
