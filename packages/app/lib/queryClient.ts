@@ -99,6 +99,8 @@ export const odkQueryKeys = {
   appVersion: () => ["odk", "app-version"] as const,
   /** What this desktop app is, Hub or Client (asked of its shell). */
   desktopRole: () => ["odk", "desktop-role"] as const,
+  /** Remote access to this computer's Hub through Offdesk's relay, for the signed-in account. */
+  remoteAccess: (userId: string) => ["odk", "remote-access", userId] as const,
   machines: () => ["odk", "hub", "machines"] as const,
   /** Recent agent sessions on a machine that Offdesk didn't start. */
   machineSessions: (machineId: string) => ["odk", "hub", "machine-sessions", machineId] as const,

@@ -7,7 +7,7 @@ encrypted remote connections only.
 `https://<hub-id>.cloud.offdesk.dev` (a Cloudflare tunnel); running `install` again moves
 them to the relay, and they pair again with its address. **Deployment and
 invitation availability are separate from installing this client code.** This is
-an invitation beta. Updated desktop builds include browser sign-in and setup.
+an invitation beta. The desktop app turns it on by itself for an account with access.
 
 The client and its local forwarding policy are open source. The managed service's
 account, provisioning, operator and future billing implementation is closed source.
@@ -30,27 +30,28 @@ that key, replaces an existing personal tunnel, or reinstalls the Hub service.
 
 ## Desktop setup
 
-On the Mac, open **Settings → This machine → Offdesk** (the panel marked
-`offdesk.so`; versions before this rename call it **Offdesk Cloud**):
+On the computer that is the Hub, remote access turns on by itself once you are signed
+in to your Offdesk account in the app and the account has access (an invitation, or a
+Space someone with access invited you to):
 
-1. Choose **Sign in with GitHub**. In the browser, sign in, activate your invitation
-   if needed, and approve the matching code displayed by the Mac app.
-2. After approval, the app continues automatically: it installs the connector
-   and checks HTTPS, Hub identity, and encrypted-only routing. An existing
-   disabled connection offers **Enable remote connection**; failed checks offer
-   **Verify connection** to retry.
-3. Once **Encryption verified** appears, choose **Connect your phone**. This
-   opens the same App pairing panel used by **Settings → Phone**. Scan its
-   code inside Offdesk, compare the Hub identity, then confirm. An already paired
-   phone can check its saved connection methods without another QR.
+1. The app registers this Hub with your account. It starts the same sign-in the CLI
+   does (`cloud login`) and approves its code with the account already signed in, so
+   there is no code to compare in a browser.
+2. It moves the Hub to the relay and installs the connector (`cloud install`), then
+   checks HTTPS, Hub identity and encrypted-only routing (`cloud check`). Only a check
+   that passes advertises the address to phones.
 
-First-time setup also offers **Set up remote access** after the Mac is ready.
-You can continue with local network pairing without an Offdesk account.
+**Settings → Device → Remote access** shows where this stands: on, turning on, off, or
+why it isn't available (no access yet, or the account's Hub is another computer; an
+account has one for now). **Turn off** stops the connector and disables the connection
+(`cloud disable`); the app doesn't turn it on again until you choose **Turn on**. A
+phone paired on the local network picks the remote address up from its saved connection
+methods without another QR; a new pairing code carries it.
 
-The **Offdesk account** button opens account management in the browser. Browser
-sessions never grant access to local native commands, and GitHub credentials do
-not enter the App. **Turn off remote access** stops only this remote access
-connector; deletion may remain pending until the provider confirms cleanup.
+Without an Offdesk account, or on a private Cloud deployment, nothing here runs: local
+network pairing and your own tunnel work as before. Signing in to the app never grants a
+browser session access to local native commands. The app uses its Offdesk sign-in only
+to approve the code; it is not handed to the Hub, which keeps its own credential.
 
 ## CLI connection
 

@@ -62,6 +62,7 @@ import { PrecisionSettingsView } from "./PrecisionSettingsView.web";
 import { PrecisionDesktopUpdateCard } from "./PrecisionDesktopUpdateCard.web";
 import { PrecisionUiUpdateCard } from "./PrecisionUiUpdateCard.web";
 import { SecondBrainSettingsCard } from "./SecondBrainSettingsCard.web";
+import { RemoteAccessCard } from "./RemoteAccessCard.web";
 import {
   Badge,
   Button,
@@ -1443,6 +1444,7 @@ export function PrecisionWorkbench({
                 ) : null}
               </SectionCard>
             ) : null}
+            <RemoteAccessCard cloudWorkspace={cloudWorkspace} />
             {hubConnected ? (
               <SectionCard
                 title={isZh ? "机器与大模型剩余配额" : "Machines & model usage"}

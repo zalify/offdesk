@@ -39,9 +39,23 @@ export function GetPhoneApp() {
   );
 }
 
-export function ConnectPhonePanel({ onClose }: { onClose: () => void }) {
+export function ConnectPhonePanel({
+  onClose,
+  remoteReady = false,
+}: {
+  onClose: () => void;
+  /** Remote access is on (lib/useRemoteAccess.ts): the code then works on any network. */
+  remoteReady?: boolean;
+}) {
   const tr = useSetupText();
-  const { link, error } = useHubPhoneLink();
+  const { link, setLink, error } = useHubPhoneLink();
+  // It came on after the Hub's link was read: read the link again, for its remote address
+  const needsRemoteAddress = remoteReady && link !== null && !link.secure_url;
+  useEffect(() => {
+    if (needsRemoteAddress) setLink(null);
+    // Once per time remote access comes on, also when the Hub still gives no address
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [remoteReady]);
   const { phone } = usePairedPhone(link);
   const setOpen = useOdkUiStore((state) => state.setPhonePanelOpen);
 
@@ -82,10 +96,15 @@ export function ConnectPhonePanel({ onClose }: { onClose: () => void }) {
               {tr("Take this conversation to your phone", "把这个对话带到手机上")}
             </h2>
             <p className="m-0 text-sm leading-relaxed text-muted-foreground">
-              {tr(
-                "Your phone and this Mac need to be on the same Wi-Fi.",
-                "手机和这台 Mac 需要连接同一个 Wi‑Fi。",
-              )}
+              {link?.secure_url
+                ? tr(
+                    "Scan it with the Offdesk app. Your phone connects from any network.",
+                    "用手机上的 Offdesk App 扫码，不在同一个 Wi‑Fi 下也能连接。",
+                  )
+                : tr(
+                    "Your phone and this Mac need to be on the same Wi-Fi.",
+                    "手机和这台 Mac 需要连接同一个 Wi‑Fi。",
+                  )}
             </p>
           </div>
           {link ? (
@@ -111,9 +130,9 @@ export function ConnectPhonePanel({ onClose }: { onClose: () => void }) {
 }
 
 /** The panel while its step is open, else nothing. */
-export function ConnectPhoneAside() {
+export function ConnectPhoneAside({ remoteReady }: { remoteReady?: boolean }) {
   const { open, close } = useConnectPhone();
-  return open ? <ConnectPhonePanel onClose={close} /> : null;
+  return open ? <ConnectPhonePanel onClose={close} remoteReady={remoteReady} /> : null;
 }
 
 /** In the sidebar until a phone is paired. */
