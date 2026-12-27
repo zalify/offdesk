@@ -13,5 +13,6 @@ Read and follow `AGENTS.md` and `.agents/skills/coss-ui-craft/SKILL.md` for ever
 - **Before committing or opening a PR** that touches `packages/app/`, you MUST run and pass:
   ```bash
   pnpm typecheck
-  pnpm exec vitest run packages/app/components/odk-ui-architecture.test.ts
+  pnpm exec vitest run packages/app/components/odk-ui-architecture.test.ts packages/app/components/odk-ui-style.test.ts
   ```
+- **One look**: surfaces are ground / tray (`CardFrame`) / panel (`CardPanel`), text has five sizes (`text-page`, `text-row`, `text-body`, `text-sub`, `text-tiny`), and screens write neither by hand. See `docs/STYLEGUIDE.md` › Ground, Tray, Panel and › Keeping It One Look; `odk-ui-style.test.ts` counts hand-written sizes, corners, colours and shadows per file and lets the numbers only go down.

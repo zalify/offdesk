@@ -311,8 +311,7 @@ export function TaskCommentComposer({
           }}
         />
       ) : null}
-      <ComposerCard compact dragging={dragging}>
-        {seat}
+      <ComposerCard compact seat={seat} dragging={dragging}>
         {ask}
         {files && (fileCount > 0 || files.problem) ? (
           <div className="px-3 pt-2.5">

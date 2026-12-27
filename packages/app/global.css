@@ -49,6 +49,17 @@
   --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
   --color-sidebar-border: var(--sidebar-border);
   --color-sidebar-ring: var(--sidebar-ring);
+  /* What a screen stands on, and the tray that gathers panels on it (STYLEGUIDE › Surfaces). */
+  --color-canvas: var(--canvas);
+  --color-frame: var(--frame);
+
+  /* The five sizes of text; each is one step smaller on the desktop (see --odk-text-* below).
+     lib/cn.ts tells tailwind-merge that these are sizes, not colours. */
+  --text-page: var(--odk-text-page);
+  --text-row: var(--odk-text-row);
+  --text-body: var(--odk-text-body);
+  --text-sub: var(--odk-text-sub);
+  --text-tiny: var(--odk-text-tiny);
 
   --font-display: system-ui, -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Hiragino Sans GB", "Segoe UI", Roboto, sans-serif;
   --font-heading: system-ui, -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Hiragino Sans GB", "Segoe UI", Roboto, sans-serif;
@@ -385,6 +396,8 @@
     --sidebar-accent-foreground: #262626;
     --sidebar-border: rgb(0 0 0 / 0.06);
     --sidebar-ring: #a3a3a3;
+    --canvas: #fafafa;
+    --frame: #efefef;
   }
 
   :root.dark {
@@ -417,6 +430,8 @@
     --sidebar-accent-foreground: #f5f5f5;
     --sidebar-border: rgb(255 255 255 / 0.06);
     --sidebar-ring: #737373;
+    --canvas: #1a1a1a;
+    --frame: #242424;
   }
 
   *,
@@ -934,16 +949,23 @@
   }
 }
 
-/* What is read and written in a chat or a task, and the lines about it; one step smaller on the
-   desktop, where a mouse is at hand and the screen is close. */
+/* The five sizes of text, by what they say. One step smaller on the desktop, where a mouse is at
+   hand and the screen is close. Use them as `text-page`, `text-row`, `text-body`, `text-sub` and
+   `text-tiny`; nothing in between (STYLEGUIDE › Type). */
 :root {
-  --odk-text-body: 14px;
-  --odk-text-sub: 13px;
+  --odk-text-page: 17px; /* the name of a page or of what is open */
+  --odk-text-row: 15px; /* the name of one thing in a list, a question */
+  --odk-text-body: 14px; /* what is read and written */
+  --odk-text-sub: 13px; /* the line about it: who, what state */
+  --odk-text-tiny: 12px; /* times, counts, labels over a group */
 }
 
 [data-density="dense"] {
+  --odk-text-page: 14px;
+  --odk-text-row: 13px;
   --odk-text-body: 13px;
   --odk-text-sub: 12px;
+  --odk-text-tiny: 11px;
 }
 
 .odk-avatar-thinking .odk-avatar-head {

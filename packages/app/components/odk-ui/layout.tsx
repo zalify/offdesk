@@ -66,7 +66,7 @@ import {
   TabsTab,
 } from "./overlays";
 import { NoticeBanner, UnstyledAction } from "./patterns";
-import { Skeleton, StatusDot } from "./surfaces";
+import { CardFrame, CardPanel, Skeleton, StatusDot } from "./surfaces";
 
 // ── What the shell says about its screen ────────────────────────────────────
 
@@ -819,12 +819,14 @@ export function ListPane({
           "min-h-0 min-w-0 flex-col overflow-hidden",
           hidden ? "hidden" : "flex",
           resizing && "select-none",
+          // A touch screen's list stands on the canvas, in trays; the desktop's is a panel itself
+          touch ? "bg-canvas" : "bg-background",
           split
             ? cn(
-                "shrink-0 border-r border-border-outline/80 bg-sidebar/95",
-                effectiveWidth === null && (listWidthClassName ?? "w-[296px]"),
+                "shrink-0 border-r border-border",
+                effectiveWidth === null && (listWidthClassName ?? "w-74"),
               )
-            : "flex-1 bg-surface",
+            : "flex-1",
         )}
       >
         <ListHiddenContext.Provider value={hidden}>{children}</ListHiddenContext.Provider>
@@ -961,6 +963,32 @@ export function ListDetailPage({
 
 // ── The list ────────────────────────────────────────────────────────────────
 
+/** How far everything in a list stands from its edge, and from the next thing. */
+const LIST_INSET = "mx-2";
+const LIST_GAP = "gap-2.5";
+
+/** The rows around this one stand in a panel of their own: a hairline parts them. */
+const ListPanelContext = React.createContext(false);
+
+/**
+ * Whether a group of rows gets a tray and a panel. Not in the desktop's list, where the pane
+ * itself is the panel and rows lie on it; everywhere else (a touch screen's canvas, a detail).
+ */
+function useListFramed(): boolean {
+  const touch = usePageFrame().density === "touch";
+  const inDetail = React.useContext(DetailFrameContext) !== null;
+  return touch || inDetail;
+}
+
+/** The panel a group's rows stand in, edge to edge. */
+function ListPanel({ className, children }: { className?: string; children?: React.ReactNode }) {
+  return (
+    <CardPanel className={cn("flex flex-col overflow-hidden p-0", className)}>
+      <ListPanelContext.Provider value={true}>{children}</ListPanelContext.Provider>
+    </CardPanel>
+  );
+}
+
 /**
  * The one row over every list: the avatar (where the shell has no rail), the page's name,
  * search, then the page's own buttons (`ListHeaderAction`), + last. A line closes it off from what
@@ -1033,8 +1061,7 @@ export function ListHeader({
           <h2
             data-tauri-drag-region
             className={cn(
-              "m-0 min-w-0 flex-1 truncate px-2 font-semibold text-foreground",
-              touch ? "text-[17px]" : "text-sm",
+              "m-0 min-w-0 flex-1 truncate px-2 text-page font-semibold text-foreground",
             )}
           >
             {title}
@@ -1146,7 +1173,8 @@ export function ListTitleMenu({
   const touch = usePageFrame().density === "touch";
   const look = cn(
     "inline-flex max-w-full items-center rounded-lg px-2 text-left font-semibold text-foreground",
-    touch ? "h-9 gap-2 text-[17px]" : "h-8 gap-1.5 text-sm",
+    "text-page",
+    touch ? "h-9 gap-2" : "h-8 gap-1.5",
   );
   const name = (
     <>
@@ -1211,10 +1239,11 @@ function Chip({
       {...press}
       className={cn(
         "inline-flex shrink-0 items-center justify-center gap-1 whitespace-nowrap font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
-        touch
-          ? "h-9 rounded-[11px] px-3 text-sm @max-[380px]:px-2.5"
-          : "h-7 rounded-[9px] px-2.5 text-[12.5px]",
-        on ? "bg-foreground/6 text-foreground" : "text-muted-foreground hover:text-foreground",
+        "rounded-lg text-sub",
+        touch ? "h-9 px-3 @max-[380px]:px-2.5" : "h-7 px-2.5",
+        on
+          ? "border border-border bg-background text-foreground shadow-xs/5"
+          : "border border-transparent bg-frame text-muted-foreground hover:text-foreground",
         onOpenActions && "select-none [-webkit-touch-callout:none]",
       )}
     >
@@ -1265,7 +1294,7 @@ export function FilterChips<Id extends string>({
         className={cn(
           "scrollbar-hidden flex shrink-0 items-center overflow-x-auto",
           // A narrow column: closer together, so a row that nearly fits does
-          touch ? "gap-1.5 px-4 pt-0.5 pb-2.5 @max-[380px]:gap-1" : "gap-1 px-3 pb-2",
+          touch ? "gap-1.5 px-3 @max-[380px]:gap-1" : "gap-1 px-3",
         )}
       >
         {items.map((item) => (
@@ -1287,12 +1316,11 @@ export function FilterChips<Id extends string>({
 
 /** `ListTile`s in a `ListBody`, in place of rows: things told apart by how they look. */
 export function ListTiles({ children }: { children?: React.ReactNode }) {
-  const touch = usePageFrame().density === "touch";
   return (
     <div
       className={cn(
-        "grid shrink-0 grid-cols-[repeat(auto-fill,minmax(min(128px,calc(50%-5px)),1fr))] items-start gap-2.5",
-        touch ? "px-4" : "px-3",
+        "grid shrink-0 grid-cols-[repeat(auto-fill,minmax(min(128px,calc(50%-4px)),1fr))] items-start gap-2",
+        LIST_INSET,
       )}
     >
       {children}
@@ -1324,45 +1352,36 @@ export function ListTile({
   active?: boolean;
   onOpen: () => void;
 }) {
-  const { density, split } = usePageFrame();
-  const touch = density === "touch";
+  const { split } = usePageFrame();
   const on = split && active;
   return (
     <div role="listitem" data-testid={testId} data-active={on ? "" : undefined} className="min-w-0">
+      {/* A tray of its own: the cover is its panel, the name stands on the tray */}
       <UnstyledAction
         title={hint}
         aria-label={hint}
         aria-current={on ? "true" : undefined}
         onClick={onOpen}
         className={cn(
-          "flex w-full min-w-0 flex-col rounded-[14px] border bg-card p-1 text-left shadow-xs/5 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
-          on ? "border-foreground/60" : "border-border hover:border-foreground/30",
+          "group/tile flex w-full min-w-0 flex-col rounded-2xl bg-frame p-1 text-left transition-shadow focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+          on && "ring-1 ring-foreground/50",
         )}
       >
         <span
           aria-hidden="true"
-          className="@container/cover relative block aspect-[4/3] w-full shrink-0 overflow-hidden rounded-[10px]"
+          className={cn(
+            "@container/cover relative block aspect-[4/3] w-full shrink-0 overflow-hidden rounded-xl border bg-background bg-clip-padding shadow-xs/5 transition-colors",
+            on ? "border-foreground/30" : "border-border group-hover/tile:border-foreground/25",
+          )}
         >
           {cover}
         </span>
-        <span className={cn("flex w-full min-w-0 items-center gap-2 pt-2 pb-1.5", touch ? "px-1.5" : "px-1")}>
+        <span className="flex w-full min-w-0 items-center gap-2 px-1.5 pt-2 pb-1.5">
           {picture}
           <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-            <span
-              className={cn(
-                "truncate leading-tight font-medium text-foreground",
-                touch ? "text-sm" : "text-[12.5px]",
-              )}
-            >
-              {title}
-            </span>
+            <span className="truncate text-sub leading-tight font-medium text-foreground">{title}</span>
             {meta ? (
-              <span
-                className={cn(
-                  "truncate leading-tight tabular-nums text-muted-foreground",
-                  touch ? "text-xs" : "text-[11.5px]",
-                )}
-              >
+              <span className="truncate text-tiny leading-tight tabular-nums text-muted-foreground">
                 {meta}
               </span>
             ) : null}
@@ -1373,7 +1392,10 @@ export function ListTile({
   );
 }
 
-/** The scrolling part of a list. */
+/**
+ * The scrolling part of a list. What stands in it keeps the same distance from the edge and from
+ * each other: a `ListSection`, `ListRows`, `ListTiles`, `ListAsks`, `ListHost`, `ListLinks`.
+ */
 export function ListBody({
   ref,
   testId,
@@ -1383,7 +1405,7 @@ export function ListBody({
   /** To scroll to a row. */
   ref?: React.Ref<HTMLDivElement>;
   testId?: string;
-  /** Over the rows, and scrolls with them: `ListPins`, `ListAsks`, `FilterChips`. */
+  /** Over the rows, and scrolls with them: `ListAsks`, `FilterChips`. */
   top?: React.ReactNode;
   children?: React.ReactNode;
 }) {
@@ -1392,11 +1414,14 @@ export function ListBody({
       ref={ref}
       role={top ? undefined : "list"}
       data-testid={testId}
-      className="flex min-h-0 flex-1 flex-col overflow-x-hidden overflow-y-auto overscroll-contain pb-2 [[data-slot=list-header]+&]:pt-2"
+      className={cn(
+        "flex min-h-0 flex-1 flex-col overflow-x-hidden overflow-y-auto overscroll-contain pt-2 pb-2",
+        LIST_GAP,
+      )}
     >
       {top}
       {top ? (
-        <div role="list" className="flex shrink-0 flex-col">
+        <div role="list" className={cn("flex shrink-0 flex-col", LIST_GAP)}>
           {children}
         </div>
       ) : (
@@ -1408,9 +1433,8 @@ export function ListBody({
 
 /** At the top of a `ListBody`: what the rows can't say themselves, and what to do about it. */
 export function ListNotice(props: React.ComponentProps<typeof NoticeBanner>) {
-  const touch = usePageFrame().density === "touch";
   return (
-    <div className={cn("shrink-0 py-1", touch ? "px-3.5" : "px-2.5")}>
+    <div className={cn("shrink-0", LIST_INSET)}>
       <NoticeBanner {...props} />
     </div>
   );
@@ -1487,14 +1511,16 @@ export function useActionsPress(
 /**
  * The line over a group of rows. With `onToggle` it folds them and says how many there are; with
  * `onOpenActions` a long press (right click) on it shows what can be done with the group.
+ * `strip`: it stands on the tray of its group, not on the pane.
  */
-export function ListSectionHeading({
+function ListSectionHeading({
   label,
   count,
   unread = 0,
   tone = "default",
   named = false,
   collapsed = false,
+  strip = false,
   action,
   onToggle,
   onOpenActions,
@@ -1508,7 +1534,8 @@ export function ListSectionHeading({
   /** A name the person gave, so it stands out from 最近 and 已完成. */
   named?: boolean;
   collapsed?: boolean;
-  /** Optional trailing action on non-collapsible section headings (e.g. 排序 / 完成). */
+  strip?: boolean;
+  /** At its end, something to do with the whole group: 排序. */
   action?: React.ReactNode;
   onToggle?: () => void;
   onOpenActions?: (at: { x: number; y: number }) => void;
@@ -1517,40 +1544,27 @@ export function ListSectionHeading({
   const { locale } = useI18n();
   const touch = usePageFrame().density === "touch";
   const press = useActionsPress(onToggle ?? (() => {}), onOpenActions);
+  const ink = tone === "danger" ? "text-danger" : strip ? "text-foreground" : "text-muted-foreground";
+  const size = strip ? "text-sub font-semibold" : "text-tiny";
+  const number =
+    count === undefined ? null : (
+      <span className="font-normal tabular-nums text-muted-foreground">{count}</span>
+    );
   if (!onToggle) {
-    if (action) {
-      return (
-        <div
-          className={cn(
-            "flex shrink-0 items-center justify-between gap-2",
-            touch ? "px-[18px] pt-3 pb-1" : "px-3.5 pt-2.5 pb-1",
-          )}
-        >
-          <h3
-            data-testid={testId}
-            className={cn(
-              "m-0 min-w-0 truncate font-normal",
-              tone === "danger" ? "text-danger" : "text-muted-foreground",
-              touch ? "text-xs" : "text-[11px]",
-            )}
-          >
-            {label}
-          </h3>
-          {action}
-        </div>
-      );
-    }
     return (
-      <h3
-        data-testid={testId}
+      <div
         className={cn(
-          "m-0 shrink-0 font-normal",
-          tone === "danger" ? "text-danger" : "text-muted-foreground",
-          touch ? "px-[18px] pt-3 pb-1 text-xs" : "px-3.5 pt-2.5 pb-1 text-[11px]",
+          "flex shrink-0 items-center gap-1.5",
+          size,
+          strip ? "min-h-8 pr-1 pl-2.5" : "px-4 pt-1.5 pb-1",
         )}
       >
-        {label}
-      </h3>
+        <h3 data-testid={testId} className={cn("m-0 min-w-0 truncate", ink)}>
+          {label}
+        </h3>
+        {number}
+        {action ? <span className="ml-auto flex shrink-0 items-center">{action}</span> : null}
+      </div>
     );
   }
   const Chevron = collapsed ? ChevronRight : ChevronDown;
@@ -1560,24 +1574,19 @@ export function ListSectionHeading({
       aria-expanded={!collapsed}
       {...press}
       className={cn(
-        "flex shrink-0 items-center text-left text-muted-foreground transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
-        touch
-          ? "mx-2 mt-1.5 min-h-11 gap-1.5 rounded-xl px-2.5 text-[13px]"
-          : "mx-1.5 mt-1.5 min-h-8 gap-1.5 rounded-[10px] px-2 text-[11.5px]",
+        "flex shrink-0 items-center gap-1.5 text-left transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+        size,
+        strip
+          ? cn("rounded-xl pr-2 pl-2", touch ? "min-h-10" : "min-h-8")
+          : cn("mx-2 rounded-lg px-2", touch ? "min-h-11" : "min-h-8"),
         onOpenActions && "select-none [-webkit-touch-callout:none]",
       )}
     >
-      <Chevron size={touch ? 15 : 13} strokeWidth={2} aria-hidden="true" className="shrink-0" />
-      <span
-        className={cn(
-          "min-w-0 truncate",
-          named && "font-semibold text-foreground",
-          named && (touch ? "text-sm" : "text-xs"),
-        )}
-      >
+      <Chevron aria-hidden="true" className="size-3.5 shrink-0 stroke-2 text-muted-foreground" />
+      <span className={cn("min-w-0 truncate", ink, named && !strip && "font-semibold text-foreground")}>
         {label}
       </span>
-      {count === undefined ? null : <span className="tabular-nums">{count}</span>}
+      {number}
       {collapsed && unread > 0 ? (
         <span className="flex flex-1 justify-end">
           <ListCount
@@ -1591,42 +1600,76 @@ export function ListSectionHeading({
   );
 }
 
-/** A group of rows under its `ListSectionHeading`; folded, only the heading stays. */
+/**
+ * Rows that belong together, under their name. On a touch screen and in a detail they stand in a
+ * panel on a tray, which carries the name; in the desktop's list they lie on the pane itself.
+ * Folded, only the name stays.
+ */
 export function ListSection({
   testId,
   empty,
   children,
   ...heading
-}: Omit<React.ComponentProps<typeof ListSectionHeading>, "testId"> & {
+}: Omit<React.ComponentProps<typeof ListSectionHeading>, "testId" | "strip"> & {
   /** On the section; its heading is `<testId>-heading`. */
   testId?: string;
   /** In place of the rows when it has none: how something gets here. */
   empty?: string;
   children?: React.ReactNode;
 }) {
-  const touch = usePageFrame().density === "touch";
+  const framed = useListFramed();
   const collapsed = Boolean(heading.onToggle && heading.collapsed);
+  const has = React.Children.count(children) > 0;
+  const none = empty ? <p className="m-0 text-sub text-muted-foreground">{empty}</p> : null;
+  const head = (
+    <ListSectionHeading
+      {...heading}
+      strip={framed}
+      testId={testId ? `${testId}-heading` : undefined}
+    />
+  );
   return (
     <section
       aria-label={heading.label}
       data-testid={testId}
       data-collapsed={collapsed ? "" : undefined}
-      className="flex shrink-0 flex-col"
+      data-slot="list-rows"
+      className={cn("flex shrink-0 flex-col", framed && LIST_INSET)}
     >
-      <ListSectionHeading {...heading} testId={testId ? `${testId}-heading` : undefined} />
-      {collapsed ? null : React.Children.count(children) > 0 ? (
-        children
-      ) : empty ? (
-        <p
-          className={cn(
-            "m-0 text-muted-foreground",
-            touch ? "px-[18px] py-2 text-[13px]" : "px-3.5 py-1.5 text-[11.5px]",
+      {framed ? (
+        <CardFrame>
+          {head}
+          {collapsed || !(has || none) ? null : (
+            <ListPanel>{has ? children : <div className="px-3 py-3">{none}</div>}</ListPanel>
           )}
-        >
-          {empty}
-        </p>
-      ) : null}
+        </CardFrame>
+      ) : (
+        <>
+          {head}
+          {collapsed ? null : has ? children : none ? <div className="px-4 py-1.5">{none}</div> : null}
+        </>
+      )}
     </section>
+  );
+}
+
+/** Rows that belong together and need no name: the same panel on a tray, without a line over it. */
+export function ListRows({ testId, children }: { testId?: string; children?: React.ReactNode }) {
+  const framed = useListFramed();
+  if (React.Children.count(children) === 0) return null;
+  if (!framed) {
+    return (
+      <div data-testid={testId} data-slot="list-rows" className="flex shrink-0 flex-col">
+        {children}
+      </div>
+    );
+  }
+  return (
+    <div data-testid={testId} data-slot="list-rows" className={cn("flex shrink-0 flex-col", LIST_INSET)}>
+      <CardFrame>
+        <ListPanel>{children}</ListPanel>
+      </CardFrame>
+    </div>
   );
 }
 
@@ -1803,6 +1846,7 @@ export function ListRow({
   const { density, split } = usePageFrame();
   const { locale } = useI18n();
   const touch = density === "touch";
+  const framed = React.useContext(ListPanelContext);
   const on = split && active;
   const press = useActionsPress(onOpen ?? (() => {}), onOpenActions);
   const Body = onOpen ? UnstyledAction : "div";
@@ -1812,20 +1856,33 @@ export function ListRow({
   return (
     <div
       role="listitem"
+      data-slot="list-row"
       data-testid={testId}
       data-active={on ? "" : undefined}
       onMouseEnter={onHover ? (e) => onHover(e.buttons) : undefined}
       onMouseLeave={onHoverEnd}
       className={cn(
         "group/listrow relative flex shrink-0 items-start transition-colors",
-        touch ? "mx-2 rounded-xl" : "mx-1.5 rounded-[10px]",
-        on ? "bg-card shadow-xs/5 ring-1 ring-border" : onOpen && "hover:bg-accent active:bg-accent",
+        framed
+          ? cn(
+              // A hairline over every row but the first, from where its words begin
+              "before:pointer-events-none before:absolute before:top-0 before:right-0 before:h-px before:bg-border first:before:hidden",
+              control || !(picture || icon)
+                ? "before:left-3"
+                : touch
+                  ? picture
+                    ? "before:left-17"
+                    : "before:left-16"
+                  : "before:left-13",
+            )
+          : "mx-2 rounded-lg",
+        on ? "bg-accent" : onOpen && "hover:bg-accent/60 active:bg-accent",
         marked && !on && "bg-accent",
         onOpenActions && "select-none [-webkit-touch-callout:none]",
       )}
     >
       {control ? (
-        <span className={cn("flex shrink-0 pt-[3px]", touch ? "pl-1" : "pl-0.5")}>{control}</span>
+        <span className={cn("flex shrink-0 pt-1", framed ? "pl-1.5" : "pl-0.5")}>{control}</span>
       ) : null}
       <Body
         {...(onOpen ? press : {})}
@@ -1833,17 +1890,18 @@ export function ListRow({
         aria-current={on ? "true" : undefined}
         className={cn(
           "flex min-w-0 flex-1 items-center rounded-[inherit] text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+          touch ? "gap-3 py-2.5" : picture || control ? "gap-2.5 py-2" : "gap-2.5 py-1.5",
           control
             ? touch
-              ? "gap-3 py-[9px] pr-2.5 pl-1"
-              : "gap-2.5 py-2 pr-2 pl-0.5"
-            : picture
+              ? "pr-3 pl-1"
+              : "pr-2 pl-0.5"
+            : framed
               ? touch
-                ? "gap-3 px-2.5 py-[9px]"
-                : "gap-2.5 px-2 py-2"
+                ? "px-3"
+                : "px-2.5"
               : touch
-                ? "gap-3 px-2.5 py-2.5"
-                : "gap-2.5 px-2 py-[7px]",
+                ? "px-2.5"
+                : "px-2",
         )}
       >
         {control ? null : picture ? (
@@ -1853,21 +1911,19 @@ export function ListRow({
             aria-hidden="true"
             className={cn(
               "flex shrink-0 items-center justify-center [&_svg]:stroke-[1.7]",
-              touch
-                ? "size-10 rounded-[10px] [&_svg]:size-[18px]"
-                : "size-8 rounded-lg [&_svg]:size-[15px]",
-              on ? "bg-brand/10 text-brand" : "bg-foreground/5 text-muted-foreground",
+              "rounded-lg",
+              touch ? "size-10 [&_svg]:size-4.5" : "size-8 [&_svg]:size-4",
+              on ? "bg-brand/10 text-brand" : "bg-muted text-muted-foreground",
             )}
           >
             {icon}
           </span>
         ) : null}
-        <span className={cn("flex min-w-0 flex-1 flex-col", touch ? "gap-1" : "gap-[3px]")}>
+        <span className={cn("flex min-w-0 flex-1 flex-col", touch ? "gap-1" : "gap-0.5")}>
           <span className="flex min-w-0 items-center gap-1.5">
             <span
               className={cn(
-                "min-w-0 truncate font-medium leading-tight",
-                touch ? "text-[15px]" : "text-[12.5px]",
+                "min-w-0 truncate text-row font-medium leading-tight",
                 ended ? "text-muted-foreground line-through" : "text-foreground",
               )}
             >
@@ -1881,8 +1937,7 @@ export function ListRow({
             ) : time ? (
               <span
                 className={cn(
-                  "ml-auto shrink-0 pl-0.5 leading-tight tabular-nums text-muted-foreground",
-                  touch ? "text-xs" : "text-[11px]",
+                  "ml-auto shrink-0 pl-0.5 text-tiny leading-tight tabular-nums text-muted-foreground",
                   underMore,
                 )}
               >
@@ -1893,10 +1948,9 @@ export function ListRow({
           {meta || metaEnd ? (
             <span
               className={cn(
-                "flex min-w-0 items-center gap-2 leading-tight",
+                "flex min-w-0 items-center gap-2 text-sub leading-tight",
                 // As tall with a `ListCount` as without
-                picture && "min-h-[18px]",
-                touch ? "text-[13px]" : "text-[11.5px]",
+                picture && "min-h-4.5",
                 LIST_TONE[metaTone],
               )}
             >
@@ -1924,7 +1978,7 @@ export function ListRow({
         )}
       </Body>
       {action ? (
-        <span className={cn("flex shrink-0 self-center", touch ? "pr-2.5" : "pr-2")}>{action}</span>
+        <span className={cn("flex shrink-0 self-center", touch ? "pr-3" : "pr-2")}>{action}</span>
       ) : null}
       {more ? (
         <IconButton
@@ -1950,13 +2004,11 @@ export function ListRow({
 
 /** Three dots that take turns, and a word: it is being worked on right now. */
 export function ListWorking({ children }: { children: string }) {
-  const touch = usePageFrame().density === "touch";
   return (
     <span
       data-testid="list-working"
       className={cn(
-        "inline-flex shrink-0 items-center gap-1.5 leading-tight font-medium",
-        touch ? "text-xs" : "text-[11px]",
+        "inline-flex shrink-0 items-center gap-1.5 text-tiny leading-tight font-medium",
         LIST_TONE.live,
       )}
     >
@@ -1980,12 +2032,8 @@ export function ListState({
   testId?: string;
   children: string;
 }) {
-  const touch = usePageFrame().density === "touch";
   return (
-    <span
-      data-testid={testId}
-      className={cn("shrink-0", touch ? "text-[13px]" : "text-[11.5px]", LIST_TONE[tone])}
-    >
+    <span data-testid={testId} className={cn("shrink-0 text-sub", LIST_TONE[tone])}>
       {children}
     </span>
   );
@@ -2008,7 +2056,7 @@ export function ListRowMenu({
   const touch = usePageFrame().density === "touch";
   const look = cn(
     "inline-flex shrink-0 items-center justify-center rounded-lg",
-    touch ? "size-9 [&_svg]:size-[18px]" : "size-7 [&_svg]:size-[15px]",
+    touch ? "size-9 [&_svg]:size-4.5" : "size-7 [&_svg]:size-4",
   );
   if (!children) {
     return (
@@ -2044,43 +2092,41 @@ export interface Meter {
   alert?: string | null;
 }
 
-/** How much of each is used, side by side in one plate; without its own edge inside a card. */
+/** How much of each is used, side by side on one panel; without its own tray inside a card. */
 export function Meters({ items, bare = false }: { items: readonly Meter[]; bare?: boolean }) {
-  return (
+  const cells = items.map(({ label, percent, detail, alert }) => (
     <span
-      className={cn(
-        "grid min-w-0 shrink-0 auto-cols-fr grid-flow-col gap-px overflow-hidden bg-border",
-        bare ? "w-full border-t border-border" : "rounded-[14px] border border-border shadow-xs/5",
-      )}
+      key={label}
+      className={cn("flex min-w-0 flex-col bg-background px-3 pt-2 pb-3", alert && "text-danger")}
     >
-      {items.map(({ label, percent, detail, alert }) => (
+      <span className={cn("truncate text-xs leading-4", !alert && "text-muted-foreground")}>
+        {alert && detail === undefined ? alert : label}
+      </span>
+      <span className="text-page leading-6 font-semibold tabular-nums">{percent}%</span>
+      <span aria-hidden="true" className="mt-1 block h-1 overflow-hidden rounded-full bg-muted">
         <span
-          key={label}
-          className={cn("flex min-w-0 flex-col bg-card px-3 pt-2 pb-3", alert && "text-danger")}
+          className="block h-full rounded-full bg-current"
+          style={{ width: `${Math.min(100, Math.max(2, percent))}%` }}
+        />
+      </span>
+      {detail !== undefined ? (
+        <span
+          className={cn(
+            "mt-1.5 truncate text-xs leading-4 tabular-nums",
+            !alert && "text-muted-foreground",
+          )}
         >
-          <span className={cn("truncate text-xs leading-4", !alert && "text-muted-foreground")}>
-            {alert && detail === undefined ? alert : label}
-          </span>
-          <span className="text-[17px] leading-6 font-semibold tabular-nums">{percent}%</span>
-          <span aria-hidden="true" className="mt-1 block h-1 overflow-hidden rounded-full bg-muted">
-            <span
-              className="block h-full rounded-full bg-current"
-              style={{ width: `${Math.min(100, Math.max(2, percent))}%` }}
-            />
-          </span>
-          {detail !== undefined ? (
-            <span
-              className={cn(
-                "mt-1.5 truncate text-xs leading-4 tabular-nums",
-                !alert && "text-muted-foreground",
-              )}
-            >
-              {alert ?? (detail || "\u00a0")}
-            </span>
-          ) : null}
+          {alert ?? (detail || "\u00a0")}
         </span>
-      ))}
+      ) : null}
     </span>
+  ));
+  const grid = "grid min-w-0 shrink-0 auto-cols-fr grid-flow-col gap-px bg-border";
+  if (bare) return <span className={cn(grid, "w-full border-t border-border")}>{cells}</span>;
+  return (
+    <CardFrame>
+      <CardPanel className={cn(grid, "overflow-hidden p-0")}>{cells}</CardPanel>
+    </CardFrame>
   );
 }
 
@@ -2110,59 +2156,58 @@ export function ListHost({
   const touch = density === "touch";
   const on = split && active;
   return (
-    <UnstyledAction
-      data-testid={testId}
-      data-active={on ? "" : undefined}
-      aria-current={on ? "true" : undefined}
-      onClick={onOpen}
-      className={cn(
-        "flex shrink-0 flex-col overflow-hidden rounded-[14px] border bg-card text-left text-foreground shadow-xs/5 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
-        touch ? "mx-3.5 mb-2.5" : "mx-3 mb-2",
-        on ? "border-foreground/60" : "border-border hover:border-foreground/30",
-      )}
-    >
-      {touch && figures?.length ? (
-        <span aria-hidden="true" className="flex h-[116px] w-full gap-1 px-1 pt-1">
-          {figures.map((figure, i) => (
-            <span key={i} className="flex min-w-0 flex-1">
-              {figure}
+    <CardFrame className={cn("shrink-0", LIST_INSET)}>
+      <CardPanel className={cn("overflow-hidden p-0 transition-colors", on && "border-foreground/40")}>
+        <UnstyledAction
+          data-testid={testId}
+          data-active={on ? "" : undefined}
+          aria-current={on ? "true" : undefined}
+          onClick={onOpen}
+          className="flex w-full flex-col text-left text-foreground transition-colors hover:bg-accent/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+        >
+          {touch && figures?.length ? (
+            <span aria-hidden="true" className="flex h-29 w-full gap-1 px-1 pt-1">
+              {figures.map((figure, i) => (
+                <span key={i} className="flex min-w-0 flex-1">
+                  {figure}
+                </span>
+              ))}
             </span>
-          ))}
-        </span>
-      ) : null}
-      <span className={cn("flex w-full min-w-0 flex-col gap-0.5 px-3 pt-2.5 pb-3", touch && "px-3.5")}>
-        <span className={cn("truncate font-semibold", touch ? "text-[15px]" : "text-[12.5px]")}>
-          {title}
-        </span>
-        {meta ? (
-          <span className="flex min-w-0 items-center gap-1.5 text-[13px] leading-4 text-muted-foreground">
-            <StatusDot tone={tone === "off" ? "offline" : "online"} size="xs" />
-            <span className="min-w-0 truncate">{meta}</span>
+          ) : null}
+          <span className="flex w-full min-w-0 flex-col gap-0.5 px-3 pt-2.5 pb-3">
+            <span className="truncate text-row font-semibold">{title}</span>
+            {meta ? (
+              <span className="flex min-w-0 items-center gap-1.5 text-sub leading-4 text-muted-foreground">
+                <StatusDot tone={tone === "off" ? "offline" : "online"} size="xs" />
+                <span className="min-w-0 truncate">{meta}</span>
+              </span>
+            ) : null}
           </span>
-        ) : null}
-      </span>
-      {meters?.length ? <Meters bare items={meters} /> : null}
-    </UnstyledAction>
+          {meters?.length ? <Meters bare items={meters} /> : null}
+        </UnstyledAction>
+      </CardPanel>
+    </CardFrame>
   );
 }
 
 /**
- * A short, fixed set of places to go (the parts of a computer, its folders) in one card, where
- * `ListRow` is for things people make.
+ * A short, fixed set of places to go (the parts of a computer, its folders) on one panel, where
+ * `ListRow` is for things people make. `titled` says its `label` on the tray, over the panel.
  */
-export function ListLinks({ label, children }: { label: string; children?: React.ReactNode }) {
-  const touch = usePageFrame().density === "touch";
+export function ListLinks({
+  label,
+  titled = false,
+  children,
+}: {
+  label: string;
+  titled?: boolean;
+  children?: React.ReactNode;
+}) {
   return (
-    <div
-      role="group"
-      aria-label={label}
-      className={cn(
-        "flex shrink-0 flex-col overflow-hidden rounded-[14px] border border-border bg-card shadow-xs/5",
-        touch ? "mx-3.5" : "mx-3",
-      )}
-    >
-      {children}
-    </div>
+    <CardFrame role="group" aria-label={label} className={cn("shrink-0", LIST_INSET)}>
+      {titled ? <ListSectionHeading strip label={label} /> : null}
+      <CardPanel className="flex flex-col overflow-hidden p-0">{children}</CardPanel>
+    </CardFrame>
   );
 }
 
@@ -2200,15 +2245,10 @@ export function ListLink({
       title={hint}
       onClick={onOpen}
       className={cn(
-        "flex w-full min-w-0 shrink-0 items-center border-t border-border text-left text-foreground transition-colors first:border-t-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
-        touch
-          ? "min-h-[50px] gap-3 px-3.5 text-[15px] [&>svg]:size-[19px]"
-          : "min-h-10 gap-2.5 px-3 text-[12.5px] [&>svg]:size-4",
-        "[&>svg]:shrink-0 [&>svg]:stroke-[1.7]",
-        on
-          ? "bg-muted"
-          : "hover:bg-accent active:bg-accent",
-        "[&>svg]:text-muted-foreground",
+        "flex w-full min-w-0 shrink-0 items-center border-t border-border text-left text-row text-foreground transition-colors first:border-t-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+        touch ? "min-h-12 gap-3 px-3 [&>svg]:size-4.5" : "min-h-9 gap-2.5 px-2.5 [&>svg]:size-4",
+        "[&>svg]:shrink-0 [&>svg]:stroke-[1.7] [&>svg]:text-muted-foreground",
+        on ? "bg-accent" : "hover:bg-accent/60 active:bg-accent",
       )}
     >
       {icon}
@@ -2216,8 +2256,7 @@ export function ListLink({
       {value ? (
         <span
           className={cn(
-            "max-w-[60%] shrink-0 truncate font-normal",
-            touch ? "text-[13px]" : "text-[11.5px]",
+            "max-w-[60%] shrink-0 truncate text-sub font-normal",
             tone === "danger" ? "text-danger" : "text-muted-foreground",
           )}
         >
@@ -2246,8 +2285,8 @@ export function ListEmpty({
   const { locale } = useI18n();
   if (loading) {
     return (
-      <div className="flex items-center justify-center gap-2 px-4 py-10 text-[13px] text-muted-foreground">
-        <Loader2 size={14} className="animate-spin" />
+      <div className="flex items-center justify-center gap-2 px-4 py-10 text-sub text-muted-foreground">
+        <Loader2 aria-hidden="true" className="size-3.5 animate-spin" />
         <span>{locale === "zh-CN" ? "正在加载…" : "Loading…"}</span>
       </div>
     );
@@ -2257,11 +2296,11 @@ export function ListEmpty({
       data-testid={testId}
       role={tone === "danger" ? "alert" : undefined}
       className={cn(
-        "flex flex-col items-center gap-3 px-6 py-10 text-center text-[13px] leading-relaxed",
+        "flex flex-col items-center gap-3 px-6 py-10 text-center text-sub leading-relaxed",
         tone === "danger" ? "text-danger" : "text-muted-foreground",
       )}
     >
-      <span className="max-w-[260px]">{children}</span>
+      <span className="max-w-65">{children}</span>
       {action}
     </div>
   );
@@ -2282,32 +2321,40 @@ const LOADING_ROWS = [
 /** In place of the rows while the list loads for the first time: rows without their words. */
 export function ListLoading() {
   const touch = usePageFrame().density === "touch";
+  const framed = useListFramed();
   const { locale } = useI18n();
+  const rows = LOADING_ROWS.map(([title, meta], i) => (
+    <div
+      key={i}
+      aria-hidden="true"
+      className={cn(
+        "flex shrink-0 items-center",
+        touch ? "gap-3 px-3 py-2.5" : "mx-2 gap-2.5 px-2 py-2",
+      )}
+      // Fades out downwards: how many there will be isn't known
+      style={{ opacity: 1 - i / (LOADING_ROWS.length + 2) }}
+    >
+      <Skeleton className={cn("shrink-0 rounded-lg", touch ? "size-10" : "size-8")} />
+      <span className={cn("flex min-w-0 flex-1 flex-col", touch ? "gap-2" : "gap-1.5")}>
+        <Skeleton className={touch ? "h-3.5" : "h-3"} style={{ width: `${title}%` }} />
+        <Skeleton className={touch ? "h-3" : "h-2.5"} style={{ width: `${meta}%` }} />
+      </span>
+    </div>
+  ));
   return (
     <div
       role="status"
       aria-label={locale === "zh-CN" ? "正在加载…" : "Loading…"}
       data-testid="list-loading"
-      className="flex shrink-0 flex-col"
+      className={cn("flex shrink-0 flex-col", framed && LIST_INSET)}
     >
-      {LOADING_ROWS.map(([title, meta], i) => (
-        <div
-          key={i}
-          aria-hidden="true"
-          className={cn(
-            "flex shrink-0 items-center",
-            touch ? "mx-2 gap-3 px-2.5 py-[9px]" : "mx-1.5 gap-2.5 px-2 py-2",
-          )}
-          // Fades out downwards: how many there will be isn't known
-          style={{ opacity: 1 - i / (LOADING_ROWS.length + 2) }}
-        >
-          <Skeleton className={cn("shrink-0", touch ? "size-10 rounded-[10px]" : "size-8 rounded-lg")} />
-          <span className={cn("flex min-w-0 flex-1 flex-col", touch ? "gap-2" : "gap-1.5")}>
-            <Skeleton className={touch ? "h-3.5" : "h-3"} style={{ width: `${title}%` }} />
-            <Skeleton className={touch ? "h-3" : "h-2.5"} style={{ width: `${meta}%` }} />
-          </span>
-        </div>
-      ))}
+      {framed ? (
+        <CardFrame>
+          <CardPanel className="flex flex-col overflow-hidden p-0">{rows}</CardPanel>
+        </CardFrame>
+      ) : (
+        rows
+      )}
     </div>
   );
 }
@@ -2437,7 +2484,7 @@ export function DetailTabs<Id extends string>({
             key={item.id}
             value={item.id}
             data-testid={`${testId}-${item.id}`}
-            className="h-7 shrink-0 gap-1.5 px-2.5 text-[12.5px]"
+            className="h-7 shrink-0 gap-1.5 px-2.5 text-sub"
           >
             <span>{item.label}</span>
             {item.count ? (
@@ -2563,10 +2610,7 @@ export function DetailTitle({
   const [draft, setDraft] = React.useState<string | null>(null);
   const cancelled = React.useRef(false);
   const touch = density === "touch";
-  const text = cn(
-    "min-w-0 truncate font-semibold text-foreground",
-    touch ? "text-base" : "text-[13px]",
-  );
+  const text = "min-w-0 truncate text-row font-semibold text-foreground";
   if (draft !== null && onRename) {
     return (
       <Input
@@ -2701,17 +2745,17 @@ export function DetailBody({
   );
 }
 
-/** What is known about the thing shown, as a plate of `DetailProperty`: two in a row, or all of them. */
+/** What is known about the thing shown, as `DetailProperty`s on one panel: two in a row, or all of them. */
 export function DetailProperties({ testId, children }: { testId?: string; children?: React.ReactNode }) {
   return (
-    <div className="@container/properties min-w-0 shrink-0">
-      <div
+    <CardFrame className="@container/properties min-w-0 shrink-0">
+      <CardPanel
         data-testid={testId}
-        className="grid grid-cols-2 gap-px overflow-hidden rounded-[14px] border border-border bg-border shadow-xs/5 [&>*:last-child:nth-child(odd)]:col-span-2 @min-[440px]/properties:auto-cols-fr @min-[440px]/properties:grid-flow-col @min-[440px]/properties:grid-cols-none @min-[440px]/properties:[&>*:last-child:nth-child(odd)]:col-span-1"
+        className="grid grid-cols-2 gap-px overflow-hidden bg-border p-0 [&>*:last-child:nth-child(odd)]:col-span-2 @min-[440px]/properties:auto-cols-fr @min-[440px]/properties:grid-flow-col @min-[440px]/properties:grid-cols-none @min-[440px]/properties:[&>*:last-child:nth-child(odd)]:col-span-1"
       >
         {children}
-      </div>
-    </div>
+      </CardPanel>
+    </CardFrame>
   );
 }
 
@@ -2728,7 +2772,7 @@ export function DetailProperty({
 }: React.ComponentProps<typeof UnstyledAction> & { label: string }) {
   const touch = useDetailFrame().density === "touch";
   return (
-    <div className="flex min-w-0 bg-surface">
+    <div className="flex min-w-0 bg-background">
       <UnstyledAction
         disabled={disabled}
         className={cn(
@@ -2739,13 +2783,8 @@ export function DetailProperty({
         )}
         {...props}
       >
-        <span className="text-xs leading-4 text-muted-foreground">{label}</span>
-        <span
-          className={cn(
-            "flex w-full min-w-0 items-center gap-1.5 leading-5 font-medium text-foreground [&_svg]:shrink-0",
-            touch ? "text-sm" : "text-[12.5px]",
-          )}
-        >
+        <span className="text-tiny leading-4 text-muted-foreground">{label}</span>
+        <span className="flex w-full min-w-0 items-center gap-1.5 text-body leading-5 font-medium text-foreground [&_svg]:shrink-0">
           {children}
         </span>
       </UnstyledAction>
@@ -2763,10 +2802,7 @@ export function DetailRows({ testId, children }: { testId?: string; children?: R
     >
       <div
         role="list"
-        className={cn(
-          "mx-auto flex w-full max-w-[760px] flex-1 flex-col",
-          touch ? "py-1.5" : "px-2 py-2.5",
-        )}
+        className={cn("mx-auto flex w-full max-w-190 flex-1 flex-col py-2.5", LIST_GAP, !touch && "px-2")}
       >
         {children}
       </div>

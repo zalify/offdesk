@@ -662,7 +662,7 @@ export function TaskReviewSeat({ agent }: { agent: AgentPortraitAgent }) {
   return (
     <ComposerSeat
       testId="task-review-seat"
-      figure={<AgentFigure agent={agent} pose="done" className="rounded-t-[10px] rounded-b-none" />}
+      figure={<AgentFigure agent={agent} pose="done" className="rounded-t-lg rounded-b-none" />}
     >
       <span className="min-w-0 truncate font-semibold text-foreground">
         {isZh ? "做完了，看看行不行" : "Done. Does it look right?"}

@@ -158,7 +158,7 @@ import {
   ListHeaderAction,
   ListRow,
   ListRowMenu,
-  ListSectionHeading,
+  ListSection,
   ListTitleMenu,
   useConfirmDelete,
 } from "@/components/odk-ui";
@@ -3019,17 +3019,17 @@ export function CloudMultiListView({
                 const foldable = group.key === "done" || group.key === "canceled";
                 const collapsed = foldable && Boolean(collapsedGroups[group.key]) && !searching;
                 return (
-                  <React.Fragment key={`${groupBy}:${group.key}`}>
-                    <ListSectionHeading
-                      testId={`task-group-${foldable ? "toggle-" : ""}${group.key}`}
-                      label={group.label}
-                      count={group.items.length}
-                      tone={group.key === "overdue" ? "danger" : "default"}
-                      collapsed={collapsed}
-                      onToggle={foldable ? () => toggleGroupCollapsed(group.key) : undefined}
-                    />
-                    {collapsed ? null : group.items.map((task) => renderRow(task, group.label))}
-                  </React.Fragment>
+                  <ListSection
+                    key={`${groupBy}:${group.key}`}
+                    testId={`task-group-${foldable ? "toggle-" : ""}${group.key}`}
+                    label={group.label}
+                    count={group.items.length}
+                    tone={group.key === "overdue" ? "danger" : "default"}
+                    collapsed={collapsed}
+                    onToggle={foldable ? () => toggleGroupCollapsed(group.key) : undefined}
+                  >
+                    {group.items.map((task) => renderRow(task, group.label))}
+                  </ListSection>
                 );
               })}
             </ListBody>

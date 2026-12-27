@@ -9,9 +9,7 @@ import { useOdkUiStore } from "@/lib/odkUiStore";
 import { Button } from "./controls";
 import { usePageFrame } from "./layout";
 import { NoticeBannerAction, UnstyledAction } from "./patterns";
-
-/** A button's text on the desktop, in step with the rows around it. */
-const SMALL = "text-[12.5px] sm:text-[12.5px]";
+import { CardFrame, CardPanel } from "./surfaces";
 
 export interface AskChoice {
   /** Where the tap is recorded (`runTrackedAction`): the request and the answer. */
@@ -32,17 +30,11 @@ export function ListAsks({
   label: string;
   children: React.ReactNode;
 }) {
-  const touch = usePageFrame().density === "touch";
   return (
-    <section
-      aria-label={label}
-      data-testid={testId}
-      className={cn(
-        "mb-3 shrink-0 divide-y divide-border overflow-hidden rounded-[14px] border border-border bg-card shadow-xs/5",
-        touch ? "mx-4" : "mx-3",
-      )}
-    >
-      {children}
+    <section aria-label={label} data-testid={testId} className="mx-2 shrink-0">
+      <CardFrame>
+        <CardPanel className="divide-y divide-border overflow-hidden p-0">{children}</CardPanel>
+      </CardFrame>
     </section>
   );
 }
@@ -91,11 +83,10 @@ export function ListAsk({
           onClick={onOpen}
           className="flex w-full min-w-0 flex-col rounded-md text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
         >
-          <span className="w-full truncate text-xs text-muted-foreground">{who}</span>
+          <span className="w-full truncate text-tiny text-muted-foreground">{who}</span>
           <span
             className={cn(
-              "line-clamp-3 w-full font-semibold leading-snug text-balance text-foreground [overflow-wrap:anywhere]",
-              touch ? "text-[15px]" : "text-[13px]",
+              "line-clamp-3 w-full text-row font-semibold leading-snug text-balance text-foreground [overflow-wrap:anywhere]",
             )}
           >
             {question}
@@ -116,7 +107,7 @@ export function ListAsk({
               variant={index === 0 ? "primary" : "outline"}
               size={size}
               disabled={running}
-              className={cn("max-w-full", !touch && SMALL)}
+              className="max-w-full"
             >
               <span className="block truncate">{choice.label}</span>
             </NoticeBannerAction>
@@ -125,7 +116,6 @@ export function ListAsk({
             <Button
               variant={choices.length === 0 ? "primary" : "outline"}
               size={size}
-              className={touch ? undefined : SMALL}
               onClick={onOpen}
             >
               {open}
@@ -171,22 +161,12 @@ export function ListAskRow({
     <div data-testid={testId} className="flex items-center gap-2.5 py-2 pr-2 pl-3">
       {picture}
       <span className="flex min-w-0 flex-1 flex-col">
-        <span
-          className={cn(
-            "truncate font-medium text-foreground",
-            touch ? "text-[15px]" : "text-[12.5px]",
-          )}
-        >
-          {title}
-        </span>
-        <span className={cn("truncate text-muted-foreground", touch ? "text-[13px]" : "text-[11.5px]")}>
-          {meta}
-        </span>
+        <span className="truncate text-row font-medium text-foreground">{title}</span>
+        <span className="truncate text-sub text-muted-foreground">{meta}</span>
       </span>
       <Button
         variant="outline"
         size={touch ? "default" : "sm"}
-        className={touch ? undefined : SMALL}
         onClick={onOpen}
       >
         {open}
@@ -216,8 +196,8 @@ export function ListAsksMore({
       aria-expanded={open}
       onClick={onToggle}
       className={cn(
-        "flex w-full items-center gap-1 pr-3 pl-3 text-left font-medium text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
-        touch ? "h-11 text-[13px]" : "h-9 text-[11.5px]",
+        "flex w-full items-center gap-1 px-3 text-left text-sub font-medium text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+        touch ? "h-11" : "h-9",
       )}
     >
       <span>{open ? (isZh ? "收起" : "Show less") : isZh ? `还有 ${count} 个` : `${count} more`}</span>

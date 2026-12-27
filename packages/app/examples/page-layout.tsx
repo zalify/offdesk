@@ -63,7 +63,7 @@ import {
   ListTile,
   ListTiles,
   ListSection,
-  ListSectionHeading,
+  ListRows,
   ListState,
   ListTitleMenu,
   MenuItem,
@@ -301,11 +301,11 @@ function ExamplePage() {
                 />
               ))}
             </ListTiles>
-            <ListSectionHeading label="普通分组" />
             {/* The first load: in place of everything in the list, never beside half of it */}
             {loading ? <ListLoading /> : null}
             {shown.length === 0 ? <ListEmpty>没有找到</ListEmpty> : null}
-            {shown.map((item) => (
+            <ListSection label="普通分组" count={shown.length}>
+              {shown.map((item) => (
               <ListRow
                 key={item.id}
                 icon={item.kind === "doc" ? <FileText /> : <Table2 />}
@@ -317,7 +317,8 @@ function ExamplePage() {
                   setStarting(false);
                 }}
               />
-            ))}
+              ))}
+            </ListSection>
             <ListSection
               label="能收起的分组"
               named
@@ -377,7 +378,6 @@ function ExamplePage() {
                 删除
               </ActionsItem>
             </ActionsMenu>
-            <ListSectionHeading label="固定入口" />
             <ListHost
               title="Acme 的电脑"
               meta="在线 · 2 个智能体在工作"
@@ -391,7 +391,7 @@ function ExamplePage() {
               ]}
               onOpen={() => {}}
             />
-            <ListLinks label="固定入口">
+            <ListLinks titled label="固定入口">
               <ListLink icon={<Folder />} title="文件" onOpen={() => {}} />
               <ListLink icon={<Table2 />} title="数据" value="3 个在运行" onOpen={() => {}} />
             </ListLinks>
@@ -510,21 +510,24 @@ function ExamplePage() {
                   Acme 网站
                 </DetailProperty>
               </DetailProperties>
-              <p className="m-0 text-sm leading-relaxed">返回、展开、按钮大小都由组件决定。</p>
+              <p className="m-0 text-body leading-relaxed">返回、展开、按钮大小都由组件决定。</p>
             </DetailBody>
             <ComposerDock>
-              <ComposerCard>
-                <ComposerSeat
-                  figure={
-                    <AgentFigure
-                      agent={{ name: "数据分析" }}
-                      pose={asking ? "asking" : "done"}
-                      className="rounded-t-[10px] rounded-b-none"
-                    />
-                  }
-                >
-                  <span className="font-semibold">{asking ? "问你一件事" : "做完了"}</span>
-                </ComposerSeat>
+              <ComposerCard
+                seat={
+                  <ComposerSeat
+                    figure={
+                      <AgentFigure
+                        agent={{ name: "数据分析" }}
+                        pose={asking ? "asking" : "done"}
+                        className="rounded-t-lg rounded-b-none"
+                      />
+                    }
+                  >
+                    <span className="font-semibold">{asking ? "问你一件事" : "做完了"}</span>
+                  </ComposerSeat>
+                }
+              >
                 {asking ? (
                   <ComposerAsk title="退款要不要算进月报？">
                     <ComposerAskOptions>
@@ -601,17 +604,19 @@ function ExampleDesktop() {
         settings={{ label: "设置", current: false, onOpen: () => {} }}
       >
         <ListBody>
-          <ListRow
-            picture={
-              <ListAvatar>
-                <AgentPortrait agent={{ name: "网站开发" }} />
-              </ListAvatar>
-            }
-            title="首页改版"
-            meta="正在改导航"
-            metaTone="live"
-            onOpen={() => {}}
-          />
+          <ListRows>
+            <ListRow
+              picture={
+                <ListAvatar>
+                  <AgentPortrait agent={{ name: "网站开发" }} />
+                </ListAvatar>
+              }
+              title="首页改版"
+              meta="正在改导航"
+              metaTone="live"
+              onOpen={() => {}}
+            />
+          </ListRows>
         </ListBody>
       </AppSidebar>
       <AppSheet>

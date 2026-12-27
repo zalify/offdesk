@@ -8,31 +8,47 @@ Offdesk hosts rich content (terminals, Markdown Notes, Artifacts, Agent transcri
 
 - Reach for **neutral surfaces, hairlines, and typography weight** before color.
 - Reserve accent and semantic colors strictly for **state and the single primary action** (`colors.accent`, `colors.ok`, `colors.warn`, `colors.err`). Never use colored borders as decoration.
-- Never nest cards inside cards. Prefer unframed layouts with subtle hairlines (`colors.border`) and generous breathing room.
-- Always use `colors.*` and `colorAlpha.*` tokens from `packages/app/lib/colors.ts` — never hardcode hex colors in components so all light/dark themes stay consistent.
+- Always use tokens (`bg-background`, `bg-frame`, `text-muted-foreground`, `border-border`, or `colors.*` from `packages/app/lib/colors.ts` in inline styles) — never hardcode hex colors in components, so all light/dark themes stay consistent.
+- Colour comes from two places only: an Agent's picture, and a state (working, waiting, overdue, failed). Everything else is black, white and grey.
 
-## Strict Type Scale
+## Ground, Tray, Panel
 
-Use these 5 type steps across all web/desktop surfaces. Avoid arbitrary intermediate sizes (`12.5px`, `13.5px`, `14.5px`).
+Three layers, and nothing in between. This is Coss UI's frame pattern, used everywhere:
 
-| Role | Size | Line-height | Use for |
+| Layer | Token | Part | What it is |
 | --- | --- | --- | --- |
-| Body / Composer | `14px` | `1.55` | Primary prose, message bodies, composer input, default buttons |
-| Dense UI / Rows | `13px` | `1.45` | Sidebar items, list rows, tool activity lines, panel headers |
-| Sub-text / Code | `12px` | `1.45` | Timestamps, secondary metadata, inline code, tool output, paths |
-| Category Labels | `11px` | `1.2` | Uppercase section headings (`fontWeight: 600`, `letterSpacing: "0.05em"`) |
-| Badges / Pills | `10px` | `1.2` | Compact status pills, unread counts, mono tags |
+| Ground | `bg-canvas` (touch), `bg-background` (desktop panes) | `ListPane`, `ListDetailPage`, `DetailBody` | What a screen stands on. Nothing is written straight on the canvas except a page's header |
+| Tray | `bg-frame`, `rounded-2xl`, 4px padding | `CardFrame`, and through it `ListSection`, `ListRows`, `ListAsks`, `ListLinks`, `ListHost`, `ListTile`, `Meters`, `DetailProperties`, `SectionCard`, `ComposerCard` | A light grey holder that gathers what belongs together. Its name and count stand on it as a strip (`text-sub`, semibold); so does what an Agent is doing, over the composer |
+| Panel | `bg-background`, `rounded-xl`, hairline border, `shadow-xs/5` | `CardPanel` | The white sheet on a tray. Rows, fields and text are on a panel, with hairlines between rows |
 
-- **Prose & UI chrome**: sans-serif (`system-ui, -apple-system, BlinkMacSystemFont, "PingFang SC", "Segoe UI", sans-serif`).
-- **Paths, commands, diffs, IDs, terminal chrome**: monospace (`var(--font-mono), ui-monospace, monospace`).
+- **One layer of each.** No tray in a tray, no panel in a panel, no panel without a tray. Inside a panel, separate with a hairline.
+- **A pane of the desktop is a panel itself**: in its list, rows lie flat with a plain heading over a group (`ListSection` does this by itself). Trays come back in what is open beside it.
+- A screen never writes `bg-frame` or `bg-canvas`, a border with a radius and a shadow, or its own card: it takes a part from the table. `odk-ui-style.test.ts` checks.
+- Selected is a grey fill (`bg-accent`) with the same text; hover is half of it. No coloured edge, no bold on selection.
+- Corners: `rounded-lg` a control or a small tile, `rounded-xl` a panel, `rounded-2xl` a tray, `rounded-full` a dot or a count. Nothing else.
+- Shadows: `shadow-xs/5` on a panel, the popup parts' own shadow on what floats. Nothing else.
 
-## Surface & Row Hierarchy
+## Five Text Sizes
 
-- **Canvas**: `colors.bg0` (main reading & conversation surface).
-- **Lifted panels / sidebars / composer**: `colors.bg1` separated by `1px solid ${colors.border}`.
-- **Interactive hover / active row**: idle `transparent`, hover subtle `colors.bg2`, selected `colors.bg2` with `colors.fg0` + `fontWeight: 600` (no loud colored borders).
-- **Primary action**: solid `colors.accent` with `colors.bg0` text — only ONE per flow.
-- **Quiet back-out path**: Cancel, Close, Dismiss, and Stop are ghost/neutral controls — never red/destructive and never competing with the primary action.
+Text has five sizes, by what it is. Each is one step smaller where the screen is dense (the desktop), by itself: **never write `touch ? "text-…" : "text-…"`, and never a size in px.**
+
+| Class | Touch | Desktop | Use for |
+| --- | --- | --- | --- |
+| `text-page` | 17 | 14 | A page's name in its header; a number that is the point (a meter) |
+| `text-row` | 15 | 13 | A row's title; the name of what is open |
+| `text-body` | 14 | 13 | Text to read or write: a message, the composer, a property's value |
+| `text-sub` | 13 | 12 | The line under a title, a tray's strip, a chip, what an Agent is doing |
+| `text-tiny` | 12 | 11 | A time, a state at the end of a row, a property's label |
+
+- A control (`Button`, `Input`, `Badge`, `Select`) has its own size; don't pass it `text-*`, `h-*` or padding.
+- Weight: 400 for text, 500 for a row's title, 600 for a page's or a tray's name. Nothing bolder.
+- **Prose & UI chrome**: sans-serif. **Paths, commands, diffs, IDs, terminal chrome**: monospace (`font-mono`).
+- The sizes are in `global.css` (`--odk-text-*`), and `lib/cn.ts` knows them as sizes, so `cn("text-sm", "text-row")` keeps the last one.
+
+## Actions
+
+- **Primary action**: solid `Button` — only ONE per flow.
+- **Quiet back-out path**: Cancel, Close, Dismiss, and Stop are ghost/outline controls — never red/destructive and never competing with the primary action.
 - **Destructive**: Delete/Remove only; always confirm irreversible actions.
 
 ## Cards: Header / Body / Footer
@@ -50,7 +66,7 @@ Every card in Settings is a `SectionCard` from `odk-ui`; new cards elsewhere sho
 
 - **By the card's width, not the screen's.** On a foldable the Settings nav takes a third of the screen: the card is about 420px wide while `sm:` already matches. `SectionCard` wraps on its own and is a container, so its content uses `@md:` / `@lg:`, never `sm:` / `md:`.
 - A button that submits a form in the body goes in `actions` with `form="<form id>"`. A button that belongs to one field or row (add a key, invite, remove a member) stays next to it in the body.
-- No card inside a card: use a hairline between sections, or one inset box.
+- A `SectionCard` is a tray with its panel. No card inside a card: use a hairline between sections, or one inset box.
 - `odk-ui-architecture.test.ts` checks these for the Settings files.
 
 ## Page Layouts
@@ -69,10 +85,11 @@ A page is built from the named parts in `odk-ui/layout.tsx` and `odk-ui/actions.
 | `FilterChips` | One row of kinds, states or the person's own groups, one of them on (with `onClear` none until one is picked, and tapping it again turns it off); a group has its actions behind a long press or right click |
 | `ListPins` | Over the rows, what is kept at hand: `lg` pictures with names, five in a row. Folded it is one row; unfolded it adds `others` and `actions`. Pins are dragged into order |
 | `ListAsks`, `ListAsk`, `ListAskRow`, `ListAsksMore` | Over the rows, what waits for the person: one in full with its answers and an `AgentFigure`, others in a line, the rest behind 还有 N 个. An answer is offered only with what it is about; `openToo` when it is something to look at first |
-| `ListBody`, `ListSectionHeading` | The scrolling part, with those three in `top`; the line over a group, which folds it when it gets `onToggle` |
-| `ListSection` | A heading with its rows: folds, says what to do while `empty`, and keeps `unread` in sight while folded |
+| `ListBody` | The scrolling part, with those three in `top` |
+| `ListSection` | Rows with a name: a tray with the name and `count` on its strip and the rows on its panel (flat under a plain heading in the desktop's list). Folds with `onToggle`, says what to do while `empty`, and keeps `unread` in sight while folded |
+| `ListRows` | Rows that belong together without a name: the same tray and panel. A `ListRow` is always inside one of these two |
 | `ListRow` | One thing: `icon` or `picture`, `title`, `time`, `meta` (who and when, in a `metaTone`), `trailing` (a count, a state). `working` (工作中) stands where `time` does, with three moving dots |
-| `ListTiles`, `ListTile` | In place of rows, for things told apart by how they look: two or more in a row, each a 4:3 `cover` with an `xs` `picture`, `title` and `meta` under it |
+| `ListTiles`, `ListTile` | In place of rows, for things told apart by how they look: two or more in a row, each a tray with a 4:3 `cover` as its panel and an `xs` `picture`, `title` and `meta` under it |
 | `ListAvatar` | A row's `picture`, `sm`, `md` or `lg`: a portrait; `text` with the tool's `mark` on the corner for a chat without an Agent; `plain` for an icon. It moves while it works (a portrait types at its desk, an icon breathes), and nothing goes round it |
 | `ListState`, `ListCount` | A word on how it is doing; how many are new (`quiet` on the rows of the message list) |
 | `ActionsMenu` | What can be done with a row, written once: `onOpenActions` gives it a place, and it is a bottom sheet after a long press on touch, a menu after a right click or ⋯ on the desktop |
@@ -80,7 +97,7 @@ A page is built from the named parts in `odk-ui/layout.tsx` and `odk-ui/actions.
 | `NameDialog` | Asks for one name: a new group, a rename |
 | `ListRowMenu` | The state in front of a `ListRow` as a menu of its own, in its `control` |
 | `ListHost` | The one thing such a list is about, over its links: who is there (`figures`, not on the desktop), its name, its state and its `Meters`. Pressing it opens how it is doing |
-| `ListLinks`, `ListLink` | A short, fixed set of places to go in one card: the parts of a computer, its folders. Each has its icon, name and how it is doing |
+| `ListLinks`, `ListLink` | A short, fixed set of places to go in one tray: the parts of a computer, its folders (`titled` writes the label on the strip). Each has its icon, name and how it is doing |
 | `ListNotice` | A banner at the top of the rows: the computer is away |
 | `ListLoading` | In place of the rows on the first load: rows without their words, never half a list |
 | `ListEmpty` | In place of the rows: loading again, nothing there yet, or what went wrong, and what to do |
@@ -97,9 +114,9 @@ A page is built from the named parts in `odk-ui/layout.tsx` and `odk-ui/actions.
 | `DetailTabs` | The views of a side panel, in its `DetailBar`, with how many there are in one |
 | `ConfirmDialog`, `ConfirmDeleteDialog` | Asks once before something that can't be undone; the second one before deleting |
 | `useConfirmDelete` | The same dialog for a screen's delete buttons: `confirmDelete({ title, onDelete })` on press, `confirmDeleteDialog` rendered once. Everything that deletes saved data asks; `odk-ui-architecture.test.ts` checks |
-| `ComposerDock`, `ComposerCard`, `ComposerField` | Under a chat: where the box stands, the box, and in it the text with its buttons (`compact`: one row) |
-| `ComposerSeat` | First in `ComposerCard`, one row: an `AgentFigure`, what it is doing, and one action (停下). Gone when there is nothing to say |
-| `ComposerAsk`, `ComposerAskOptions`, `ComposerAskOption` | Over the text in `ComposerCard`: what waits for the person, answered by pressing one, by the buttons in its `footer`, or by writing. A long one scrolls between its title and `footer` |
+| `ComposerDock`, `ComposerCard`, `ComposerField` | Under a chat: where the box stands, the box (a tray, and the panel that is written in), and in it the text with its buttons (`compact`: one row) |
+| `ComposerSeat` | `ComposerCard`'s `seat`, one row on the tray: an `AgentFigure` standing on the panel, what it is doing, and one action (停下). Gone when there is nothing to say |
+| `ComposerAsk`, `ComposerAskOptions`, `ComposerAskOption` | Over the text, in `ComposerCard`'s panel: what waits for the person, answered by pressing one, by the buttons in its `footer`, or by writing. A long one scrolls between its title and `footer` |
 | `ComposerStart` | A page for something that isn't there yet (新对话): a question, a large `AgentFigure` on the box, and the choices under it |
 | `ComposerChoices`, `ComposerChoice`, `ComposerChoiceMore` | Under the box: pictures with names, one of them on (who gets it) |
 | `FormPage` | Something new to fill in (a task): a page of its own on the phone and the foldable, a dialog on the desktop. It has the button that makes it, `tools`, a `choice` of where it goes, `files`, and `failure`. Leaving with the way back keeps what was typed; the page brings it back |
@@ -110,12 +127,21 @@ A page is built from the named parts in `odk-ui/layout.tsx` and `odk-ui/actions.
 - **A task to review is a row like any other**, in its group, with 等你审核 after its number. It is approved on its own page, in one press, and the notice takes it back. Nothing stands over the task list.
 - An Agent is an `AgentPortrait` in a row, and an `AgentFigure` where it sits at an edge (`working`, `asking`, `done`).
 - **What an Agent does now and asks is said at the composer**, once: not in the chat's bar and not as a card among the messages.
-- **Text is one step smaller on the desktop** than on a phone or foldable. The parts do it by themselves; text to read or write takes `var(--odk-text-body)`, lines about it `var(--odk-text-sub)` (`global.css`).
+- **Text is one step smaller on the desktop** than on a phone or foldable. The parts do it by themselves; text a page writes takes one of the five classes above.
 - Pass icons bare (`<Plus />`): the part gives them their size.
 - **Back is one step at a time**, however it is asked for: the arrow in the bar, Android's back button, or the swipe in from the left edge that `EdgeBack` adds in the iPhone app. The parts above register themselves; anything else that covers the page calls `useMobileBackHandler`.
 - See them all, on each end, on the dev server at `/examples/page-layout.html` (`packages/app/examples/page-layout.tsx`).
 - The chat's bar is `PrecisionLiveChatHeader` on every end; the shell only passes its `place`. A new chat action goes in its ⋯ once. The task a chat is about stands in it as a button with its number (`lib/chatTasks.ts`), and the task's way back leads to the chat.
 - `odk-ui-architecture.test.ts` keeps header rows made by hand out of screens.
+
+## Keeping It One Look
+
+For whoever designs or builds a screen next, person or Agent:
+
+1. **Start from the gallery**, `/examples/page-layout.html` on the dev server: every part, on a phone, a foldable and the desktop. A design draft is made of these parts, not of free rectangles; what the gallery cannot show is a change to a part, proposed as such.
+2. **A page fills slots.** If you are about to write a border, a radius, a shadow, a background or a font size in a screen, the part is missing something: add it to the part in `odk-ui`, for every end at once, and show it in the gallery.
+3. **The checks say no for you.** `pnpm exec vitest run packages/app/components/odk-ui-style.test.ts` fails when a file gains a hand-written font size, corner, colour or heavy shadow, when a screen paints the canvas or a tray, or when a size is switched by density. Old code is counted in `odk-ui-style-baseline.json`, and the numbers only go down (`STYLE_BASELINE=lower` records a clean-up). A real exception carries `style-ok: <why>` on its line.
+4. **Prove it on three ends.** `e2e/tests/layout-guard.spec.ts` opens the pages at phone, foldable and desktop sizes, light and dark; with `LAYOUT_SHOTS=<dir>` it saves what it saw. Look at them before asking for a review.
 
 ## Agent & Bot Transcript Craft
 

@@ -164,7 +164,13 @@ export function StatusDot({
  * with ODK's standardized typography scale (15px semibold title, 12px muted description & footer).
  * Screen files should fill these slots without customizing card typography or chrome.
  */
-export const CardFrame = Frame;
+export function CardFrame({
+  className,
+  ...props
+}: React.ComponentProps<typeof Frame>): React.ReactElement {
+  // `bg-frame` in place of Coss's `bg-muted/72`: a tray has to show on the canvas too
+  return <Frame className={cn("bg-frame", className)} {...props} />;
+}
 
 export function CardFrameHeader({
   className,
