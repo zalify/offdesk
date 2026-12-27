@@ -257,4 +257,92 @@ describe("PrecisionChatComposer queuedSwitch guard & serialization", () => {
     expect(html).toContain('data-testid="coss-composer-retry-send"');
     expect(html).toContain('data-testid="coss-composer-send-btn"');
   });
+
+  it("surfaces zero-friction Steer and Queue controls when busy on native-steerable structured sessions", () => {
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    const zhHtml = renderToStaticMarkup(
+      createElement(
+        QueryClientProvider,
+        { client: queryClient },
+        createElement(PrecisionChatComposer, {
+          threadKey: "sess-agy",
+          machineId: "m-1",
+          displayRef: "Coordinator",
+          isZh: true,
+          agentBrand: "antigravity",
+          agentActivity: {
+            busy: true,
+            phase: "thinking",
+          },
+          queuedPrompts: [],
+          composerValue: "先帮我看下这个报错",
+          onComposerChange: () => {},
+          onSend: () => {},
+          onSteerSend: () => {},
+          attachNotice: null,
+          onAttachNoticeChange: () => {},
+        }),
+      ),
+    );
+    expect(zhHtml).toContain('data-testid="coss-composer-steer-btn"');
+    expect(zhHtml).toContain("插队发送");
+    expect(zhHtml).toContain('data-testid="coss-composer-queue-btn"');
+    expect(zhHtml).toContain("排队");
+    expect(zhHtml).toContain('data-testid="coss-composer-steer-hint"');
+
+    const enHtml = renderToStaticMarkup(
+      createElement(
+        QueryClientProvider,
+        { client: queryClient },
+        createElement(PrecisionChatComposer, {
+          threadKey: "sess-claude",
+          machineId: "m-1",
+          displayRef: "Claude",
+          isZh: false,
+          agentBrand: "claude",
+          agentActivity: {
+            busy: true,
+            phase: "tooling",
+          },
+          queuedPrompts: [],
+          composerValue: "Focus on auth first",
+          onComposerChange: () => {},
+          onSend: () => {},
+          onSteerSend: () => {},
+          attachNotice: null,
+          onAttachNoticeChange: () => {},
+        }),
+      ),
+    );
+    expect(enHtml).toContain('data-testid="coss-composer-steer-btn"');
+    expect(enHtml).toContain("Steer");
+    expect(enHtml).toContain('data-testid="coss-composer-queue-btn"');
+    expect(enHtml).toContain("Queue");
+
+    // Non-steerable / omitted onSteerSend keeps standard send button
+    const fallbackHtml = renderToStaticMarkup(
+      createElement(
+        QueryClientProvider,
+        { client: queryClient },
+        createElement(PrecisionChatComposer, {
+          threadKey: "sess-pty",
+          machineId: "m-1",
+          displayRef: "Terminal",
+          isZh: false,
+          agentBrand: "terminal",
+          agentActivity: { busy: true, phase: "thinking" },
+          queuedPrompts: [],
+          composerValue: "Next",
+          onComposerChange: () => {},
+          onSend: () => {},
+          attachNotice: null,
+          onAttachNoticeChange: () => {},
+        }),
+      ),
+    );
+    expect(fallbackHtml).toContain('data-testid="coss-composer-send-btn"');
+    expect(fallbackHtml).not.toContain('data-testid="coss-composer-steer-btn"');
+  });
 });

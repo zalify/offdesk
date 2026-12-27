@@ -8,6 +8,7 @@ import type {
 import { stripOaiMemCitations } from "./precisionChatMarkdown";
 import { extractLatestPlanSteps } from "./planSteps";
 import type {
+  BackgroundWorkItem,
   SwarmMemberInfo,
   TerminalTranscriptMessage,
 } from "./terminalTranscriptApi";
@@ -34,6 +35,8 @@ export interface ThreadLiveActivity {
 const STALE_WORKING_RUN_MS = 3 * 60_000;
 /** Maximum age of a working Swarm helper before treating it as stale so spinners never get stuck. */
 export const STALE_SWARM_MEMBER_MS = 3 * 60_000;
+/** Maximum age of a non-cron running BackgroundWork item before treating it as stale. */
+export const STALE_BACKGROUND_WORK_MS = 30 * 60_000;
 const RECENT_IN_TURN_TOOL_MAX_AGE_MS = 30 * 60_000;
 const OLD_TURN_AGENT_GUARD_MS = 5 * 60_000;
 
@@ -158,6 +161,166 @@ function summarizeWorkingSwarm(
   return isZh
     ? `${workingSwarm.length} 个帮手工作中…`
     : `${workingSwarm.length} helpers working…`;
+}
+
+/**
+ * Returns unified `BackgroundWork` items that are actively running (and not stale).
+ * Recurring `cron` items marked `running` stay active without aging out; one-shot
+ * subagents/tasks/timers/threads respect `maxAgeMs` (default 30 minutes).
+ */
+export function getActiveBackgroundWorkItems(
+  items: readonly BackgroundWorkItem[] | null | undefined,
+  nowMs: number,
+  opts?: { fallbackUpdatedAtMs?: number | null; maxAgeMs?: number },
+): BackgroundWorkItem[] {
+  if (!items || items.length === 0) return [];
+  const maxAgeMs = opts?.maxAgeMs ?? STALE_BACKGROUND_WORK_MS;
+  const fallbackMs =
+    typeof opts?.fallbackUpdatedAtMs === "number" &&
+    Number.isFinite(opts.fallbackUpdatedAtMs) &&
+    opts.fallbackUpdatedAtMs > 0
+      ? opts.fallbackUpdatedAtMs
+      : null;
+  const active: BackgroundWorkItem[] = [];
+  for (const item of items) {
+    if (item.status !== "running") continue;
+    const isCron = item.kind === "cron";
+    if (!isCron) {
+      const refMs =
+        typeof item.started_at_ms === "number" &&
+        Number.isFinite(item.started_at_ms) &&
+        item.started_at_ms > 0
+          ? item.started_at_ms
+          : fallbackMs;
+      if (refMs !== null && nowMs - refMs >= maxAgeMs) {
+        continue;
+      }
+    }
+    active.push(item);
+  }
+  return active;
+}
+
+/**
+ * Computes the earliest epoch-ms deadline at which any currently active non-cron
+ * `BackgroundWork` item will expire, or `null` when no running item has a future
+ * expiry deadline. Used to schedule a single exact timer so stuck items auto-expire.
+ */
+export function getEarliestBackgroundWorkExpiryDeadlineMs(
+  backgroundWorkByThread: Readonly<
+    Record<string, readonly BackgroundWorkItem[] | undefined>
+  >,
+  backgroundWorkUpdatedAtByThread?: Readonly<Record<string, number>>,
+  nowMs = Date.now(),
+  maxAgeMs = STALE_BACKGROUND_WORK_MS,
+): number | null {
+  let earliest: number | null = null;
+  for (const [tid, items] of Object.entries(backgroundWorkByThread)) {
+    if (!items || items.length === 0) continue;
+    const fallbackMs = backgroundWorkUpdatedAtByThread?.[tid] ?? null;
+    for (const item of items) {
+      if (item.status !== "running") continue;
+      if (item.kind === "cron") continue;
+      const refMs =
+        typeof item.started_at_ms === "number" &&
+        Number.isFinite(item.started_at_ms) &&
+        item.started_at_ms > 0
+          ? item.started_at_ms
+          : typeof fallbackMs === "number" &&
+              Number.isFinite(fallbackMs) &&
+              fallbackMs > 0
+            ? fallbackMs
+            : null;
+      if (refMs === null) continue;
+      const deadline = refMs + maxAgeMs;
+      if (deadline <= nowMs) continue;
+      if (earliest === null || deadline < earliest) {
+        earliest = deadline;
+      }
+    }
+  }
+  return earliest;
+}
+
+function summarizeActiveBackgroundWork(
+  activeItems: readonly BackgroundWorkItem[],
+  isZh: boolean,
+): string {
+  if (activeItems.length === 1) {
+    const item = activeItems[0];
+    const label = cleanSingleLine(item.label);
+    const detail = cleanSingleLine(item.detail);
+    if (label && detail) {
+      const combined = `${label}: ${detail}`;
+      return combined.length > 52 ? `${combined.slice(0, 52)}…` : combined;
+    }
+    if (label) {
+      return label.length > 52 ? `${label.slice(0, 52)}…` : label;
+    }
+    if (item.kind === "subagent") {
+      return isZh ? "子代理执行中…" : "Subagent running…";
+    }
+    if (item.kind === "cron") {
+      return isZh ? "定时任务运行中…" : "Cron job active…";
+    }
+    if (item.kind === "timer") {
+      return isZh ? "计时器等待中…" : "Timer active…";
+    }
+    if (item.kind === "thread") {
+      return isZh ? "子线程执行中…" : "Child thread running…";
+    }
+    return isZh ? "后台任务执行中…" : "Background task running…";
+  }
+
+  let subagents = 0;
+  let tasks = 0;
+  let crons = 0;
+  let timers = 0;
+  let threads = 0;
+  for (const item of activeItems) {
+    if (item.kind === "subagent") subagents += 1;
+    else if (item.kind === "cron") crons += 1;
+    else if (item.kind === "timer") timers += 1;
+    else if (item.kind === "thread") threads += 1;
+    else tasks += 1;
+  }
+  const parts: string[] = [];
+  if (subagents > 0) {
+    parts.push(
+      isZh
+        ? `${subagents} 个子代理`
+        : `${subagents} subagent${subagents > 1 ? "s" : ""}`,
+    );
+  }
+  if (threads > 0) {
+    parts.push(
+      isZh
+        ? `${threads} 个子线程`
+        : `${threads} thread${threads > 1 ? "s" : ""}`,
+    );
+  }
+  if (tasks > 0) {
+    parts.push(
+      isZh
+        ? `${tasks} 个后台任务`
+        : `${tasks} bg task${tasks > 1 ? "s" : ""}`,
+    );
+  }
+  if (crons > 0) {
+    parts.push(
+      isZh
+        ? `${crons} 个定时`
+        : `${crons} cron${crons > 1 ? "s" : ""}`,
+    );
+  }
+  if (timers > 0) {
+    parts.push(
+      isZh
+        ? `${timers} 个计时`
+        : `${timers} timer${timers > 1 ? "s" : ""}`,
+    );
+  }
+  return parts.join(" · ");
 }
 
 const GENERIC_TITLES = new Set([
@@ -519,6 +682,12 @@ export interface BuildThreadLiveActivityOptions {
   swarmMembersByThread?: Readonly<Record<string, readonly SwarmMemberInfo[]>>;
   /** Timestamp (epoch ms) when each thread's Swarm member list was last refreshed. */
   swarmUpdatedAtByThread?: Readonly<Record<string, number>>;
+  /** Unified background work items per thread (Claude/Codex/Antigravity subagents, tasks, crons, timers, threads). */
+  backgroundWorkByThread?: Readonly<
+    Record<string, readonly BackgroundWorkItem[]>
+  >;
+  /** Timestamp (epoch ms) when each thread's background work list was last refreshed. */
+  backgroundWorkUpdatedAtByThread?: Readonly<Record<string, number>>;
   isZh: boolean;
   nowMs?: number;
 }
@@ -540,6 +709,8 @@ export function buildThreadLiveActivityMap({
   hubSnapshotFetchedAtMs = null,
   swarmMembersByThread = {},
   swarmUpdatedAtByThread = {},
+  backgroundWorkByThread = {},
+  backgroundWorkUpdatedAtByThread = {},
   isZh,
   nowMs = Date.now(),
 }: BuildThreadLiveActivityOptions): Map<string, ThreadLiveActivity> {
@@ -671,10 +842,16 @@ export function buildThreadLiveActivityMap({
       nowMs,
       { fallbackUpdatedAtMs: swarmUpdatedAtByThread[id] },
     );
+    const activeBgWork = getActiveBackgroundWorkItems(
+      backgroundWorkByThread[id],
+      nowMs,
+      { fallbackUpdatedAtMs: backgroundWorkUpdatedAtByThread[id] },
+    );
 
     // Structured `agent_sessions` report authoritative turn status directly from
     // Hub/ACP (`working` / `starting` / `idle`). When idle and there is no fresh
-    // optimistic local send or active Swarm worker, do not keep spinning on an older tail line.
+    // optimistic local send, active Swarm worker, or active background work,
+    // do not keep spinning on an older tail line.
     const structuredWorking =
       effectiveStructuredStatus === "working" ||
       effectiveStructuredStatus === "starting";
@@ -682,7 +859,8 @@ export function buildThreadLiveActivityMap({
       effectiveStructuredStatus === "idle" &&
       !isSending &&
       pendingSince === null &&
-      workingSwarm.length === 0;
+      workingSwarm.length === 0 &&
+      activeBgWork.length === 0;
     if (structuredAuthoritativeIdle) {
       continue;
     }
@@ -753,7 +931,8 @@ export function buildThreadLiveActivityMap({
       hasFreshPending ||
       hasRecentTool ||
       hasRecentUserTurn ||
-      workingSwarm.length > 0
+      workingSwarm.length > 0 ||
+      activeBgWork.length > 0
     ) {
       let summary = "";
       let isTooling = false;
@@ -863,6 +1042,11 @@ export function buildThreadLiveActivityMap({
         summary = summarizeWorkingSwarm(workingSwarm, isZh);
       }
 
+      // Signal 5d: active unified BackgroundWork items (Claude/Codex/Antigravity)
+      if (!summary && activeBgWork.length > 0) {
+        summary = summarizeActiveBackgroundWork(activeBgWork, isZh);
+      }
+
       // Signal 6: explicit sending / starting / thinking fallback
       if (!summary) {
         if (isSending) {
@@ -891,6 +1075,16 @@ export function buildThreadLiveActivityMap({
         if (at === null) return acc;
         return acc === null ? at : Math.min(acc, at);
       }, null);
+      const bgWorkStartedAtMs = activeBgWork.reduce<number | null>((acc, item) => {
+        const at =
+          typeof item.started_at_ms === "number" &&
+          Number.isFinite(item.started_at_ms) &&
+          item.started_at_ms > 0
+            ? item.started_at_ms
+            : null;
+        if (at === null) return acc;
+        return acc === null ? at : Math.min(acc, at);
+      }, null);
       map.set(id, {
         state: "working",
         summary,
@@ -900,6 +1094,7 @@ export function buildThreadLiveActivityMap({
           (lastMsgAt > 0 && lastMsg?.role !== "agent" ? lastMsgAt : null) ??
           recentRunUpdatedAtMs ??
           swarmStartedAtMs ??
+          bgWorkStartedAtMs ??
           null,
       });
     }

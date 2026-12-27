@@ -152,6 +152,7 @@ export function buildEmbedChatItems(
       case "plan":
       case "question":
       case "question_resolved":
+      case "background_work":
         break;
     }
   }

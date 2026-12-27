@@ -550,6 +550,7 @@ fn agent_event_type_name(event: &offdesk_protocol::AgentEvent) -> &'static str {
         offdesk_protocol::AgentEvent::QuestionResolved { .. } => "question_resolved",
         offdesk_protocol::AgentEvent::TurnEnded { .. } => "turn_ended",
         offdesk_protocol::AgentEvent::Error { .. } => "error",
+        offdesk_protocol::AgentEvent::BackgroundWork { .. } => "background_work",
     }
 }
 

@@ -148,6 +148,7 @@ import { parseWorkItemHref, type WorkItemLink } from "@/lib/workItemLinks";
 import { cn } from "@/lib/cn";
 import {
   parseBotAskDeliveryMessage,
+  type BackgroundWorkItem,
   type SwarmMemberInfo,
   type SwarmOverview,
   type TerminalTranscriptMessage,
@@ -196,6 +197,7 @@ import {
 import { PrecisionMcpErrorCard } from "./PrecisionMcpErrorCard.web";
 import { ConsultStatusPill } from "./ConsultStatusPill.web";
 import { PrecisionChatHelpers, workingHelpers } from "./PrecisionChatHelpers.web";
+import { SwarmBoardDrawer, SwarmLiveTicker } from "./PrecisionSwarmLive.web";
 import { BotAskCard } from "./BotAskCard.web";
 import { BotImproveDialog } from "./BotImproveDialog.web";
 import {
@@ -1753,6 +1755,7 @@ export interface PrecisionChatPaneProps {
   sessionUsage?: SessionUsageSummary | null;
   swarmMembers?: readonly SwarmMemberInfo[];
   swarmOverview?: SwarmOverview | null;
+  backgroundWork?: readonly BackgroundWorkItem[];
   queuedPrompts?: readonly ChatQueuedPrompt[];
   /** True when the prompt queue is paused (e.g. after Stop). */
   queuePaused?: boolean;
@@ -1778,6 +1781,7 @@ export interface PrecisionChatPaneProps {
   composerValue: string;
   onComposerChange: (next: string) => void;
   onSend: (finalText: string) => Promise<boolean> | boolean | void;
+  onSteerSend?: (finalText: string) => Promise<boolean> | boolean | void;
   onRetrySend?: () => void;
   /**
    * Recall (撤回) one of the person's messages: shown on their own bubbles only when
@@ -1904,6 +1908,7 @@ export function PrecisionChatPane({
   sessionUsage,
   swarmMembers,
   swarmOverview,
+  backgroundWork,
   queuedPrompts = [],
   queuePaused = false,
   structuredSessionStatus = null,
@@ -1918,6 +1923,7 @@ export function PrecisionChatPane({
   composerValue,
   onComposerChange,
   onSend,
+  onSteerSend,
   onRetrySend,
   onRecallMessage,
   recallingMessageId = null,
@@ -3008,6 +3014,12 @@ export function PrecisionChatPane({
     }
   }, [handleLoadEarlierTurns]);
 
+  const [swarmDrawerOpen, setSwarmDrawerOpen] = useState(false);
+
+  useEffect(() => {
+    setSwarmDrawerOpen(false);
+  }, [threadKey]);
+
   const handleComposerSend = useCallback(
     (finalText: string) => {
       forceScrollBottomRef.current = true;
@@ -3015,6 +3027,18 @@ export function PrecisionChatPane({
       return onSend(finalText);
     },
     [onSend, scrollToBottom],
+  );
+
+  const handleComposerSteerSend = useMemo(
+    () =>
+      onSteerSend
+        ? (finalText: string) => {
+            forceScrollBottomRef.current = true;
+            scrollToBottom();
+            return onSteerSend(finalText);
+          }
+        : undefined,
+    [onSteerSend, scrollToBottom],
   );
 
   const onOpenFileLinkRef = useRef(onOpenFileLink);
@@ -3895,6 +3919,14 @@ export function PrecisionChatPane({
         isZh={isZh}
       />
 
+      <SwarmLiveTicker
+        members={swarmMembers}
+        overview={swarmOverview}
+        backgroundWork={backgroundWork}
+        isZh={isZh}
+        onOpenBoard={() => setSwarmDrawerOpen(true)}
+      />
+
       <PrecisionChatComposer
         threadKey={threadKey}
         machineId={machineId}
@@ -3930,6 +3962,7 @@ export function PrecisionChatPane({
                     members={swarmMembers}
                     overview={swarmOverview}
                     isZh={isZh}
+                    onOpenBoard={() => setSwarmDrawerOpen(true)}
                   />
                 ) : null
               }
@@ -3979,6 +4012,7 @@ export function PrecisionChatPane({
         composerValue={composerValue}
         onComposerChange={onComposerChange}
         onSend={handleComposerSend}
+        onSteerSend={handleComposerSteerSend}
         onRetrySend={onRetrySend}
         onSwitchModel={onSwitchModel}
         onSwitchEffort={onSwitchEffort}
@@ -4308,6 +4342,16 @@ export function PrecisionChatPane({
         spaceId={resolvedImproveSpaceId}
         isZh={isZh}
         onNotice={(msg) => showNotice(msg)}
+      />
+
+      <SwarmBoardDrawer
+        open={swarmDrawerOpen}
+        onOpenChange={setSwarmDrawerOpen}
+        members={swarmMembers}
+        overview={swarmOverview}
+        backgroundWork={backgroundWork}
+        fallbackPlanSteps={working.planSteps}
+        isZh={isZh}
       />
     </div>
     </>

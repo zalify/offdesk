@@ -1012,6 +1012,7 @@ fn project_structured_events(events: Vec<(u64, String, i64)>) -> Vec<(u64, u64, 
                     ));
                 }
             }
+            AgentEvent::BackgroundWork { .. } => {}
         }
     }
     flush_thought(

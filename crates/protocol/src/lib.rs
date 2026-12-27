@@ -694,6 +694,23 @@ pub struct AgentModelInfo {
     pub description: Option<String>,
 }
 
+/// One background work item (subagent, background task, cron, timer, or child thread)
+/// active or recently finished inside a structured agent session across any engine
+/// (Antigravity, Claude Code, Codex).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct BackgroundWorkItem {
+    pub id: String,
+    /// `"subagent" | "task" | "cron" | "timer" | "thread"`
+    pub kind: String,
+    pub label: String,
+    /// `"running" | "idle" | "completed" | "failed"`
+    pub status: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started_at_ms: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+}
+
 /// Normalized ACP session updates. The machine translates the agent-specific
 /// wire format into these; the hub persists them verbatim as the session's
 /// event log (the full transcript, including user prompts).
@@ -741,6 +758,12 @@ pub enum AgentEvent {
     },
     Error {
         message: String,
+    },
+    /// Snapshot of active/recent background work items (subagents, bg tasks, crons,
+    /// timers, child threads) in a structured session across Antigravity / Claude / Codex.
+    BackgroundWork {
+        #[serde(default)]
+        items: Vec<BackgroundWorkItem>,
     },
 }
 
@@ -1630,6 +1653,16 @@ pub struct SwarmBoardPost {
     pub time: Option<String>,
 }
 
+/// One thread or plan item parsed from `swarm/plan.json` (e.g. `threads` / `steps`).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SwarmPlanThread {
+    pub title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner: Option<String>,
+}
+
 /// Swarm-level overview metadata parsed from `members.json`, `plan.json`, and `board.jsonl`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct SwarmOverview {
@@ -1637,6 +1670,8 @@ pub struct SwarmOverview {
     pub title: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub goal: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub threads: Vec<SwarmPlanThread>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub recent_posts: Vec<SwarmBoardPost>,
 }
@@ -6940,7 +6975,7 @@ mod login_command_tests {
     fn swarm_telemetry_fields_round_trip_and_backward_compat() {
         use super::{
             AgentConversation, BrowserEvent, BrowserTranscriptDelta, MachineToHub, SwarmBoardPost,
-            SwarmMemberInfo, SwarmMemberState, SwarmOverview,
+            SwarmMemberInfo, SwarmMemberState, SwarmOverview, SwarmPlanThread,
         };
 
         // 1. Legacy SwarmMemberInfo without task/activity/activity_at_ms deserializes cleanly.
@@ -6975,6 +7010,11 @@ mod login_command_tests {
         let overview = SwarmOverview {
             title: Some("Swarm visibility".into()),
             goal: Some("Expose plan, board, and live worker activity".into()),
+            threads: vec![SwarmPlanThread {
+                title: "Build live ticker & board drawer".into(),
+                status: Some("in_progress".into()),
+                owner: Some("rust-swarm".into()),
+            }],
             recent_posts: vec![SwarmBoardPost {
                 seq: 4,
                 agent: "rust-swarm".into(),
@@ -7104,6 +7144,53 @@ mod login_command_tests {
         let empty_ov = SwarmOverview::default();
         let empty_json = serde_json::to_value(&empty_ov).unwrap();
         assert_eq!(empty_json, serde_json::json!({}));
+
+        // Legacy SwarmOverview without `threads` deserializes cleanly.
+        let legacy_ov: SwarmOverview = serde_json::from_value(serde_json::json!({
+            "title": "Legacy Swarm",
+            "recent_posts": [{ "seq": 1, "agent": "coordinator", "text": "Start" }]
+        }))
+        .unwrap();
+        assert_eq!(legacy_ov.title.as_deref(), Some("Legacy Swarm"));
+        assert!(legacy_ov.threads.is_empty());
+        assert_eq!(legacy_ov.recent_posts.len(), 1);
+
+        // Unified AgentEvent::BackgroundWork round-trip and optional field omission.
+        let bg_event = super::AgentEvent::BackgroundWork {
+            items: vec![
+                super::BackgroundWorkItem {
+                    id: "sub-1".into(),
+                    kind: "subagent".into(),
+                    label: "Audit auth routes".into(),
+                    status: "running".into(),
+                    started_at_ms: Some(1_735_000_000_000),
+                    detail: Some("Checking JWT middleware".into()),
+                },
+                super::BackgroundWorkItem {
+                    id: "cron-1".into(),
+                    kind: "cron".into(),
+                    label: "CI poll".into(),
+                    status: "idle".into(),
+                    started_at_ms: None,
+                    detail: None,
+                },
+            ],
+        };
+        let bg_json = serde_json::to_value(&bg_event).unwrap();
+        assert_eq!(bg_json["type"], "background_work");
+        assert_eq!(bg_json["items"][0]["kind"], "subagent");
+        assert!(bg_json["items"][1].get("started_at_ms").is_none());
+        assert!(bg_json["items"][1].get("detail").is_none());
+        let bg_back: super::AgentEvent = serde_json::from_value(bg_json).unwrap();
+        assert_eq!(bg_back, bg_event);
+
+        // Minimal payload omitting `items` defaults cleanly.
+        let bg_empty: super::AgentEvent =
+            serde_json::from_value(serde_json::json!({ "type": "background_work" })).unwrap();
+        assert_eq!(
+            bg_empty,
+            super::AgentEvent::BackgroundWork { items: vec![] }
+        );
     }
 
     #[test]

@@ -7,9 +7,12 @@ import {
   suggestCompactAgentHandle,
 } from "./agentHandle";
 import {
+  STALE_BACKGROUND_WORK_MS,
   STALE_SWARM_MEMBER_MS,
   buildThreadLiveActivityMap,
+  getActiveBackgroundWorkItems,
   getActiveWorkingSwarmMembers,
+  getEarliestBackgroundWorkExpiryDeadlineMs,
   getEarliestSwarmExpiryDeadlineMs,
   resolveEffectiveStructuredStatus,
 } from "./threadLiveActivity";
@@ -1252,5 +1255,91 @@ describe("buildThreadLiveActivityMap", () => {
       nowMs: now,
     });
     expect(expiredMap.has("t-swarm")).toBe(false);
+  });
+
+  it("surfaces active unified BackgroundWork items in sidebar live activity across Claude/Codex/AGY", () => {
+    const now = TEST_NOW;
+    const runningBg = [
+      {
+        id: "sub-1",
+        kind: "subagent",
+        label: "Audit API",
+        status: "running",
+        started_at_ms: now - 15_000,
+        detail: "Checking handlers",
+      },
+      {
+        id: "task-1",
+        kind: "task",
+        label: "Run tests",
+        status: "running",
+        started_at_ms: now - 8_000,
+      },
+    ];
+    const staleBg = [
+      {
+        id: "task-old",
+        kind: "task",
+        label: "Old command",
+        status: "running",
+        started_at_ms: now - STALE_BACKGROUND_WORK_MS - 5_000,
+      },
+    ];
+    const recurringCron = [
+      {
+        id: "cron-1",
+        kind: "cron",
+        label: "Monitor CI",
+        status: "running",
+        started_at_ms: now - STALE_BACKGROUND_WORK_MS - 60_000,
+      },
+    ];
+
+    expect(getActiveBackgroundWorkItems(runningBg, now)).toHaveLength(2);
+    expect(getActiveBackgroundWorkItems(staleBg, now)).toHaveLength(0);
+    expect(getActiveBackgroundWorkItems(recurringCron, now)).toHaveLength(1);
+    expect(
+      getEarliestBackgroundWorkExpiryDeadlineMs(
+        { "t-claude": [...runningBg, ...recurringCron] },
+        {},
+        now,
+      ),
+    ).toBe(now - 15_000 + STALE_BACKGROUND_WORK_MS);
+    expect(
+      getEarliestBackgroundWorkExpiryDeadlineMs(
+        { "t-claude": recurringCron },
+        {},
+        now,
+      ),
+    ).toBeNull();
+
+    // Even when structured session status is idle, running subagents/tasks keep sidebar activity alive.
+    const activeMap = buildThreadLiveActivityMap({
+      threads: [makeThread("t-claude")],
+      hubSnapshot: null,
+      structuredStatusByThread: {
+        "t-claude": { status: "idle", updatedAtMs: now - 5_000 },
+      },
+      backgroundWorkByThread: { "t-claude": runningBg },
+      isZh: false,
+      nowMs: now,
+    });
+    expect(activeMap.get("t-claude")).toMatchObject({
+      state: "working",
+      summary: "1 subagent · 1 bg task",
+      startedAtMs: now - 15_000,
+    });
+
+    const expiredMap = buildThreadLiveActivityMap({
+      threads: [makeThread("t-claude")],
+      hubSnapshot: null,
+      structuredStatusByThread: {
+        "t-claude": { status: "idle", updatedAtMs: now - 5_000 },
+      },
+      backgroundWorkByThread: { "t-claude": staleBg },
+      isZh: false,
+      nowMs: now,
+    });
+    expect(expiredMap.has("t-claude")).toBe(false);
   });
 });

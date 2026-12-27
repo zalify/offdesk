@@ -25,6 +25,7 @@ import {
   Square,
   Undo2,
   X,
+  Zap,
 } from "lucide-react";
 import type { BotSleepState } from "@offdesk/shared";
 import {
@@ -250,6 +251,12 @@ export interface PrecisionChatComposerProps {
   composerValue: string;
   onComposerChange: (next: string) => void;
   onSend: (finalText: string) => Promise<boolean> | boolean | void;
+  /**
+   * Optional direct non-destructive steer handler for native-steerable structured
+   * sessions (`antigravity`, `claude`, `codex`) while the agent is busy/working.
+   * Surfaces zero-friction `插队发送` (`Steer`) + `Cmd/Ctrl+Enter` alongside `排队` (`Queue`).
+   */
+  onSteerSend?: (finalText: string) => Promise<boolean> | boolean | void;
   onRetrySend?: () => void;
   onSwitchModel?: (
     modelId: string,
@@ -388,6 +395,7 @@ export function PrecisionChatComposer({
   composerValue,
   onComposerChange,
   onSend,
+  onSteerSend,
   onRetrySend,
   onSwitchModel,
   onSwitchEffort,
@@ -1231,29 +1239,84 @@ export function PrecisionChatComposer({
     }, 0);
   }, [composerValue, onComposerChange]);
 
-  const handleSubmit = useCallback(() => {
-    if (!canSend || submitInFlightRef.current) return;
-    if (leadingDispatch && onDispatchToAgent) {
-      const dispatchBody = composeMessageWithAttachments(
-        leadingDispatch.body,
+  const handleSubmit = useCallback(
+    (mode: "default" | "steer" = "default") => {
+      if (!canSend || submitInFlightRef.current) return;
+      if (leadingDispatch && onDispatchToAgent) {
+        const dispatchBody = composeMessageWithAttachments(
+          leadingDispatch.body,
+          doneAttachments,
+          isZh,
+        );
+        if (!dispatchBody) return;
+        const targetThreadKey = threadKey;
+        const runSeq = (submitRunSeqRef.current += 1);
+        submitInFlightRef.current = true;
+        for (const att of attachments) {
+          if (att.previewUrl) URL.revokeObjectURL(att.previewUrl);
+          uploadMapRef.current.delete(att.id);
+        }
+        updateAttachmentsForThread(targetThreadKey, []);
+        onAttachNoticeChange(null);
+        onComposerChange("");
+        try {
+          void Promise.resolve(
+            onDispatchToAgent(leadingDispatch.agent, dispatchBody),
+          )
+            .catch(() => {})
+            .finally(() => {
+              if (
+                currentThreadKeyRef.current === targetThreadKey &&
+                submitRunSeqRef.current === runSeq
+              ) {
+                submitInFlightRef.current = false;
+              }
+            });
+        } catch {
+          if (submitRunSeqRef.current === runSeq) {
+            submitInFlightRef.current = false;
+          }
+        }
+        return;
+      }
+      if (isTooLong(composerValue)) {
+        // Typed or edited past the limit: attach it, the person sends once it's uploaded
+        attachLongText(composerValue);
+        onComposerChange("");
+        return;
+      }
+      const finalText = composeMessageWithAttachments(
+        composerValue,
         doneAttachments,
         isZh,
       );
-      if (!dispatchBody) return;
+      if (!finalText) return;
+      setPasteGuard(null);
       const targetThreadKey = threadKey;
       const runSeq = (submitRunSeqRef.current += 1);
-      submitInFlightRef.current = true;
-      for (const att of attachments) {
-        if (att.previewUrl) URL.revokeObjectURL(att.previewUrl);
-        uploadMapRef.current.delete(att.id);
-      }
-      updateAttachmentsForThread(targetThreadKey, []);
+      const submittedAttachmentIds = new Set(attachments.map((att) => att.id));
       onAttachNoticeChange(null);
-      onComposerChange("");
+      submitInFlightRef.current = true;
       try {
-        void Promise.resolve(
-          onDispatchToAgent(leadingDispatch.agent, dispatchBody),
-        )
+        const sendFn = mode === "steer" && onSteerSend ? onSteerSend : onSend;
+        const sendResult = sendFn(finalText);
+        void Promise.resolve(sendResult)
+          .then((res) => {
+            if (res === false) return;
+            if (submittedAttachmentIds.size === 0) return;
+            updateAttachmentsForThread(targetThreadKey, (prev) => {
+              const remaining: StagedChatAttachment[] = [];
+              for (const att of prev) {
+                if (submittedAttachmentIds.has(att.id)) {
+                  if (att.previewUrl) URL.revokeObjectURL(att.previewUrl);
+                  uploadMapRef.current.delete(att.id);
+                } else {
+                  remaining.push(att);
+                }
+              }
+              return remaining;
+            });
+          })
           .catch(() => {})
           .finally(() => {
             if (
@@ -1268,75 +1331,25 @@ export function PrecisionChatComposer({
           submitInFlightRef.current = false;
         }
       }
-      return;
-    }
-    if (isTooLong(composerValue)) {
-      // Typed or edited past the limit: attach it, the person sends once it's uploaded
-      attachLongText(composerValue);
-      onComposerChange("");
-      return;
-    }
-    const finalText = composeMessageWithAttachments(
+    },
+    [
+      attachLongText,
+      attachments,
+      canSend,
       composerValue,
       doneAttachments,
+      isTooLong,
       isZh,
-    );
-    if (!finalText) return;
-    setPasteGuard(null);
-    const targetThreadKey = threadKey;
-    const runSeq = (submitRunSeqRef.current += 1);
-    const submittedAttachmentIds = new Set(attachments.map((att) => att.id));
-    onAttachNoticeChange(null);
-    submitInFlightRef.current = true;
-    try {
-      const sendResult = onSend(finalText);
-      void Promise.resolve(sendResult)
-        .then((res) => {
-          if (res === false) return;
-          if (submittedAttachmentIds.size === 0) return;
-          updateAttachmentsForThread(targetThreadKey, (prev) => {
-            const remaining: StagedChatAttachment[] = [];
-            for (const att of prev) {
-              if (submittedAttachmentIds.has(att.id)) {
-                if (att.previewUrl) URL.revokeObjectURL(att.previewUrl);
-                uploadMapRef.current.delete(att.id);
-              } else {
-                remaining.push(att);
-              }
-            }
-            return remaining;
-          });
-        })
-        .catch(() => {})
-        .finally(() => {
-          if (
-            currentThreadKeyRef.current === targetThreadKey &&
-            submitRunSeqRef.current === runSeq
-          ) {
-            submitInFlightRef.current = false;
-          }
-        });
-    } catch {
-      if (submitRunSeqRef.current === runSeq) {
-        submitInFlightRef.current = false;
-      }
-    }
-  }, [
-    attachLongText,
-    attachments,
-    canSend,
-    composerValue,
-    doneAttachments,
-    isTooLong,
-    isZh,
-    leadingDispatch,
-    onAttachNoticeChange,
-    onComposerChange,
-    onDispatchToAgent,
-    onSend,
-    threadKey,
-    updateAttachmentsForThread,
-  ]);
+      leadingDispatch,
+      onAttachNoticeChange,
+      onComposerChange,
+      onDispatchToAgent,
+      onSend,
+      onSteerSend,
+      threadKey,
+      updateAttachmentsForThread,
+    ],
+  );
 
   useReloadBlocker("precision-chat-composer", composerValue.trim().length > 0);
 
@@ -1464,15 +1477,31 @@ export function PrecisionChatComposer({
       }
       if (e.key === "Enter" && !e.shiftKey) {
         e.preventDefault();
-        handleSubmit();
+        if (
+          (e.metaKey || e.ctrlKey) &&
+          Boolean(onSteerSend) &&
+          Boolean(agentActivity?.busy) &&
+          !agentActivity?.waking &&
+          !newThread &&
+          !leadingDispatch
+        ) {
+          handleSubmit("steer");
+        } else {
+          handleSubmit("default");
+        }
       }
     },
     [
+      agentActivity?.busy,
+      agentActivity?.waking,
       executeInlineSlash,
       filteredMentionAgents,
       handleSubmit,
       inlineSlashCommands,
+      leadingDispatch,
       mentionIndex,
+      newThread,
+      onSteerSend,
       selectMentionAgent,
       showInlineMention,
       showInlineSlash,
@@ -1560,18 +1589,28 @@ export function PrecisionChatComposer({
     Boolean(agentActivity?.waking) || Boolean(botSleepState && botSleepState !== "active");
 
   const busy = Boolean(agentActivity?.busy);
+  const canDirectSteerNow =
+    Boolean(onSteerSend) &&
+    busy &&
+    !sleepy &&
+    !newThread &&
+    !leadingDispatch;
   /** Whom it goes to is said by the figure over it, or by the title. */
   const shortPlaceholder = ask
     ? isZh
       ? "也可以直接写…"
       : "Or write a reply…"
-    : busy
+    : canDirectSteerNow
       ? isZh
-        ? "先写下来，忙完就看…"
-        : "Write it now, read next…"
-      : isZh
-        ? "发消息…"
-        : "Message…";
+        ? "插队发送或排队…"
+        : "Steer or queue…"
+      : busy
+        ? isZh
+          ? "先写下来，忙完就看…"
+          : "Write it now, read next…"
+        : isZh
+          ? "发消息…"
+          : "Message…";
 
   const composerPlaceholder = placeholder
     ? placeholder
@@ -1603,15 +1642,21 @@ export function PrecisionChatComposer({
             : isZh
               ? "上次唤醒失败，发消息将重新唤醒…"
               : "Previous wake failed — sending will retry wake…"
-          : ask || busy
+          : ask
             ? shortPlaceholder
-            : targetLabel
+            : canDirectSteerNow
               ? isZh
-                ? `给 ${targetLabel} 发消息…`
-                : `Message ${targetLabel}…`
-              : isZh
-                ? "输入消息…"
-                : "Type a message…";
+                ? "运行中 · ⌘/Ctrl+Enter 插队发送，Enter 排队…"
+                : "Working · ⌘/Ctrl+Enter to steer, Enter to queue…"
+              : busy
+                ? shortPlaceholder
+                : targetLabel
+                  ? isZh
+                    ? `给 ${targetLabel} 发消息…`
+                    : `Message ${targetLabel}…`
+                  : isZh
+                    ? "输入消息…"
+                    : "Type a message…";
 
   return (
     <>
@@ -2234,15 +2279,57 @@ export function PrecisionChatComposer({
                       onRunSlashCommand={handleSlashCommand}
                     />
                   ) : null}
-                  <ComposerSendButton
-                    isZh={isZh}
-                    sending={isSending}
-                    disabled={!canSend}
-                    onClick={handleSubmit}
-                    data-testid={
-                      newThread ? "agent-workspace-new-session" : "coss-composer-send-btn"
-                    }
-                  />
+                  {canDirectSteerNow && !compact ? (
+                    <>
+                      <Button
+                        variant="outline"
+                        size="xs"
+                        className="h-7 shrink-0 rounded-full px-2.5 text-xs"
+                        data-testid="coss-composer-queue-btn"
+                        disabled={!canSend}
+                        onClick={() => handleSubmit("default")}
+                        title={
+                          isZh
+                            ? "加入队列，当前轮次完成后自动发送 (Enter)"
+                            : "Queue for after the current turn (Enter)"
+                        }
+                      >
+                        {isZh ? "排队" : "Queue"}
+                      </Button>
+                      <Button
+                        variant="default"
+                        size="xs"
+                        className="h-7 shrink-0 gap-1 rounded-full px-3 text-xs shadow-sm disabled:opacity-40 disabled:shadow-none"
+                        data-testid="coss-composer-steer-btn"
+                        disabled={!canSend}
+                        onClick={() => handleSubmit("steer")}
+                        title={
+                          isZh
+                            ? "立即插队发送，不中断后台任务 (⌘/Ctrl+Enter)"
+                            : "Steer immediately without cancelling background work (⌘/Ctrl+Enter)"
+                        }
+                      >
+                        {isSending ? (
+                          <Loader2 size={12} className="animate-spin" />
+                        ) : (
+                          <Zap size={12} strokeWidth={2.2} />
+                        )}
+                        <span>{isZh ? "插队发送" : "Steer"}</span>
+                      </Button>
+                    </>
+                  ) : (
+                    <ComposerSendButton
+                      isZh={isZh}
+                      sending={isSending}
+                      disabled={!canSend}
+                      onClick={() => handleSubmit("default")}
+                      data-testid={
+                        newThread
+                          ? "agent-workspace-new-session"
+                          : "coss-composer-send-btn"
+                      }
+                    />
+                  )}
                 </div>
               </ComposerActions>
             </ComposerField>
@@ -2291,10 +2378,24 @@ export function PrecisionChatComposer({
                 </Button>
               ) : null}
             </div>
-            <ComposerKeyHint
-              isZh={isZh}
-              className={hint ? "lg:hidden @[640px]:inline" : undefined}
-            />
+            {canDirectSteerNow ? (
+              <span
+                data-testid="coss-composer-steer-hint"
+                className={cn(
+                  "hidden shrink-0 lg:inline [@media(pointer:coarse)]:hidden",
+                  hint ? "lg:hidden @[640px]:inline" : undefined,
+                )}
+              >
+                {isZh
+                  ? "⌘/Ctrl + Enter 插队发送 · Enter 排队 · Shift + Enter 换行"
+                  : "⌘/Ctrl + Enter to steer · Enter to queue · Shift + Enter for new line"}
+              </span>
+            ) : (
+              <ComposerKeyHint
+                isZh={isZh}
+                className={hint ? "lg:hidden @[640px]:inline" : undefined}
+              />
+            )}
           </div>
         </div>
       </ComposerDock>
