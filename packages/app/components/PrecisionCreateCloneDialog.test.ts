@@ -1,17 +1,22 @@
-import { readFileSync } from "node:fs";
-import { resolve } from "node:path";
+// @ts-ignore Vitest runs this in Node; the app tsconfig omits Node types.
+import fs from "node:fs";
+// @ts-ignore Vitest runs this in Node; the app tsconfig omits Node types.
+import path from "node:path";
+// @ts-ignore Vitest runs this in Node; the app tsconfig omits Node types.
+import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 
-const DIALOG_SRC = readFileSync(
-  resolve(__dirname, "./PrecisionCreateCloneDialog.web.tsx"),
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const DIALOG_SRC = fs.readFileSync(
+  path.resolve(HERE, "./PrecisionCreateCloneDialog.web.tsx"),
   "utf8",
 );
-const BRIDGE_SRC = readFileSync(
-  resolve(__dirname, "./PrecisionLiveBridge.web.tsx"),
+const BRIDGE_SRC = fs.readFileSync(
+  path.resolve(HERE, "./PrecisionLiveBridge.web.tsx"),
   "utf8",
 );
-const HUB_STATE_SRC = readFileSync(
-  resolve(__dirname, "../lib/usePrecisionHubState.ts"),
+const HUB_STATE_SRC = fs.readFileSync(
+  path.resolve(HERE, "../lib/usePrecisionHubState.ts"),
   "utf8",
 );
 

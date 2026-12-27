@@ -3756,10 +3756,14 @@ export function PrecisionLiveBridge({
           const label =
             customTitle ||
             (isZh ? `${baseTitle} · 分身` : `${baseTitle} · clone`);
-          const record = await handleStartAgentSession(ownerAgent, {
+          const record = await startAgentSession(ownerAgent, {
             title: label,
             initialPrompt: handoff.prompt,
+            fallbackMachineId:
+              primaryMachine?.id ?? hubChat.hubStatus.machineId ?? undefined,
+            fallbackCwd: recentCwds[0] ?? "~",
           });
+          seedOptimisticTurn(record.id, handoff.prompt);
           void saveThreadForkLink(record.id, {
             parentId: sourceThread.id,
             agent: engine,
@@ -3775,8 +3779,11 @@ export function PrecisionLiveBridge({
           return;
         }
 
-        await handleStartAgentSession(ownerAgent, {
+        await startAgentSession(ownerAgent, {
           title: customTitle || undefined,
+          fallbackMachineId:
+            primaryMachine?.id ?? hubChat.hubStatus.machineId ?? undefined,
+          fallbackCwd: recentCwds[0] ?? "~",
         });
         showNotice(
           isZh
@@ -3896,7 +3903,6 @@ export function PrecisionLiveBridge({
       }
     },
     [
-      handleStartAgentSession,
       hubChat.hubStatus.machineId,
       hubSnapshot?.agent_sessions,
       isZh,
@@ -3907,6 +3913,7 @@ export function PrecisionLiveBridge({
       seedOptimisticTurn,
       setActiveThreadId,
       setHubSnapshot,
+      startAgentSession,
       taskRefStore,
       threadForks,
       transcriptsByThread,
@@ -5480,8 +5487,6 @@ export function PrecisionLiveBridge({
             (options.initialPrompt ||
               options.title ||
               options.taskRef ||
-              options.externalRef ||
-              options.background ||
               options.model ||
               options.effort)
           ) {

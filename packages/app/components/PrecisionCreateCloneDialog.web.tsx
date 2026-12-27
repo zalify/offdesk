@@ -114,8 +114,8 @@ export function PrecisionCreateCloneDialog({
       onOpenChange={(next) => {
         if (!creating) onOpenChange(next);
       }}
-      size="sm"
-      testId="precision-create-clone-dialog"
+      maxWidth="sm"
+      data-testid="precision-create-clone-dialog"
     >
       <DialogHeader>
         <DialogTitle className="flex items-center gap-2">
