@@ -14,7 +14,7 @@ use std::time::Duration;
 use serde_json::{json, Value};
 use offdesk_protocol::{
     AgentEvent, AgentKind, AgentModelInfo, AgentQuestionOption, AgentSessionStatus,
-    HeadlessSandboxConfig, LiveAgentSessionSummary, MachineToHub,
+    BackgroundWorkItem, HeadlessSandboxConfig, LiveAgentSessionSummary, MachineToHub,
 };
 use tokio::sync::mpsc;
 
@@ -247,6 +247,45 @@ enum ActorMsg {
     IdleCheck(u64),
     AutonomousIdleSettle(u64),
     SwarmUpdate(crate::agy_acp_swarm::SwarmSnapshot),
+    BackgroundWorkTick,
+}
+
+#[derive(Debug, Clone)]
+struct InTurnBackgroundCall {
+    started_monotonic: tokio::time::Instant,
+    started_at_ms: i64,
+    kind: &'static str,
+    label: String,
+}
+
+fn acp_now_epoch_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+fn classify_in_turn_background_call(title: &str, kind: Option<&str>) -> (&'static str, String) {
+    let lower = title.to_ascii_lowercase();
+    let item_kind = if lower.contains("invoke_subagent") {
+        "subagent"
+    } else if lower.contains("schedule") {
+        "timer"
+    } else {
+        let _ = kind;
+        "task"
+    };
+    let collapsed = title.split_whitespace().collect::<Vec<_>>().join(" ");
+    let label = if collapsed.is_empty() {
+        "Background task".to_string()
+    } else if collapsed.chars().count() > 96 {
+        let mut s: String = collapsed.chars().take(95).collect();
+        s.push('…');
+        s
+    } else {
+        collapsed
+    };
+    (item_kind, label)
 }
 
 /// Maximum number of agent session messages buffered in memory while the
@@ -845,6 +884,9 @@ impl AcpManager {
             swarm_has_active_workers: false,
             last_swarm_plan_event: None,
             background_task_tracker: None,
+            bg_poll_task: None,
+            bg_has_active: Arc::new(AtomicBool::new(false)),
+            last_emitted_background_work: None,
             set_model_timeout,
             cancel_timeout,
             autonomous_turn_idle_settle,
@@ -1172,6 +1214,9 @@ impl AcpManager {
             swarm_has_active_workers: false,
             last_swarm_plan_event: None,
             background_task_tracker: None,
+            bg_poll_task: None,
+            bg_has_active: Arc::new(AtomicBool::new(false)),
+            last_emitted_background_work: None,
             set_model_timeout,
             cancel_timeout,
             autonomous_turn_idle_settle,
@@ -1490,12 +1535,15 @@ struct SessionActor {
     /// Backgroundable root tool calls (`execute`, `run_command`, `schedule`,
     /// `run_workflow`, `invoke_subagent`) tracked across model steps and
     /// non-cancel turns with bounded `IN_TURN_BACKGROUND_TTL`.
-    in_turn_background_calls: HashMap<String, tokio::time::Instant>,
+    in_turn_background_calls: HashMap<String, InTurnBackgroundCall>,
     swarm_observer: Option<crate::agy_acp_swarm::AgySwarmObserver>,
     swarm_observer_config: crate::agy_acp_swarm::SwarmObserverConfig,
     swarm_has_active_workers: bool,
     last_swarm_plan_event: Option<AgentEvent>,
     background_task_tracker: Option<crate::agy_acp_swarm::AgyBackgroundTaskTracker>,
+    bg_poll_task: Option<tokio::task::JoinHandle<()>>,
+    bg_has_active: Arc<AtomicBool>,
+    last_emitted_background_work: Option<Vec<BackgroundWorkItem>>,
     set_model_timeout: Duration,
     cancel_timeout: Duration,
     autonomous_turn_idle_settle: Duration,
@@ -1554,6 +1602,7 @@ impl SessionActor {
                         ActorMsg::IdleCheck(timer_seq) => self.on_idle_check(timer_seq).await,
                         ActorMsg::AutonomousIdleSettle(seq) => self.on_autonomous_idle_settle(seq).await,
                         ActorMsg::SwarmUpdate(snapshot) => self.on_swarm_update(snapshot).await,
+                        ActorMsg::BackgroundWorkTick => self.sync_background_work().await,
                     }
                 }
                 maybe_line = next_acp_line(&mut self.process), if self.process.is_some() => {
@@ -1869,6 +1918,7 @@ impl SessionActor {
                 self.queued_commands
                     .retain(|queued| !matches!(queued, SessionCommand::Prompt { .. }));
                 self.in_turn_background_calls.clear();
+                self.sync_background_work().await;
                 self.provisional_failure_notice = None;
                 self.cancel_grace_until = Some(tokio::time::Instant::now() + self.stop_grace);
                 self.emit_event(AgentEvent::TurnEnded {
@@ -1947,6 +1997,7 @@ impl SessionActor {
                 self.queued_commands
                     .retain(|queued| !matches!(queued, SessionCommand::Prompt { .. }));
                 self.in_turn_background_calls.clear();
+                self.sync_background_work().await;
                 self.provisional_failure_notice = None;
                 self.cancel_grace_until = Some(tokio::time::Instant::now() + self.stop_grace);
                 let mut had_question = false;
@@ -2376,6 +2427,7 @@ impl SessionActor {
             }
         }
 
+        let mut bg_work_touched = false;
         if !is_child_tool_call {
             match &event {
                 AgentEvent::ToolCall {
@@ -2389,13 +2441,26 @@ impl SessionActor {
                         if self.agent_kind == AgentKind::Antigravity
                             && is_backgroundable_tool_call(title, kind.as_deref())
                         {
+                            let (bg_kind, label) =
+                                classify_in_turn_background_call(title, kind.as_deref());
                             self.in_turn_background_calls
-                                .insert(tool_call_id.clone(), tokio::time::Instant::now());
+                                .entry(tool_call_id.clone())
+                                .or_insert_with(|| InTurnBackgroundCall {
+                                    started_monotonic: tokio::time::Instant::now(),
+                                    started_at_ms: acp_now_epoch_ms(),
+                                    kind: bg_kind,
+                                    label,
+                                });
+                            bg_work_touched = true;
                         }
                     }
                     "completed" | "failed" | "cancelled" | "error" => {
                         self.active_tool_calls.remove(tool_call_id);
-                        self.in_turn_background_calls.remove(tool_call_id);
+                        if self.in_turn_background_calls.remove(tool_call_id).is_some()
+                            || self.agent_kind == AgentKind::Antigravity
+                        {
+                            bg_work_touched = true;
+                        }
                     }
                     _ => {}
                 },
@@ -2409,7 +2474,11 @@ impl SessionActor {
                     }
                     "completed" | "failed" | "cancelled" | "error" => {
                         self.active_tool_calls.remove(tool_call_id);
-                        self.in_turn_background_calls.remove(tool_call_id);
+                        if self.in_turn_background_calls.remove(tool_call_id).is_some()
+                            || self.agent_kind == AgentKind::Antigravity
+                        {
+                            bg_work_touched = true;
+                        }
                     }
                     _ => {}
                 },
@@ -2422,6 +2491,9 @@ impl SessionActor {
                 }
                 _ => {}
             }
+        }
+        if bg_work_touched {
+            self.sync_background_work().await;
         }
 
         // Autonomous `agy acp` wakeups (cron triggers, background command
@@ -2737,6 +2809,9 @@ impl SessionActor {
                     self.in_turn_background_calls.clear();
                     self.cancel_grace_until =
                         Some(tokio::time::Instant::now() + self.stop_grace);
+                }
+                if self.agent_kind == AgentKind::Antigravity {
+                    self.sync_background_work().await;
                 }
                 if stop_reason == "end_turn" {
                     if let Some(notice) = self.provisional_failure_notice.take() {
@@ -3153,6 +3228,23 @@ impl SessionActor {
                 self.swarm_observer_config.brain_dir.as_deref(),
             ),
         );
+        let bg_self_tx = self.self_tx.clone();
+        let bg_has_active = self.bg_has_active.clone();
+        let active_interval = self.swarm_observer_config.active_poll_interval;
+        let idle_interval = self.swarm_observer_config.idle_poll_interval;
+        self.bg_poll_task = Some(tokio::spawn(async move {
+            loop {
+                let delay = if bg_has_active.load(Ordering::Acquire) {
+                    active_interval
+                } else {
+                    idle_interval
+                };
+                tokio::time::sleep(delay).await;
+                if bg_self_tx.send(ActorMsg::BackgroundWorkTick).await.is_err() {
+                    break;
+                }
+            }
+        }));
         let (tx, mut rx) = mpsc::channel(32);
         let Some(observer) = crate::agy_acp_swarm::AgySwarmObserver::spawn(
             &acp_session_id,
@@ -3177,6 +3269,10 @@ impl SessionActor {
         if let Some(observer) = self.swarm_observer.take() {
             observer.stop();
         }
+        if let Some(task) = self.bg_poll_task.take() {
+            task.abort();
+        }
+        self.bg_has_active.store(false, Ordering::Release);
         self.swarm_has_active_workers = false;
         self.last_swarm_plan_event = None;
         self.background_task_tracker = None;
@@ -3184,8 +3280,48 @@ impl SessionActor {
 
     fn prune_in_turn_background_calls(&mut self) {
         let now = tokio::time::Instant::now();
-        self.in_turn_background_calls
-            .retain(|_, started| now.saturating_duration_since(*started) < IN_TURN_BACKGROUND_TTL);
+        self.in_turn_background_calls.retain(|_, call| {
+            now.saturating_duration_since(call.started_monotonic) < IN_TURN_BACKGROUND_TTL
+        });
+    }
+
+    fn snapshot_background_work(&mut self) -> Vec<BackgroundWorkItem> {
+        self.prune_in_turn_background_calls();
+        let mut items = self
+            .background_task_tracker
+            .as_mut()
+            .map(|tracker| tracker.snapshot_items())
+            .unwrap_or_default();
+        let seen_ids: std::collections::HashSet<String> =
+            items.iter().map(|i| i.id.clone()).collect();
+        for (tool_call_id, call) in &self.in_turn_background_calls {
+            if seen_ids.contains(tool_call_id) {
+                continue;
+            }
+            items.push(BackgroundWorkItem {
+                id: tool_call_id.clone(),
+                kind: call.kind.to_string(),
+                label: call.label.clone(),
+                status: "running".to_string(),
+                started_at_ms: Some(call.started_at_ms),
+                detail: None,
+            });
+        }
+        items.sort_by(|a, b| a.id.cmp(&b.id).then_with(|| a.kind.cmp(&b.kind)));
+        self.bg_has_active.store(!items.is_empty(), Ordering::Release);
+        items
+    }
+
+    async fn sync_background_work(&mut self) {
+        let items = self.snapshot_background_work();
+        if self.last_emitted_background_work.is_none() && items.is_empty() {
+            return;
+        }
+        if self.last_emitted_background_work.as_ref() == Some(&items) {
+            return;
+        }
+        self.last_emitted_background_work = Some(items.clone());
+        self.emit_event(AgentEvent::BackgroundWork { items }).await;
     }
 
     fn has_active_background_work_fresh(&mut self) -> bool {
@@ -3215,6 +3351,7 @@ impl SessionActor {
             self.last_swarm_plan_event = Some(plan_event.clone());
             self.emit_event(plan_event).await;
         }
+        self.sync_background_work().await;
         if snapshot.has_active_workers {
             self.clear_idle_timer();
         } else {
@@ -3364,6 +3501,7 @@ impl SessionActor {
             stop_reason: "end_turn".to_string(),
         })
         .await;
+        self.sync_background_work().await;
         self.send_status(AgentSessionStatus::Idle).await;
         self.maybe_arm_idle_timer();
     }
@@ -3392,6 +3530,7 @@ impl SessionActor {
         // Authoritative check right before releasing: NEVER idle-release while
         // any Swarm worker, active tool call, background task, or in-process
         // `schedule` cron/timer is alive inside this `agy acp` process.
+        self.sync_background_work().await;
         if self.has_active_swarm_workers_fresh() || self.has_active_background_work_fresh() {
             self.idle_since = None;
             self.schedule_idle_check(timeout);
@@ -3432,6 +3571,7 @@ impl SessionActor {
         }
         self.active_tool_calls.clear();
         self.in_turn_background_calls.clear();
+        self.sync_background_work().await;
         self.provisional_failure_notice = None;
         self.autonomous_working = false;
         self.autonomous_settle_seq = self.autonomous_settle_seq.wrapping_add(1);
@@ -3472,6 +3612,7 @@ impl SessionActor {
         self.cancel_watchdog_seq = self.cancel_watchdog_seq.wrapping_add(1);
         self.active_tool_calls.clear();
         self.in_turn_background_calls.clear();
+        self.sync_background_work().await;
         self.provisional_failure_notice = None;
         self.background_task_tracker = None;
         self.pending.clear();
@@ -3531,6 +3672,8 @@ impl SessionActor {
         }
         self.failed = true;
         self.stop_swarm_observer();
+        self.in_turn_background_calls.clear();
+        self.sync_background_work().await;
         self.clear_idle_timer();
         // The queued commands die with the session; this Error event is the
         // one notice the queue gets.
@@ -3548,6 +3691,8 @@ impl SessionActor {
             return;
         }
         self.stop_swarm_observer();
+        self.in_turn_background_calls.clear();
+        self.sync_background_work().await;
         self.clear_idle_timer();
         self.queued_commands.clear();
         let stderr_tail = if let Some(proc) = self.process.as_mut() {
@@ -7712,6 +7857,14 @@ for raw in sys.stdin:
         // 1. Start an unclosed background `execute` tool call; sleep past 80ms idle timeout -> MUST stay on same PID!
         manager.prompt("agy-reopen-cancel", "start-bg-exec".to_string(), None).await;
         let msgs1 = collect_until(&mut rx, is_turn_ended).await;
+        assert!(
+            events_of(&msgs1).iter().any(|(_, ev)| matches!(
+                ev,
+                AgentEvent::BackgroundWork { items }
+                    if items.iter().any(|i| i.id == "exec-bg-1" && i.kind == "task")
+            )),
+            "in_turn_background_calls start must emit BackgroundWork: {msgs1:?}"
+        );
         let pid1 = events_of(&msgs1)
             .into_iter()
             .find_map(|(_, ev)| match ev {
@@ -7725,6 +7878,13 @@ for raw in sys.stdin:
         tokio::time::sleep(Duration::from_millis(200)).await;
         manager.prompt("agy-reopen-cancel", "finish-bg-exec".to_string(), None).await;
         let msgs2 = collect_until(&mut rx, is_turn_ended).await;
+        assert!(
+            events_of(&msgs2).iter().any(|(_, ev)| matches!(
+                ev,
+                AgentEvent::BackgroundWork { items } if items.is_empty()
+            )),
+            "completing last in_turn_background_calls item must emit empty BackgroundWork: {msgs2:?}"
+        );
         let pid2 = events_of(&msgs2)
             .into_iter()
             .find_map(|(_, ev)| match ev {
@@ -8297,6 +8457,180 @@ for raw in sys.stdin:
         .await;
 
         daemon_task.abort();
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn antigravity_acp_emits_background_work_for_transcript_and_in_turn_calls_and_clears() {
+        use std::io::Write;
+
+        let root = std::env::temp_dir().join(format!("offdesk-agy-bg-ev-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let Some(script) = write_mock_agy_acp_script(&root) else {
+            let _ = std::fs::remove_dir_all(&root);
+            return;
+        };
+        let state_path = root.join("state.json");
+        let log_path = root.join("rpc.jsonl");
+        let brain_dir = root.join("brain");
+        let transcript_path = brain_dir
+            .join("agy-conv-1")
+            .join(".system_generated")
+            .join("logs")
+            .join("transcript.jsonl");
+        std::fs::create_dir_all(transcript_path.parent().unwrap()).unwrap();
+        std::fs::write(&transcript_path, "").unwrap();
+
+        let (tx, mut rx) = mpsc::channel(256);
+        let overrides = HashMap::from([(
+            "antigravity".to_string(),
+            vec!["python3".to_string(), script.to_string_lossy().into_owned()],
+        )]);
+        let manager = AcpManager::new(overrides, tx).with_antigravity_test_config(
+            Duration::from_secs(30),
+            crate::agy_acp_swarm::SwarmObserverConfig {
+                brain_dir: Some(brain_dir.clone()),
+                active_poll_interval: Duration::from_millis(15),
+                idle_poll_interval: Duration::from_millis(20),
+            },
+        );
+        let env_vars = HashMap::from([
+            ("MOCK_AGY_STATE".to_string(), state_path.to_string_lossy().into_owned()),
+            ("MOCK_AGY_LOG".to_string(), log_path.to_string_lossy().into_owned()),
+        ]);
+
+        manager
+            .start_session(
+                "agy-bg-ev".to_string(),
+                AgentKind::Antigravity,
+                root.to_string_lossy().into_owned(),
+                true,
+                None,
+                None,
+                0,
+                env_vars,
+                None,
+                None,
+            )
+            .await;
+
+        collect_until(&mut rx, |m| {
+            matches!(
+                m,
+                MachineToHub::AgentSessionUpdate {
+                    status: Some(AgentSessionStatus::Idle),
+                    acp_session_id: Some(_),
+                    ..
+                }
+            )
+        })
+        .await;
+
+        // 1. Append a recurring cron + background subagent to transcript.jsonl and verify
+        //    AgentEvent::BackgroundWork emits both items automatically.
+        {
+            let mut f = std::fs::OpenOptions::new()
+                .append(true)
+                .open(&transcript_path)
+                .unwrap();
+            writeln!(
+                f,
+                "{}",
+                json!({
+                    "step_index": 1,
+                    "type": "GENERIC",
+                    "status": "RUNNING",
+                    "content": "Tool is running as a background task with task id: agy-conv-1/cron-1\nTask Description: Cron: */5 * * * *, Prompt: patrol"
+                })
+            )
+            .unwrap();
+            writeln!(
+                f,
+                "{}",
+                json!({
+                    "step_index": 2,
+                    "type": "GENERIC",
+                    "status": "DONE",
+                    "content": "Created the following subagent:\n{\"conversationId\": \"sub-acp-9\", \"name\": \"Docs Worker\"}"
+                })
+            )
+            .unwrap();
+        }
+
+        let started_msgs = collect_until(&mut rx, |m| {
+            matches!(
+                m,
+                MachineToHub::AgentSessionEvent {
+                    event: AgentEvent::BackgroundWork { items },
+                    ..
+                } if items.len() == 2
+            )
+        })
+        .await;
+        let bg_items = started_msgs
+            .iter()
+            .rev()
+            .find_map(|m| match m {
+                MachineToHub::AgentSessionEvent {
+                    event: AgentEvent::BackgroundWork { items },
+                    ..
+                } => Some(items),
+                _ => None,
+            })
+            .expect("BackgroundWork snapshot");
+        assert!(bg_items
+            .iter()
+            .any(|i| i.id == "agy-conv-1/cron-1" && i.kind == "cron" && i.started_at_ms.is_some()));
+        assert!(bg_items
+            .iter()
+            .any(|i| i.id == "sub-acp-9" && i.kind == "subagent" && i.label == "Docs Worker"));
+
+        // 2. Finish subagent and cancel cron -> verify AgentEvent::BackgroundWork { items: [] } emits.
+        {
+            let mut f = std::fs::OpenOptions::new()
+                .append(true)
+                .open(&transcript_path)
+                .unwrap();
+            writeln!(
+                f,
+                "{}",
+                json!({
+                    "step_index": 3,
+                    "type": "SYSTEM_MESSAGE",
+                    "status": "DONE",
+                    "content": "[Message] sender=sub-acp-9 content=finished"
+                })
+            )
+            .unwrap();
+            writeln!(
+                f,
+                "{}",
+                json!({
+                    "step_index": 4,
+                    "type": "GENERIC",
+                    "status": "DONE",
+                    "content": "Task \"agy-conv-1/cron-1\" cancelled."
+                })
+            )
+            .unwrap();
+        }
+
+        collect_until(&mut rx, |m| {
+            matches!(
+                m,
+                MachineToHub::AgentSessionEvent {
+                    event: AgentEvent::BackgroundWork { items },
+                    ..
+                } if items.is_empty()
+            )
+        })
+        .await;
+
+        manager.kill("agy-bg-ev").await;
+        collect_until(&mut rx, |m| {
+            matches!(m, MachineToHub::AgentSessionExited { .. })
+        })
+        .await;
         let _ = std::fs::remove_dir_all(&root);
     }
 }

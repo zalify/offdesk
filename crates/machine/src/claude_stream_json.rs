@@ -16,7 +16,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use offdesk_protocol::{
-    AgentEvent, AgentQuestionOption, AgentSessionStatus, HeadlessSandboxConfig, MachineToHub,
+    AgentEvent, AgentQuestionOption, AgentSessionStatus, BackgroundWorkItem,
+    HeadlessSandboxConfig, MachineToHub,
 };
 use serde_json::{json, Value};
 use tokio::sync::{mpsc, OwnedSemaphorePermit};
@@ -279,6 +280,7 @@ fn spawn_claude_stream_json_session_inner(
         queued_prompts: VecDeque::new(),
         idle_deadline: None,
         bg_tasks: ClaudeBackgroundTaskTracker::default(),
+        last_emitted_background_work: None,
     };
     tokio::spawn(actor.run(cmd_rx));
 
@@ -334,12 +336,68 @@ struct TurnParseState {
     saw_turn_end: bool,
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 enum PendingScheduledTool {
-    CronCreate,
-    CronDelete,
-    ScheduleWakeup { stop: bool },
-    Monitor,
+    CronCreate {
+        label: String,
+        detail: Option<String>,
+    },
+    CronDelete {
+        job_id: Option<String>,
+    },
+    ScheduleWakeup {
+        stop: bool,
+        label: String,
+        detail: Option<String>,
+    },
+    Monitor {
+        label: String,
+        detail: Option<String>,
+    },
+}
+
+const BG_LABEL_MAX_CHARS: usize = 96;
+const BG_DETAIL_MAX_CHARS: usize = 160;
+
+fn claude_now_epoch_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+fn clean_bg_text(raw: &str, max_chars: usize) -> Option<String> {
+    let collapsed = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+    if collapsed.is_empty() {
+        return None;
+    }
+    if collapsed.chars().count() <= max_chars {
+        Some(collapsed)
+    } else {
+        let mut s: String = collapsed.chars().take(max_chars.saturating_sub(1)).collect();
+        s.push('…');
+        Some(s)
+    }
+}
+
+fn is_claude_subagent_type(raw: &str) -> bool {
+    let lower = raw.to_ascii_lowercase();
+    lower.contains("agent") || lower.contains("subagent")
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ClaudeBackgroundItem {
+    kind: &'static str,
+    label: String,
+    detail: Option<String>,
+    started_at_ms: i64,
+}
+
+#[derive(Debug, Default)]
+struct BgTaskMetaHint {
+    kind: Option<&'static str>,
+    label: Option<String>,
+    detail: Option<String>,
 }
 
 /// Returns true for root-level Claude Code stream-json frames (those without a
@@ -363,13 +421,13 @@ fn is_terminal_bg_task_status(status: &str) -> bool {
 #[derive(Default, Debug)]
 struct ClaudeBackgroundTaskTracker {
     /// Active background canonical IDs (`task_id` once known, else `tool_use_id`).
-    bg_tasks: HashSet<String>,
+    bg_tasks: HashMap<String, ClaudeBackgroundItem>,
     /// Alias map `tool_use_id -> task_id` so settling by either ID never leaks the other.
     tool_use_to_task: HashMap<String, String>,
-    /// Active recurring `CronCreate` jobs (`CronDelete` decrements).
-    cron_count: usize,
+    /// Active recurring `CronCreate` jobs (`CronDelete` removes).
+    crons: VecDeque<(String, ClaudeBackgroundItem)>,
     /// Pending one-shot `ScheduleWakeup` / `Monitor` waits.
-    pending_wakeups: usize,
+    wakeups: VecDeque<(String, ClaudeBackgroundItem)>,
     /// In-flight tool calls in the current turn (cleared on `tool_result` or `result`).
     active_tool_calls: HashSet<String>,
     /// Scheduled-tool `tool_use` calls awaiting non-error `tool_result` before committing.
@@ -377,18 +435,26 @@ struct ClaudeBackgroundTaskTracker {
 }
 
 impl ClaudeBackgroundTaskTracker {
+    fn cron_count(&self) -> usize {
+        self.crons.len()
+    }
+
+    fn pending_wakeups(&self) -> usize {
+        self.wakeups.len()
+    }
+
     fn has_active_work(&self) -> bool {
         !self.bg_tasks.is_empty()
-            || self.cron_count > 0
-            || self.pending_wakeups > 0
+            || !self.crons.is_empty()
+            || !self.wakeups.is_empty()
             || !self.active_tool_calls.is_empty()
     }
 
     fn clear_all(&mut self) {
         self.bg_tasks.clear();
         self.tool_use_to_task.clear();
-        self.cron_count = 0;
-        self.pending_wakeups = 0;
+        self.crons.clear();
+        self.wakeups.clear();
         self.active_tool_calls.clear();
         self.pending_scheduled_tools.clear();
     }
@@ -399,27 +465,111 @@ impl ClaudeBackgroundTaskTracker {
     }
 
     fn on_autonomous_turn_started(&mut self) {
-        if self.pending_wakeups > 0 {
-            self.pending_wakeups -= 1;
+        let _ = self.wakeups.pop_front();
+    }
+
+    fn snapshot_items(&self) -> Vec<BackgroundWorkItem> {
+        let mut items =
+            Vec::with_capacity(self.bg_tasks.len() + self.crons.len() + self.wakeups.len());
+        for (id, item) in &self.bg_tasks {
+            items.push(BackgroundWorkItem {
+                id: id.clone(),
+                kind: item.kind.to_string(),
+                label: item.label.clone(),
+                status: "running".to_string(),
+                started_at_ms: Some(item.started_at_ms),
+                detail: item.detail.clone(),
+            });
+        }
+        for (id, item) in &self.crons {
+            items.push(BackgroundWorkItem {
+                id: id.clone(),
+                kind: item.kind.to_string(),
+                label: item.label.clone(),
+                status: "running".to_string(),
+                started_at_ms: Some(item.started_at_ms),
+                detail: item.detail.clone(),
+            });
+        }
+        for (id, item) in &self.wakeups {
+            items.push(BackgroundWorkItem {
+                id: id.clone(),
+                kind: item.kind.to_string(),
+                label: item.label.clone(),
+                status: "running".to_string(),
+                started_at_ms: Some(item.started_at_ms),
+                detail: item.detail.clone(),
+            });
+        }
+        items.sort_by(|a, b| a.id.cmp(&b.id).then_with(|| a.kind.cmp(&b.kind)));
+        items
+    }
+
+    fn merge_bg_item(
+        existing: Option<ClaudeBackgroundItem>,
+        hint: BgTaskMetaHint,
+        fallback_id: &str,
+    ) -> ClaudeBackgroundItem {
+        let started_at_ms = existing
+            .as_ref()
+            .map(|e| e.started_at_ms)
+            .unwrap_or_else(claude_now_epoch_ms);
+        let kind = hint
+            .kind
+            .or_else(|| existing.as_ref().map(|e| e.kind))
+            .unwrap_or("task");
+        let label = hint
+            .label
+            .or_else(|| existing.as_ref().map(|e| e.label.clone()))
+            .unwrap_or_else(|| {
+                if kind == "subagent" {
+                    format!("Subagent {fallback_id}")
+                } else {
+                    format!("Background task {fallback_id}")
+                }
+            });
+        let detail = hint
+            .detail
+            .or_else(|| existing.and_then(|e| e.detail));
+        ClaudeBackgroundItem {
+            kind,
+            label,
+            detail,
+            started_at_ms,
         }
     }
 
-    fn record_task_started(&mut self, task_id: Option<&str>, tool_use_id: Option<&str>) {
+    fn record_task_started(
+        &mut self,
+        task_id: Option<&str>,
+        tool_use_id: Option<&str>,
+        hint: BgTaskMetaHint,
+    ) {
         let tid = task_id.filter(|s| !s.is_empty());
         let uid = tool_use_id.filter(|s| !s.is_empty());
         match (tid, uid) {
             (Some(t), Some(u)) => {
                 // Promote placeholder tool_use_id into canonical task_id so only one key lives in bg_tasks.
-                self.bg_tasks.remove(u);
-                self.bg_tasks.insert(t.to_string());
+                let promoted = self.bg_tasks.remove(u);
+                let existing = self.bg_tasks.remove(t).or(promoted);
+                let merged = Self::merge_bg_item(existing, hint, t);
+                self.bg_tasks.insert(t.to_string(), merged);
                 self.tool_use_to_task.insert(u.to_string(), t.to_string());
             }
             (Some(t), None) => {
-                self.bg_tasks.insert(t.to_string());
+                let existing = self.bg_tasks.remove(t);
+                let merged = Self::merge_bg_item(existing, hint, t);
+                self.bg_tasks.insert(t.to_string(), merged);
             }
             (None, Some(u)) => {
-                if !self.tool_use_to_task.contains_key(u) {
-                    self.bg_tasks.insert(u.to_string());
+                if let Some(mapped_tid) = self.tool_use_to_task.get(u).cloned() {
+                    let existing = self.bg_tasks.remove(&mapped_tid);
+                    let merged = Self::merge_bg_item(existing, hint, &mapped_tid);
+                    self.bg_tasks.insert(mapped_tid, merged);
+                } else {
+                    let existing = self.bg_tasks.remove(u);
+                    let merged = Self::merge_bg_item(existing, hint, u);
+                    self.bg_tasks.insert(u.to_string(), merged);
                 }
             }
             (None, None) => {}
@@ -468,6 +618,39 @@ impl ClaudeBackgroundTaskTracker {
         }
     }
 
+    fn extract_system_task_hint(obj: &Value) -> BgTaskMetaHint {
+        let task_type = obj
+            .get("task_type")
+            .or_else(|| obj.get("type"))
+            .and_then(Value::as_str);
+        let kind = task_type.and_then(|t| {
+            if is_claude_subagent_type(t) {
+                Some("subagent")
+            } else if t != "system" {
+                Some("task")
+            } else {
+                None
+            }
+        });
+        let label = obj
+            .get("description")
+            .or_else(|| obj.get("name"))
+            .or_else(|| obj.get("title"))
+            .and_then(Value::as_str)
+            .and_then(|s| clean_bg_text(s, BG_LABEL_MAX_CHARS));
+        let detail = obj
+            .get("summary")
+            .or_else(|| obj.get("prompt"))
+            .or_else(|| obj.get("command"))
+            .and_then(Value::as_str)
+            .and_then(|s| clean_bg_text(s, BG_DETAIL_MAX_CHARS));
+        BgTaskMetaHint {
+            kind,
+            label,
+            detail,
+        }
+    }
+
     fn observe_frame(&mut self, value: &Value) {
         let kind = value.get("type").and_then(Value::as_str).unwrap_or("");
         match kind {
@@ -480,7 +663,8 @@ impl ClaudeBackgroundTaskTracker {
                         }
                         let tid = value.get("task_id").and_then(Value::as_str);
                         let uid = value.get("tool_use_id").and_then(Value::as_str);
-                        self.record_task_started(tid, uid);
+                        let hint = Self::extract_system_task_hint(value);
+                        self.record_task_started(tid, uid, hint);
                     }
                     "task_notification" => {
                         let tid = value.get("task_id").and_then(Value::as_str);
@@ -490,25 +674,39 @@ impl ClaudeBackgroundTaskTracker {
                     "task_updated" => {
                         let tid = value.get("task_id").and_then(Value::as_str);
                         let uid = value.get("tool_use_id").and_then(Value::as_str);
-                        let status = value
-                            .get("patch")
+                        let patch = value.get("patch");
+                        let status = patch
                             .and_then(|p| p.get("status"))
                             .and_then(Value::as_str)
                             .or_else(|| value.get("status").and_then(Value::as_str));
                         if status.is_some_and(is_terminal_bg_task_status) {
                             self.remove_task(tid, uid);
-                        } else if value
-                            .get("patch")
+                        } else if patch
                             .and_then(|p| p.get("is_backgrounded"))
                             .and_then(Value::as_bool)
                             == Some(true)
                         {
-                            self.record_task_started(tid, uid);
+                            let hint = patch
+                                .map(Self::extract_system_task_hint)
+                                .unwrap_or_else(|| Self::extract_system_task_hint(value));
+                            self.record_task_started(tid, uid, hint);
+                        } else if let Some(tid) = tid.filter(|s| !s.is_empty()) {
+                            if let Some(existing) = self.bg_tasks.get_mut(tid) {
+                                let hint = patch
+                                    .map(Self::extract_system_task_hint)
+                                    .unwrap_or_else(|| Self::extract_system_task_hint(value));
+                                if let Some(label) = hint.label {
+                                    existing.label = label;
+                                }
+                                if let Some(detail) = hint.detail {
+                                    existing.detail = Some(detail);
+                                }
+                            }
                         }
                     }
                     "background_tasks_changed" => {
                         if let Some(tasks) = value.get("tasks").and_then(Value::as_array) {
-                            self.bg_tasks.clear();
+                            let prev_tasks = std::mem::take(&mut self.bg_tasks);
                             self.tool_use_to_task.clear();
                             for task in tasks {
                                 if task.get("ambient").and_then(Value::as_bool) == Some(true) {
@@ -526,7 +724,18 @@ impl ClaudeBackgroundTaskTracker {
                                     .or_else(|| task.get("id"))
                                     .and_then(Value::as_str);
                                 let uid = task.get("tool_use_id").and_then(Value::as_str);
-                                self.record_task_started(tid, uid);
+                                let hint = Self::extract_system_task_hint(task);
+                                let prev = tid
+                                    .and_then(|t| prev_tasks.get(t).cloned())
+                                    .or_else(|| uid.and_then(|u| prev_tasks.get(u).cloned()));
+                                if let Some(existing) = prev {
+                                    if let Some(t) = tid.filter(|s| !s.is_empty()) {
+                                        self.bg_tasks.insert(t.to_string(), existing);
+                                    } else if let Some(u) = uid.filter(|s| !s.is_empty()) {
+                                        self.bg_tasks.insert(u.to_string(), existing);
+                                    }
+                                }
+                                self.record_task_started(tid, uid, hint);
                             }
                         }
                     }
@@ -551,30 +760,95 @@ impl ClaudeBackgroundTaskTracker {
                             .and_then(Value::as_bool)
                             .unwrap_or(false);
                         if run_in_background && !id.is_empty() {
-                            self.record_task_started(None, Some(id));
+                            let hint = build_claude_tool_bg_hint(name, input);
+                            self.record_task_started(None, Some(id), hint);
                         }
                         match name {
                             "CronCreate" if !id.is_empty() => {
-                                self.pending_scheduled_tools
-                                    .insert(id.to_string(), PendingScheduledTool::CronCreate);
+                                let cron_expr = input
+                                    .and_then(|i| {
+                                        i.get("cron")
+                                            .or_else(|| i.get("schedule"))
+                                            .or_else(|| i.get("expression"))
+                                    })
+                                    .and_then(Value::as_str)
+                                    .and_then(|s| clean_bg_text(s, BG_LABEL_MAX_CHARS));
+                                let prompt = input
+                                    .and_then(|i| {
+                                        i.get("prompt").or_else(|| i.get("description"))
+                                    })
+                                    .and_then(Value::as_str)
+                                    .and_then(|s| clean_bg_text(s, BG_DETAIL_MAX_CHARS));
+                                let (label, detail) = match (cron_expr, prompt) {
+                                    (Some(expr), p) => (format!("Cron: {expr}"), p),
+                                    (None, Some(p)) => (p, None),
+                                    (None, None) => ("Scheduled cron".to_string(), None),
+                                };
+                                self.pending_scheduled_tools.insert(
+                                    id.to_string(),
+                                    PendingScheduledTool::CronCreate { label, detail },
+                                );
                             }
                             "CronDelete" if !id.is_empty() => {
-                                self.pending_scheduled_tools
-                                    .insert(id.to_string(), PendingScheduledTool::CronDelete);
+                                let job_id = input
+                                    .and_then(|i| {
+                                        i.get("id")
+                                            .or_else(|| i.get("job_id"))
+                                            .or_else(|| i.get("task_id"))
+                                    })
+                                    .and_then(Value::as_str)
+                                    .map(str::to_string);
+                                self.pending_scheduled_tools.insert(
+                                    id.to_string(),
+                                    PendingScheduledTool::CronDelete { job_id },
+                                );
                             }
                             "ScheduleWakeup" if !id.is_empty() => {
                                 let stop = input
                                     .and_then(|i| i.get("stop"))
                                     .and_then(Value::as_bool)
                                     .unwrap_or(false);
+                                let delay_secs = input
+                                    .and_then(|i| i.get("delaySeconds"))
+                                    .and_then(Value::as_u64);
+                                let reason = input
+                                    .and_then(|i| {
+                                        i.get("reason")
+                                            .or_else(|| i.get("prompt"))
+                                            .or_else(|| i.get("description"))
+                                    })
+                                    .and_then(Value::as_str)
+                                    .and_then(|s| clean_bg_text(s, BG_DETAIL_MAX_CHARS));
+                                let (label, detail) = match (delay_secs, reason) {
+                                    (Some(secs), r) => (format!("Wakeup ({secs}s)"), r),
+                                    (None, Some(r)) => (r, None),
+                                    (None, None) => ("Scheduled wakeup".to_string(), None),
+                                };
                                 self.pending_scheduled_tools.insert(
                                     id.to_string(),
-                                    PendingScheduledTool::ScheduleWakeup { stop },
+                                    PendingScheduledTool::ScheduleWakeup {
+                                        stop,
+                                        label,
+                                        detail,
+                                    },
                                 );
                             }
                             "Monitor" if !id.is_empty() => {
-                                self.pending_scheduled_tools
-                                    .insert(id.to_string(), PendingScheduledTool::Monitor);
+                                let label = input
+                                    .and_then(|i| {
+                                        i.get("description").or_else(|| i.get("name"))
+                                    })
+                                    .and_then(Value::as_str)
+                                    .and_then(|s| clean_bg_text(s, BG_LABEL_MAX_CHARS))
+                                    .unwrap_or_else(|| "Monitor".to_string());
+                                let detail = input
+                                    .and_then(|i| i.get("command").or_else(|| i.get("pattern")))
+                                    .and_then(Value::as_str)
+                                    .and_then(|s| clean_bg_text(s, BG_DETAIL_MAX_CHARS));
+                                self.pending_scheduled_tools.insert(
+                                    id.to_string(),
+                                    PendingScheduledTool::Monitor { label, detail },
+                                );
                             }
                             "TaskStop" => {
                                 if let Some(tid) = input
@@ -612,23 +886,62 @@ impl ClaudeBackgroundTaskTracker {
                         if let Some(pending) = self.pending_scheduled_tools.remove(uid) {
                             if !is_error {
                                 match pending {
-                                    PendingScheduledTool::CronCreate => {
-                                        self.cron_count = self.cron_count.saturating_add(1);
+                                    PendingScheduledTool::CronCreate { label, detail } => {
+                                        let cron_id = extract_cron_id_from_result(block)
+                                            .unwrap_or_else(|| format!("cron:{uid}"));
+                                        self.crons.push_back((
+                                            cron_id,
+                                            ClaudeBackgroundItem {
+                                                kind: "cron",
+                                                label,
+                                                detail,
+                                                started_at_ms: claude_now_epoch_ms(),
+                                            },
+                                        ));
                                     }
-                                    PendingScheduledTool::CronDelete => {
-                                        self.cron_count = self.cron_count.saturating_sub(1);
+                                    PendingScheduledTool::CronDelete { job_id } => {
+                                        if let Some(ref target) = job_id {
+                                            if let Some(pos) = self
+                                                .crons
+                                                .iter()
+                                                .position(|(id, _)| id == target)
+                                            {
+                                                self.crons.remove(pos);
+                                            } else {
+                                                let _ = self.crons.pop_front();
+                                            }
+                                        } else {
+                                            let _ = self.crons.pop_front();
+                                        }
                                     }
-                                    PendingScheduledTool::ScheduleWakeup { stop: false } => {
-                                        self.pending_wakeups =
-                                            self.pending_wakeups.saturating_add(1);
+                                    PendingScheduledTool::ScheduleWakeup {
+                                        stop: false,
+                                        label,
+                                        detail,
+                                    } => {
+                                        self.wakeups.push_back((
+                                            format!("timer:{uid}"),
+                                            ClaudeBackgroundItem {
+                                                kind: "timer",
+                                                label,
+                                                detail,
+                                                started_at_ms: claude_now_epoch_ms(),
+                                            },
+                                        ));
                                     }
-                                    PendingScheduledTool::ScheduleWakeup { stop: true } => {
-                                        self.pending_wakeups =
-                                            self.pending_wakeups.saturating_sub(1);
+                                    PendingScheduledTool::ScheduleWakeup { stop: true, .. } => {
+                                        let _ = self.wakeups.pop_front();
                                     }
-                                    PendingScheduledTool::Monitor => {
-                                        self.pending_wakeups =
-                                            self.pending_wakeups.saturating_add(1);
+                                    PendingScheduledTool::Monitor { label, detail } => {
+                                        self.wakeups.push_back((
+                                            format!("monitor:{uid}"),
+                                            ClaudeBackgroundItem {
+                                                kind: "task",
+                                                label,
+                                                detail,
+                                                started_at_ms: claude_now_epoch_ms(),
+                                            },
+                                        ));
                                     }
                                 }
                             }
@@ -643,6 +956,82 @@ impl ClaudeBackgroundTaskTracker {
             _ => {}
         }
     }
+}
+
+fn build_claude_tool_bg_hint(name: &str, input: Option<&Value>) -> BgTaskMetaHint {
+    let is_agent = matches!(name, "Agent" | "Task");
+    let kind = Some(if is_agent { "subagent" } else { "task" });
+    let desc = input
+        .and_then(|i| i.get("description").or_else(|| i.get("name")))
+        .and_then(Value::as_str)
+        .and_then(|s| clean_bg_text(s, BG_LABEL_MAX_CHARS));
+    let subagent_type = input
+        .and_then(|i| i.get("subagent_type"))
+        .and_then(Value::as_str)
+        .and_then(|s| clean_bg_text(s, BG_LABEL_MAX_CHARS));
+    let command = input
+        .and_then(|i| i.get("command"))
+        .and_then(Value::as_str)
+        .and_then(|s| clean_bg_text(s, BG_DETAIL_MAX_CHARS));
+    let prompt = input
+        .and_then(|i| i.get("prompt"))
+        .and_then(Value::as_str)
+        .and_then(|s| clean_bg_text(s, BG_DETAIL_MAX_CHARS));
+
+    if is_agent {
+        let label = desc
+            .or_else(|| subagent_type.clone())
+            .unwrap_or_else(|| "Subagent".to_string());
+        let detail = prompt.or_else(|| subagent_type.filter(|t| t != &label));
+        BgTaskMetaHint {
+            kind,
+            label: Some(label),
+            detail,
+        }
+    } else if name == "Bash" {
+        let (label, detail) = match (desc, command) {
+            (Some(d), Some(cmd)) => (d, Some(cmd)),
+            (Some(d), None) => (d, None),
+            (None, Some(cmd)) => (
+                clean_bg_text(&cmd, BG_LABEL_MAX_CHARS).unwrap_or_else(|| "Bash".to_string()),
+                None,
+            ),
+            (None, None) => ("Bash".to_string(), None),
+        };
+        BgTaskMetaHint {
+            kind,
+            label: Some(label),
+            detail,
+        }
+    } else {
+        let label = desc.unwrap_or_else(|| {
+            if name.is_empty() {
+                "Background task".to_string()
+            } else {
+                name.to_string()
+            }
+        });
+        BgTaskMetaHint {
+            kind,
+            label: Some(label),
+            detail: command.or(prompt),
+        }
+    }
+}
+
+fn extract_cron_id_from_result(block: &Value) -> Option<String> {
+    let text = block.get("content").and_then(Value::as_str)?;
+    if let Ok(parsed) = serde_json::from_str::<Value>(text) {
+        if let Some(id) = parsed
+            .get("id")
+            .or_else(|| parsed.get("job_id"))
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+        {
+            return Some(id.to_string());
+        }
+    }
+    None
 }
 
 fn extract_xml_tag<'a>(text: &'a str, tag: &str) -> Option<&'a str> {
@@ -713,9 +1102,21 @@ struct ClaudeStreamJsonActor {
     queued_prompts: VecDeque<(String, Option<String>)>,
     idle_deadline: Option<Instant>,
     bg_tasks: ClaudeBackgroundTaskTracker,
+    last_emitted_background_work: Option<Vec<BackgroundWorkItem>>,
 }
 
 impl ClaudeStreamJsonActor {
+    async fn sync_background_work(&mut self) {
+        let items = self.bg_tasks.snapshot_items();
+        if self.last_emitted_background_work.is_none() && items.is_empty() {
+            return;
+        }
+        if self.last_emitted_background_work.as_ref() == Some(&items) {
+            return;
+        }
+        self.last_emitted_background_work = Some(items.clone());
+        self.emit(AgentEvent::BackgroundWork { items }).await;
+    }
     async fn apply_reattach_snapshot(&mut self, snapshot: ReattachSnapshot) -> Option<String> {
         for line in &snapshot.replayed_lines {
             self.handle_stdout_line(line).await;
@@ -1257,8 +1658,8 @@ impl ClaudeStreamJsonActor {
                 tracing::debug!(
                     session_id = %self.session_id,
                     bg_tasks = self.bg_tasks.bg_tasks.len(),
-                    crons = self.bg_tasks.cron_count,
-                    wakeups = self.bg_tasks.pending_wakeups,
+                    crons = self.bg_tasks.cron_count(),
+                    wakeups = self.bg_tasks.pending_wakeups(),
                     active_tools = self.bg_tasks.active_tool_calls.len(),
                     "skipping claude stream-json idle release while background work is active"
                 );
@@ -1301,6 +1702,7 @@ impl ClaudeStreamJsonActor {
         };
         self.idle_deadline = None;
         self.bg_tasks.clear_all();
+        self.sync_background_work().await;
         self.pending_control_requests.clear();
         self.compacting = false;
         self.pending_steer_count = 0;
@@ -1441,6 +1843,7 @@ impl ClaudeStreamJsonActor {
 
         // Always allow background task tracker to observe relevant frames.
         self.bg_tasks.observe_frame(&value);
+        self.sync_background_work().await;
 
         // Control frames are handled regardless of parent_tool_use_id so subagent tool
         // approval requests still receive a control_response.
@@ -1511,6 +1914,7 @@ impl ClaudeStreamJsonActor {
             self.turn_state = TurnParseState::default();
             self.api_retry_401_count = 0;
             self.bg_tasks.on_autonomous_turn_started();
+            self.sync_background_work().await;
             self.send_update(Some(AgentSessionStatus::Working), new_sid.take(), None)
                 .await;
         } else if self.idle_deadline.is_some() {
@@ -2192,6 +2596,7 @@ impl ClaudeStreamJsonActor {
     async fn stop_live_process(&mut self, force_kill: bool) {
         self.idle_deadline = None;
         self.bg_tasks.clear_all();
+        self.sync_background_work().await;
         self.pending_control_requests.clear();
         let Some(mut live) = self.live.take() else {
             return;
@@ -4548,6 +4953,7 @@ log({"event": "eof_exit"})
             queued_prompts: VecDeque::new(),
             idle_deadline: None,
             bg_tasks: ClaudeBackgroundTaskTracker::default(),
+            last_emitted_background_work: None,
         };
         (actor, rx)
     }
@@ -4734,7 +5140,7 @@ log({"event": "eof_exit"})
         }));
         assert!(tracker.has_active_work());
         assert_eq!(tracker.bg_tasks.len(), 1);
-        assert!(tracker.bg_tasks.contains("task-42"));
+        assert!(tracker.bg_tasks.contains_key("task-42"));
 
         // 3. task_notification with ONLY task_id clears without leaking tool_use_id
         tracker.observe_frame(&json!({
@@ -4792,7 +5198,7 @@ log({"event": "eof_exit"})
         }));
         assert!(tracker.has_active_work());
         assert_eq!(tracker.bg_tasks.len(), 1);
-        assert!(tracker.bg_tasks.contains("t-live"));
+        assert!(tracker.bg_tasks.contains_key("t-live"));
 
         tracker.observe_frame(&json!({
             "type": "system",
@@ -4843,8 +5249,8 @@ log({"event": "eof_exit"})
                 ]
             }
         }));
-        assert_eq!(tracker.cron_count, 1);
-        assert_eq!(tracker.pending_wakeups, 2);
+        assert_eq!(tracker.cron_count(), 1);
+        assert_eq!(tracker.pending_wakeups(), 2);
         assert!(tracker.has_active_work());
 
         // ScheduleWakeup { stop: true } decrements pending_wakeups on non-error tool_result
@@ -4868,8 +5274,8 @@ log({"event": "eof_exit"})
                 ]
             }
         }));
-        assert_eq!(tracker.cron_count, 0);
-        assert_eq!(tracker.pending_wakeups, 1);
+        assert_eq!(tracker.cron_count(), 0);
+        assert_eq!(tracker.pending_wakeups(), 1);
     }
 
     #[tokio::test]
@@ -6084,5 +6490,240 @@ log({"event": "eof_exit"})
                 ..
             })
         ));
+    }
+
+    #[tokio::test]
+    async fn background_work_events_emit_deduplicated_snapshots_and_clear_on_completion_and_eof() {
+        let (mut actor, mut rx) = make_unit_actor(
+            "claude-bg-events",
+            true,
+            Some("sid-bg-1"),
+            Some("claude-opus-4-6"),
+            HashMap::new(),
+            None,
+        );
+
+        let drain_bg = |rx: &mut mpsc::Receiver<MachineToHub>| -> Vec<Vec<BackgroundWorkItem>> {
+            let mut out = Vec::new();
+            while let Ok(msg) = rx.try_recv() {
+                if let MachineToHub::AgentSessionEvent {
+                    event: AgentEvent::BackgroundWork { items },
+                    ..
+                } = msg
+                {
+                    out.push(items);
+                }
+            }
+            out
+        };
+
+        // 0. Normal assistant text with no background work emits zero BackgroundWork events.
+        actor
+            .handle_stdout_line(
+                &json!({
+                    "type": "assistant",
+                    "message": { "role": "assistant", "content": [{ "type": "text", "text": "hi" }] }
+                })
+                .to_string(),
+            )
+            .await;
+        assert!(drain_bg(&mut rx).is_empty());
+
+        // 1. Background Agent tool_use emits BackgroundWork(subagent) immediately.
+        actor
+            .handle_stdout_line(
+                &json!({
+                    "type": "assistant",
+                    "message": {
+                        "role": "assistant",
+                        "content": [{
+                            "type": "tool_use",
+                            "id": "toolu_sub_1",
+                            "name": "Agent",
+                            "input": {
+                                "run_in_background": true,
+                                "description": "Audit auth routes",
+                                "prompt": "Check JWT middleware"
+                            }
+                        }]
+                    }
+                })
+                .to_string(),
+            )
+            .await;
+        let snaps = drain_bg(&mut rx);
+        assert_eq!(snaps.len(), 1);
+        assert_eq!(snaps[0].len(), 1);
+        assert_eq!(snaps[0][0].id, "toolu_sub_1");
+        assert_eq!(snaps[0][0].kind, "subagent");
+        assert_eq!(snaps[0][0].label, "Audit auth routes");
+        assert_eq!(snaps[0][0].detail.as_deref(), Some("Check JWT middleware"));
+        assert_eq!(snaps[0][0].status, "running");
+        let original_started_at = snaps[0][0].started_at_ms.expect("started_at_ms set");
+
+        // 2. system.task_started promotes placeholder ID to canonical task_id while preserving metadata.
+        let task_started = json!({
+            "type": "system",
+            "subtype": "task_started",
+            "task_id": "task-sub-1",
+            "tool_use_id": "toolu_sub_1"
+        })
+        .to_string();
+        actor.handle_stdout_line(&task_started).await;
+        let snaps = drain_bg(&mut rx);
+        assert_eq!(snaps.len(), 1);
+        assert_eq!(snaps[0][0].id, "task-sub-1");
+        assert_eq!(snaps[0][0].kind, "subagent");
+        assert_eq!(snaps[0][0].label, "Audit auth routes");
+        assert_eq!(snaps[0][0].started_at_ms, Some(original_started_at));
+
+        // 3. Re-observing identical task_started is deduplicated (no duplicate event).
+        actor.handle_stdout_line(&task_started).await;
+        assert!(drain_bg(&mut rx).is_empty());
+
+        // 4. CronCreate + non-error tool_result adds a cron item alongside the subagent.
+        actor
+            .handle_stdout_line(
+                &json!({
+                    "type": "assistant",
+                    "message": {
+                        "role": "assistant",
+                        "content": [{
+                            "type": "tool_use",
+                            "id": "toolu_cron_1",
+                            "name": "CronCreate",
+                            "input": { "cron": "*/5 * * * *", "prompt": "Patrol CI" }
+                        }]
+                    }
+                })
+                .to_string(),
+            )
+            .await;
+        assert!(drain_bg(&mut rx).is_empty(), "cron must wait for tool_result");
+        actor
+            .handle_stdout_line(
+                &json!({
+                    "type": "user",
+                    "message": {
+                        "role": "user",
+                        "content": [{
+                            "type": "tool_result",
+                            "tool_use_id": "toolu_cron_1",
+                            "is_error": false,
+                            "content": "{\"id\":\"cron-job-1\"}"
+                        }]
+                    }
+                })
+                .to_string(),
+            )
+            .await;
+        let snaps = drain_bg(&mut rx);
+        assert_eq!(snaps.len(), 1);
+        assert_eq!(snaps[0].len(), 2);
+        let cron_item = snaps[0].iter().find(|i| i.kind == "cron").expect("cron item");
+        assert_eq!(cron_item.id, "cron-job-1");
+        assert_eq!(cron_item.label, "Cron: */5 * * * *");
+        assert_eq!(cron_item.detail.as_deref(), Some("Patrol CI"));
+
+        // 5. Completing subagent removes it, leaving only cron; deleting cron emits empty [].
+        actor
+            .handle_stdout_line(
+                &json!({
+                    "type": "system",
+                    "subtype": "task_notification",
+                    "task_id": "task-sub-1",
+                    "status": "completed"
+                })
+                .to_string(),
+            )
+            .await;
+        let snaps = drain_bg(&mut rx);
+        assert_eq!(snaps.len(), 1);
+        assert_eq!(snaps[0].len(), 1);
+        assert_eq!(snaps[0][0].id, "cron-job-1");
+
+        actor
+            .handle_stdout_line(
+                &json!({
+                    "type": "assistant",
+                    "message": {
+                        "role": "assistant",
+                        "content": [{
+                            "type": "tool_use",
+                            "id": "toolu_cron_del_1",
+                            "name": "CronDelete",
+                            "input": { "id": "cron-job-1" }
+                        }]
+                    }
+                })
+                .to_string(),
+            )
+            .await;
+        actor
+            .handle_stdout_line(
+                &json!({
+                    "type": "user",
+                    "message": {
+                        "role": "user",
+                        "content": [{
+                            "type": "tool_result",
+                            "tool_use_id": "toolu_cron_del_1",
+                            "is_error": false,
+                            "content": "deleted"
+                        }]
+                    }
+                })
+                .to_string(),
+            )
+            .await;
+        let snaps = drain_bg(&mut rx);
+        assert_eq!(snaps.len(), 1);
+        assert!(snaps[0].is_empty(), "last item removal must emit empty []");
+
+        // 6. ScheduleWakeup timer emits kind="timer" and clears when process stops / EOFs.
+        actor
+            .handle_stdout_line(
+                &json!({
+                    "type": "assistant",
+                    "message": {
+                        "role": "assistant",
+                        "content": [{
+                            "type": "tool_use",
+                            "id": "toolu_wake_1",
+                            "name": "ScheduleWakeup",
+                            "input": { "delaySeconds": 90, "reason": "Recheck deploy" }
+                        }]
+                    }
+                })
+                .to_string(),
+            )
+            .await;
+        actor
+            .handle_stdout_line(
+                &json!({
+                    "type": "user",
+                    "message": {
+                        "role": "user",
+                        "content": [{
+                            "type": "tool_result",
+                            "tool_use_id": "toolu_wake_1",
+                            "is_error": false,
+                            "content": "scheduled"
+                        }]
+                    }
+                })
+                .to_string(),
+            )
+            .await;
+        let snaps = drain_bg(&mut rx);
+        assert_eq!(snaps.len(), 1);
+        assert_eq!(snaps[0][0].kind, "timer");
+        assert_eq!(snaps[0][0].label, "Wakeup (90s)");
+        assert_eq!(snaps[0][0].detail.as_deref(), Some("Recheck deploy"));
+
+        actor.stop_live_process(true).await;
+        let snaps = drain_bg(&mut rx);
+        assert_eq!(snaps.len(), 1);
+        assert!(snaps[0].is_empty(), "stop_live_process must emit empty []");
     }
 }
