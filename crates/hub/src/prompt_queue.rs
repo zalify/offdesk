@@ -572,21 +572,30 @@ impl MachineManager {
                     return Err(AnswerError::Unavailable("The machine is offline"));
                 }
                 // True mid-turn steer ("立即发送 / 插队") on a busy structured session:
-                // cancel the in-flight turn FIRST on the same ordered machine channel so
-                // the driver (`acp`, `claude_stream_json`, `codex_app_server`) unwinds the
-                // current wait and immediately executes this steering prompt instead of
-                // blocking behind a long-running background task.
-                let is_working = self
-                    .db
-                    .get()
-                    .ok()
-                    .and_then(|conn| {
-                        crate::db::agent_sessions::find_session(&conn, &session_id)
-                            .ok()
-                            .flatten()
-                    })
+                // - When the node advertises `AGENT_NATIVE_STEER_CAPABILITY` and the
+                //   session engine natively supports non-destructive mid-turn steering
+                //   (`antigravity` concurrent `session/prompt`, `claude` `priority:"now"`,
+                //   `codex` `turn/steer`), deliver `AgentSessionPrompt` directly WITHOUT
+                //   sending destructive `AgentSessionCancel` so background tasks (`gh run
+                //   watch`, subagents, crons) survive steering!
+                // - For older nodes or non-steerable engines (`grok`, `kimi`), fall back
+                //   to cancelling the in-flight turn first on the same ordered channel.
+                let session_info = self.db.get().ok().and_then(|conn| {
+                    crate::db::agent_sessions::find_session(&conn, &session_id)
+                        .ok()
+                        .flatten()
+                });
+                let is_working = session_info
+                    .as_ref()
                     .is_some_and(|s| s.status == "working");
-                if is_working {
+                let engine_supports_native_steer = session_info.as_ref().is_some_and(|s| {
+                    matches!(s.agent_kind.as_str(), "antigravity" | "claude" | "codex")
+                });
+                let use_native_steer = engine_supports_native_steer
+                    && self
+                        .machine_supports(&machine_id, offdesk_protocol::AGENT_NATIVE_STEER_CAPABILITY)
+                        .await;
+                if is_working && !use_native_steer {
                     let _ = self
                         .send_to_machine(
                             &machine_id,

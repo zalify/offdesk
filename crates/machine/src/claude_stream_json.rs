@@ -19,12 +19,16 @@ use offdesk_protocol::{
     AgentEvent, AgentQuestionOption, AgentSessionStatus, HeadlessSandboxConfig, MachineToHub,
 };
 use serde_json::{json, Value};
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin};
 use tokio::sync::{mpsc, OwnedSemaphorePermit};
 use tokio::time::Instant;
 
 use crate::acp::SessionCommand;
+use crate::agent_io::{
+    configure_process_group, kill_process_group, read_bounded_ndjson_line, send_sigint_group,
+    BoundedLine, StderrRingBuffer, MAX_NDJSON_LINE_BYTES,
+};
 use crate::headless_agent::{spawn_error_message, HeadlessSessionHandle};
 
 /// Default idle timeout after which an idle warm `claude` child process is
@@ -37,8 +41,15 @@ pub const DEFAULT_IDLE_RELEASE_TIMEOUT: Duration = Duration::from_secs(15 * 60);
 const DEFAULT_INTERRUPT_GRACE: Duration = Duration::from_secs(3);
 
 /// Maximum time to wait for a child process to exit cleanly after closing stdin
-/// during idle auto-release before escalating to `kill()`.
+/// during idle auto-release before escalating to `kill_process_group()`.
 const IDLE_SHUTDOWN_GRACE: Duration = Duration::from_secs(2);
+
+/// Maximum time to wait for `stderr` to drain after child exit so a grandchild
+/// process holding the stderr pipe open can never hang `handle_child_eof`.
+const STDERR_DRAIN_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// Maximum single stderr line length read before draining to the next newline.
+const MAX_STDERR_LINE_BYTES: usize = 256 * 1024;
 
 const TOOL_CONTENT_CAP: usize = 8 * 1024;
 const PERMISSION_INPUT_SUMMARY_CAP: usize = 240;
@@ -152,9 +163,14 @@ pub(crate) fn spawn_claude_stream_json_session_with_timeouts(
         live: None,
         active_turn: false,
         active_turn_permit: None,
-        pending_permission: None,
+        pending_permissions: HashMap::new(),
         pending_cancel: None,
         turn_state: TurnParseState::default(),
+        compacting: false,
+        pending_steer_count: 0,
+        current_turn_prompt: None,
+        retried_stale_resume: false,
+        api_retry_401_count: 0,
         next_control_req_id: 1,
         pending_control_requests: HashMap::new(),
         queued_prompts: VecDeque::new(),
@@ -170,13 +186,33 @@ struct LiveProcess {
     child: Child,
     stdin: ChildStdin,
     line_rx: mpsc::Receiver<Option<String>>,
-    stderr_task: tokio::task::JoinHandle<String>,
+    stderr_ring: StderrRingBuffer,
+    stderr_task: tokio::task::JoinHandle<()>,
 }
 
+#[derive(Debug, Clone)]
+struct AskQuestionMeta {
+    question: String,
+    /// Ordered `(option_id, label)` pairs surfaced in `AgentEvent::Question`.
+    options: Vec<(String, String)>,
+}
+
+#[derive(Debug)]
+enum PendingControlKind {
+    CanUseTool {
+        tool_name: String,
+        tool_use_id: Option<String>,
+        input: Value,
+        ask_questions: Option<Vec<AskQuestionMeta>>,
+    },
+    Elicitation,
+    UserDialog,
+}
+
+#[derive(Debug)]
 struct PendingPermission {
     request_id: String,
-    tool_use_id: Option<String>,
-    input: Value,
+    kind: PendingControlKind,
 }
 
 struct PendingCancel {
@@ -187,6 +223,7 @@ struct PendingCancel {
 #[derive(Debug)]
 enum OutgoingControlKind {
     SetModel(String),
+    ApplyFlagSettings(String),
     Interrupt,
 }
 
@@ -198,20 +235,46 @@ struct TurnParseState {
     saw_turn_end: bool,
 }
 
+#[derive(Debug, Clone, Copy)]
+enum PendingScheduledTool {
+    CronCreate,
+    CronDelete,
+    ScheduleWakeup { stop: bool },
+    Monitor,
+}
+
+/// Returns true for root-level Claude Code stream-json frames (those without a
+/// non-null `parent_tool_use_id`). Non-root frames belong to subagents and must
+/// not mutate root turn state or overwrite `cli_session_id`.
+fn is_root_frame(value: &Value) -> bool {
+    value.get("parent_tool_use_id").is_none_or(Value::is_null)
+}
+
+fn is_terminal_bg_task_status(status: &str) -> bool {
+    matches!(
+        status,
+        "completed" | "failed" | "stopped" | "cancelled" | "killed"
+    )
+}
+
 /// Tracks live Claude Code background tasks, scheduled wakeups/crons, and in-flight
 /// foreground tool calls so idle-release NEVER kills a child process while async work
 /// (e.g. `run_in_background: true` Bash/Agent subagents, `CronCreate`, `ScheduleWakeup`,
 /// or `system.task_started`) is still running inside it.
 #[derive(Default, Debug)]
 struct ClaudeBackgroundTaskTracker {
-    /// Active background `task_id` / `tool_use_id` values waiting for completion.
+    /// Active background canonical IDs (`task_id` once known, else `tool_use_id`).
     bg_tasks: HashSet<String>,
+    /// Alias map `tool_use_id -> task_id` so settling by either ID never leaks the other.
+    tool_use_to_task: HashMap<String, String>,
     /// Active recurring `CronCreate` jobs (`CronDelete` decrements).
     cron_count: usize,
     /// Pending one-shot `ScheduleWakeup` / `Monitor` waits.
     pending_wakeups: usize,
     /// In-flight tool calls in the current turn (cleared on `tool_result` or `result`).
     active_tool_calls: HashSet<String>,
+    /// Scheduled-tool `tool_use` calls awaiting non-error `tool_result` before committing.
+    pending_scheduled_tools: HashMap<String, PendingScheduledTool>,
 }
 
 impl ClaudeBackgroundTaskTracker {
@@ -224,18 +287,64 @@ impl ClaudeBackgroundTaskTracker {
 
     fn clear_all(&mut self) {
         self.bg_tasks.clear();
+        self.tool_use_to_task.clear();
         self.cron_count = 0;
         self.pending_wakeups = 0;
         self.active_tool_calls.clear();
+        self.pending_scheduled_tools.clear();
     }
 
     fn clear_in_flight_tools(&mut self) {
         self.active_tool_calls.clear();
+        self.pending_scheduled_tools.clear();
     }
 
     fn on_autonomous_turn_started(&mut self) {
         if self.pending_wakeups > 0 {
             self.pending_wakeups -= 1;
+        }
+    }
+
+    fn record_task_started(&mut self, task_id: Option<&str>, tool_use_id: Option<&str>) {
+        let tid = task_id.filter(|s| !s.is_empty());
+        let uid = tool_use_id.filter(|s| !s.is_empty());
+        match (tid, uid) {
+            (Some(t), Some(u)) => {
+                // Promote placeholder tool_use_id into canonical task_id so only one key lives in bg_tasks.
+                self.bg_tasks.remove(u);
+                self.bg_tasks.insert(t.to_string());
+                self.tool_use_to_task.insert(u.to_string(), t.to_string());
+            }
+            (Some(t), None) => {
+                self.bg_tasks.insert(t.to_string());
+            }
+            (None, Some(u)) => {
+                if !self.tool_use_to_task.contains_key(u) {
+                    self.bg_tasks.insert(u.to_string());
+                }
+            }
+            (None, None) => {}
+        }
+    }
+
+    fn remove_task(&mut self, task_id: Option<&str>, tool_use_id: Option<&str>) {
+        if let Some(uid) = tool_use_id.filter(|s| !s.is_empty()) {
+            self.bg_tasks.remove(uid);
+            if let Some(mapped_tid) = self.tool_use_to_task.remove(uid) {
+                self.bg_tasks.remove(&mapped_tid);
+            }
+        }
+        if let Some(tid) = task_id.filter(|s| !s.is_empty()) {
+            self.bg_tasks.remove(tid);
+            let mapped_uids: Vec<String> = self
+                .tool_use_to_task
+                .iter()
+                .filter_map(|(u, t)| (t == tid).then(|| u.clone()))
+                .collect();
+            for u in mapped_uids {
+                self.tool_use_to_task.remove(&u);
+                self.bg_tasks.remove(&u);
+            }
         }
     }
 
@@ -267,23 +376,59 @@ impl ClaudeBackgroundTaskTracker {
                 let subtype = value.get("subtype").and_then(Value::as_str).unwrap_or("");
                 match subtype {
                     "task_started" => {
-                        if let Some(id) = value.get("task_id").and_then(Value::as_str) {
-                            if !id.is_empty() {
-                                self.bg_tasks.insert(id.to_string());
-                            }
+                        if value.get("ambient").and_then(Value::as_bool) == Some(true) {
+                            return;
                         }
-                        if let Some(id) = value.get("tool_use_id").and_then(Value::as_str) {
-                            if !id.is_empty() {
-                                self.bg_tasks.insert(id.to_string());
-                            }
-                        }
+                        let tid = value.get("task_id").and_then(Value::as_str);
+                        let uid = value.get("tool_use_id").and_then(Value::as_str);
+                        self.record_task_started(tid, uid);
                     }
                     "task_notification" => {
-                        if let Some(id) = value.get("task_id").and_then(Value::as_str) {
-                            self.bg_tasks.remove(id);
+                        let tid = value.get("task_id").and_then(Value::as_str);
+                        let uid = value.get("tool_use_id").and_then(Value::as_str);
+                        self.remove_task(tid, uid);
+                    }
+                    "task_updated" => {
+                        let tid = value.get("task_id").and_then(Value::as_str);
+                        let uid = value.get("tool_use_id").and_then(Value::as_str);
+                        let status = value
+                            .get("patch")
+                            .and_then(|p| p.get("status"))
+                            .and_then(Value::as_str)
+                            .or_else(|| value.get("status").and_then(Value::as_str));
+                        if status.is_some_and(is_terminal_bg_task_status) {
+                            self.remove_task(tid, uid);
+                        } else if value
+                            .get("patch")
+                            .and_then(|p| p.get("is_backgrounded"))
+                            .and_then(Value::as_bool)
+                            == Some(true)
+                        {
+                            self.record_task_started(tid, uid);
                         }
-                        if let Some(id) = value.get("tool_use_id").and_then(Value::as_str) {
-                            self.bg_tasks.remove(id);
+                    }
+                    "background_tasks_changed" => {
+                        if let Some(tasks) = value.get("tasks").and_then(Value::as_array) {
+                            self.bg_tasks.clear();
+                            self.tool_use_to_task.clear();
+                            for task in tasks {
+                                if task.get("ambient").and_then(Value::as_bool) == Some(true) {
+                                    continue;
+                                }
+                                if task
+                                    .get("status")
+                                    .and_then(Value::as_str)
+                                    .is_some_and(is_terminal_bg_task_status)
+                                {
+                                    continue;
+                                }
+                                let tid = task
+                                    .get("task_id")
+                                    .or_else(|| task.get("id"))
+                                    .and_then(Value::as_str);
+                                let uid = task.get("tool_use_id").and_then(Value::as_str);
+                                self.record_task_started(tid, uid);
+                            }
                         }
                     }
                     _ => {}
@@ -307,24 +452,37 @@ impl ClaudeBackgroundTaskTracker {
                             .and_then(Value::as_bool)
                             .unwrap_or(false);
                         if run_in_background && !id.is_empty() {
-                            self.bg_tasks.insert(id.to_string());
+                            self.record_task_started(None, Some(id));
                         }
                         match name {
-                            "CronCreate" => {
-                                self.cron_count = self.cron_count.saturating_add(1);
+                            "CronCreate" if !id.is_empty() => {
+                                self.pending_scheduled_tools
+                                    .insert(id.to_string(), PendingScheduledTool::CronCreate);
                             }
-                            "CronDelete" => {
-                                self.cron_count = self.cron_count.saturating_sub(1);
+                            "CronDelete" if !id.is_empty() => {
+                                self.pending_scheduled_tools
+                                    .insert(id.to_string(), PendingScheduledTool::CronDelete);
                             }
-                            "ScheduleWakeup" | "Monitor" => {
-                                self.pending_wakeups = self.pending_wakeups.saturating_add(1);
+                            "ScheduleWakeup" if !id.is_empty() => {
+                                let stop = input
+                                    .and_then(|i| i.get("stop"))
+                                    .and_then(Value::as_bool)
+                                    .unwrap_or(false);
+                                self.pending_scheduled_tools.insert(
+                                    id.to_string(),
+                                    PendingScheduledTool::ScheduleWakeup { stop },
+                                );
+                            }
+                            "Monitor" if !id.is_empty() => {
+                                self.pending_scheduled_tools
+                                    .insert(id.to_string(), PendingScheduledTool::Monitor);
                             }
                             "TaskStop" => {
                                 if let Some(tid) = input
                                     .and_then(|i| i.get("task_id"))
                                     .and_then(Value::as_str)
                                 {
-                                    self.bg_tasks.remove(tid);
+                                    self.remove_task(Some(tid), None);
                                 }
                             }
                             _ => {}
@@ -333,17 +491,52 @@ impl ClaudeBackgroundTaskTracker {
                 }
             }
             "user" => {
-                if let Some(text) = value
-                    .get("message")
-                    .and_then(|m| m.get("content"))
-                    .and_then(Value::as_str)
-                {
+                let content = value.get("message").and_then(|m| m.get("content"));
+                if let Some(text) = content.and_then(Value::as_str) {
                     if text.contains("<task-notification>") {
-                        if let Some(tid) = extract_xml_tag(text, "task-id") {
-                            self.bg_tasks.remove(tid);
+                        let tid = extract_xml_tag(text, "task-id");
+                        let uid = extract_xml_tag(text, "tool-use-id");
+                        self.remove_task(tid, uid);
+                    }
+                } else if let Some(blocks) = content.and_then(Value::as_array) {
+                    for block in blocks {
+                        if block.get("type").and_then(Value::as_str) != Some("tool_result") {
+                            continue;
                         }
-                        if let Some(uid) = extract_xml_tag(text, "tool-use-id") {
-                            self.bg_tasks.remove(uid);
+                        let Some(uid) = block.get("tool_use_id").and_then(Value::as_str) else {
+                            continue;
+                        };
+                        let is_error = block
+                            .get("is_error")
+                            .and_then(Value::as_bool)
+                            .unwrap_or(false);
+                        if let Some(pending) = self.pending_scheduled_tools.remove(uid) {
+                            if !is_error {
+                                match pending {
+                                    PendingScheduledTool::CronCreate => {
+                                        self.cron_count = self.cron_count.saturating_add(1);
+                                    }
+                                    PendingScheduledTool::CronDelete => {
+                                        self.cron_count = self.cron_count.saturating_sub(1);
+                                    }
+                                    PendingScheduledTool::ScheduleWakeup { stop: false } => {
+                                        self.pending_wakeups =
+                                            self.pending_wakeups.saturating_add(1);
+                                    }
+                                    PendingScheduledTool::ScheduleWakeup { stop: true } => {
+                                        self.pending_wakeups =
+                                            self.pending_wakeups.saturating_sub(1);
+                                    }
+                                    PendingScheduledTool::Monitor => {
+                                        self.pending_wakeups =
+                                            self.pending_wakeups.saturating_add(1);
+                                    }
+                                }
+                            }
+                        }
+                        if is_error {
+                            // If a `run_in_background` tool_use errored immediately, clear its placeholder.
+                            self.remove_task(None, Some(uid));
                         }
                     }
                 }
@@ -381,6 +574,8 @@ fn frame_indicates_autonomous_turn(value: &Value, kind: &str) -> bool {
             matches!(subtype, "task_notification" | "compact_boundary")
                 || (subtype == "status"
                     && value.get("status").and_then(Value::as_str) == Some("compacting"))
+                || (subtype == "session_state_changed"
+                    && value.get("state").and_then(Value::as_str) == Some("running"))
         }
         _ => false,
     }
@@ -404,9 +599,14 @@ struct ClaudeStreamJsonActor {
     live: Option<LiveProcess>,
     active_turn: bool,
     active_turn_permit: Option<OwnedSemaphorePermit>,
-    pending_permission: Option<PendingPermission>,
+    pending_permissions: HashMap<String, PendingPermission>,
     pending_cancel: Option<PendingCancel>,
     turn_state: TurnParseState,
+    compacting: bool,
+    pending_steer_count: usize,
+    current_turn_prompt: Option<(String, Option<String>)>,
+    retried_stale_resume: bool,
+    api_retry_401_count: u32,
     next_control_req_id: u64,
     pending_control_requests: HashMap<String, OutgoingControlKind>,
     queued_prompts: VecDeque<(String, Option<String>)>,
@@ -478,16 +678,30 @@ impl ClaudeStreamJsonActor {
                 system_prompt_delta,
             } => {
                 if self.active_turn {
-                    if self.queued_prompts.len() < MAX_QUEUED_PROMPTS {
-                        self.queued_prompts.push_back((text, system_prompt_delta));
-                    } else {
-                        self.emit(AgentEvent::Error {
-                            message: format!(
-                                "prompt queue is full ({MAX_QUEUED_PROMPTS}); wait for the active turn to finish"
-                            ),
-                        })
-                        .await;
+                    if self.live.is_some()
+                        && self.pending_cancel.is_none()
+                        && self.pending_permissions.is_empty()
+                    {
+                        let prompt_content =
+                            compose_turn_prompt(&text, system_prompt_delta.as_deref());
+                        let priority = if self.compacting { "next" } else { "now" };
+                        let steer_frame = self.build_user_frame(&prompt_content, Some(priority));
+                        match self.write_json_line(&steer_frame).await {
+                            Ok(()) => {
+                                self.pending_steer_count =
+                                    self.pending_steer_count.saturating_add(1);
+                                self.emit(AgentEvent::UserMessage { text }).await;
+                                return;
+                            }
+                            Err(err) => {
+                                tracing::warn!(
+                                    session_id = %self.session_id,
+                                    "failed to write mid-turn steer frame ({err}); falling back to prompt queue"
+                                );
+                            }
+                        }
                     }
+                    self.enqueue_prompt(text, system_prompt_delta).await;
                     return;
                 }
                 self.start_prompt_turn(text, system_prompt_delta).await;
@@ -511,13 +725,43 @@ impl ClaudeStreamJsonActor {
         }
     }
 
+    async fn enqueue_prompt(&mut self, text: String, system_prompt_delta: Option<String>) {
+        if self.queued_prompts.len() < MAX_QUEUED_PROMPTS {
+            self.queued_prompts.push_back((text, system_prompt_delta));
+        } else {
+            self.emit(AgentEvent::Error {
+                message: format!(
+                    "prompt queue is full ({MAX_QUEUED_PROMPTS}); wait for the active turn to finish"
+                ),
+            })
+            .await;
+        }
+    }
+
     async fn start_prompt_turn(&mut self, text: String, system_prompt_delta: Option<String>) {
+        self.retried_stale_resume = false;
+        self.start_prompt_turn_inner(text, system_prompt_delta, true)
+            .await;
+    }
+
+    async fn start_prompt_turn_inner(
+        &mut self,
+        text: String,
+        system_prompt_delta: Option<String>,
+        emit_user_message: bool,
+    ) {
         self.idle_deadline = None;
         self.pending_cancel = None;
         self.turn_state = TurnParseState::default();
+        self.pending_steer_count = 0;
+        self.compacting = false;
+        self.api_retry_401_count = 0;
+        self.current_turn_prompt = Some((text.clone(), system_prompt_delta.clone()));
 
-        self.emit(AgentEvent::UserMessage { text: text.clone() })
-            .await;
+        if emit_user_message {
+            self.emit(AgentEvent::UserMessage { text: text.clone() })
+                .await;
+        }
         self.send_update(Some(AgentSessionStatus::Working), None, None)
             .await;
 
@@ -528,6 +772,7 @@ impl ClaudeStreamJsonActor {
                     self.active_turn_permit = Some(permit);
                 }
                 Err(_) => {
+                    self.current_turn_prompt = None;
                     self.emit(AgentEvent::Error {
                         message: "headless concurrency semaphore closed".to_string(),
                     })
@@ -546,6 +791,7 @@ impl ClaudeStreamJsonActor {
         if self.live.is_none() {
             if let Err(err_msg) = self.spawn_child() {
                 self.active_turn_permit = None;
+                self.current_turn_prompt = None;
                 self.emit(AgentEvent::Error { message: err_msg }).await;
                 self.emit(AgentEvent::TurnEnded {
                     stop_reason: "error".to_string(),
@@ -558,7 +804,7 @@ impl ClaudeStreamJsonActor {
         }
 
         let prompt_content = compose_turn_prompt(&text, system_prompt_delta.as_deref());
-        let user_frame = self.build_user_frame(&prompt_content);
+        let user_frame = self.build_user_frame(&prompt_content, None);
 
         if let Err(first_err) = self.write_json_line(&user_frame).await {
             tracing::warn!(
@@ -568,6 +814,7 @@ impl ClaudeStreamJsonActor {
             self.stop_live_process(true).await;
             if let Err(err_msg) = self.spawn_child() {
                 self.active_turn_permit = None;
+                self.current_turn_prompt = None;
                 self.emit(AgentEvent::Error { message: err_msg }).await;
                 self.emit(AgentEvent::TurnEnded {
                     stop_reason: "error".to_string(),
@@ -577,10 +824,11 @@ impl ClaudeStreamJsonActor {
                     .await;
                 return;
             }
-            let retry_frame = self.build_user_frame(&prompt_content);
+            let retry_frame = self.build_user_frame(&prompt_content, None);
             if let Err(second_err) = self.write_json_line(&retry_frame).await {
                 self.stop_live_process(true).await;
                 self.active_turn_permit = None;
+                self.current_turn_prompt = None;
                 self.emit(AgentEvent::Error {
                     message: format!("failed to send prompt to claude: {second_err}"),
                 })
@@ -598,9 +846,10 @@ impl ClaudeStreamJsonActor {
         self.active_turn = true;
     }
 
-    fn build_user_frame(&self, content: &str) -> Value {
+    fn build_user_frame(&self, content: &str, priority: Option<&str>) -> Value {
         let mut obj = serde_json::Map::new();
         obj.insert("type".to_string(), json!("user"));
+        obj.insert("uuid".to_string(), json!(uuid::Uuid::new_v4().to_string()));
         obj.insert(
             "message".to_string(),
             json!({
@@ -608,6 +857,10 @@ impl ClaudeStreamJsonActor {
                 "content": content,
             }),
         );
+        obj.insert("parent_tool_use_id".to_string(), Value::Null);
+        if let Some(prio) = priority {
+            obj.insert("priority".to_string(), json!(prio));
+        }
         if let Some(ref sid) = self.cli_session_id {
             if !sid.is_empty() {
                 obj.insert("session_id".to_string(), json!(sid));
@@ -618,7 +871,7 @@ impl ClaudeStreamJsonActor {
 
     async fn handle_set_model(&mut self, model_id: String) {
         self.model_id = Some(model_id.clone());
-        let (base_model, _effort) = split_model_and_effort(&model_id);
+        let (base_model, effort) = split_model_and_effort(&model_id);
 
         if self.live.is_some() && !base_model.is_empty() {
             let req_id = self.next_request_id();
@@ -639,7 +892,33 @@ impl ClaudeStreamJsonActor {
                 self.pending_control_requests
                     .insert(req_id, OutgoingControlKind::SetModel(model_id.clone()));
             }
-            if !self.active_turn && self.pending_permission.is_none() {
+
+            if let Some(level) = effort {
+                let effort_req_id = self.next_request_id();
+                let effort_frame = json!({
+                    "type": "control_request",
+                    "request_id": effort_req_id,
+                    "request": {
+                        "subtype": "apply_flag_settings",
+                        "settings": {
+                            "effortLevel": level,
+                        },
+                    },
+                });
+                if let Err(err) = self.write_json_line(&effort_frame).await {
+                    tracing::warn!(
+                        session_id = %self.session_id,
+                        "failed to send apply_flag_settings control_request to claude: {err}"
+                    );
+                } else {
+                    self.pending_control_requests.insert(
+                        effort_req_id,
+                        OutgoingControlKind::ApplyFlagSettings(level.to_string()),
+                    );
+                }
+            }
+
+            if !self.active_turn && self.pending_permissions.is_empty() {
                 self.arm_idle_timer();
             }
         }
@@ -650,21 +929,30 @@ impl ClaudeStreamJsonActor {
     async fn handle_cancel(&mut self) {
         self.queued_prompts.clear();
 
-        // If waiting on a tool approval, reject it so Claude can unwind cleanly.
-        if let Some(pending) = self.pending_permission.take() {
-            let resp = build_can_use_tool_deny_response(
-                &pending.request_id,
-                pending.tool_use_id.as_deref(),
-                "User cancelled this request.",
-            );
-            let _ = self.write_json_line(&resp).await;
-            self.emit(AgentEvent::QuestionResolved {
-                request_id: pending.request_id,
-            })
-            .await;
+        // Deny/cancel ALL pending interactive prompts so Claude can unwind cleanly.
+        let had_pending_permissions = !self.pending_permissions.is_empty();
+        if had_pending_permissions {
+            let mut drained: Vec<PendingPermission> =
+                self.pending_permissions.drain().map(|(_, p)| p).collect();
+            drained.sort_by(|a, b| a.request_id.cmp(&b.request_id));
+            for pending in drained {
+                let resp = build_cancel_control_response(&pending, "User cancelled this request.");
+                let _ = self.write_json_line(&resp).await;
+                self.emit(AgentEvent::QuestionResolved {
+                    request_id: pending.request_id,
+                })
+                .await;
+            }
         }
 
         if !self.active_turn {
+            if had_pending_permissions {
+                self.send_update(Some(AgentSessionStatus::Idle), None, None)
+                    .await;
+                if self.live.is_some() {
+                    self.arm_idle_timer();
+                }
+            }
             return;
         }
 
@@ -674,10 +962,10 @@ impl ClaudeStreamJsonActor {
         }
 
         if let Some(ref mut pending_cancel) = self.pending_cancel {
-            // A second Cancel while already waiting escalates immediately to SIGINT.
+            // A second Cancel while already waiting escalates immediately to SIGINT on the process group.
             if !pending_cancel.sent_sigint {
                 if let Some(ref live) = self.live {
-                    send_sigint(&live.child);
+                    send_sigint_group(&live.child);
                 }
                 pending_cancel.sent_sigint = true;
                 pending_cancel.deadline = Instant::now() + self.interrupt_grace;
@@ -719,7 +1007,7 @@ impl ClaudeStreamJsonActor {
         }
         if !cancel.sent_sigint {
             if let Some(ref live) = self.live {
-                send_sigint(&live.child);
+                send_sigint_group(&live.child);
             }
             cancel.sent_sigint = true;
             cancel.deadline = Instant::now() + self.interrupt_grace;
@@ -727,7 +1015,7 @@ impl ClaudeStreamJsonActor {
         } else {
             tracing::warn!(
                 session_id = %self.session_id,
-                "claude child did not settle after interrupt + SIGINT; killing child"
+                "claude child did not settle after interrupt + SIGINT; killing process group"
             );
             self.stop_live_process(true).await;
             self.finish_cancelled_turn().await;
@@ -738,6 +1026,11 @@ impl ClaudeStreamJsonActor {
         self.active_turn = false;
         self.active_turn_permit = None;
         self.pending_cancel = None;
+        self.pending_steer_count = 0;
+        self.compacting = false;
+        self.api_retry_401_count = 0;
+        self.current_turn_prompt = None;
+        self.retried_stale_resume = false;
         if !self.turn_state.saw_turn_end {
             self.turn_state.saw_turn_end = true;
             self.emit(AgentEvent::TurnEnded {
@@ -762,7 +1055,7 @@ impl ClaudeStreamJsonActor {
         option_id: Option<String>,
         text: Option<String>,
     ) {
-        let Some(pending) = self.pending_permission.take() else {
+        let Some(pending) = self.pending_permissions.remove(&request_id) else {
             tracing::warn!(
                 session_id = %self.session_id,
                 request_id = %request_id,
@@ -770,37 +1063,9 @@ impl ClaudeStreamJsonActor {
             );
             return;
         };
-        if pending.request_id != request_id {
-            self.pending_permission = Some(pending);
-            return;
-        }
 
-        let is_allow = option_id
-            .as_deref()
-            .map(|opt| {
-                let lower = opt.to_ascii_lowercase();
-                lower == "allow" || lower.starts_with("allow")
-            })
-            .unwrap_or(false);
-
-        let response_frame = if is_allow {
-            build_can_use_tool_allow_response(
-                &pending.request_id,
-                pending.tool_use_id.as_deref(),
-                pending.input,
-            )
-        } else {
-            let reason = text
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .unwrap_or("User denied this action.");
-            build_can_use_tool_deny_response(
-                &pending.request_id,
-                pending.tool_use_id.as_deref(),
-                reason,
-            )
-        };
+        let response_frame =
+            build_answer_control_response(pending, option_id.as_deref(), text.as_deref());
 
         if let Err(err) = self.write_json_line(&response_frame).await {
             tracing::warn!(
@@ -811,7 +1076,10 @@ impl ClaudeStreamJsonActor {
         }
 
         self.emit(AgentEvent::QuestionResolved { request_id }).await;
-        if self.active_turn {
+        if !self.pending_permissions.is_empty() {
+            self.send_update(Some(AgentSessionStatus::Asked), None, None)
+                .await;
+        } else if self.active_turn {
             self.send_update(Some(AgentSessionStatus::Working), None, None)
                 .await;
         } else {
@@ -826,7 +1094,7 @@ impl ClaudeStreamJsonActor {
     async fn handle_idle_release(&mut self) {
         self.idle_deadline = None;
         if self.active_turn
-            || self.pending_permission.is_some()
+            || !self.pending_permissions.is_empty()
             || self.live.is_none()
             || self.bg_tasks.has_active_work()
         {
@@ -850,6 +1118,28 @@ impl ClaudeStreamJsonActor {
         self.stop_live_process(false).await;
     }
 
+    async fn retry_after_stale_resume(&mut self, source: &str) {
+        tracing::warn!(
+            session_id = %self.session_id,
+            stale_cli_session_id = ?self.cli_session_id,
+            source,
+            "stale --resume session detected; clearing cli_session_id and retrying fresh"
+        );
+        self.cli_session_id = None;
+        self.retried_stale_resume = true;
+        self.active_turn = false;
+        self.pending_steer_count = 0;
+        self.compacting = false;
+        self.api_retry_401_count = 0;
+        self.turn_state = TurnParseState::default();
+        self.stop_live_process(true).await;
+
+        if let Some((prompt_text, prompt_delta)) = self.current_turn_prompt.clone() {
+            self.start_prompt_turn_inner(prompt_text, prompt_delta, false)
+                .await;
+        }
+    }
+
     async fn handle_child_eof(&mut self) {
         let Some(live) = self.live.take() else {
             return;
@@ -857,23 +1147,58 @@ impl ClaudeStreamJsonActor {
         self.idle_deadline = None;
         self.bg_tasks.clear_all();
         self.pending_control_requests.clear();
+        self.compacting = false;
+        self.pending_steer_count = 0;
+        self.api_retry_401_count = 0;
 
         let mut child = live.child;
         drop(live.stdin);
         let exit_status = child.wait().await.ok();
-        let stderr_text = live.stderr_task.await.unwrap_or_default();
+        let mut stderr_task = live.stderr_task;
+        if tokio::time::timeout(STDERR_DRAIN_TIMEOUT, &mut stderr_task)
+            .await
+            .is_err()
+        {
+            tracing::warn!(
+                session_id = %self.session_id,
+                "timed out draining claude stderr after child exit; aborting stderr reader"
+            );
+            stderr_task.abort();
+        }
+        let stderr_text = live.stderr_ring.snapshot();
 
-        if let Some(pending) = self.pending_permission.take() {
-            self.emit(AgentEvent::QuestionResolved {
-                request_id: pending.request_id,
-            })
-            .await;
+        let had_pending_permissions = !self.pending_permissions.is_empty();
+        if had_pending_permissions {
+            let mut drained: Vec<PendingPermission> =
+                self.pending_permissions.drain().map(|(_, p)| p).collect();
+            drained.sort_by(|a, b| a.request_id.cmp(&b.request_id));
+            for pending in drained {
+                self.emit(AgentEvent::QuestionResolved {
+                    request_id: pending.request_id,
+                })
+                .await;
+            }
         }
 
         if self.active_turn {
+            let was_cancelling = self.pending_cancel.take().is_some();
+
+            // Self-heal stale `--resume` once per turn if stderr reports a missing session ID.
+            if !was_cancelling
+                && !self.turn_state.saw_turn_end
+                && self.cli_session_id.is_some()
+                && !self.retried_stale_resume
+                && is_stale_resume_error(&stderr_text)
+                && self.current_turn_prompt.is_some()
+            {
+                self.retry_after_stale_resume("stderr EOF").await;
+                return;
+            }
+
             self.active_turn = false;
             self.active_turn_permit = None;
-            let was_cancelling = self.pending_cancel.take().is_some();
+            self.current_turn_prompt = None;
+            self.retried_stale_resume = false;
 
             if was_cancelling {
                 if !self.turn_state.saw_turn_end {
@@ -909,6 +1234,36 @@ impl ClaudeStreamJsonActor {
             if let Some((next_text, next_delta)) = self.queued_prompts.pop_front() {
                 self.start_prompt_turn(next_text, next_delta).await;
             }
+        } else if had_pending_permissions && self.pending_permissions.is_empty() {
+            self.send_update(Some(AgentSessionStatus::Idle), None, None)
+                .await;
+        }
+    }
+
+    async fn settle_turn_from_session_idle(&mut self, new_sid: Option<String>) {
+        if !self.turn_state.saw_turn_end {
+            self.turn_state.saw_turn_end = true;
+            self.emit(AgentEvent::TurnEnded {
+                stop_reason: "end_turn".to_string(),
+            })
+            .await;
+        }
+        self.active_turn = false;
+        self.active_turn_permit = None;
+        self.pending_cancel = None;
+        self.pending_steer_count = 0;
+        self.compacting = false;
+        self.api_retry_401_count = 0;
+        self.current_turn_prompt = None;
+        self.retried_stale_resume = false;
+        self.bg_tasks.clear_in_flight_tools();
+        self.send_update(Some(AgentSessionStatus::Idle), new_sid, None)
+            .await;
+
+        if let Some((next_text, next_delta)) = self.queued_prompts.pop_front() {
+            self.start_prompt_turn(next_text, next_delta).await;
+        } else if self.live.is_some() {
+            self.arm_idle_timer();
         }
     }
 
@@ -921,17 +1276,76 @@ impl ClaudeStreamJsonActor {
             return;
         };
 
-        // Capture session_id from any frame that carries one.
+        let is_root = is_root_frame(&value);
+        let kind = value.get("type").and_then(Value::as_str).unwrap_or("");
+
+        // Capture session_id ONLY from root frames (never let subagent frames overwrite it).
         let mut new_sid: Option<String> = None;
-        if let Some(sid) = value.get("session_id").and_then(Value::as_str) {
-            if !sid.is_empty() && self.cli_session_id.as_deref() != Some(sid) {
-                self.cli_session_id = Some(sid.to_string());
-                new_sid = Some(sid.to_string());
+        if is_root {
+            if let Some(sid) = value.get("session_id").and_then(Value::as_str) {
+                if !sid.is_empty() && self.cli_session_id.as_deref() != Some(sid) {
+                    self.cli_session_id = Some(sid.to_string());
+                    new_sid = Some(sid.to_string());
+                }
             }
         }
 
-        let kind = value.get("type").and_then(Value::as_str).unwrap_or("");
+        // Always allow background task tracker to observe relevant frames.
         self.bg_tasks.observe_frame(&value);
+
+        // Control frames are handled regardless of parent_tool_use_id so subagent tool
+        // approval requests still receive a control_response.
+        match kind {
+            "control_request" => {
+                if let Some(sid) = new_sid {
+                    self.send_update(None, Some(sid), None).await;
+                }
+                self.handle_incoming_control_request(&value).await;
+                return;
+            }
+            "control_cancel_request" => {
+                if let Some(sid) = new_sid {
+                    self.send_update(None, Some(sid), None).await;
+                }
+                if let Some(req_id) = value.get("request_id").and_then(Value::as_str) {
+                    if self.pending_permissions.remove(req_id).is_some() {
+                        self.emit(AgentEvent::QuestionResolved {
+                            request_id: req_id.to_string(),
+                        })
+                        .await;
+                        if self.pending_permissions.is_empty() {
+                            let status = if self.active_turn {
+                                AgentSessionStatus::Working
+                            } else {
+                                AgentSessionStatus::Idle
+                            };
+                            self.send_update(Some(status), None, None).await;
+                            if !self.active_turn && self.live.is_some() {
+                                self.arm_idle_timer();
+                            }
+                        }
+                    }
+                }
+                return;
+            }
+            "control_response" => {
+                if let Some(sid) = new_sid {
+                    self.send_update(None, Some(sid), None).await;
+                }
+                self.handle_incoming_control_response(&value).await;
+                return;
+            }
+            _ => {}
+        }
+
+        // Non-root subagent frames MUST NOT mutate root TurnParseState, trigger root
+        // result / TurnEnded / Idle, or overwrite root session metadata.
+        if !is_root {
+            if self.idle_deadline.is_some() {
+                self.arm_idle_timer();
+            }
+            return;
+        }
 
         // Any autonomous turn woken inside the live Claude process (e.g. a background
         // subagent or background Bash `<task-notification>`, scheduled wakeup, or
@@ -946,6 +1360,7 @@ impl ClaudeStreamJsonActor {
             self.active_turn = true;
             self.idle_deadline = None;
             self.turn_state = TurnParseState::default();
+            self.api_retry_401_count = 0;
             self.bg_tasks.on_autonomous_turn_started();
             self.send_update(Some(AgentSessionStatus::Working), new_sid.take(), None)
                 .await;
@@ -955,69 +1370,125 @@ impl ClaudeStreamJsonActor {
             self.arm_idle_timer();
         }
 
-        match kind {
-            "control_request" => {
-                if let Some(sid) = new_sid {
-                    self.send_update(None, Some(sid), None).await;
-                }
-                self.handle_incoming_control_request(&value).await;
-                return;
-            }
-            "control_cancel_request" => {
-                if let Some(sid) = new_sid {
-                    self.send_update(None, Some(sid), None).await;
-                }
-                if let Some(req_id) = value.get("request_id").and_then(Value::as_str) {
-                    if self
-                        .pending_permission
-                        .as_ref()
-                        .is_some_and(|p| p.request_id == req_id)
-                    {
-                        self.pending_permission = None;
-                        self.emit(AgentEvent::QuestionResolved {
-                            request_id: req_id.to_string(),
-                        })
-                        .await;
-                        let status = if self.active_turn {
-                            AgentSessionStatus::Working
-                        } else {
-                            AgentSessionStatus::Idle
-                        };
-                        self.send_update(Some(status), None, None).await;
-                    }
-                }
-                return;
-            }
-            "control_response" => {
-                if let Some(sid) = new_sid {
-                    self.send_update(None, Some(sid), None).await;
-                }
-                self.handle_incoming_control_response(&value).await;
-                return;
-            }
-            "system" => {
-                let mut new_model: Option<String> = None;
-                if value.get("subtype").and_then(Value::as_str) == Some("init") {
+        if kind == "system" {
+            let subtype = value.get("subtype").and_then(Value::as_str).unwrap_or("");
+            match subtype {
+                "init" => {
+                    let mut new_model: Option<String> = None;
                     if let Some(model) = value.get("model").and_then(Value::as_str) {
                         if !model.is_empty() && self.model_id.as_deref() != Some(model) {
                             self.model_id = Some(model.to_string());
                             new_model = Some(model.to_string());
                         }
                     }
+                    if new_sid.is_some() || new_model.is_some() {
+                        self.send_update(None, new_sid, new_model).await;
+                    }
                 }
-                if new_sid.is_some() || new_model.is_some() {
-                    self.send_update(None, new_sid, new_model).await;
+                "status" => {
+                    self.compacting =
+                        value.get("status").and_then(Value::as_str) == Some("compacting");
+                    if let Some(sid) = new_sid {
+                        self.send_update(None, Some(sid), None).await;
+                    }
                 }
-                return;
+                "compact_boundary" => {
+                    self.compacting = false;
+                    if let Some(sid) = new_sid {
+                        self.send_update(None, Some(sid), None).await;
+                    }
+                }
+                "session_state_changed" => {
+                    if value.get("state").and_then(Value::as_str) == Some("idle")
+                        && self.active_turn
+                        && self.pending_permissions.is_empty()
+                    {
+                        self.settle_turn_from_session_idle(new_sid.take()).await;
+                    } else if let Some(sid) = new_sid {
+                        self.send_update(None, Some(sid), None).await;
+                    }
+                }
+                "api_retry" => {
+                    if let Some(sid) = new_sid {
+                        self.send_update(None, Some(sid), None).await;
+                    }
+                    let error_status = value
+                        .get("error_status")
+                        .or_else(|| value.get("status"))
+                        .and_then(Value::as_u64);
+                    let attempt = value.get("attempt").and_then(Value::as_u64).unwrap_or(0);
+                    let err_detail = value
+                        .get("error")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty());
+                    if error_status == Some(403) {
+                        self.emit(AgentEvent::Error {
+                            message: format_api_retry_error(403, attempt, err_detail),
+                        })
+                        .await;
+                    } else if error_status == Some(401) {
+                        self.api_retry_401_count = self.api_retry_401_count.saturating_add(1);
+                        if attempt >= 2 || self.api_retry_401_count >= 2 {
+                            self.emit(AgentEvent::Error {
+                                message: format_api_retry_error(
+                                    401,
+                                    attempt.max(u64::from(self.api_retry_401_count)),
+                                    err_detail,
+                                ),
+                            })
+                            .await;
+                        }
+                    }
+                }
+                _ => {
+                    if let Some(sid) = new_sid {
+                        self.send_update(None, Some(sid), None).await;
+                    }
+                }
             }
-            _ => {
-                if let Some(sid) = new_sid {
-                    self.send_update(None, Some(sid), None).await;
-                }
-            }
+            return;
         }
 
-        let events = parse_claude_stream_events(&value, &mut self.turn_state, self.pending_cancel.is_some());
+        if let Some(sid) = new_sid {
+            self.send_update(None, Some(sid), None).await;
+        }
+
+        // Root `result` pre-checks:
+        // 1. Native mid-turn steer abort keeps active_turn open for the steered continuation.
+        // 2. Stale `--resume` error transparently respawns fresh once per turn.
+        if kind == "result" {
+            let terminal_reason = value.get("terminal_reason").and_then(Value::as_str);
+            if self.pending_steer_count > 0
+                && matches!(terminal_reason, Some("aborted_streaming" | "aborted_tools"))
+            {
+                self.pending_steer_count -= 1;
+                self.turn_state = TurnParseState::default();
+                self.compacting = false;
+                self.bg_tasks.clear_in_flight_tools();
+                return;
+            }
+
+            let is_error = value
+                .get("is_error")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            if is_error
+                && self.pending_cancel.is_none()
+                && self.cli_session_id.is_some()
+                && !self.retried_stale_resume
+                && result_has_stale_resume_error(&value)
+                && self.current_turn_prompt.is_some()
+            {
+                self.retry_after_stale_resume("result frame").await;
+                return;
+            }
+        } else if kind == "assistant" && value.get("error").is_none() {
+            self.api_retry_401_count = 0;
+        }
+
+        let events =
+            parse_claude_stream_events(&value, &mut self.turn_state, self.pending_cancel.is_some());
         let mut saw_result = false;
         for event in events {
             self.bg_tasks.observe_emitted_event(&event);
@@ -1041,12 +1512,22 @@ impl ClaudeStreamJsonActor {
             self.active_turn = false;
             self.active_turn_permit = None;
             self.pending_cancel = None;
+            self.pending_steer_count = 0;
+            self.compacting = false;
+            self.api_retry_401_count = 0;
+            self.current_turn_prompt = None;
+            self.retried_stale_resume = false;
             self.bg_tasks.clear_in_flight_tools();
-            if let Some(pending) = self.pending_permission.take() {
-                self.emit(AgentEvent::QuestionResolved {
-                    request_id: pending.request_id,
-                })
-                .await;
+            if !self.pending_permissions.is_empty() {
+                let mut drained: Vec<PendingPermission> =
+                    self.pending_permissions.drain().map(|(_, p)| p).collect();
+                drained.sort_by(|a, b| a.request_id.cmp(&b.request_id));
+                for pending in drained {
+                    self.emit(AgentEvent::QuestionResolved {
+                        request_id: pending.request_id,
+                    })
+                    .await;
+                }
             }
             self.send_update(Some(AgentSessionStatus::Idle), None, None)
                 .await;
@@ -1092,7 +1573,18 @@ impl ClaudeStreamJsonActor {
                 .cloned()
                 .unwrap_or_else(|| json!({}));
 
-            if self.auto_run {
+            let requires_user_interaction = tool_name == "AskUserQuestion"
+                || tool_name == "ExitPlanMode"
+                || request
+                    .get("requires_user_interaction")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false)
+                || request
+                    .get("requiresUserInteraction")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+
+            if self.auto_run && !requires_user_interaction {
                 let resp = build_can_use_tool_allow_response(
                     request_id,
                     tool_use_id.as_deref(),
@@ -1102,33 +1594,99 @@ impl ClaudeStreamJsonActor {
                 return;
             }
 
-            let prompt = format_permission_prompt(
-                &tool_name,
-                &input,
-                request.get("title").and_then(Value::as_str),
-                request.get("description").and_then(Value::as_str),
-                request.get("decision_reason").and_then(Value::as_str),
+            let (prompt, options, ask_questions) = if tool_name == "AskUserQuestion" {
+                format_ask_user_question_prompt(&input)
+            } else {
+                let prompt = format_permission_prompt(
+                    &tool_name,
+                    &input,
+                    request.get("title").and_then(Value::as_str),
+                    request.get("description").and_then(Value::as_str),
+                    request.get("decision_reason").and_then(Value::as_str),
+                );
+                let options = vec![
+                    AgentQuestionOption {
+                        id: "allow".to_string(),
+                        label: "Allow".to_string(),
+                        detail: None,
+                    },
+                    AgentQuestionOption {
+                        id: "deny".to_string(),
+                        label: "Deny".to_string(),
+                        detail: None,
+                    },
+                ];
+                (prompt, options, None)
+            };
+
+            // Do not idle-release while waiting for user interaction.
+            self.idle_deadline = None;
+            self.pending_permissions.insert(
+                request_id.to_string(),
+                PendingPermission {
+                    request_id: request_id.to_string(),
+                    kind: PendingControlKind::CanUseTool {
+                        tool_name,
+                        tool_use_id,
+                        input,
+                        ask_questions,
+                    },
+                },
             );
+            self.emit(AgentEvent::Question {
+                request_id: request_id.to_string(),
+                prompt,
+                options,
+            })
+            .await;
+            self.send_update(Some(AgentSessionStatus::Asked), None, None)
+                .await;
+            return;
+        }
+
+        if subtype == "elicitation" {
+            let prompt = format_elicitation_prompt(request);
             let options = vec![
                 AgentQuestionOption {
-                    id: "allow".to_string(),
-                    label: "Allow".to_string(),
+                    id: "accept".to_string(),
+                    label: "Accept".to_string(),
                     detail: None,
                 },
                 AgentQuestionOption {
-                    id: "deny".to_string(),
-                    label: "Deny".to_string(),
+                    id: "decline".to_string(),
+                    label: "Decline".to_string(),
                     detail: None,
                 },
             ];
-
-            // Do not idle-release while waiting for user approval.
             self.idle_deadline = None;
-            self.pending_permission = Some(PendingPermission {
+            self.pending_permissions.insert(
+                request_id.to_string(),
+                PendingPermission {
+                    request_id: request_id.to_string(),
+                    kind: PendingControlKind::Elicitation,
+                },
+            );
+            self.emit(AgentEvent::Question {
                 request_id: request_id.to_string(),
-                tool_use_id,
-                input,
-            });
+                prompt,
+                options,
+            })
+            .await;
+            self.send_update(Some(AgentSessionStatus::Asked), None, None)
+                .await;
+            return;
+        }
+
+        if subtype == "request_user_dialog" {
+            let (prompt, options) = format_user_dialog_prompt(request);
+            self.idle_deadline = None;
+            self.pending_permissions.insert(
+                request_id.to_string(),
+                PendingPermission {
+                    request_id: request_id.to_string(),
+                    kind: PendingControlKind::UserDialog,
+                },
+            );
             self.emit(AgentEvent::Question {
                 request_id: request_id.to_string(),
                 prompt,
@@ -1178,6 +1736,13 @@ impl ClaudeStreamJsonActor {
                     })
                     .await;
                 }
+                Some(OutgoingControlKind::ApplyFlagSettings(level)) => {
+                    tracing::warn!(
+                        session_id = %self.session_id,
+                        effort = %level,
+                        "apply_flag_settings control_request returned error: {err_msg}"
+                    );
+                }
                 Some(OutgoingControlKind::Interrupt) => {
                     tracing::warn!(
                         session_id = %self.session_id,
@@ -1200,40 +1765,62 @@ impl ClaudeStreamJsonActor {
         let stderr = child.stderr.take().expect("stderr was piped");
 
         let (line_tx, line_rx) = mpsc::channel::<Option<String>>(256);
+        let sid_for_stdout = self.session_id.clone();
         tokio::spawn(async move {
-            let mut lines = BufReader::new(stdout).lines();
-            while let Ok(Some(line)) = lines.next_line().await {
-                if line_tx.send(Some(line)).await.is_err() {
-                    return;
+            let mut reader = BufReader::new(stdout);
+            loop {
+                match read_bounded_ndjson_line(&mut reader, MAX_NDJSON_LINE_BYTES).await {
+                    Ok(BoundedLine::Line(line)) => {
+                        if line_tx.send(Some(line)).await.is_err() {
+                            return;
+                        }
+                    }
+                    Ok(BoundedLine::Oversized { dropped_bytes }) => {
+                        tracing::warn!(
+                            session_id = %sid_for_stdout,
+                            dropped_bytes,
+                            "dropped oversized claude stream-json stdout line"
+                        );
+                    }
+                    Ok(BoundedLine::Eof) | Err(_) => break,
                 }
             }
             let _ = line_tx.send(None).await;
         });
 
+        let stderr_ring = StderrRingBuffer::default();
+        let ring_writer = stderr_ring.clone();
         let stderr_task = tokio::spawn(async move {
-            let mut buf = String::new();
-            let mut lines = BufReader::new(stderr).lines();
-            while let Ok(Some(line)) = lines.next_line().await {
-                if buf.len() < 4096 {
-                    if !buf.is_empty() {
-                        buf.push('\n');
+            let mut reader = BufReader::new(stderr);
+            loop {
+                match read_bounded_ndjson_line(&mut reader, MAX_STDERR_LINE_BYTES).await {
+                    Ok(BoundedLine::Line(line)) => {
+                        ring_writer.push_line(&line);
                     }
-                    buf.push_str(&line);
+                    Ok(BoundedLine::Oversized { dropped_bytes }) => {
+                        ring_writer
+                            .push_line(&format!("[stderr line truncated: {dropped_bytes} bytes]"));
+                    }
+                    Ok(BoundedLine::Eof) | Err(_) => break,
                 }
             }
-            buf
         });
 
         self.live = Some(LiveProcess {
             child,
             stdin,
             line_rx,
+            stderr_ring,
             stderr_task,
         });
         Ok(())
     }
 
     fn build_claude_args(&self) -> Vec<String> {
+        self.build_claude_args_for_uid(running_as_root())
+    }
+
+    fn build_claude_args_for_uid(&self, is_root_uid: bool) -> Vec<String> {
         let mut args = vec![
             "--print".to_string(),
             "--input-format".to_string(),
@@ -1244,7 +1831,10 @@ impl ClaudeStreamJsonActor {
             "--include-partial-messages".to_string(),
         ];
 
-        if self.auto_run {
+        // Claude CLI refuses `--permission-mode bypassPermissions` when running as root;
+        // fall back to `--permission-prompt-tool stdio` and auto-allow non-interactive tools
+        // in `handle_incoming_control_request`.
+        if self.auto_run && !is_root_uid {
             args.push("--permission-mode".to_string());
             args.push("bypassPermissions".to_string());
         } else {
@@ -1310,6 +1900,7 @@ impl ClaudeStreamJsonActor {
                     &extra_env,
                 )?;
                 cmd.stdin(Stdio::piped());
+                configure_process_group(&mut cmd);
                 return Ok(cmd);
             }
         }
@@ -1323,6 +1914,7 @@ impl ClaudeStreamJsonActor {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .kill_on_drop(true);
+        configure_process_group(&mut cmd);
 
         let is_read_only =
             crate::bwrap_sandbox::is_read_only_capability_profile(&self.env_vars);
@@ -1371,13 +1963,13 @@ impl ClaudeStreamJsonActor {
         drop(live.stdin);
 
         if force_kill {
-            let _ = live.child.kill().await;
+            kill_process_group(&mut live.child).await;
             let _ = live.child.wait().await;
         } else {
             match tokio::time::timeout(IDLE_SHUTDOWN_GRACE, live.child.wait()).await {
                 Ok(_) => {}
                 Err(_) => {
-                    let _ = live.child.kill().await;
+                    kill_process_group(&mut live.child).await;
                     let _ = live.child.wait().await;
                 }
             }
@@ -1387,7 +1979,7 @@ impl ClaudeStreamJsonActor {
 
     fn arm_idle_timer(&mut self) {
         if self.active_turn
-            || self.pending_permission.is_some()
+            || !self.pending_permissions.is_empty()
             || self.bg_tasks.has_active_work()
         {
             self.idle_deadline = None;
@@ -1490,17 +2082,489 @@ async fn sleep_optional(deadline: Option<Instant>) {
     }
 }
 
-#[cfg(unix)]
-fn send_sigint(child: &Child) {
-    if let Some(pid) = child.id() {
-        unsafe {
-            libc::kill(pid as libc::pid_t, libc::SIGINT);
+fn running_as_root() -> bool {
+    #[cfg(unix)]
+    {
+        unsafe { libc::geteuid() == 0 }
+    }
+    #[cfg(not(unix))]
+    {
+        false
+    }
+}
+
+fn is_stale_resume_error(text: &str) -> bool {
+    text.to_ascii_lowercase()
+        .contains("no conversation found with session id")
+}
+
+fn result_has_stale_resume_error(value: &Value) -> bool {
+    if let Some(res) = value.get("result").and_then(Value::as_str) {
+        if is_stale_resume_error(res) {
+            return true;
+        }
+    }
+    if let Some(errors) = value.get("errors").and_then(Value::as_array) {
+        for err in errors {
+            if let Some(s) = err.as_str() {
+                if is_stale_resume_error(s) {
+                    return true;
+                }
+            } else if let Some(s) = err.get("message").and_then(Value::as_str) {
+                if is_stale_resume_error(s) {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+fn extract_result_error_message(value: &Value) -> String {
+    if let Some(res) = value
+        .get("result")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return res.to_string();
+    }
+    if let Some(errors) = value.get("errors").and_then(Value::as_array) {
+        let collected: Vec<String> = errors
+            .iter()
+            .filter_map(|item| {
+                if let Some(s) = item.as_str() {
+                    let t = s.trim();
+                    (!t.is_empty()).then(|| t.to_string())
+                } else if let Some(s) = item.get("message").and_then(Value::as_str) {
+                    let t = s.trim();
+                    (!t.is_empty()).then(|| t.to_string())
+                } else {
+                    None
+                }
+            })
+            .collect();
+        if !collected.is_empty() {
+            return collected.join("\n");
+        }
+    }
+    "Claude returned an error".to_string()
+}
+
+fn format_api_retry_error(status: u64, attempt: u64, detail: Option<&str>) -> String {
+    let base = match status {
+        403 => "Claude API returned HTTP 403 (forbidden)".to_string(),
+        401 => format!(
+            "Claude API authentication failed with repeated HTTP 401 (attempt {attempt})"
+        ),
+        other => format!("Claude API retry failed with HTTP {other} (attempt {attempt})"),
+    };
+    match detail {
+        Some(d) => format!("{base}: {d}"),
+        None => base,
+    }
+}
+
+fn format_ask_user_question_prompt(
+    input: &Value,
+) -> (String, Vec<AgentQuestionOption>, Option<Vec<AskQuestionMeta>>) {
+    let Some(raw_questions) = input.get("questions").and_then(Value::as_array) else {
+        let prompt = format_permission_prompt("AskUserQuestion", input, None, None, None);
+        return (prompt, Vec::new(), None);
+    };
+
+    let mut prompt_lines = Vec::new();
+    let mut ui_options = Vec::new();
+    let mut metas = Vec::new();
+    let multi_q = raw_questions.len() > 1;
+
+    for (qi, q) in raw_questions.iter().enumerate() {
+        let q_text = q
+            .get("question")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .unwrap_or("")
+            .to_string();
+        if !q_text.is_empty() {
+            if multi_q {
+                prompt_lines.push(format!("{}. {q_text}", qi + 1));
+            } else {
+                prompt_lines.push(q_text.clone());
+            }
+        }
+
+        let mut q_opts = Vec::new();
+        if let Some(opts) = q.get("options").and_then(Value::as_array) {
+            for (oi, opt) in opts.iter().enumerate() {
+                let label = opt
+                    .get("label")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("Option")
+                    .to_string();
+                let detail = opt
+                    .get("description")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string);
+                let opt_id = if multi_q {
+                    format!("q{qi}-opt-{oi}")
+                } else {
+                    format!("opt-{oi}")
+                };
+                q_opts.push((opt_id.clone(), label.clone()));
+                ui_options.push(AgentQuestionOption {
+                    id: opt_id,
+                    label,
+                    detail,
+                });
+            }
+        }
+
+        metas.push(AskQuestionMeta {
+            question: q_text,
+            options: q_opts,
+        });
+    }
+
+    let prompt = if prompt_lines.is_empty() {
+        "Claude is asking a question.".to_string()
+    } else {
+        prompt_lines.join("\n")
+    };
+    (prompt, ui_options, Some(metas))
+}
+
+fn format_elicitation_prompt(request: &Value) -> String {
+    let server = request
+        .get("mcp_server_name")
+        .or_else(|| request.get("serverName"))
+        .or_else(|| request.get("displayName"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("MCP server");
+    let message = request
+        .get("message")
+        .or_else(|| request.get("description"))
+        .or_else(|| request.get("title"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let url = request
+        .get("url")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    let mut prompt = match message {
+        Some(m) => format!("{server}: {m}"),
+        None => format!("{server} requests input"),
+    };
+    if let Some(u) = url {
+        prompt.push('\n');
+        prompt.push_str(u);
+    }
+    prompt
+}
+
+fn format_user_dialog_prompt(request: &Value) -> (String, Vec<AgentQuestionOption>) {
+    let title = request
+        .get("title")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let message = request
+        .get("message")
+        .or_else(|| request.get("description"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let prompt = match (title, message) {
+        (Some(t), Some(m)) if t != m => format!("{t}\n{m}"),
+        (Some(t), _) => t.to_string(),
+        (None, Some(m)) => m.to_string(),
+        (None, None) => "Claude requests user confirmation.".to_string(),
+    };
+
+    let options = if let Some(arr) = request.get("options").and_then(Value::as_array) {
+        let parsed: Vec<AgentQuestionOption> = arr
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, item)| {
+                if let Some(s) = item.as_str() {
+                    let label = s.trim();
+                    (!label.is_empty()).then(|| AgentQuestionOption {
+                        id: format!("opt-{idx}"),
+                        label: label.to_string(),
+                        detail: None,
+                    })
+                } else {
+                    let label = item
+                        .get("label")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())?;
+                    let id = item
+                        .get("id")
+                        .or_else(|| item.get("value"))
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string)
+                        .unwrap_or_else(|| format!("opt-{idx}"));
+                    let detail = item
+                        .get("description")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string);
+                    Some(AgentQuestionOption {
+                        id,
+                        label: label.to_string(),
+                        detail,
+                    })
+                }
+            })
+            .collect();
+        if parsed.is_empty() {
+            default_dialog_options()
+        } else {
+            parsed
+        }
+    } else {
+        default_dialog_options()
+    };
+
+    (prompt, options)
+}
+
+fn default_dialog_options() -> Vec<AgentQuestionOption> {
+    vec![
+        AgentQuestionOption {
+            id: "confirm".to_string(),
+            label: "Confirm".to_string(),
+            detail: None,
+        },
+        AgentQuestionOption {
+            id: "cancel".to_string(),
+            label: "Cancel".to_string(),
+            detail: None,
+        },
+    ]
+}
+
+fn build_ask_user_question_response(
+    request_id: &str,
+    tool_use_id: Option<&str>,
+    mut input: Value,
+    ask_questions: Option<&[AskQuestionMeta]>,
+    option_id: Option<&str>,
+    text: Option<&str>,
+) -> Value {
+    let trimmed_text = text.map(str::trim).filter(|s| !s.is_empty());
+    let trimmed_opt = option_id.map(str::trim).filter(|s| !s.is_empty());
+
+    // Check if the caller matched one of the surfaced question options by id or label.
+    let mut matched_opt: Option<(usize, String)> = None;
+    if let (Some(oid), Some(questions)) = (trimmed_opt, ask_questions) {
+        'outer: for (qi, q) in questions.iter().enumerate() {
+            for (opt_id, label) in &q.options {
+                if opt_id == oid || label == oid {
+                    matched_opt = Some((qi, label.clone()));
+                    break 'outer;
+                }
+            }
+        }
+    }
+
+    // Explicit cancel/deny with no matching option and no custom text denies the tool call.
+    if matched_opt.is_none() && trimmed_text.is_none() {
+        if let Some(oid) = trimmed_opt {
+            let lower = oid.to_ascii_lowercase();
+            if lower == "deny" || lower == "cancel" || lower == "decline" {
+                return build_can_use_tool_deny_response(
+                    request_id,
+                    tool_use_id,
+                    "User dismissed this question.",
+                );
+            }
+        }
+    }
+
+    let mut answers = serde_json::Map::new();
+    // If custom text is already a JSON object mapping question text -> answer, preserve it.
+    let parsed_json_answers = trimmed_text
+        .and_then(|t| serde_json::from_str::<Value>(t).ok())
+        .and_then(|v| match v {
+            Value::Object(map) => Some(map),
+            _ => None,
+        });
+
+    if let Some(map) = parsed_json_answers {
+        answers = map;
+    } else if let Some(questions) = ask_questions {
+        if let Some((qi, label)) = matched_opt {
+            if let Some(q) = questions.get(qi) {
+                if !q.question.is_empty() {
+                    answers.insert(q.question.clone(), json!(label));
+                }
+            }
+        } else if let Some(answer_text) = trimmed_text.or(trimmed_opt) {
+            if let Some(q) = questions.first() {
+                if !q.question.is_empty() {
+                    answers.insert(q.question.clone(), json!(answer_text));
+                }
+            }
+        }
+    } else if let Some(answer_text) = trimmed_text.or(trimmed_opt) {
+        answers.insert("answer".to_string(), json!(answer_text));
+    }
+
+    if let Some(obj) = input.as_object_mut() {
+        obj.insert("answers".to_string(), Value::Object(answers));
+    } else {
+        input = json!({ "answers": Value::Object(answers) });
+    }
+
+    build_can_use_tool_allow_response(request_id, tool_use_id, input)
+}
+
+fn build_answer_control_response(
+    pending: PendingPermission,
+    option_id: Option<&str>,
+    text: Option<&str>,
+) -> Value {
+    match pending.kind {
+        PendingControlKind::CanUseTool {
+            tool_name,
+            tool_use_id,
+            input,
+            ask_questions,
+        } => {
+            if tool_name == "AskUserQuestion" {
+                return build_ask_user_question_response(
+                    &pending.request_id,
+                    tool_use_id.as_deref(),
+                    input,
+                    ask_questions.as_deref(),
+                    option_id,
+                    text,
+                );
+            }
+            let is_allow = option_id
+                .map(|opt| {
+                    let lower = opt.to_ascii_lowercase();
+                    lower == "allow" || lower.starts_with("allow") || lower == "approve"
+                })
+                .unwrap_or(false);
+            if is_allow {
+                build_can_use_tool_allow_response(
+                    &pending.request_id,
+                    tool_use_id.as_deref(),
+                    input,
+                )
+            } else {
+                let reason = text
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("User denied this action.");
+                build_can_use_tool_deny_response(
+                    &pending.request_id,
+                    tool_use_id.as_deref(),
+                    reason,
+                )
+            }
+        }
+        PendingControlKind::Elicitation => {
+            let trimmed_text = text.map(str::trim).filter(|s| !s.is_empty());
+            let lower_opt = option_id.map(|s| s.trim().to_ascii_lowercase());
+            let inner = match lower_opt.as_deref() {
+                Some("cancel") => json!({ "action": "cancel" }),
+                Some("decline" | "deny" | "reject") => json!({ "action": "decline" }),
+                Some("accept" | "allow" | "confirm") => {
+                    let content = match trimmed_text {
+                        Some(t) => serde_json::from_str::<Value>(t)
+                            .ok()
+                            .filter(Value::is_object)
+                            .unwrap_or_else(|| json!({ "value": t })),
+                        None => json!({}),
+                    };
+                    json!({ "action": "accept", "content": content })
+                }
+                _ if trimmed_text.is_some() => {
+                    let t = trimmed_text.unwrap();
+                    let content = serde_json::from_str::<Value>(t)
+                        .ok()
+                        .filter(Value::is_object)
+                        .unwrap_or_else(|| json!({ "value": t }));
+                    json!({ "action": "accept", "content": content })
+                }
+                _ => json!({ "action": "decline" }),
+            };
+            json!({
+                "type": "control_response",
+                "response": {
+                    "subtype": "success",
+                    "request_id": pending.request_id,
+                    "response": inner,
+                }
+            })
+        }
+        PendingControlKind::UserDialog => {
+            let trimmed_text = text.map(str::trim).filter(|s| !s.is_empty());
+            let trimmed_opt = option_id.map(str::trim).filter(|s| !s.is_empty());
+            let lower_opt = trimmed_opt.map(|s| s.to_ascii_lowercase());
+            let inner = if matches!(lower_opt.as_deref(), Some("cancel" | "deny" | "decline")) {
+                json!({ "behavior": "cancelled" })
+            } else {
+                let mut obj = serde_json::Map::new();
+                obj.insert("behavior".to_string(), json!("confirmed"));
+                if let Some(oid) = trimmed_opt {
+                    obj.insert("option_id".to_string(), json!(oid));
+                }
+                if let Some(t) = trimmed_text {
+                    obj.insert("text".to_string(), json!(t));
+                }
+                Value::Object(obj)
+            };
+            json!({
+                "type": "control_response",
+                "response": {
+                    "subtype": "success",
+                    "request_id": pending.request_id,
+                    "response": inner,
+                }
+            })
         }
     }
 }
 
-#[cfg(not(unix))]
-fn send_sigint(_child: &Child) {}
+fn build_cancel_control_response(pending: &PendingPermission, message: &str) -> Value {
+    match &pending.kind {
+        PendingControlKind::CanUseTool { tool_use_id, .. } => {
+            build_can_use_tool_deny_response(&pending.request_id, tool_use_id.as_deref(), message)
+        }
+        PendingControlKind::Elicitation => json!({
+            "type": "control_response",
+            "response": {
+                "subtype": "success",
+                "request_id": pending.request_id,
+                "response": { "action": "cancel" },
+            }
+        }),
+        PendingControlKind::UserDialog => json!({
+            "type": "control_response",
+            "response": {
+                "subtype": "success",
+                "request_id": pending.request_id,
+                "response": { "behavior": "cancelled" },
+            }
+        }),
+    }
+}
 
 fn compose_system_prompt(
     env_vars: &HashMap<String, String>,
@@ -1740,6 +2804,7 @@ fn parse_claude_stream_events(
             }
         }
         "assistant" => {
+            let mut assistant_text_parts: Vec<&str> = Vec::new();
             if let Some(blocks) = value
                 .get("message")
                 .and_then(|m| m.get("content"))
@@ -1747,12 +2812,15 @@ fn parse_claude_stream_events(
             {
                 for block in blocks {
                     match block.get("type").and_then(Value::as_str) {
-                        Some("text") if !state.saw_stream_text => {
+                        Some("text") => {
                             if let Some(text) = block.get("text").and_then(Value::as_str) {
                                 if !text.is_empty() {
-                                    events.push(AgentEvent::AgentMessageChunk {
-                                        text: text.to_string(),
-                                    });
+                                    assistant_text_parts.push(text);
+                                    if !state.saw_stream_text {
+                                        events.push(AgentEvent::AgentMessageChunk {
+                                            text: text.to_string(),
+                                        });
+                                    }
                                 }
                             }
                         }
@@ -1788,6 +2856,20 @@ fn parse_claude_stream_events(
                         _ => {}
                     }
                 }
+            }
+            if let Some(err_code) = value
+                .get("error")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                let detail = assistant_text_parts.join("\n");
+                let message = if detail.trim().is_empty() {
+                    err_code.to_string()
+                } else {
+                    format!("{err_code}: {}", detail.trim())
+                };
+                events.push(AgentEvent::Error { message });
             }
             // Reset per-assistant-message deduplication flags so a second
             // assistant message after a tool_result falls back cleanly.
@@ -1828,12 +2910,11 @@ fn parse_claude_stream_events(
                 .get("is_error")
                 .and_then(Value::as_bool)
                 .unwrap_or(false);
-            if is_error && !cancelling {
-                let message = value
-                    .get("result")
-                    .and_then(Value::as_str)
-                    .unwrap_or("Claude returned an error")
-                    .to_string();
+            let terminal_reason = value.get("terminal_reason").and_then(Value::as_str);
+            let aborted_reason =
+                matches!(terminal_reason, Some("aborted_streaming" | "aborted_tools"));
+            if is_error && !cancelling && !aborted_reason {
+                let message = extract_result_error_message(value);
                 events.push(AgentEvent::Error { message });
             }
             let stop_reason = value
@@ -1841,7 +2922,7 @@ fn parse_claude_stream_events(
                 .and_then(Value::as_str)
                 .map(str::to_string)
                 .unwrap_or_else(|| {
-                    if cancelling {
+                    if cancelling || aborted_reason {
                         "cancelled".to_string()
                     } else if is_error {
                         "error".to_string()
@@ -1869,15 +2950,17 @@ mod tests {
 import json
 import os
 import signal
+import subprocess
 import sys
-import threading
 
 log_path = os.environ["MOCK_CLAUDE_LOG"]
 pid = os.getpid()
 session_id = "claude-sess-42"
+resumed_sid = None
 for i, arg in enumerate(sys.argv):
     if arg == "--resume" and i + 1 < len(sys.argv):
         session_id = sys.argv[i + 1]
+        resumed_sid = sys.argv[i + 1]
 
 def log(entry):
     entry["pid"] = pid
@@ -1895,11 +2978,14 @@ if os.environ.get("MOCK_CLAUDE_IGNORE_INTERRUPT") == "1":
 
 inited = False
 pending_turn = None
-pending_perm_id = None
+pending_perms = {}
 model = "claude-sonnet-4-6"
+effort = None
 for i, arg in enumerate(sys.argv):
     if arg == "--model" and i + 1 < len(sys.argv):
         model = sys.argv[i + 1]
+    if arg == "--effort" and i + 1 < len(sys.argv):
+        effort = sys.argv[i + 1]
 
 for raw in sys.stdin:
     line = raw.strip()
@@ -1923,6 +3009,18 @@ for raw in sys.stdin:
                     "response": {"model": model},
                 },
             })
+        elif subtype == "apply_flag_settings":
+            settings = req.get("settings", {})
+            if "effortLevel" in settings:
+                effort = settings["effortLevel"]
+            emit({
+                "type": "control_response",
+                "response": {
+                    "subtype": "success",
+                    "request_id": req_id,
+                    "response": {"settings": settings},
+                },
+            })
         elif subtype == "interrupt":
             if os.environ.get("MOCK_CLAUDE_IGNORE_INTERRUPT") == "1":
                 continue
@@ -1936,6 +3034,7 @@ for raw in sys.stdin:
             })
             if pending_turn is not None:
                 pending_turn = None
+                pending_perms.clear()
                 emit({
                     "type": "result",
                     "session_id": session_id,
@@ -1947,22 +3046,147 @@ for raw in sys.stdin:
 
     if ftype == "control_response":
         resp = frame.get("response", {})
-        if resp.get("request_id") == pending_perm_id:
+        rid = resp.get("request_id")
+        if rid in pending_perms:
+            meta = pending_perms.pop(rid)
             inner = resp.get("response", {})
-            behavior = inner.get("behavior", "deny")
-            pending_perm_id = None
+            kind = meta.get("kind", "can_use_tool")
+            if kind == "ask_user_question":
+                answers = inner.get("updatedInput", {}).get("answers", {})
+                questions = inner.get("updatedInput", {}).get("questions", [])
+                emit({
+                    "type": "stream_event",
+                    "session_id": session_id,
+                    "event": {
+                        "type": "content_block_delta",
+                        "index": 0,
+                        "delta": {
+                            "type": "text_delta",
+                            "text": f"answered:{json.dumps(answers, sort_keys=True)}:qlen={len(questions)}",
+                        },
+                    },
+                })
+                emit({
+                    "type": "result",
+                    "session_id": session_id,
+                    "is_error": False,
+                    "stop_reason": "end_turn",
+                    "result": "",
+                })
+                pending_turn = None
+            elif kind == "concurrent":
+                behavior = inner.get("behavior", "deny")
+                emit({
+                    "type": "user",
+                    "session_id": session_id,
+                    "message": {
+                        "role": "user",
+                        "content": [{
+                            "type": "tool_result",
+                            "tool_use_id": meta["tool_use_id"],
+                            "is_error": behavior != "allow",
+                            "content": f"{rid}:{behavior}",
+                        }],
+                    },
+                })
+                if not pending_perms and pending_turn == "concurrent_permissions":
+                    emit({
+                        "type": "stream_event",
+                        "session_id": session_id,
+                        "event": {
+                            "type": "content_block_delta",
+                            "index": 0,
+                            "delta": {"type": "text_delta", "text": "all-concurrent-done"},
+                        },
+                    })
+                    emit({
+                        "type": "result",
+                        "session_id": session_id,
+                        "is_error": False,
+                        "stop_reason": "end_turn",
+                        "result": "all-concurrent-done",
+                    })
+                    pending_turn = None
+            elif kind in ("elicitation", "request_user_dialog"):
+                emit({
+                    "type": "stream_event",
+                    "session_id": session_id,
+                    "event": {
+                        "type": "content_block_delta",
+                        "index": 0,
+                        "delta": {"type": "text_delta", "text": f"{kind}:{json.dumps(inner, sort_keys=True)}"},
+                    },
+                })
+                emit({
+                    "type": "result",
+                    "session_id": session_id,
+                    "is_error": False,
+                    "stop_reason": "end_turn",
+                    "result": "",
+                })
+                pending_turn = None
+            else:
+                behavior = inner.get("behavior", "deny")
+                emit({
+                    "type": "user",
+                    "session_id": session_id,
+                    "message": {
+                        "role": "user",
+                        "content": [{
+                            "type": "tool_result",
+                            "tool_use_id": "toolu_perm_1",
+                            "is_error": behavior != "allow",
+                            "content": f"perm:{behavior}:{inner.get('message', '')}",
+                        }],
+                    },
+                })
+                emit({
+                    "type": "stream_event",
+                    "session_id": session_id,
+                    "event": {
+                        "type": "content_block_delta",
+                        "index": 0,
+                        "delta": {"type": "text_delta", "text": f"after-{behavior}"},
+                    },
+                })
+                emit({
+                    "type": "result",
+                    "session_id": session_id,
+                    "is_error": False,
+                    "stop_reason": "end_turn",
+                    "result": f"after-{behavior}",
+                })
+                pending_turn = None
+        continue
+
+    if ftype == "user":
+        text = frame.get("message", {}).get("content", "")
+        priority = frame.get("priority")
+
+        # Simulate stale --resume failure on first spawn when requested.
+        stale_mode = os.environ.get("MOCK_CLAUDE_STALE_MODE")
+        if resumed_sid == "stale-sid-999" and stale_mode == "stderr":
+            sys.stderr.write("Error: No conversation found with session ID: stale-sid-999\n")
+            sys.stderr.flush()
+            sys.exit(1)
+        if resumed_sid == "stale-sid-999" and stale_mode == "result":
             emit({
-                "type": "user",
+                "type": "result",
+                "session_id": resumed_sid,
+                "is_error": True,
+                "errors": ["No conversation found with session ID: stale-sid-999"],
+                "result": "",
+            })
+            continue
+
+        # Handle mid-turn native steer arriving while a turn is open.
+        if pending_turn in ("steer_slow_turn", "compacting_turn") and priority is not None:
+            emit({
+                "type": "result",
                 "session_id": session_id,
-                "message": {
-                    "role": "user",
-                    "content": [{
-                        "type": "tool_result",
-                        "tool_use_id": "toolu_perm_1",
-                        "is_error": behavior != "allow",
-                        "content": f"perm:{behavior}:{inner.get('message', '')}",
-                    }],
-                },
+                "is_error": True,
+                "terminal_reason": "aborted_streaming",
+                "result": "",
             })
             emit({
                 "type": "stream_event",
@@ -1970,7 +3194,7 @@ for raw in sys.stdin:
                 "event": {
                     "type": "content_block_delta",
                     "index": 0,
-                    "delta": {"type": "text_delta", "text": f"after-{behavior}"},
+                    "delta": {"type": "text_delta", "text": f"steered[{priority}]: {text}"},
                 },
             })
             emit({
@@ -1978,13 +3202,11 @@ for raw in sys.stdin:
                 "session_id": session_id,
                 "is_error": False,
                 "stop_reason": "end_turn",
-                "result": f"after-{behavior}",
+                "result": f"steered[{priority}]: {text}",
             })
             pending_turn = None
-        continue
+            continue
 
-    if ftype == "user":
-        text = frame.get("message", {}).get("content", "")
         if not inited:
             inited = True
             emit({
@@ -2007,9 +3229,53 @@ for raw in sys.stdin:
             })
             continue
 
+        if text == "steer_slow_turn":
+            pending_turn = text
+            emit({
+                "type": "stream_event",
+                "session_id": session_id,
+                "event": {
+                    "type": "content_block_delta",
+                    "index": 0,
+                    "delta": {"type": "text_delta", "text": "initial-part"},
+                },
+            })
+            continue
+
+        if text == "compacting_turn":
+            pending_turn = text
+            emit({
+                "type": "system",
+                "subtype": "status",
+                "status": "compacting",
+                "session_id": session_id,
+            })
+            emit({
+                "type": "stream_event",
+                "session_id": session_id,
+                "event": {
+                    "type": "content_block_delta",
+                    "index": 0,
+                    "delta": {"type": "text_delta", "text": "compacting-now"},
+                },
+            })
+            continue
+
+        if text == "grandchild_holds_stderr":
+            # Spawn a grandchild that keeps stderr open past the 2s drain timeout, then exit immediately.
+            subprocess.Popen(
+                [sys.executable, "-c", "import time; time.sleep(8)"],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=sys.stderr,
+            )
+            sys.stderr.write("grandchild-stderr-marker: child crashed\n")
+            sys.stderr.flush()
+            sys.exit(1)
+
         if text == "needs_permission":
             pending_turn = text
-            pending_perm_id = "perm-req-1"
+            pending_perms["perm-req-1"] = {"kind": "can_use_tool", "tool_use_id": "toolu_perm_1"}
             emit({
                 "type": "stream_event",
                 "session_id": session_id,
@@ -2021,13 +3287,92 @@ for raw in sys.stdin:
             })
             emit({
                 "type": "control_request",
-                "request_id": pending_perm_id,
+                "request_id": "perm-req-1",
                 "request": {
                     "subtype": "can_use_tool",
                     "tool_name": "Bash",
                     "tool_use_id": "toolu_perm_1",
                     "input": {"command": "echo hello"},
                     "decision_reason": "Shell execution requires approval",
+                },
+            })
+            continue
+
+        if text == "ask_user_question":
+            pending_turn = text
+            pending_perms["ask-req-1"] = {"kind": "ask_user_question", "tool_use_id": "toolu_ask_1"}
+            emit({
+                "type": "control_request",
+                "request_id": "ask-req-1",
+                "request": {
+                    "subtype": "can_use_tool",
+                    "tool_name": "AskUserQuestion",
+                    "tool_use_id": "toolu_ask_1",
+                    "input": {
+                        "questions": [{
+                            "question": "Which database should we use?",
+                            "header": "Database",
+                            "options": [
+                                {"label": "PostgreSQL", "description": "Relational SQL"},
+                                {"label": "SQLite", "description": "Embedded file DB"},
+                            ],
+                        }],
+                    },
+                },
+            })
+            continue
+
+        if text == "concurrent_permissions":
+            pending_turn = text
+            pending_perms["perm-a"] = {"kind": "concurrent", "tool_use_id": "toolu_a"}
+            pending_perms["perm-b"] = {"kind": "concurrent", "tool_use_id": "toolu_b"}
+            emit({
+                "type": "control_request",
+                "request_id": "perm-a",
+                "request": {
+                    "subtype": "can_use_tool",
+                    "tool_name": "Bash",
+                    "tool_use_id": "toolu_a",
+                    "input": {"command": "echo A"},
+                },
+            })
+            emit({
+                "type": "control_request",
+                "request_id": "perm-b",
+                "request": {
+                    "subtype": "can_use_tool",
+                    "tool_name": "Bash",
+                    "tool_use_id": "toolu_b",
+                    "input": {"command": "echo B"},
+                },
+            })
+            continue
+
+        if text == "elicitation_turn":
+            pending_turn = text
+            pending_perms["elicit-1"] = {"kind": "elicitation"}
+            emit({
+                "type": "control_request",
+                "request_id": "elicit-1",
+                "request": {
+                    "subtype": "elicitation",
+                    "mcp_server_name": "docs-mcp",
+                    "message": "Confirm read access",
+                    "mode": "form",
+                },
+            })
+            continue
+
+        if text == "dialog_turn":
+            pending_turn = text
+            pending_perms["dlg-1"] = {"kind": "request_user_dialog"}
+            emit({
+                "type": "control_request",
+                "request_id": "dlg-1",
+                "request": {
+                    "subtype": "request_user_dialog",
+                    "title": "Confirm deployment",
+                    "message": "Proceed with staging rollout?",
                 },
             })
             continue
@@ -2927,19 +4272,25 @@ log({"event": "eof_exit"})
         .await;
     }
 
-    #[test]
-    fn build_claude_args_includes_all_required_flags() {
-        let (tx, _rx) = mpsc::channel(8);
+    fn make_unit_actor(
+        session_id: &str,
+        auto_run: bool,
+        cli_session_id: Option<&str>,
+        model_id: Option<&str>,
+        env_vars: HashMap<String, String>,
+        system_prompt_extra: Option<&str>,
+    ) -> (ClaudeStreamJsonActor, mpsc::Receiver<MachineToHub>) {
+        let (tx, rx) = mpsc::channel(64);
         let actor = ClaudeStreamJsonActor {
-            session_id: "s-1".to_string(),
+            session_id: session_id.to_string(),
             binary: "/usr/local/bin/claude".to_string(),
             cwd: "/tmp".to_string(),
-            auto_run: true,
-            cli_session_id: Some("sid-99".to_string()),
-            model_id: Some("claude-opus-4-6".to_string()),
+            auto_run,
+            cli_session_id: cli_session_id.map(str::to_string),
+            model_id: model_id.map(str::to_string),
             seq: 0,
-            env_vars: HashMap::new(),
-            system_prompt_extra: Some("Be concise.".to_string()),
+            env_vars,
+            system_prompt_extra: system_prompt_extra.map(str::to_string),
             sandbox: None,
             idle_release_timeout: DEFAULT_IDLE_RELEASE_TIMEOUT,
             interrupt_grace: DEFAULT_INTERRUPT_GRACE,
@@ -2948,17 +4299,35 @@ log({"event": "eof_exit"})
             live: None,
             active_turn: false,
             active_turn_permit: None,
-            pending_permission: None,
+            pending_permissions: HashMap::new(),
             pending_cancel: None,
             turn_state: TurnParseState::default(),
+            compacting: false,
+            pending_steer_count: 0,
+            current_turn_prompt: None,
+            retried_stale_resume: false,
+            api_retry_401_count: 0,
             next_control_req_id: 1,
             pending_control_requests: HashMap::new(),
             queued_prompts: VecDeque::new(),
             idle_deadline: None,
             bg_tasks: ClaudeBackgroundTaskTracker::default(),
         };
+        (actor, rx)
+    }
 
-        let args = actor.build_claude_args();
+    #[test]
+    fn build_claude_args_includes_all_required_flags() {
+        let (actor, _rx) = make_unit_actor(
+            "s-1",
+            true,
+            Some("sid-99"),
+            Some("claude-opus-4-6"),
+            HashMap::new(),
+            Some("Be concise."),
+        );
+
+        let args = actor.build_claude_args_for_uid(false);
         assert!(args.contains(&"--print".to_string()));
         assert!(args.windows(2).any(|w| w == ["--input-format", "stream-json"]));
         assert!(args.windows(2).any(|w| w == ["--output-format", "stream-json"]));
@@ -2969,17 +4338,24 @@ log({"event": "eof_exit"})
         assert!(args.windows(2).any(|w| w == ["--model", "claude-opus-4-6"]));
         assert!(args.windows(2).any(|w| w == ["--append-system-prompt", "Be concise."]));
 
+        // Running as root must NOT pass `--permission-mode bypassPermissions`;
+        // it falls back to `--permission-prompt-tool stdio`.
+        let root_args = actor.build_claude_args_for_uid(true);
+        assert!(!root_args.contains(&"bypassPermissions".to_string()));
+        assert!(root_args
+            .windows(2)
+            .any(|w| w == ["--permission-prompt-tool", "stdio"]));
+
         // Verify optional `model::effort` syntax splits cleanly into `--model` + `--effort`.
         let mut with_effort = actor;
         with_effort.model_id = Some("claude-opus-4-6::high".to_string());
-        let effort_args = with_effort.build_claude_args();
+        let effort_args = with_effort.build_claude_args_for_uid(false);
         assert!(effort_args.windows(2).any(|w| w == ["--model", "claude-opus-4-6"]));
         assert!(effort_args.windows(2).any(|w| w == ["--effort", "high"]));
     }
 
     #[test]
     fn offdesk_terminal_id_is_exempt_from_redaction_and_vault_prompt() {
-        let (tx, _rx) = mpsc::channel(8);
         let mut env_vars = HashMap::new();
         env_vars.insert(
             "OFFDESK_TERMINAL_ID".to_string(),
@@ -3010,33 +4386,7 @@ log({"event": "eof_exit"})
             "catok-secret-value-123".to_string(),
         );
         env_vars.insert("MY_API_SECRET".to_string(), "super-secret-value".to_string());
-        let actor = ClaudeStreamJsonActor {
-            session_id: "s-env".to_string(),
-            binary: "/usr/local/bin/claude".to_string(),
-            cwd: "/tmp".to_string(),
-            auto_run: true,
-            cli_session_id: None,
-            model_id: None,
-            seq: 0,
-            env_vars: env_vars.clone(),
-            system_prompt_extra: None,
-            sandbox: None,
-            idle_release_timeout: DEFAULT_IDLE_RELEASE_TIMEOUT,
-            interrupt_grace: DEFAULT_INTERRUPT_GRACE,
-            outbound: tx,
-            ended: Arc::new(AtomicBool::new(false)),
-            live: None,
-            active_turn: false,
-            active_turn_permit: None,
-            pending_permission: None,
-            pending_cancel: None,
-            turn_state: TurnParseState::default(),
-            next_control_req_id: 1,
-            pending_control_requests: HashMap::new(),
-            queued_prompts: VecDeque::new(),
-            idle_deadline: None,
-            bg_tasks: ClaudeBackgroundTaskTracker::default(),
-        };
+        let (actor, _rx) = make_unit_actor("s-env", true, None, None, env_vars.clone(), None);
 
         let out = actor.redact(
             "tid=term-bot-uuid-12345 sess=sess-bot-uuid-67890 prof=read_only scope=workspace part=partition-key-001 lock=/tmp/member/.kitik/.kitik-auth.lock catok=catok-secret-value-123 secret=super-secret-value"
@@ -3066,34 +4416,9 @@ log({"event": "eof_exit"})
 
     #[tokio::test]
     async fn autonomous_task_notification_cancels_stale_idle_timer_and_marks_working() {
-        let (tx, mut rx) = mpsc::channel(32);
-        let mut actor = ClaudeStreamJsonActor {
-            session_id: "s-auto".to_string(),
-            binary: "/usr/local/bin/claude".to_string(),
-            cwd: "/tmp".to_string(),
-            auto_run: true,
-            cli_session_id: Some("cli-1".to_string()),
-            model_id: None,
-            seq: 0,
-            env_vars: HashMap::new(),
-            system_prompt_extra: None,
-            sandbox: None,
-            idle_release_timeout: Duration::from_secs(60),
-            interrupt_grace: DEFAULT_INTERRUPT_GRACE,
-            outbound: tx,
-            ended: Arc::new(AtomicBool::new(false)),
-            live: None,
-            active_turn: false,
-            active_turn_permit: None,
-            pending_permission: None,
-            pending_cancel: None,
-            turn_state: TurnParseState::default(),
-            next_control_req_id: 1,
-            pending_control_requests: HashMap::new(),
-            queued_prompts: VecDeque::new(),
-            idle_deadline: Some(Instant::now() + Duration::from_secs(5)),
-            bg_tasks: ClaudeBackgroundTaskTracker::default(),
-        };
+        let (mut actor, mut rx) =
+            make_unit_actor("s-auto", true, Some("cli-1"), None, HashMap::new(), None);
+        actor.idle_deadline = Some(Instant::now() + Duration::from_secs(5));
 
         // Background subagent completes while actor had a stale idle_deadline armed.
         let notif = json!({
@@ -3164,7 +4489,7 @@ log({"event": "eof_exit"})
         }));
         assert!(tracker.has_active_work());
 
-        // 2. system task_started also tracks task_id
+        // 2. system task_started promotes tool_use_id -> canonical task_id (no duplicate key)
         tracker.observe_frame(&json!({
             "type": "system",
             "subtype": "task_started",
@@ -3172,33 +4497,1261 @@ log({"event": "eof_exit"})
             "tool_use_id": "toolu_bg_bash"
         }));
         assert!(tracker.has_active_work());
+        assert_eq!(tracker.bg_tasks.len(), 1);
+        assert!(tracker.bg_tasks.contains("task-42"));
 
-        // 3. XML <task-notification> clears both task-id and tool-use-id
+        // 3. task_notification with ONLY task_id clears without leaking tool_use_id
+        tracker.observe_frame(&json!({
+            "type": "system",
+            "subtype": "task_notification",
+            "task_id": "task-42",
+            "status": "completed"
+        }));
+        assert!(!tracker.has_active_work(), "must not leak tool_use_id key");
+        assert!(tracker.tool_use_to_task.is_empty());
+
+        // 4. task_started with both IDs cleared via ONLY tool_use_id
+        tracker.observe_frame(&json!({
+            "type": "system",
+            "subtype": "task_started",
+            "task_id": "task-43",
+            "tool_use_id": "toolu_bg_2"
+        }));
+        tracker.observe_frame(&json!({
+            "type": "system",
+            "subtype": "task_notification",
+            "tool_use_id": "toolu_bg_2"
+        }));
+        assert!(!tracker.has_active_work(), "must clear task_id via alias map");
+
+        // 5. task_updated terminal statuses remove the task
+        for terminal in ["completed", "failed", "stopped", "cancelled"] {
+            tracker.observe_frame(&json!({
+                "type": "system",
+                "subtype": "task_started",
+                "task_id": format!("task-{terminal}"),
+                "tool_use_id": format!("toolu-{terminal}")
+            }));
+            assert!(tracker.has_active_work());
+            tracker.observe_frame(&json!({
+                "type": "system",
+                "subtype": "task_updated",
+                "task_id": format!("task-{terminal}"),
+                "patch": { "status": terminal }
+            }));
+            assert!(
+                !tracker.has_active_work(),
+                "task_updated status={terminal} must remove task"
+            );
+        }
+
+        // 6. background_tasks_changed reconciles live roster (and clears when empty)
+        tracker.observe_frame(&json!({
+            "type": "system",
+            "subtype": "background_tasks_changed",
+            "tasks": [
+                {"task_id": "t-live", "tool_use_id": "u-live", "status": "running"},
+                {"task_id": "t-done", "status": "completed"}
+            ]
+        }));
+        assert!(tracker.has_active_work());
+        assert_eq!(tracker.bg_tasks.len(), 1);
+        assert!(tracker.bg_tasks.contains("t-live"));
+
+        tracker.observe_frame(&json!({
+            "type": "system",
+            "subtype": "background_tasks_changed",
+            "tasks": []
+        }));
+        assert!(!tracker.has_active_work());
+
+        // 7. CronCreate / ScheduleWakeup / Monitor commit ONLY on non-error tool_result
+        tracker.observe_frame(&json!({
+            "type": "assistant",
+            "message": {
+                "role": "assistant",
+                "content": [
+                    {"type": "tool_use", "id": "toolu_cron_err", "name": "CronCreate", "input": {}},
+                    {"type": "tool_use", "id": "toolu_cron_ok", "name": "CronCreate", "input": {}},
+                    {"type": "tool_use", "id": "toolu_wake_err", "name": "ScheduleWakeup", "input": {"delaySeconds": 60}},
+                    {"type": "tool_use", "id": "toolu_wake_ok", "name": "ScheduleWakeup", "input": {"delaySeconds": 60}},
+                    {"type": "tool_use", "id": "toolu_mon_ok", "name": "Monitor", "input": {}}
+                ]
+            }
+        }));
+        // Not committed before tool_result
+        assert!(!tracker.has_active_work());
+
+        // Error tool_results must NOT commit
         tracker.observe_frame(&json!({
             "type": "user",
             "message": {
                 "role": "user",
-                "content": "<task-notification>\n<task-id>task-42</task-id>\n<tool-use-id>toolu_bg_bash</tool-use-id>\n</task-notification>"
+                "content": [
+                    {"type": "tool_result", "tool_use_id": "toolu_cron_err", "is_error": true, "content": "denied"},
+                    {"type": "tool_result", "tool_use_id": "toolu_wake_err", "is_error": true, "content": "invalid"}
+                ]
             }
         }));
         assert!(!tracker.has_active_work());
 
-        // 4. CronCreate / CronDelete lifecycle
+        // Non-error tool_results commit cron_count=1 and pending_wakeups=2
         tracker.observe_frame(&json!({
-            "type": "assistant",
+            "type": "user",
             "message": {
-                "role": "assistant",
-                "content": [{"type": "tool_use", "id": "toolu_cron1", "name": "CronCreate", "input": {}}]
+                "role": "user",
+                "content": [
+                    {"type": "tool_result", "tool_use_id": "toolu_cron_ok", "is_error": false, "content": "ok"},
+                    {"type": "tool_result", "tool_use_id": "toolu_wake_ok", "is_error": false, "content": "ok"},
+                    {"type": "tool_result", "tool_use_id": "toolu_mon_ok", "is_error": false, "content": "ok"}
+                ]
             }
         }));
+        assert_eq!(tracker.cron_count, 1);
+        assert_eq!(tracker.pending_wakeups, 2);
         assert!(tracker.has_active_work());
+
+        // ScheduleWakeup { stop: true } decrements pending_wakeups on non-error tool_result
         tracker.observe_frame(&json!({
             "type": "assistant",
             "message": {
                 "role": "assistant",
-                "content": [{"type": "tool_use", "id": "toolu_cron_del", "name": "CronDelete", "input": {}}]
+                "content": [
+                    {"type": "tool_use", "id": "toolu_wake_stop", "name": "ScheduleWakeup", "input": {"stop": true}},
+                    {"type": "tool_use", "id": "toolu_cron_del", "name": "CronDelete", "input": {}}
+                ]
             }
         }));
-        assert!(!tracker.has_active_work());
+        tracker.observe_frame(&json!({
+            "type": "user",
+            "message": {
+                "role": "user",
+                "content": [
+                    {"type": "tool_result", "tool_use_id": "toolu_wake_stop", "is_error": false, "content": "stopped"},
+                    {"type": "tool_result", "tool_use_id": "toolu_cron_del", "is_error": false, "content": "deleted"}
+                ]
+            }
+        }));
+        assert_eq!(tracker.cron_count, 0);
+        assert_eq!(tracker.pending_wakeups, 1);
+    }
+
+    #[tokio::test]
+    async fn native_mid_turn_steer_sends_priority_now_and_next_and_handles_aborted_streaming() {
+        let mock = MockClaudeEnv::new("native-steer");
+        let (tx, mut rx) = mpsc::channel(128);
+        let handle = spawn_claude_stream_json_session_with_timeouts(
+            "sess-steer".to_string(),
+            mock.binary.clone(),
+            mock.dir.to_string_lossy().into_owned(),
+            true,
+            None,
+            None,
+            0,
+            mock.env_vars(),
+            None,
+            None,
+            Duration::from_secs(60),
+            Duration::from_secs(2),
+            tx,
+        );
+
+        collect_until(&mut rx, |m| {
+            matches!(
+                m,
+                MachineToHub::AgentSessionUpdate {
+                    status: Some(AgentSessionStatus::Idle),
+                    ..
+                }
+            )
+        })
+        .await;
+
+        // 1. Mid-turn steer during normal turn -> priority: "now"
+        handle
+            .cmd_tx
+            .send(SessionCommand::Prompt {
+                text: "steer_slow_turn".to_string(),
+                system_prompt_delta: None,
+            })
+            .await
+            .unwrap();
+        collect_until(&mut rx, |m| {
+            matches!(
+                m,
+                MachineToHub::AgentSessionEvent {
+                    event: AgentEvent::AgentMessageChunk { text },
+                    ..
+                } if text == "initial-part"
+            )
+        })
+        .await;
+
+        handle
+            .cmd_tx
+            .send(SessionCommand::Prompt {
+                text: "change course".to_string(),
+                system_prompt_delta: None,
+            })
+            .await
+            .unwrap();
+        let steered_turn = collect_turn(&mut rx).await;
+        let steered_events = events_of(&steered_turn);
+        // Aborted streaming intermediate result MUST NOT emit Error or premature TurnEnded.
+        assert!(
+            !steered_events
+                .iter()
+                .any(|e| matches!(e, AgentEvent::Error { .. })),
+            "aborted_streaming during steer must not emit Error: {steered_events:?}"
+        );
+        let turn_ends = steered_events
+            .iter()
+            .filter(|e| matches!(e, AgentEvent::TurnEnded { .. }))
+            .count();
+        assert_eq!(
+            turn_ends, 1,
+            "must emit exactly one TurnEnded after steered continuation finishes"
+        );
+        assert!(steered_events.iter().any(|e| matches!(
+            e,
+            AgentEvent::UserMessage { text } if text == "change course"
+        )));
+        assert!(steered_events.iter().any(|e| matches!(
+            e,
+            AgentEvent::AgentMessageChunk { text } if text == "steered[now]: change course"
+        )));
+
+        // 2. Mid-turn steer while compacting -> priority: "next"
+        handle
+            .cmd_tx
+            .send(SessionCommand::Prompt {
+                text: "compacting_turn".to_string(),
+                system_prompt_delta: None,
+            })
+            .await
+            .unwrap();
+        collect_until(&mut rx, |m| {
+            matches!(
+                m,
+                MachineToHub::AgentSessionEvent {
+                    event: AgentEvent::AgentMessageChunk { text },
+                    ..
+                } if text == "compacting-now"
+            )
+        })
+        .await;
+
+        handle
+            .cmd_tx
+            .send(SessionCommand::Prompt {
+                text: "after compact".to_string(),
+                system_prompt_delta: None,
+            })
+            .await
+            .unwrap();
+        let compact_steered = collect_turn(&mut rx).await;
+        assert!(events_of(&compact_steered).iter().any(|e| matches!(
+            e,
+            AgentEvent::AgentMessageChunk { text } if text == "steered[next]: after compact"
+        )));
+
+        handle.cmd_tx.send(SessionCommand::Kill).await.unwrap();
+        collect_until(&mut rx, |m| {
+            matches!(m, MachineToHub::AgentSessionExited { .. })
+        })
+        .await;
+
+        let logs = mock.read_log();
+        let steer_frames: Vec<_> = logs
+            .iter()
+            .filter(|e| {
+                e["event"] == "stdin"
+                    && e["frame"]["type"] == "user"
+                    && e["frame"].get("priority").is_some()
+            })
+            .collect();
+        assert_eq!(steer_frames.len(), 2);
+        assert_eq!(steer_frames[0]["frame"]["priority"].as_str(), Some("now"));
+        assert!(steer_frames[0]["frame"]["uuid"].as_str().is_some());
+        assert!(steer_frames[0]["frame"]["parent_tool_use_id"].is_null());
+        assert_eq!(steer_frames[1]["frame"]["priority"].as_str(), Some("next"));
+    }
+
+    #[tokio::test]
+    async fn subagent_non_root_frames_never_corrupt_root_state_or_session_id() {
+        let (mut actor, mut rx) =
+            make_unit_actor("s-sub", true, Some("root-sid"), None, HashMap::new(), None);
+        actor.active_turn = true;
+
+        // Root streams a text delta and a tool_use.
+        actor
+            .handle_stdout_line(
+                &json!({
+                    "type": "stream_event",
+                    "session_id": "root-sid",
+                    "parent_tool_use_id": null,
+                    "event": {
+                        "type": "content_block_delta",
+                        "delta": { "type": "text_delta", "text": "hello " }
+                    }
+                })
+                .to_string(),
+            )
+            .await;
+        assert!(actor.turn_state.saw_stream_text);
+
+        // Non-root subagent emits assistant + result with a different session_id.
+        actor
+            .handle_stdout_line(
+                &json!({
+                    "type": "assistant",
+                    "session_id": "subagent-sid-999",
+                    "parent_tool_use_id": "toolu_agent_1",
+                    "message": {
+                        "content": [{ "type": "text", "text": "subagent internal text" }]
+                    }
+                })
+                .to_string(),
+            )
+            .await;
+        actor
+            .handle_stdout_line(
+                &json!({
+                    "type": "result",
+                    "session_id": "subagent-sid-999",
+                    "parent_tool_use_id": "toolu_agent_1",
+                    "is_error": false,
+                    "stop_reason": "end_turn",
+                    "result": "subagent done"
+                })
+                .to_string(),
+            )
+            .await;
+
+        // Root invariants MUST remain intact!
+        assert_eq!(actor.cli_session_id.as_deref(), Some("root-sid"));
+        assert!(
+            actor.active_turn,
+            "subagent result must NOT end root active_turn"
+        );
+        assert!(
+            actor.turn_state.saw_stream_text,
+            "subagent assistant frame must NOT reset root saw_stream_text"
+        );
+        assert!(!actor.turn_state.saw_turn_end);
+
+        // Drain channel and assert no TurnEnded, Idle, or subagent text was emitted.
+        let mut emitted = Vec::new();
+        while let Ok(msg) = rx.try_recv() {
+            emitted.push(msg);
+        }
+        assert!(
+            !emitted.iter().any(|m| matches!(
+                m,
+                MachineToHub::AgentSessionEvent {
+                    event: AgentEvent::TurnEnded { .. },
+                    ..
+                }
+            )),
+            "subagent result must not emit TurnEnded: {emitted:?}"
+        );
+        assert!(
+            !emitted.iter().any(|m| matches!(
+                m,
+                MachineToHub::AgentSessionUpdate {
+                    status: Some(AgentSessionStatus::Idle),
+                    ..
+                }
+            )),
+            "subagent result must not flip status to Idle"
+        );
+        assert!(
+            !emitted.iter().any(|m| matches!(
+                m,
+                MachineToHub::AgentSessionUpdate {
+                    acp_session_id: Some(ref sid),
+                    ..
+                } if sid == "subagent-sid-999"
+            )),
+            "subagent session_id must not leak"
+        );
+    }
+
+    #[tokio::test]
+    async fn stderr_task_timeout_does_not_hang_when_grandchild_holds_stderr_open() {
+        let mock = MockClaudeEnv::new("stderr-timeout");
+        let (tx, mut rx) = mpsc::channel(128);
+        let handle = spawn_claude_stream_json_session_with_timeouts(
+            "sess-stderr-to".to_string(),
+            mock.binary.clone(),
+            mock.dir.to_string_lossy().into_owned(),
+            true,
+            None,
+            None,
+            0,
+            mock.env_vars(),
+            None,
+            None,
+            Duration::from_secs(60),
+            Duration::from_secs(2),
+            tx,
+        );
+
+        collect_until(&mut rx, |m| {
+            matches!(
+                m,
+                MachineToHub::AgentSessionUpdate {
+                    status: Some(AgentSessionStatus::Idle),
+                    ..
+                }
+            )
+        })
+        .await;
+
+        let started = Instant::now();
+        handle
+            .cmd_tx
+            .send(SessionCommand::Prompt {
+                text: "grandchild_holds_stderr".to_string(),
+                system_prompt_delta: None,
+            })
+            .await
+            .unwrap();
+        let msgs = collect_turn(&mut rx).await;
+        let elapsed = started.elapsed();
+
+        assert!(
+            elapsed < Duration::from_secs(6),
+            "handle_child_eof must time out stderr drain in ~2s instead of hanging on 30s grandchild; took {elapsed:?}"
+        );
+        let evs = events_of(&msgs);
+        assert!(
+            evs.iter().any(|e| matches!(
+                e,
+                AgentEvent::Error { message } if message.contains("grandchild-stderr-marker")
+            )),
+            "rolling StderrRingBuffer must preserve stderr captured before timeout: {evs:?}"
+        );
+
+        handle.cmd_tx.send(SessionCommand::Kill).await.unwrap();
+        collect_until(&mut rx, |m| {
+            matches!(m, MachineToHub::AgentSessionExited { .. })
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn stale_resume_self_heals_from_stderr_without_duplicating_user_message() {
+        let mock = MockClaudeEnv::new("stale-resume-stderr");
+        let mut env_vars = mock.env_vars();
+        env_vars.insert("MOCK_CLAUDE_STALE_MODE".to_string(), "stderr".to_string());
+
+        let (tx, mut rx) = mpsc::channel(128);
+        let handle = spawn_claude_stream_json_session_with_timeouts(
+            "sess-stale-stderr".to_string(),
+            mock.binary.clone(),
+            mock.dir.to_string_lossy().into_owned(),
+            true,
+            Some("stale-sid-999".to_string()),
+            None,
+            0,
+            env_vars,
+            None,
+            None,
+            Duration::from_secs(60),
+            Duration::from_secs(2),
+            tx,
+        );
+
+        collect_until(&mut rx, |m| {
+            matches!(
+                m,
+                MachineToHub::AgentSessionUpdate {
+                    status: Some(AgentSessionStatus::Idle),
+                    ..
+                }
+            )
+        })
+        .await;
+
+        handle
+            .cmd_tx
+            .send(SessionCommand::Prompt {
+                text: "hello after stale".to_string(),
+                system_prompt_delta: None,
+            })
+            .await
+            .unwrap();
+        let turn = collect_turn(&mut rx).await;
+        let evs = events_of(&turn);
+
+        // UserMessage must be emitted exactly ONCE (not duplicated on automatic retry).
+        let user_msgs = evs
+            .iter()
+            .filter(|e| matches!(e, AgentEvent::UserMessage { .. }))
+            .count();
+        assert_eq!(user_msgs, 1, "UserMessage must not be duplicated on stale-resume retry");
+        assert!(
+            !evs.iter().any(|e| matches!(e, AgentEvent::Error { .. })),
+            "self-healed stale resume must not emit Error: {evs:?}"
+        );
+        let text: String = evs
+            .iter()
+            .filter_map(|e| match e {
+                AgentEvent::AgentMessageChunk { text } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(text, "reply[claude-sonnet-4-6]: hello after stale");
+
+        handle.cmd_tx.send(SessionCommand::Kill).await.unwrap();
+        collect_until(&mut rx, |m| {
+            matches!(m, MachineToHub::AgentSessionExited { .. })
+        })
+        .await;
+
+        let logs = mock.read_log();
+        let spawns: Vec<_> = logs.iter().filter(|e| e["event"] == "spawn").collect();
+        assert_eq!(spawns.len(), 2, "must spawn with --resume then respawn fresh");
+        assert!(spawns[0]["argv"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|a| a.as_str() == Some("--resume")));
+        assert!(!spawns[1]["argv"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|a| a.as_str() == Some("--resume")));
+    }
+
+    #[tokio::test]
+    async fn stale_resume_self_heals_from_result_errors_array() {
+        let mock = MockClaudeEnv::new("stale-resume-result");
+        let mut env_vars = mock.env_vars();
+        env_vars.insert("MOCK_CLAUDE_STALE_MODE".to_string(), "result".to_string());
+
+        let (tx, mut rx) = mpsc::channel(128);
+        let handle = spawn_claude_stream_json_session_with_timeouts(
+            "sess-stale-res".to_string(),
+            mock.binary.clone(),
+            mock.dir.to_string_lossy().into_owned(),
+            true,
+            Some("stale-sid-999".to_string()),
+            None,
+            0,
+            env_vars,
+            None,
+            None,
+            Duration::from_secs(60),
+            Duration::from_secs(2),
+            tx,
+        );
+
+        collect_until(&mut rx, |m| {
+            matches!(
+                m,
+                MachineToHub::AgentSessionUpdate {
+                    status: Some(AgentSessionStatus::Idle),
+                    ..
+                }
+            )
+        })
+        .await;
+
+        handle
+            .cmd_tx
+            .send(SessionCommand::Prompt {
+                text: "retry via result".to_string(),
+                system_prompt_delta: None,
+            })
+            .await
+            .unwrap();
+        let turn = collect_turn(&mut rx).await;
+        let evs = events_of(&turn);
+        assert_eq!(
+            evs.iter()
+                .filter(|e| matches!(e, AgentEvent::UserMessage { .. }))
+                .count(),
+            1
+        );
+        assert!(!evs.iter().any(|e| matches!(e, AgentEvent::Error { .. })));
+        let text: String = evs
+            .iter()
+            .filter_map(|e| match e {
+                AgentEvent::AgentMessageChunk { text } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(text, "reply[claude-sonnet-4-6]: retry via result");
+
+        handle.cmd_tx.send(SessionCommand::Kill).await.unwrap();
+        collect_until(&mut rx, |m| {
+            matches!(m, MachineToHub::AgentSessionExited { .. })
+        })
+        .await;
+
+        let logs = mock.read_log();
+        let spawns: Vec<_> = logs.iter().filter(|e| e["event"] == "spawn").collect();
+        assert_eq!(spawns.len(), 2);
+        assert!(!spawns[1]["argv"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|a| a.as_str() == Some("--resume")));
+    }
+
+    #[tokio::test]
+    async fn ask_user_question_never_auto_allows_and_formats_updated_input_answers() {
+        let mock = MockClaudeEnv::new("ask-user-question");
+        let (tx, mut rx) = mpsc::channel(128);
+        let handle = spawn_claude_stream_json_session_with_timeouts(
+            "sess-ask".to_string(),
+            mock.binary.clone(),
+            mock.dir.to_string_lossy().into_owned(),
+            true, // auto_run = true MUST STILL surface AskUserQuestion!
+            None,
+            None,
+            0,
+            mock.env_vars(),
+            None,
+            None,
+            Duration::from_secs(60),
+            Duration::from_secs(2),
+            tx,
+        );
+
+        collect_until(&mut rx, |m| {
+            matches!(
+                m,
+                MachineToHub::AgentSessionUpdate {
+                    status: Some(AgentSessionStatus::Idle),
+                    ..
+                }
+            )
+        })
+        .await;
+
+        handle
+            .cmd_tx
+            .send(SessionCommand::Prompt {
+                text: "ask_user_question".to_string(),
+                system_prompt_delta: None,
+            })
+            .await
+            .unwrap();
+
+        let asked = collect_until(&mut rx, |m| {
+            matches!(
+                m,
+                MachineToHub::AgentSessionUpdate {
+                    status: Some(AgentSessionStatus::Asked),
+                    ..
+                }
+            )
+        })
+        .await;
+
+        let (req_id, opt_id) = events_of(&asked)
+            .into_iter()
+            .find_map(|e| match e {
+                AgentEvent::Question {
+                    request_id,
+                    prompt,
+                    options,
+                } => {
+                    assert!(prompt.contains("Which database should we use?"));
+                    assert_eq!(options.len(), 2);
+                    assert_eq!(options[0].label, "PostgreSQL");
+                    assert_eq!(options[1].label, "SQLite");
+                    Some((request_id.clone(), options[0].id.clone()))
+                }
+                _ => None,
+            })
+            .expect("AskUserQuestion must emit Question even when auto_run=true");
+
+        handle
+            .cmd_tx
+            .send(SessionCommand::Answer {
+                request_id: req_id,
+                option_id: Some(opt_id),
+                text: None,
+            })
+            .await
+            .unwrap();
+        let turn = collect_turn(&mut rx).await;
+        let reply: String = events_of(&turn)
+            .iter()
+            .filter_map(|e| match e {
+                AgentEvent::AgentMessageChunk { text } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            reply,
+            r#"answered:{"Which database should we use?": "PostgreSQL"}:qlen=1"#
+        );
+
+        handle.cmd_tx.send(SessionCommand::Kill).await.unwrap();
+        collect_until(&mut rx, |m| {
+            matches!(m, MachineToHub::AgentSessionExited { .. })
+        })
+        .await;
+
+        let logs = mock.read_log();
+        let ctrl_resp = logs
+            .iter()
+            .find(|e| e["event"] == "stdin" && e["frame"]["type"] == "control_response")
+            .expect("control_response");
+        let updated = &ctrl_resp["frame"]["response"]["response"]["updatedInput"];
+        assert_eq!(
+            updated["answers"]["Which database should we use?"].as_str(),
+            Some("PostgreSQL")
+        );
+        assert_eq!(
+            updated["questions"].as_array().map(Vec::len),
+            Some(1),
+            "original questions array must be preserved in updatedInput"
+        );
+    }
+
+    #[tokio::test]
+    async fn exit_plan_mode_and_requires_user_interaction_never_auto_allow() {
+        let (mut actor, mut rx) =
+            make_unit_actor("s-interactive", true, None, None, HashMap::new(), None);
+        actor.active_turn = true;
+
+        // ExitPlanMode
+        actor
+            .handle_stdout_line(
+                &json!({
+                    "type": "control_request",
+                    "request_id": "plan-1",
+                    "request": {
+                        "subtype": "can_use_tool",
+                        "tool_name": "ExitPlanMode",
+                        "tool_use_id": "toolu_plan_1",
+                        "input": { "plan": "Step 1: ship it" }
+                    }
+                })
+                .to_string(),
+            )
+            .await;
+        assert!(actor.pending_permissions.contains_key("plan-1"));
+
+        // Arbitrary tool with requires_user_interaction: true
+        actor
+            .handle_stdout_line(
+                &json!({
+                    "type": "control_request",
+                    "request_id": "inter-1",
+                    "request": {
+                        "subtype": "can_use_tool",
+                        "tool_name": "CustomPromptTool",
+                        "tool_use_id": "toolu_custom_1",
+                        "requires_user_interaction": true,
+                        "input": { "prompt": "Confirm?" }
+                    }
+                })
+                .to_string(),
+            )
+            .await;
+        assert!(actor.pending_permissions.contains_key("inter-1"));
+        assert_eq!(actor.pending_permissions.len(), 2);
+
+        let mut questions = Vec::new();
+        while let Ok(msg) = rx.try_recv() {
+            if let MachineToHub::AgentSessionEvent {
+                event: AgentEvent::Question { request_id, .. },
+                ..
+            } = msg
+            {
+                questions.push(request_id);
+            }
+        }
+        assert_eq!(questions, vec!["plan-1", "inter-1"]);
+    }
+
+    #[tokio::test]
+    async fn concurrent_permissions_and_cancel_denies_all_pending_requests() {
+        let mock = MockClaudeEnv::new("concurrent-perms");
+        let (tx, mut rx) = mpsc::channel(128);
+        let handle = spawn_claude_stream_json_session_with_timeouts(
+            "sess-conc".to_string(),
+            mock.binary.clone(),
+            mock.dir.to_string_lossy().into_owned(),
+            false,
+            None,
+            None,
+            0,
+            mock.env_vars(),
+            None,
+            None,
+            Duration::from_secs(60),
+            Duration::from_secs(2),
+            tx,
+        );
+
+        collect_until(&mut rx, |m| {
+            matches!(
+                m,
+                MachineToHub::AgentSessionUpdate {
+                    status: Some(AgentSessionStatus::Idle),
+                    ..
+                }
+            )
+        })
+        .await;
+
+        // 1. Both concurrent permissions arrive; answering one keeps Asked, answering both completes.
+        handle
+            .cmd_tx
+            .send(SessionCommand::Prompt {
+                text: "concurrent_permissions".to_string(),
+                system_prompt_delta: None,
+            })
+            .await
+            .unwrap();
+        let mut seen_qs = HashSet::new();
+        collect_until(&mut rx, |m| {
+            if let MachineToHub::AgentSessionEvent {
+                event: AgentEvent::Question { request_id, .. },
+                ..
+            } = m
+            {
+                seen_qs.insert(request_id.clone());
+            }
+            seen_qs.contains("perm-a") && seen_qs.contains("perm-b")
+        })
+        .await;
+
+        handle
+            .cmd_tx
+            .send(SessionCommand::Answer {
+                request_id: "perm-a".to_string(),
+                option_id: Some("allow".to_string()),
+                text: None,
+            })
+            .await
+            .unwrap();
+        // After answering only perm-a, status should remain Asked while perm-b is still pending.
+        collect_until(&mut rx, |m| {
+            matches!(
+                m,
+                MachineToHub::AgentSessionEvent {
+                    event: AgentEvent::QuestionResolved { request_id },
+                    ..
+                } if request_id == "perm-a"
+            )
+        })
+        .await;
+        collect_until(&mut rx, |m| {
+            matches!(
+                m,
+                MachineToHub::AgentSessionUpdate {
+                    status: Some(AgentSessionStatus::Asked),
+                    ..
+                }
+            )
+        })
+        .await;
+
+        handle
+            .cmd_tx
+            .send(SessionCommand::Answer {
+                request_id: "perm-b".to_string(),
+                option_id: Some("allow".to_string()),
+                text: None,
+            })
+            .await
+            .unwrap();
+        let turn1 = collect_turn(&mut rx).await;
+        assert!(events_of(&turn1).iter().any(|e| matches!(
+            e,
+            AgentEvent::AgentMessageChunk { text } if text == "all-concurrent-done"
+        )));
+
+        // 2. Now trigger concurrent permissions again and Cancel -> MUST deny BOTH and emit QuestionResolved for BOTH!
+        handle
+            .cmd_tx
+            .send(SessionCommand::Prompt {
+                text: "concurrent_permissions".to_string(),
+                system_prompt_delta: None,
+            })
+            .await
+            .unwrap();
+        let mut seen_qs2 = HashSet::new();
+        collect_until(&mut rx, |m| {
+            if let MachineToHub::AgentSessionEvent {
+                event: AgentEvent::Question { request_id, .. },
+                ..
+            } = m
+            {
+                seen_qs2.insert(request_id.clone());
+            }
+            seen_qs2.contains("perm-a") && seen_qs2.contains("perm-b")
+        })
+        .await;
+
+        handle.cmd_tx.send(SessionCommand::Cancel).await.unwrap();
+        let cancelled = collect_turn(&mut rx).await;
+        let resolved_ids: HashSet<String> = events_of(&cancelled)
+            .into_iter()
+            .filter_map(|e| match e {
+                AgentEvent::QuestionResolved { request_id } => Some(request_id.clone()),
+                _ => None,
+            })
+            .collect();
+        assert!(resolved_ids.contains("perm-a"), "must resolve perm-a on Cancel");
+        assert!(resolved_ids.contains("perm-b"), "must resolve perm-b on Cancel");
+
+        handle.cmd_tx.send(SessionCommand::Kill).await.unwrap();
+        collect_until(&mut rx, |m| {
+            matches!(m, MachineToHub::AgentSessionExited { .. })
+        })
+        .await;
+
+        let logs = mock.read_log();
+        let deny_resps: Vec<_> = logs
+            .iter()
+            .filter(|e| {
+                e["event"] == "stdin"
+                    && e["frame"]["type"] == "control_response"
+                    && e["frame"]["response"]["response"]["behavior"] == "deny"
+            })
+            .collect();
+        assert_eq!(deny_resps.len(), 2, "Cancel must deny both concurrent permissions");
+    }
+
+    #[tokio::test]
+    async fn elicitation_and_request_user_dialog_roundtrip() {
+        let mock = MockClaudeEnv::new("elicit-dialog");
+        let (tx, mut rx) = mpsc::channel(128);
+        let handle = spawn_claude_stream_json_session_with_timeouts(
+            "sess-elicit".to_string(),
+            mock.binary.clone(),
+            mock.dir.to_string_lossy().into_owned(),
+            true,
+            None,
+            None,
+            0,
+            mock.env_vars(),
+            None,
+            None,
+            Duration::from_secs(60),
+            Duration::from_secs(2),
+            tx,
+        );
+
+        collect_until(&mut rx, |m| {
+            matches!(
+                m,
+                MachineToHub::AgentSessionUpdate {
+                    status: Some(AgentSessionStatus::Idle),
+                    ..
+                }
+            )
+        })
+        .await;
+
+        // 1. Elicitation
+        handle
+            .cmd_tx
+            .send(SessionCommand::Prompt {
+                text: "elicitation_turn".to_string(),
+                system_prompt_delta: None,
+            })
+            .await
+            .unwrap();
+        collect_until(&mut rx, |m| {
+            matches!(
+                m,
+                MachineToHub::AgentSessionEvent {
+                    event: AgentEvent::Question { request_id, .. },
+                    ..
+                } if request_id == "elicit-1"
+            )
+        })
+        .await;
+        handle
+            .cmd_tx
+            .send(SessionCommand::Answer {
+                request_id: "elicit-1".to_string(),
+                option_id: Some("accept".to_string()),
+                text: None,
+            })
+            .await
+            .unwrap();
+        let elicit_turn = collect_turn(&mut rx).await;
+        assert!(events_of(&elicit_turn).iter().any(|e| matches!(
+            e,
+            AgentEvent::AgentMessageChunk { text } if text.contains(r#""action": "accept""#)
+        )));
+
+        // 2. request_user_dialog
+        handle
+            .cmd_tx
+            .send(SessionCommand::Prompt {
+                text: "dialog_turn".to_string(),
+                system_prompt_delta: None,
+            })
+            .await
+            .unwrap();
+        collect_until(&mut rx, |m| {
+            matches!(
+                m,
+                MachineToHub::AgentSessionEvent {
+                    event: AgentEvent::Question { request_id, .. },
+                    ..
+                } if request_id == "dlg-1"
+            )
+        })
+        .await;
+        handle
+            .cmd_tx
+            .send(SessionCommand::Answer {
+                request_id: "dlg-1".to_string(),
+                option_id: Some("confirm".to_string()),
+                text: None,
+            })
+            .await
+            .unwrap();
+        let dlg_turn = collect_turn(&mut rx).await;
+        assert!(events_of(&dlg_turn).iter().any(|e| matches!(
+            e,
+            AgentEvent::AgentMessageChunk { text } if text.contains(r#""behavior": "confirmed""#)
+        )));
+
+        handle.cmd_tx.send(SessionCommand::Kill).await.unwrap();
+        collect_until(&mut rx, |m| {
+            matches!(m, MachineToHub::AgentSessionExited { .. })
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn set_model_with_effort_sends_apply_flag_settings() {
+        let mock = MockClaudeEnv::new("set-model-effort");
+        let (tx, mut rx) = mpsc::channel(128);
+        let handle = spawn_claude_stream_json_session_with_timeouts(
+            "sess-effort".to_string(),
+            mock.binary.clone(),
+            mock.dir.to_string_lossy().into_owned(),
+            true,
+            None,
+            None,
+            0,
+            mock.env_vars(),
+            None,
+            None,
+            Duration::from_secs(60),
+            Duration::from_secs(2),
+            tx,
+        );
+
+        collect_until(&mut rx, |m| {
+            matches!(
+                m,
+                MachineToHub::AgentSessionUpdate {
+                    status: Some(AgentSessionStatus::Idle),
+                    ..
+                }
+            )
+        })
+        .await;
+
+        // Warm the child
+        handle
+            .cmd_tx
+            .send(SessionCommand::Prompt {
+                text: "warm".to_string(),
+                system_prompt_delta: None,
+            })
+            .await
+            .unwrap();
+        collect_turn(&mut rx).await;
+
+        // Switch model with ::high effort
+        handle
+            .cmd_tx
+            .send(SessionCommand::SetModel {
+                model_id: "claude-sonnet-4-6::high".to_string(),
+            })
+            .await
+            .unwrap();
+        collect_until(&mut rx, |m| {
+            matches!(
+                m,
+                MachineToHub::AgentSessionUpdate {
+                    current_model_id: Some(ref id),
+                    ..
+                } if id == "claude-sonnet-4-6::high"
+            )
+        })
+        .await;
+
+        // Run a second turn so mock processes both control_requests before Kill
+        handle
+            .cmd_tx
+            .send(SessionCommand::Prompt {
+                text: "after-effort".to_string(),
+                system_prompt_delta: None,
+            })
+            .await
+            .unwrap();
+        collect_turn(&mut rx).await;
+
+        handle.cmd_tx.send(SessionCommand::Kill).await.unwrap();
+        collect_until(&mut rx, |m| {
+            matches!(m, MachineToHub::AgentSessionExited { .. })
+        })
+        .await;
+
+        let logs = mock.read_log();
+        let flag_reqs: Vec<_> = logs
+            .iter()
+            .filter(|e| {
+                e["event"] == "stdin"
+                    && e["frame"]["type"] == "control_request"
+                    && e["frame"]["request"]["subtype"] == "apply_flag_settings"
+            })
+            .collect();
+        assert_eq!(flag_reqs.len(), 1, "must send apply_flag_settings for effort");
+        assert_eq!(
+            flag_reqs[0]["frame"]["request"]["settings"]["effortLevel"].as_str(),
+            Some("high")
+        );
+    }
+
+    #[tokio::test]
+    async fn session_state_changed_idle_settles_autonomous_turn_and_api_retry_surfaces_auth_errors()
+    {
+        let (mut actor, mut rx) =
+            make_unit_actor("s-proto", true, Some("cli-1"), None, HashMap::new(), None);
+
+        // Autonomous turn opens via assistant frame, then settles via session_state_changed idle (no result frame).
+        actor
+            .handle_stdout_line(
+                &json!({
+                    "type": "assistant",
+                    "message": { "content": [{ "type": "text", "text": "autonomous output" }] }
+                })
+                .to_string(),
+            )
+            .await;
+        assert!(actor.active_turn);
+
+        actor
+            .handle_stdout_line(
+                &json!({
+                    "type": "system",
+                    "subtype": "session_state_changed",
+                    "state": "idle"
+                })
+                .to_string(),
+            )
+            .await;
+        assert!(!actor.active_turn, "session_state_changed idle must settle turn");
+
+        let mut msgs = Vec::new();
+        while let Ok(m) = rx.try_recv() {
+            msgs.push(m);
+        }
+        assert!(events_of(&msgs)
+            .iter()
+            .any(|e| matches!(e, AgentEvent::TurnEnded { .. })));
+        assert!(msgs.iter().any(|m| matches!(
+            m,
+            MachineToHub::AgentSessionUpdate {
+                status: Some(AgentSessionStatus::Idle),
+                ..
+            }
+        )));
+
+        // api_retry: 1st 401 should NOT emit Error; 2nd 401 MUST emit Error; 403 immediately emits Error.
+        actor
+            .handle_stdout_line(
+                &json!({
+                    "type": "system",
+                    "subtype": "api_retry",
+                    "error_status": 401,
+                    "attempt": 1,
+                    "error": "token expired"
+                })
+                .to_string(),
+            )
+            .await;
+        assert!(rx.try_recv().is_err(), "single 401 attempt 1 must not emit Error");
+
+        actor
+            .handle_stdout_line(
+                &json!({
+                    "type": "system",
+                    "subtype": "api_retry",
+                    "error_status": 401,
+                    "attempt": 2,
+                    "error": "invalid credentials"
+                })
+                .to_string(),
+            )
+            .await;
+        assert!(matches!(
+            rx.try_recv(),
+            Ok(MachineToHub::AgentSessionEvent {
+                event: AgentEvent::Error { ref message },
+                ..
+            }) if message.contains("401")
+        ));
+
+        actor
+            .handle_stdout_line(
+                &json!({
+                    "type": "system",
+                    "subtype": "api_retry",
+                    "error_status": 403,
+                    "attempt": 1,
+                    "error": "account forbidden"
+                })
+                .to_string(),
+            )
+            .await;
+        assert!(matches!(
+            rx.try_recv(),
+            Ok(MachineToHub::AgentSessionEvent {
+                event: AgentEvent::Error { ref message },
+                ..
+            }) if message.contains("403")
+        ));
+
+        // assistant.error and result.errors[] parsing
+        let mut state = TurnParseState::default();
+        let assistant_evs = parse_claude_stream_events(
+            &json!({
+                "type": "assistant",
+                "error": "authentication_failed",
+                "message": { "content": [{ "type": "text", "text": "Please sign in" }] }
+            }),
+            &mut state,
+            false,
+        );
+        assert!(assistant_evs.iter().any(|e| matches!(
+            e,
+            AgentEvent::Error { message } if message.contains("authentication_failed")
+        )));
+
+        let result_evs = parse_claude_stream_events(
+            &json!({
+                "type": "result",
+                "is_error": true,
+                "result": "",
+                "errors": ["rate limit exceeded", "retry later"]
+            }),
+            &mut state,
+            false,
+        );
+        assert!(result_evs.iter().any(|e| matches!(
+            e,
+            AgentEvent::Error { message } if message.contains("rate limit exceeded") && message.contains("retry later")
+        )));
     }
 }

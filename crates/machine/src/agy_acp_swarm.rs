@@ -11,12 +11,12 @@
 //! Swarms from idle auto-release, and emits structured `AgentEvent::Plan` updates
 //! whenever the Swarm roster or worker states change.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use offdesk_protocol::{AgentEvent, SwarmMemberInfo, SwarmMemberState, SwarmOverview};
 use serde_json::json;
@@ -419,14 +419,19 @@ impl Drop for AgySwarmObserver {
 /// keeps idle checks O(delta) even on multi-megabyte transcripts and ensures
 /// long-running crons (like `*/5 * * * *` or daily schedules) never scroll out
 /// of a fixed tail window.
+/// Bounded TTL (60 minutes) for one-shot background tasks, timers, and
+/// subagents so a missed completion line cannot pin idle-release forever.
+/// Recurring `Cron:` jobs remain tracked until explicitly cancelled or finished.
+const BACKGROUND_ITEM_TTL: Duration = Duration::from_secs(60 * 60);
+
 #[derive(Debug, Default)]
 pub struct AgyBackgroundTaskTracker {
     transcript_path: Option<PathBuf>,
     offset: u64,
-    active_tasks: HashSet<String>,
+    active_tasks: HashMap<String, Instant>,
     active_crons: HashSet<String>,
-    active_timers: HashSet<String>,
-    active_subagents: HashSet<String>,
+    active_timers: HashMap<String, Instant>,
+    active_subagents: HashMap<String, Instant>,
 }
 
 impl AgyBackgroundTaskTracker {
@@ -446,14 +451,25 @@ impl AgyBackgroundTaskTracker {
         Self {
             transcript_path: Some(transcript_path),
             offset,
-            active_tasks: HashSet::new(),
+            active_tasks: HashMap::new(),
             active_crons: HashSet::new(),
-            active_timers: HashSet::new(),
-            active_subagents: HashSet::new(),
+            active_timers: HashMap::new(),
+            active_subagents: HashMap::new(),
         }
     }
 
-    fn has_active_items(&self) -> bool {
+    fn prune_expired(&mut self) {
+        let now = Instant::now();
+        self.active_tasks
+            .retain(|_, started| now.saturating_duration_since(*started) < BACKGROUND_ITEM_TTL);
+        self.active_timers
+            .retain(|_, started| now.saturating_duration_since(*started) < BACKGROUND_ITEM_TTL);
+        self.active_subagents
+            .retain(|_, started| now.saturating_duration_since(*started) < BACKGROUND_ITEM_TTL);
+    }
+
+    fn has_active_items(&mut self) -> bool {
+        self.prune_expired();
         !self.active_tasks.is_empty()
             || !self.active_crons.is_empty()
             || !self.active_timers.is_empty()
@@ -528,18 +544,19 @@ impl AgyBackgroundTaskTracker {
             if content.contains("Task Description: Cron:") {
                 self.active_crons.insert(task_id.to_string());
             } else if content.contains("Task Description: Timer:") {
-                self.active_timers.insert(task_id.to_string());
+                self.active_timers.insert(task_id.to_string(), Instant::now());
             } else {
-                self.active_tasks.insert(task_id.to_string());
+                self.active_tasks.insert(task_id.to_string(), Instant::now());
             }
         }
 
         // 2. Background subagent launched via `invoke_subagent`.
         if let Some(conv_id) = extract_started_subagent_id(content) {
-            self.active_subagents.insert(conv_id.to_string());
+            self.active_subagents
+                .insert(conv_id.to_string(), Instant::now());
         }
 
-        // 3. Task or schedule explicitly cancelled (`manage_task(kill)`).
+        // 3. Task or schedule explicitly cancelled/killed (`manage_task(kill)`).
         if let Some(task_id) = extract_cancelled_task_id(content) {
             self.active_tasks.remove(task_id);
             self.active_crons.remove(task_id);
@@ -592,11 +609,21 @@ fn extract_system_message_sender(content: &str) -> Option<&str> {
 }
 
 fn extract_cancelled_task_id(content: &str) -> Option<&str> {
-    let marker = "Task \"";
-    let rest = content.split_once(marker)?.1;
-    let (id, after) = rest.split_once("\" cancelled")?;
-    let _ = after;
-    (!id.is_empty()).then_some(id)
+    for marker in ["Task \"", "Task id \""] {
+        if let Some((_, rest)) = content.split_once(marker) {
+            if let Some((id, after)) = rest.split_once('"') {
+                let after = after.trim_start();
+                if after.starts_with("cancelled")
+                    || after.starts_with("canceled")
+                    || after.starts_with("killed")
+                    || after.starts_with("stopped")
+                {
+                    return (!id.is_empty()).then_some(id);
+                }
+            }
+        }
+    }
+    None
 }
 
 fn extract_finished_task_id(content: &str) -> Option<&str> {
