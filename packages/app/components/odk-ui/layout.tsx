@@ -963,7 +963,8 @@ export function ListDetailPage({
 
 /**
  * The one row over every list: the avatar (where the shell has no rail), the page's name,
- * search, then the page's own buttons (`ListHeaderAction`), + last.
+ * search, then the page's own buttons (`ListHeaderAction`), + last. A line closes it off from what
+ * scrolls under it, and what comes next keeps a little clear of the line.
  */
 export function ListHeader({
   testId,
@@ -1004,11 +1005,16 @@ export function ListHeader({
   useMobileBackHandler(Boolean(onBack) && !searchOpen && !hidden, () => onBack?.());
   useMobileBackHandler(searchOpen && !hidden, closeSearch);
   return (
-    <div data-testid={`${testId}-list-header`} className="shrink-0">
+    <div
+      data-slot="list-header"
+      data-testid={`${testId}-list-header`}
+      className="shrink-0 border-b border-border"
+    >
       <div
         data-tauri-drag-region
         className={cn(
-          "box-border flex h-[52px] w-full items-center",
+          // 52px with the line, which meets the one under the `DetailBar` beside it
+          "box-border flex h-[51px] w-full items-center",
           touch ? "gap-1.5 pr-2 pl-3" : "gap-0.5 pr-2 pl-1.5",
         )}
       >
@@ -1251,7 +1257,7 @@ export function FilterChips<Id extends string>({
 }) {
   const touch = usePageFrame().density === "touch";
   return (
-    <div className="@container shrink-0">
+    <div className="@container shrink-0 [[data-slot=list-header]+&]:pt-2">
       <div
         role="group"
         aria-label={label}
@@ -1386,7 +1392,7 @@ export function ListBody({
       ref={ref}
       role={top ? undefined : "list"}
       data-testid={testId}
-      className="flex min-h-0 flex-1 flex-col overflow-x-hidden overflow-y-auto overscroll-contain pb-2"
+      className="flex min-h-0 flex-1 flex-col overflow-x-hidden overflow-y-auto overscroll-contain pb-2 [[data-slot=list-header]+&]:pt-2"
     >
       {top}
       {top ? (
