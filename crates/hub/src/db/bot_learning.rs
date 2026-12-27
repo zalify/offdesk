@@ -3,10 +3,12 @@
 //! scoring, dossier selection, and work-item outcome feedback matching.
 //!
 //! Design invariants:
-//! - Autonomous-first: lessons created by Bot or Owner default to `status = 'active'`.
+//! - Provenance & Review Guard (Ch 04, 25): owner-authored lessons land as `status = 'active'`,
+//!   while external web-scraped / `study` lessons created by a Bot MUST land as `status = 'pending'`
+//!   review proposals until explicitly approved by the owner (`approve_lesson`).
 //! - Score (`compute_lesson_score`) is a pure function of `(confidence, helpful_count,
 //!   unhelpful_count)` clamped to `[0.0, 1.0]`. It NEVER depends on read/search count.
-//! - `restore_lesson` is Owner-only.
+//! - `approve_lesson` and `restore_lesson` are Owner-only.
 //! - All user/bot text passes through `bot_text::{clean_text, check_len}`; over-long
 //!   input is refused, never truncated. `source_url` only accepts `http://`, `https://`,
 //!   or `odk://`.
@@ -39,7 +41,7 @@ pub const MAX_OUTCOME_MATCHED_LESSONS: usize = 3;
 const DOSSIER_SUMMARY_GIST_CHARS: usize = 100;
 
 pub const VALID_SOURCE_KINDS: &[&str] = &["study", "web", "feedback", "work_item", "owner"];
-pub const VALID_LESSON_STATUSES: &[&str] = &["active", "dismissed", "superseded"];
+pub const VALID_LESSON_STATUSES: &[&str] = &["pending", "active", "dismissed", "superseded"];
 
 const ASCII_STOP_WORDS: &[&str] = &[
     "the", "and", "for", "with", "from", "this", "that", "have", "will", "into", "your", "you",
@@ -92,7 +94,14 @@ pub fn init_schema(conn: &Connection) -> rusqlite::Result<()> {
         CREATE INDEX IF NOT EXISTS idx_bot_lesson_events_bot
             ON bot_lesson_events(bot_id, created_at DESC);
         ",
-    )
+    )?;
+    if !super::column_exists(conn, "bot_lessons", "pending_supersedes_id")? {
+        conn.execute(
+            "ALTER TABLE bot_lessons ADD COLUMN pending_supersedes_id TEXT",
+            [],
+        )?;
+    }
+    Ok(())
 }
 
 // --- rows & DTOs ------------------------------------------------------------------------
@@ -114,6 +123,8 @@ pub struct LessonRow {
     pub unhelpful_count: i64,
     pub score: f64,
     pub superseded_by: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pending_supersedes_id: Option<String>,
     pub dismiss_reason: Option<String>,
     pub created_at: i64,
     pub updated_at: i64,
@@ -122,6 +133,7 @@ pub struct LessonRow {
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq, Default)]
 pub struct LessonCounts {
+    pub pending: i64,
     pub active: i64,
     pub dismissed: i64,
     pub superseded: i64,
@@ -183,7 +195,7 @@ pub struct LessonPatch<'a> {
 
 const LESSON_COLUMNS: &str = "id, user_id, bot_id, topic, title, summary, source_kind, \
     source_url, source_title, status, confidence, helpful_count, unhelpful_count, score, \
-    superseded_by, dismiss_reason, created_at, updated_at, dismissed_at";
+    superseded_by, dismiss_reason, created_at, updated_at, dismissed_at, pending_supersedes_id";
 
 fn lesson_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<LessonRow> {
     Ok(LessonRow {
@@ -202,6 +214,7 @@ fn lesson_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<LessonRow> {
         unhelpful_count: r.get(12)?,
         score: r.get(13)?,
         superseded_by: r.get(14)?,
+        pending_supersedes_id: r.get(19)?,
         dismiss_reason: r.get(15)?,
         created_at: r.get(16)?,
         updated_at: r.get(17)?,
@@ -463,6 +476,7 @@ fn count_lessons_by_status(conn: &Connection, bot_id: &str) -> rusqlite::Result<
     for row in rows {
         let (status, n) = row?;
         match status.as_str() {
+            "pending" => counts.pending = n,
             "active" => counts.active = n,
             "dismissed" => counts.dismissed = n,
             "superseded" => counts.superseded = n,
@@ -492,7 +506,7 @@ pub fn list_lessons(
         Some(s) if VALID_LESSON_STATUSES.contains(&s) => Some(s),
         Some(other) => {
             return Err(BotError::Invalid(format!(
-                "invalid lesson status '{other}'; expected active, dismissed, superseded, or all"
+                "invalid lesson status '{other}'; expected pending, active, dismissed, superseded, or all"
             )));
         }
     };
@@ -559,8 +573,10 @@ pub fn get_lesson(
     Ok(LessonDetail { lesson, events })
 }
 
-/// Create a new active lesson (autonomous-first). If `supersedes_id` is given, verify it
-/// belongs to the same Bot, mark it `superseded`, and log a `superseded` event.
+/// Create a lesson. Owner-created lessons land as `active`; external web-scraped or `study`
+/// lessons created by a Bot MUST land as `pending` review proposals (and never inject into
+/// the dossier or supersede existing active lessons until the owner approves via
+/// `approve_lesson`).
 pub fn create_lesson(
     conn: &Connection,
     user_id: &str,
@@ -575,6 +591,11 @@ pub fn create_lesson(
     let title = clean_req("title", input.title, false, MAX_LESSON_TITLE)?;
     let summary = clean_req("summary", input.summary, true, MAX_LESSON_SUMMARY)?;
     let source_kind = validate_source_kind(input.source_kind)?;
+    if !matches!(actor, Actor::Owner) && source_kind == "owner" {
+        return Err(BotError::Forbidden(
+            "only the owner can create lessons with source_kind 'owner'".into(),
+        ));
+    }
     let source_url = clean_source_url(input.source_url)?;
     let source_title = clean_opt("source_title", input.source_title, false, MAX_SOURCE_TITLE)?;
     let confidence = validate_confidence(input.confidence)?;
@@ -586,6 +607,22 @@ pub fn create_lesson(
             .map_err(|_| BotError::NotFound("superseded lesson not found".into()))?;
     }
 
+    let is_external_url = source_url
+        .as_deref()
+        .is_some_and(|u| u.starts_with("http://") || u.starts_with("https://"));
+    let requires_owner_review = !matches!(actor, Actor::Owner)
+        && (matches!(source_kind.as_str(), "study" | "web") || is_external_url);
+    let initial_status = if requires_owner_review {
+        "pending"
+    } else {
+        "active"
+    };
+    let pending_supersedes = if requires_owner_review {
+        supersedes_id
+    } else {
+        None
+    };
+
     let id = uuid::Uuid::new_v4().to_string();
     let now = now_ms();
     let actor_str = actor_label(actor);
@@ -594,8 +631,9 @@ pub fn create_lesson(
     tx.execute(
         "INSERT INTO bot_lessons
             (id, user_id, bot_id, topic, title, summary, source_kind, source_url, source_title,
-             status, confidence, helpful_count, unhelpful_count, score, created_at, updated_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 'active', ?10, 0, 0, ?11, ?12, ?12)",
+             status, confidence, helpful_count, unhelpful_count, score, pending_supersedes_id,
+             created_at, updated_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, 0, 0, ?12, ?13, ?14, ?14)",
         params![
             id,
             user_id,
@@ -606,26 +644,95 @@ pub fn create_lesson(
             source_kind,
             source_url,
             source_title,
+            initial_status,
             confidence,
             score,
+            pending_supersedes,
             now
         ],
     )?;
     insert_event(&tx, &id, bot_id, actor_str, "created", None, supersedes_id, now)?;
 
-    if let Some(old_id) = supersedes_id {
-        tx.execute(
+    if !requires_owner_review {
+        if let Some(old_id) = supersedes_id {
+            tx.execute(
+                "UPDATE bot_lessons
+                 SET status = 'superseded', superseded_by = ?1, updated_at = ?2
+                 WHERE id = ?3 AND bot_id = ?4",
+                params![id, now, old_id, bot_id],
+            )?;
+            insert_event(&tx, old_id, bot_id, actor_str, "superseded", None, Some(&id), now)?;
+        }
+        bump_learning_dossier(&tx, actor, bot_id)?;
+    }
+
+    tx.commit()?;
+    find_lesson(conn, bot_id, &id)
+}
+
+/// Approve a `pending` lesson proposal and promote it to `active`. Owner-only.
+/// If the pending lesson declared `pending_supersedes_id`, the old lesson is marked
+/// `superseded` atomically in the same transaction.
+pub fn approve_lesson(
+    conn: &Connection,
+    user_id: &str,
+    actor: &Actor,
+    bot_id: &str,
+    lesson_id: &str,
+) -> Result<LessonRow, BotError> {
+    the_bot(conn, user_id, bot_id)?;
+    owner_only(actor, "approve a lesson")?;
+    let lesson = find_lesson(conn, bot_id, lesson_id)?;
+    if lesson.status != "pending" {
+        return Err(BotError::Conflict(
+            "only a pending lesson can be approved".into(),
+        ));
+    }
+
+    let now = now_ms();
+    let tx = conn.unchecked_transaction()?;
+    tx.execute(
+        "UPDATE bot_lessons
+         SET status = 'active', pending_supersedes_id = NULL, dismiss_reason = NULL,
+             dismissed_at = NULL, superseded_by = NULL, updated_at = ?1
+         WHERE id = ?2 AND bot_id = ?3",
+        params![now, lesson.id, bot_id],
+    )?;
+    insert_event(
+        &tx,
+        &lesson.id,
+        bot_id,
+        actor_label(actor),
+        "approved",
+        None,
+        lesson.pending_supersedes_id.as_deref(),
+        now,
+    )?;
+
+    if let Some(old_id) = lesson.pending_supersedes_id.as_deref() {
+        let changed = tx.execute(
             "UPDATE bot_lessons
              SET status = 'superseded', superseded_by = ?1, updated_at = ?2
-             WHERE id = ?3 AND bot_id = ?4",
-            params![id, now, old_id, bot_id],
+             WHERE id = ?3 AND bot_id = ?4 AND status = 'active'",
+            params![lesson.id, now, old_id, bot_id],
         )?;
-        insert_event(&tx, old_id, bot_id, actor_str, "superseded", None, Some(&id), now)?;
+        if changed > 0 {
+            insert_event(
+                &tx,
+                old_id,
+                bot_id,
+                actor_label(actor),
+                "superseded",
+                None,
+                Some(&lesson.id),
+                now,
+            )?;
+        }
     }
 
     bump_learning_dossier(&tx, actor, bot_id)?;
     tx.commit()?;
-    find_lesson(conn, bot_id, &id)
+    find_lesson(conn, bot_id, &lesson.id)
 }
 
 /// Update editable fields of a lesson.
@@ -795,6 +902,9 @@ pub fn restore_lesson(
     let lesson = find_lesson(conn, bot_id, lesson_id)?;
     if lesson.status == "active" {
         return Ok(lesson);
+    }
+    if lesson.status == "pending" {
+        return approve_lesson(conn, user_id, actor, bot_id, lesson_id);
     }
 
     let now = now_ms();
@@ -1044,7 +1154,8 @@ mod tests {
         let bot_b = Actor::Bot(b.clone());
 
         let (v0, ov0) = versions(&conn, &a);
-        // Autonomous-first: Bot creates an active lesson; only dossier_version bumps.
+        // External web-scraped / study lessons created by a Bot MUST land as `pending`
+        // and MUST NOT bump dossier versions until explicitly approved by the owner!
         let l1 = create_lesson(
             &conn,
             "u1",
@@ -1062,12 +1173,35 @@ mod tests {
             },
         )
         .unwrap();
-        assert_eq!(l1.status, "active");
+        assert_eq!(l1.status, "pending");
         assert_eq!(l1.source_kind, "web");
         assert_eq!(l1.summary, "Enable PRAGMA journal_mode=WAL with [redacted]");
+        let (v_pending, ov_pending) = versions(&conn, &a);
+        assert_eq!((v_pending, ov_pending), (v0, ov0), "pending lesson must not bump dossier");
+
+        // Bot cannot spoof source_kind = 'owner' or approve its own pending lesson.
+        assert!(matches!(
+            create_lesson(
+                &conn,
+                "u1",
+                &bot_a,
+                &a,
+                &NewLesson { source_kind: Some("owner"), ..sample_lesson("sec", "Spoof", "nope") }
+            ),
+            Err(BotError::Forbidden(_))
+        ));
+        assert!(matches!(
+            approve_lesson(&conn, "u1", &bot_a, &a, &l1.id),
+            Err(BotError::Forbidden(_))
+        ));
+        // Pending lesson is excluded from dossier selection until owner approves.
+        assert!(select_dossier_lessons(&conn, &a, "sqlite WAL", 5, 350).unwrap().is_empty());
+
+        // Owner approves -> becomes active and bumps both dossier versions.
+        let l1 = approve_lesson(&conn, "u1", &Actor::Owner, &a, &l1.id).unwrap();
+        assert_eq!(l1.status, "active");
         let (v1, ov1) = versions(&conn, &a);
-        assert!(v1 > v0);
-        assert_eq!(ov1, ov0, "bot write must not bump dossier_others_version");
+        assert!(v1 > v0 && ov1 == v1, "owner approval bumps dossier versions");
 
         // Cross-bot access is forbidden; cross-user is 404.
         assert!(matches!(
@@ -1083,8 +1217,9 @@ mod tests {
         let score_before = l1.score;
         let detail = get_lesson(&conn, "u1", &bot_a, &a, &l1.id).unwrap();
         assert_eq!(detail.lesson.score, score_before);
-        assert_eq!(detail.events.len(), 1);
-        assert_eq!(detail.events[0].kind, "created");
+        assert_eq!(detail.events.len(), 2);
+        assert_eq!(detail.events[0].kind, "approved");
+        assert_eq!(detail.events[1].kind, "created");
 
         // Feedback updates counts, score, and events.
         let after_fb = feedback_lesson(
@@ -1104,7 +1239,7 @@ mod tests {
         let (v2, ov2) = versions(&conn, &a);
         assert!(v2 > v1 && ov2 == v2, "owner write bumps both dossier_version and dossier_others_version");
 
-        // Update lesson fields.
+        // Update lesson fields (bot edit bumps dossier_version only).
         let updated = update_lesson(
             &conn,
             "u1",
@@ -1120,6 +1255,8 @@ mod tests {
         .unwrap();
         assert_eq!(updated.title, "Use WAL + busy_timeout");
         assert_eq!(updated.source_url.as_deref(), Some("odk://draft/abc123"));
+        let (v3, ov3) = versions(&conn, &a);
+        assert!(v3 > v2 && ov3 == ov2, "bot write must not bump dossier_others_version");
 
         // Dismiss by Bot, then restore: Bot is forbidden, Owner succeeds.
         let dismissed = dismiss_lesson(&conn, "u1", &bot_a, &a, &l1.id, Some("outdated")).unwrap();
@@ -1138,14 +1275,14 @@ mod tests {
     }
 
     #[test]
-    fn supersedes_marks_old_lesson_and_rejects_other_bot() {
+    fn supersedes_marks_old_lesson_on_owner_approval_and_rejects_other_bot() {
         let conn = test_conn();
         let a = make_bot(&conn, "t1", "Alpha");
         let b = make_bot(&conn, "t2", "Beta");
         let bot_a = Actor::Bot(a.clone());
         let bot_b = Actor::Bot(b.clone());
 
-        let old = create_lesson(&conn, "u1", &bot_a, &a, &sample_lesson("deploy", "Old step", "run v1")).unwrap();
+        let old = create_lesson(&conn, "u1", &Actor::Owner, &a, &sample_lesson("deploy", "Old step", "run v1")).unwrap();
         // Bot B cannot supersede Bot A's lesson.
         assert!(matches!(
             create_lesson(
@@ -1158,6 +1295,7 @@ mod tests {
             Err(BotError::NotFound(_))
         ));
 
+        // Bot-proposed study replacement stays pending and leaves `old` active until owner approves.
         let replacement = create_lesson(
             &conn,
             "u1",
@@ -1166,7 +1304,13 @@ mod tests {
             &NewLesson { supersedes_id: Some(&old.id), ..sample_lesson("deploy", "New step", "run v2") },
         )
         .unwrap();
-        assert_eq!(replacement.status, "active");
+        assert_eq!(replacement.status, "pending");
+        assert_eq!(replacement.pending_supersedes_id.as_deref(), Some(old.id.as_str()));
+        assert_eq!(get_lesson(&conn, "u1", &bot_a, &a, &old.id).unwrap().lesson.status, "active");
+
+        let approved = approve_lesson(&conn, "u1", &Actor::Owner, &a, &replacement.id).unwrap();
+        assert_eq!(approved.status, "active");
+        assert_eq!(approved.pending_supersedes_id, None);
 
         let old_detail = get_lesson(&conn, "u1", &bot_a, &a, &old.id).unwrap();
         assert_eq!(old_detail.lesson.status, "superseded");
@@ -1176,7 +1320,7 @@ mod tests {
         let list = list_lessons(&conn, "u1", &bot_a, &a, &LessonFilter::default()).unwrap();
         assert_eq!(list.lessons.len(), 1);
         assert_eq!(list.lessons[0].id, replacement.id);
-        assert_eq!(list.counts, LessonCounts { active: 1, dismissed: 0, superseded: 1 });
+        assert_eq!(list.counts, LessonCounts { pending: 0, active: 1, dismissed: 0, superseded: 1 });
     }
 
     #[test]
@@ -1227,31 +1371,35 @@ mod tests {
         let a = make_bot(&conn, "t1", "Alpha");
         let bot_a = Actor::Bot(a.clone());
 
-        let low = create_lesson(&conn, "u1", &bot_a, &a, &sample_lesson("cache", "Low scored", "Should be excluded")).unwrap();
+        let low = create_lesson(&conn, "u1", &Actor::Owner, &a, &sample_lesson("cache", "Low scored", "Should be excluded")).unwrap();
         // Drive score below 0.2 via unhelpful feedback.
         for _ in 0..4 {
             feedback_lesson(&conn, "u1", &Actor::Owner, &a, &low.id, false, None, None).unwrap();
         }
-        let high = create_lesson(&conn, "u1", &bot_a, &a, &sample_lesson("deploy", "High score deploy", "Run cargo test")).unwrap();
+        let high = create_lesson(&conn, "u1", &Actor::Owner, &a, &sample_lesson("deploy", "High score deploy", "Run cargo test")).unwrap();
         feedback_lesson(&conn, "u1", &Actor::Owner, &a, &high.id, true, None, None).unwrap();
 
         let relevant = create_lesson(
             &conn,
             "u1",
-            &bot_a,
+            &Actor::Owner,
             &a,
             &sample_lesson("支付退款", "退款接口幂等校验", "所有退款回调都先检查幂等键"),
         )
         .unwrap();
 
-        let dismissed = create_lesson(&conn, "u1", &bot_a, &a, &sample_lesson("支付退款", "旧退款经验", "已废弃")).unwrap();
-        dismiss_lesson(&conn, "u1", &bot_a, &a, &dismissed.id, None).unwrap();
+        let dismissed = create_lesson(&conn, "u1", &Actor::Owner, &a, &sample_lesson("支付退款", "旧退款经验", "已废弃")).unwrap();
+        dismiss_lesson(&conn, "u1", &Actor::Owner, &a, &dismissed.id, None).unwrap();
+        // Pending study lesson must also be excluded from dossier selection!
+        let pending = create_lesson(&conn, "u1", &bot_a, &a, &sample_lesson("支付退款", "未审核经验", "不应该注入")).unwrap();
+        assert_eq!(pending.status, "pending");
 
         let picked = select_dossier_lessons(&conn, &a, "排查支付退款幂等超时", 5, 350).unwrap();
         let ids: Vec<&str> = picked.iter().map(|l| l.id.as_str()).collect();
         assert_eq!(ids, vec![relevant.id.as_str(), high.id.as_str()]);
         assert!(!ids.contains(&low.id.as_str()));
         assert!(!ids.contains(&dismissed.id.as_str()));
+        assert!(!ids.contains(&pending.id.as_str()));
 
         // Strict max_items and tiny budget caps.
         assert_eq!(select_dossier_lessons(&conn, &a, "", 1, 350).unwrap().len(), 1);
@@ -1264,11 +1412,11 @@ mod tests {
         let a = make_bot(&conn, "t1", "Alpha");
         let bot_a = Actor::Bot(a.clone());
 
-        let l1 = create_lesson(&conn, "u1", &bot_a, &a, &sample_lesson("sqlite", "SQLite migration safety", "Always check columns")).unwrap();
-        let l2 = create_lesson(&conn, "u1", &bot_a, &a, &sample_lesson("sqlite", "SQLite busy timeout", "Set 5000ms")).unwrap();
-        let l3 = create_lesson(&conn, "u1", &bot_a, &a, &sample_lesson("迁移", "数据库迁移加索引", "避免全表扫描")).unwrap();
-        let l4 = create_lesson(&conn, "u1", &bot_a, &a, &sample_lesson("sqlite", "SQLite WAL checkpoint", "Keep wal bounded")).unwrap();
-        let unrelated = create_lesson(&conn, "u1", &bot_a, &a, &sample_lesson("css", "Button border radius", "Use 8px")).unwrap();
+        let l1 = create_lesson(&conn, "u1", &Actor::Owner, &a, &sample_lesson("sqlite", "SQLite migration safety", "Always check columns")).unwrap();
+        let l2 = create_lesson(&conn, "u1", &Actor::Owner, &a, &sample_lesson("sqlite", "SQLite busy timeout", "Set 5000ms")).unwrap();
+        let l3 = create_lesson(&conn, "u1", &Actor::Owner, &a, &sample_lesson("迁移", "数据库迁移加索引", "避免全表扫描")).unwrap();
+        let l4 = create_lesson(&conn, "u1", &Actor::Owner, &a, &sample_lesson("sqlite", "SQLite WAL checkpoint", "Keep wal bounded")).unwrap();
+        let unrelated = create_lesson(&conn, "u1", &Actor::Owner, &a, &sample_lesson("css", "Button border radius", "Use 8px")).unwrap();
 
         // Matches 4 lessons (l1..l4), must cap at top 3.
         let hit_count = record_work_item_outcome(

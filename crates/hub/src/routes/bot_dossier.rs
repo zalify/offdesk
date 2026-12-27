@@ -20,6 +20,7 @@ use crate::db::bot_dossier::{
     self, AddMemoryOptions, Dossier, JournalRow, MemoryRow, RuleRow, ScopeRow, SessionScopeBinding,
     SoulRow, TeamRules,
 };
+use crate::db::bot_tidy::{self, TidyProposalRow};
 use crate::db::hot_cache;
 use crate::db::terminal_bots::{self, Actor, TERMINAL_ID_HEADER};
 use crate::AppState;
@@ -619,6 +620,53 @@ async fn bind_session_scope(
     Ok(Json(binding))
 }
 
+// --- tidy proposals -------------------------------------------------------------------------
+
+#[derive(Deserialize)]
+struct TidyProposalsQuery {
+    status: Option<String>,
+}
+
+async fn list_tidy_proposals(
+    State(state): State<AppState>,
+    auth_user: AuthUser,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Query(query): Query<TidyProposalsQuery>,
+) -> Result<Json<Vec<TidyProposalRow>>, ApiErr> {
+    let (conn, actor, bot_id, uid) = read_ctx(&state, &auth_user, &headers, &id)?;
+    let status = query.status.as_deref().map(str::trim).filter(|s| !s.is_empty());
+    Ok(Json(
+        bot_tidy::list_proposals(&conn, &uid, &actor, &bot_id, status).map_err(bot_err)?,
+    ))
+}
+
+async fn approve_tidy_proposal(
+    State(state): State<AppState>,
+    auth_user: AuthUser,
+    headers: HeaderMap,
+    Path((id, proposal_id)): Path<(String, String)>,
+) -> Result<Json<TidyProposalRow>, ApiErr> {
+    let (conn, actor, bot_id) = ctx(&state, &auth_user, &headers, &id)?;
+    Ok(Json(
+        bot_tidy::approve_proposal(&conn, &auth_user.user_id, &actor, &bot_id, &proposal_id)
+            .map_err(bot_err)?,
+    ))
+}
+
+async fn reject_tidy_proposal(
+    State(state): State<AppState>,
+    auth_user: AuthUser,
+    headers: HeaderMap,
+    Path((id, proposal_id)): Path<(String, String)>,
+) -> Result<Json<TidyProposalRow>, ApiErr> {
+    let (conn, actor, bot_id) = ctx(&state, &auth_user, &headers, &id)?;
+    Ok(Json(
+        bot_tidy::reject_proposal(&conn, &auth_user.user_id, &actor, &bot_id, &proposal_id)
+            .map_err(bot_err)?,
+    ))
+}
+
 // --- journal and dossier ------------------------------------------------------------------------
 
 #[derive(Deserialize)]
@@ -707,6 +755,15 @@ pub fn router() -> Router<AppState> {
         .route("/api/terminal-bots/{id}/memories/{memory_id}", get(get_memory).patch(patch_memory))
         .route("/api/terminal-bots/{id}/memories/{memory_id}/forget", post(forget_memory))
         .route("/api/terminal-bots/{id}/memories/{memory_id}/restore", post(restore_memory))
+        .route("/api/terminal-bots/{id}/tidy-proposals", get(list_tidy_proposals))
+        .route(
+            "/api/terminal-bots/{id}/tidy-proposals/{proposal_id}/approve",
+            post(approve_tidy_proposal),
+        )
+        .route(
+            "/api/terminal-bots/{id}/tidy-proposals/{proposal_id}/reject",
+            post(reject_tidy_proposal),
+        )
         .route("/api/terminal-bots/{id}/scopes", get(list_scopes).post(create_scope))
         .route("/api/terminal-bots/{id}/sessions/{terminal_id}/scope", put(bind_session_scope))
         .route("/api/terminal-bots/{id}/journal", get(list_journal))
@@ -800,20 +857,22 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn bot_proposes_apply_immediately_and_the_dossier_follows() {
+    async fn bot_proposals_stay_pending_until_owner_approves_and_dossier_follows() {
         let state = test_state();
         let a = adopt(&state, "t1", "Probe").await;
         let _b = adopt(&state, "t2", "Mate").await;
 
-        // The Bot adds a rule through `me/rules/propose`: active immediately; it still cannot
-        // call owner-only endpoints (PUT soul, POST rules, confirm, team-rules).
+        // The Bot proposes a rule through `me/rules/propose`: stays `proposed` until owner confirms;
+        // it still cannot call owner-only endpoints (PUT soul, POST rules, confirm, patch/delete rule, team-rules).
         let (s, rule) = call(&state, Method::POST, "/api/terminal-bots/me/rules/propose", Some("t1"), Some(json!({ "text": "run tests" }))).await;
         assert_eq!(s, StatusCode::CREATED, "{rule}");
-        assert_eq!(rule["status"], "active");
+        assert_eq!(rule["status"], "proposed");
         let rule_id = rule["id"].as_str().unwrap().to_string();
         let (s, _) = call(&state, Method::PUT, "/api/terminal-bots/me/soul", Some("t1"), Some(json!({ "text": "x" }))).await;
         assert_eq!(s, StatusCode::FORBIDDEN);
         let (s, _) = call(&state, Method::POST, &format!("/api/terminal-bots/me/rules/{rule_id}/confirm"), Some("t1"), None).await;
+        assert_eq!(s, StatusCode::FORBIDDEN);
+        let (s, _) = call(&state, Method::PATCH, &format!("/api/terminal-bots/me/rules/{rule_id}"), Some("t1"), Some(json!({ "text": "hack" }))).await;
         assert_eq!(s, StatusCode::FORBIDDEN);
         let (s, _) = call(&state, Method::POST, "/api/terminal-bots/me/rules", Some("t1"), Some(json!({ "text": "sneaky" }))).await;
         assert_eq!(s, StatusCode::FORBIDDEN);
@@ -828,7 +887,16 @@ mod tests {
         let (s, _) = call(&state, Method::POST, "/api/terminal-bots/me/rules/propose", Some("t-plain"), Some(json!({ "text": "x" }))).await;
         assert_eq!(s, StatusCode::BAD_REQUEST);
 
-        // The dossier (by terminal and by `me`) already includes the rule without owner confirmation.
+        // Before owner confirmation, the dossier does NOT include the proposed rule.
+        let (s, d_before) = call(&state, Method::GET, "/api/terminal-bots/by-terminal/t1/dossier", Some("t1"), None).await;
+        assert_eq!(s, StatusCode::OK, "{d_before}");
+        assert!(!d_before["text"].as_str().unwrap().contains("1. run tests"));
+
+        // Owner confirms the rule -> now active and rendered in the dossier!
+        let (s, confirmed) = call(&state, Method::POST, &format!("/api/terminal-bots/{a}/rules/{rule_id}/confirm"), None, None).await;
+        assert_eq!(s, StatusCode::OK, "{confirmed}");
+        assert_eq!(confirmed["status"], "active");
+
         let (s, d) = call(&state, Method::GET, "/api/terminal-bots/by-terminal/t1/dossier", Some("t1"), None).await;
         assert_eq!(s, StatusCode::OK, "{d}");
         assert_eq!(d["bot_id"], a);
@@ -839,16 +907,72 @@ mod tests {
         let (s, _) = call(&state, Method::GET, "/api/terminal-bots/by-terminal/t-plain/dossier", None, None).await;
         assert_eq!(s, StatusCode::NOT_FOUND);
 
-        // SOUL: Bot updates directly via propose; takes effect immediately without accept.
+        // SOUL: first-time bootstrap on blank SOUL initializes immediately; subsequent edits land
+        // as pending proposals until owner explicitly accepts!
         let (s, soul) = call(&state, Method::POST, "/api/terminal-bots/me/soul/propose", Some("t1"), Some(json!({ "text": "I am Probe" }))).await;
         assert_eq!((s, soul["text"].as_str(), soul["version"].as_i64()), (StatusCode::OK, Some("I am Probe"), Some(1)));
         assert!(soul["proposed_text"].is_null());
-        let (s, _) = call(&state, Method::POST, &format!("/api/terminal-bots/{a}/soul/accept"), None, None).await;
-        assert_eq!(s, StatusCode::CONFLICT, "nothing pending to accept");
+        let (s, soul2) = call(&state, Method::POST, "/api/terminal-bots/me/soul/propose", Some("t1"), Some(json!({ "text": "I am Probe v2" }))).await;
+        assert_eq!((s, soul2["text"].as_str(), soul2["version"].as_i64()), (StatusCode::OK, Some("I am Probe"), Some(1)));
+        assert_eq!(soul2["proposed_text"].as_str(), Some("I am Probe v2"));
+        let (s, accepted) = call(&state, Method::POST, &format!("/api/terminal-bots/{a}/soul/accept"), None, None).await;
+        assert_eq!((s, accepted["text"].as_str(), accepted["version"].as_i64()), (StatusCode::OK, Some("I am Probe v2"), Some(2)));
+        assert!(accepted["proposed_text"].is_null());
         // Over-long text is refused with the limit in the message.
         let (s, err) = call(&state, Method::PUT, &format!("/api/terminal-bots/{a}/soul"), None, Some(json!({ "text": "x".repeat(9000) }))).await;
         assert_eq!(s, StatusCode::BAD_REQUEST);
         assert!(err["error"].as_str().unwrap().contains("too long"));
+    }
+
+    #[tokio::test]
+    async fn tidy_proposals_rest_endpoints_enforce_owner_only_approval() {
+        let state = test_state();
+        let a = adopt(&state, "t1", "Probe").await;
+        let (s, m) = call(
+            &state,
+            Method::POST,
+            "/api/terminal-bots/me/memories",
+            Some("t1"),
+            Some(json!({ "topic": "deploy", "text": "May deploy on Sunday only" })),
+        )
+        .await;
+        assert_eq!(s, StatusCode::CREATED, "{m}");
+        let mid = m["id"].as_str().unwrap().to_string();
+
+        // Generate a pending tidy proposal via bot_tidy::propose_answer.
+        {
+            let conn = state.db.get().unwrap();
+            let bot = crate::db::terminal_bots::get_bot(&conn, "user-a", &a).unwrap().unwrap();
+            let ans = json!({
+                "ops": [{
+                    "op": "rewrite",
+                    "id": mid,
+                    "text": "Deploy on Sunday with approval",
+                    "reason": "clarify wording"
+                }]
+            })
+            .to_string();
+            crate::db::bot_tidy::propose_answer(&conn, &bot, None, &ans).unwrap();
+        }
+
+        let (s, list) = call(&state, Method::GET, &format!("/api/terminal-bots/{a}/tidy-proposals"), None, None).await;
+        assert_eq!(s, StatusCode::OK, "{list}");
+        assert_eq!(list.as_array().unwrap().len(), 1);
+        let pid = list[0]["id"].as_str().unwrap().to_string();
+        assert_eq!(list[0]["source_memories"][0]["text"], "May deploy on Sunday only");
+
+        // Bot cannot approve or reject its own tidy proposal.
+        let (s, _) = call(&state, Method::POST, &format!("/api/terminal-bots/me/tidy-proposals/{pid}/approve"), Some("t1"), None).await;
+        assert_eq!(s, StatusCode::FORBIDDEN);
+        let (s, _) = call(&state, Method::POST, &format!("/api/terminal-bots/me/tidy-proposals/{pid}/reject"), Some("t1"), None).await;
+        assert_eq!(s, StatusCode::FORBIDDEN);
+
+        // Owner approves -> active memory updates non-destructively.
+        let (s, approved) = call(&state, Method::POST, &format!("/api/terminal-bots/{a}/tidy-proposals/{pid}/approve"), None, None).await;
+        assert_eq!(s, StatusCode::OK, "{approved}");
+        assert_eq!(approved["status"], "approved");
+        let (_, mems) = call(&state, Method::GET, &format!("/api/terminal-bots/{a}/memories"), None, None).await;
+        assert_eq!(mems[0]["text"], "Deploy on Sunday with approval");
     }
 
     #[tokio::test]

@@ -1539,7 +1539,7 @@ mod tests {
     fn accept_and_reject_work_items_update_matching_bot_lessons() {
         let conn = test_conn();
         let worker = bot(&conn, "t1", "Worker");
-        let lesson = crate::db::bot_learning::create_lesson(
+        let pending = crate::db::bot_learning::create_lesson(
             &conn,
             "u1",
             &Actor::Bot(worker.clone()),
@@ -1556,6 +1556,16 @@ mod tests {
             },
         )
         .unwrap();
+        assert_eq!(pending.status, "pending");
+        let lesson = crate::db::bot_learning::approve_lesson(
+            &conn,
+            "u1",
+            &Actor::Owner,
+            &worker,
+            &pending.id,
+        )
+        .unwrap();
+        assert_eq!(lesson.status, "active");
         let initial_score = lesson.score;
 
         // Item 1: review -> accept triggers helpful feedback on the matching lesson.

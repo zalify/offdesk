@@ -3,7 +3,11 @@
 //!
 //! Rules: over-long input is refused with a clear error and never truncated;
 //! control characters and ANSI escape sequences are stripped; secrets matching a
-//! small set of patterns are replaced with `[redacted]` before anything is stored.
+//! small set of patterns are replaced with `[redacted]` before anything is stored,
+//! and dynamic Vault secrets can be scrubbed into `[REDACTED:<NAME>]` via
+//! [`redact_dynamic_secrets`].
+
+use base64::Engine as _;
 
 pub const MAX_TITLE: usize = 200;
 pub const MAX_BODY: usize = 20_000;
@@ -196,9 +200,161 @@ fn redact_pem(input: &str) -> String {
     out
 }
 
+/// Minimum length (in bytes) for a dynamic Vault secret to be eligible for scrubbing.
+pub const MIN_DYNAMIC_SECRET_LEN: usize = 8;
+
+/// Scrub any dynamic Vault secret values (`len >= 8`), plus their URL-encoded
+/// (percent-encoded uppercase/lowercase and form `+` space variants) and
+/// base64-encoded (`STANDARD`, `STANDARD_NO_PAD`, `URL_SAFE`, `URL_SAFE_NO_PAD`,
+/// plus trailing-newline base64) occurrences, replacing each match with
+/// `[REDACTED:<NAME>]`.
+///
+/// Uses a single-pass longest-match-first scan so longer secrets/encoded variants
+/// match before shorter substrings and inserted `[REDACTED:<NAME>]` markers are
+/// never re-scanned.
+pub fn redact_dynamic_secrets(text: &str, secrets: &[(&str, &str)]) -> String {
+    if text.is_empty() || secrets.is_empty() {
+        return text.to_string();
+    }
+
+    let mut needles: Vec<(String, String)> = Vec::new();
+    for &(raw_name, value) in secrets {
+        if value.len() < MIN_DYNAMIC_SECRET_LEN {
+            continue;
+        }
+        let placeholder = format_dynamic_placeholder(raw_name);
+        let mut variants = Vec::with_capacity(11);
+        variants.push(value.to_string());
+        variants.extend(url_encode_variants(value));
+        variants.extend(base64_variants(value));
+
+        for variant in variants {
+            if variant.len() >= MIN_DYNAMIC_SECRET_LEN
+                && !needles.iter().any(|(existing, _)| existing == &variant)
+            {
+                needles.push((variant, placeholder.clone()));
+            }
+        }
+    }
+
+    if needles.is_empty() {
+        return text.to_string();
+    }
+
+    // Match longer needles first so padded base64, trailing-newline base64, and
+    // longer secrets win over shorter prefixes/substrings.
+    needles.sort_by(|a, b| b.0.len().cmp(&a.0.len()));
+
+    let mut out = String::with_capacity(text.len());
+    let mut i = 0;
+    while i < text.len() {
+        let rest = &text[i..];
+        if let Some((needle, placeholder)) =
+            needles.iter().find(|(needle, _)| rest.starts_with(needle.as_str()))
+        {
+            out.push_str(placeholder);
+            i += needle.len();
+        } else {
+            let ch = rest.chars().next().expect("i < text.len()");
+            out.push(ch);
+            i += ch.len_utf8();
+        }
+    }
+    out
+}
+
+fn format_dynamic_placeholder(raw_name: &str) -> String {
+    let cleaned: String = raw_name
+        .trim()
+        .chars()
+        .filter(|c| !c.is_control() && *c != '[' && *c != ']')
+        .map(|c| if c.is_whitespace() { '_' } else { c })
+        .collect();
+    if cleaned.is_empty() {
+        "[REDACTED:SECRET]".to_string()
+    } else {
+        format!("[REDACTED:{cleaned}]")
+    }
+}
+
+fn lowercase_percent_hex(encoded: &str) -> String {
+    let bytes = encoded.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%'
+            && i + 2 < bytes.len()
+            && bytes[i + 1].is_ascii_hexdigit()
+            && bytes[i + 2].is_ascii_hexdigit()
+        {
+            out.push(b'%');
+            out.push(bytes[i + 1].to_ascii_lowercase());
+            out.push(bytes[i + 2].to_ascii_lowercase());
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).unwrap_or_else(|_| encoded.to_string())
+}
+
+fn url_encode_variants(value: &str) -> Vec<String> {
+    let upper = urlencoding::encode(value).into_owned();
+    let mut out = Vec::new();
+    if upper != value {
+        out.push(upper.clone());
+        let lower_hex = lowercase_percent_hex(&upper);
+        if lower_hex != upper {
+            out.push(lower_hex);
+        }
+        if upper.contains("%20") {
+            let plus = upper.replace("%20", "+");
+            out.push(plus.clone());
+            let plus_lower = lowercase_percent_hex(&plus);
+            if plus_lower != plus {
+                out.push(plus_lower);
+            }
+        }
+    }
+    out
+}
+
+fn base64_variants(value: &str) -> Vec<String> {
+    let bytes = value.as_bytes();
+    let with_nl = format!("{value}\n");
+    let nl_bytes = with_nl.as_bytes();
+    vec![
+        base64::engine::general_purpose::STANDARD.encode(bytes),
+        base64::engine::general_purpose::STANDARD_NO_PAD.encode(bytes),
+        base64::engine::general_purpose::URL_SAFE.encode(bytes),
+        base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes),
+        base64::engine::general_purpose::STANDARD.encode(nl_bytes),
+        base64::engine::general_purpose::URL_SAFE.encode(nl_bytes),
+    ]
+}
+
+/// Scrub dynamic Vault secrets first (preserving `[REDACTED:<NAME>]` labels),
+/// then apply static pattern/PEM redaction (`[redacted]`).
+pub fn redact_all_secrets(input: &str, dynamic_secrets: &[(&str, &str)]) -> String {
+    let after_dynamic = redact_dynamic_secrets(input, dynamic_secrets);
+    redact_secrets(&after_dynamic)
+}
+
 /// Full pipeline for free text: strip control/ANSI, redact secrets, trim.
 pub fn clean_text(input: &str, multiline: bool) -> String {
     redact_secrets(&strip_control(input, multiline)).trim().to_string()
+}
+
+/// Full pipeline for free text with dynamic Vault secret scrubbing.
+pub fn clean_text_with_secrets(
+    input: &str,
+    multiline: bool,
+    dynamic_secrets: &[(&str, &str)],
+) -> String {
+    redact_all_secrets(&strip_control(input, multiline), dynamic_secrets)
+        .trim()
+        .to_string()
 }
 
 /// Same without redaction (names, roles, handles).
@@ -289,5 +445,51 @@ mod tests {
         assert!(err.contains("201"));
         // Characters, not bytes.
         assert!(check_len("name", &"字".repeat(MAX_NAME), MAX_NAME).is_ok());
+    }
+
+    #[test]
+    fn redact_dynamic_secrets_scrubs_raw_url_encoded_and_base64_variants() {
+        let raw_secret = "p@ss/w0rd+val 99";
+        let url_upper = urlencoding::encode(raw_secret).into_owned();
+        let url_lower = lowercase_percent_hex(&url_upper);
+        let url_plus = url_upper.replace("%20", "+");
+        let b64_std = base64::engine::general_purpose::STANDARD.encode(raw_secret.as_bytes());
+        let b64_nopad =
+            base64::engine::general_purpose::STANDARD_NO_PAD.encode(raw_secret.as_bytes());
+        let b64_url = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(raw_secret.as_bytes());
+        let b64_nl =
+            base64::engine::general_purpose::STANDARD.encode(format!("{raw_secret}\n").as_bytes());
+
+        let text = format!(
+            "raw={raw_secret} u1={url_upper} u2={url_lower} u3={url_plus} b1={b64_std} b2={b64_nopad} b3={b64_url} b4={b64_nl}"
+        );
+        let redacted = redact_dynamic_secrets(&text, &[("DB_PASS", raw_secret)]);
+        assert_eq!(
+            redacted,
+            "raw=[REDACTED:DB_PASS] u1=[REDACTED:DB_PASS] u2=[REDACTED:DB_PASS] u3=[REDACTED:DB_PASS] b1=[REDACTED:DB_PASS] b2=[REDACTED:DB_PASS] b3=[REDACTED:DB_PASS] b4=[REDACTED:DB_PASS]"
+        );
+    }
+
+    #[test]
+    fn redact_dynamic_secrets_ignores_short_values_and_matches_longest_first() {
+        let secrets = [
+            ("SHORT", "1234567"),
+            ("BASE", "alpha_secret"),
+            ("EXTENDED", "alpha_secret_extra"),
+            ("COLLIDE", "REDACTED"),
+        ];
+        let text = "keep 1234567, scrub alpha_secret_extra and alpha_secret and REDACTED";
+        let out = redact_dynamic_secrets(text, &secrets);
+        assert_eq!(
+            out,
+            "keep 1234567, scrub [REDACTED:EXTENDED] and [REDACTED:BASE] and [REDACTED:COLLIDE]"
+        );
+    }
+
+    #[test]
+    fn clean_text_with_secrets_combines_dynamic_and_static_redaction() {
+        let raw = "  \u{1b}[31mdyn=customVaultToken99 static=sk-abcdefghijklmnop1234\u{1b}[0m \n";
+        let out = clean_text_with_secrets(raw, true, &[("CUSTOM_API", "customVaultToken99")]);
+        assert_eq!(out, "dyn=[REDACTED:CUSTOM_API] static=[redacted]");
     }
 }

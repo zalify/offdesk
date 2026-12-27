@@ -523,10 +523,14 @@ pub fn last_event_seq(conn: &Connection, id: &str) -> rusqlite::Result<Option<u6
     }
 }
 
-/// Deletes the session together with its events and seen markers.
+/// Deletes the session together with its events, decisions, and seen markers.
 pub fn delete_session(conn: &Connection, id: &str) -> rusqlite::Result<()> {
     conn.execute(
         "DELETE FROM agent_session_events WHERE session_id = ?1",
+        params![id],
+    )?;
+    conn.execute(
+        "DELETE FROM session_decisions WHERE session_id = ?1",
         params![id],
     )?;
     conn.execute(
@@ -535,6 +539,111 @@ pub fn delete_session(conn: &Connection, id: &str) -> rusqlite::Result<()> {
     )?;
     conn.execute("DELETE FROM agent_sessions WHERE id = ?1", params![id])?;
     Ok(())
+}
+
+/// A durable 3-part pre-compaction decision record (Ch 12: Decided / Why / Tried).
+/// Re-injected verbatim across session recoveries and compactions — never re-summarized.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct SessionDecisionRow {
+    pub id: String,
+    pub session_id: String,
+    pub decided: String,
+    pub why: String,
+    pub tried: String,
+    pub source_seq: i64,
+    pub created_at: String,
+}
+
+/// Persist a 3-part decision record (`decided`, `why`, `tried`) for `session_id`.
+pub fn record_session_decision(
+    conn: &Connection,
+    session_id: &str,
+    decided: &str,
+    why: &str,
+    tried: &str,
+    source_seq: i64,
+) -> rusqlite::Result<SessionDecisionRow> {
+    let row = SessionDecisionRow {
+        id: uuid::Uuid::new_v4().to_string(),
+        session_id: session_id.to_string(),
+        decided: decided.trim().to_string(),
+        why: why.trim().to_string(),
+        tried: tried.trim().to_string(),
+        source_seq,
+        created_at: chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+    };
+    let tx = WriteTx::begin(conn)?;
+    tx.execute(
+        "INSERT INTO session_decisions
+            (id, session_id, decided, why, tried, source_seq, created_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        params![
+            row.id,
+            row.session_id,
+            row.decided,
+            row.why,
+            row.tried,
+            row.source_seq,
+            row.created_at,
+        ],
+    )?;
+    tx.commit()?;
+    Ok(row)
+}
+
+/// Return up to `limit` most recent recorded decisions for `session_id`,
+/// ordered chronologically (oldest first).
+pub fn list_session_decisions(
+    conn: &Connection,
+    session_id: &str,
+    limit: usize,
+) -> rusqlite::Result<Vec<SessionDecisionRow>> {
+    if limit == 0 {
+        return Ok(Vec::new());
+    }
+    let mut stmt = conn.prepare(
+        "SELECT id, session_id, decided, why, tried, source_seq, created_at
+         FROM (
+             SELECT id, session_id, decided, why, tried, source_seq, created_at, rowid AS _rid
+             FROM session_decisions
+             WHERE session_id = ?1
+             ORDER BY created_at DESC, _rid DESC
+             LIMIT ?2
+         )
+         ORDER BY created_at ASC, _rid ASC",
+    )?;
+    let rows = stmt.query_map(params![session_id, limit as i64], |row| {
+        Ok(SessionDecisionRow {
+            id: row.get(0)?,
+            session_id: row.get(1)?,
+            decided: row.get(2)?,
+            why: row.get(3)?,
+            tried: row.get(4)?,
+            source_seq: row.get(5)?,
+            created_at: row.get(6)?,
+        })
+    })?;
+    rows.collect()
+}
+
+fn format_session_decisions_block(decisions: &[SessionDecisionRow]) -> String {
+    let mut out = String::from("[Recorded Decisions — Preserve Verbatim]\n");
+    for d in decisions {
+        out.push_str("- Decided: ");
+        out.push_str(&d.decided);
+        out.push('\n');
+        out.push_str("  Why: ");
+        out.push_str(&d.why);
+        out.push('\n');
+        out.push_str("  Tried: ");
+        if d.tried.is_empty() {
+            out.push_str("(none)");
+        } else {
+            out.push_str(&d.tried);
+        }
+        out.push('\n');
+    }
+    out
 }
 
 /// Error message persisted into `agent_session_events` when an in-flight
@@ -1036,8 +1145,13 @@ fn truncate_chars(text: &str, max_chars: usize) -> String {
 /// from durable `agent_session_events`, along with the `max_seq` watermark
 /// (`sent_up_to_seq`, captured BEFORE dispatch).
 ///
-/// Returns `Ok(None)` when `max_chars == 0` or the session has no meaningful
-/// durable history to replay.
+/// Any recorded `session_decisions` for `session_id` are ALWAYS injected
+/// verbatim at the top of the recovery block (`[Recorded Decisions — Preserve Verbatim]`)
+/// before the rolling turn tail, and are never re-summarized or truncated away
+/// by long chat history.
+///
+/// Returns `Ok(None)` when `max_chars == 0` or the session has neither recorded
+/// decisions nor meaningful durable history to replay.
 pub fn build_lost_session_replay_context(
     conn: &Connection,
     session_id: &str,
@@ -1048,6 +1162,9 @@ pub fn build_lost_session_replay_context(
     }
 
     const REPLAY_SCAN_LIMIT: i64 = 2000;
+    const REPLAY_DECISIONS_LIMIT: usize = 100;
+    let decisions = list_session_decisions(conn, session_id, REPLAY_DECISIONS_LIMIT)?;
+
     let mut rows: Vec<(u64, String)> = {
         let mut stmt = conn.prepare(
             "SELECT seq, event_json FROM agent_session_events
@@ -1060,11 +1177,20 @@ pub fn build_lost_session_replay_context(
         })?;
         mapped.collect::<rusqlite::Result<Vec<_>>>()?
     };
-    if rows.is_empty() {
+    if rows.is_empty() && decisions.is_empty() {
         return Ok(None);
     }
 
-    let max_seq = rows[0].0;
+    let max_seq = rows
+        .first()
+        .map(|(seq, _)| *seq)
+        .unwrap_or_else(|| {
+            decisions
+                .iter()
+                .map(|d| d.source_seq.max(0) as u64)
+                .max()
+                .unwrap_or(0)
+        });
     rows.reverse();
 
     struct ToolEntryMeta {
@@ -1213,7 +1339,7 @@ pub fn build_lost_session_replay_context(
     }
     flush_assistant(&mut assistant_buf, &mut entries);
 
-    if entries.is_empty() {
+    if entries.is_empty() && decisions.is_empty() {
         return Ok(None);
     }
 
@@ -1222,12 +1348,58 @@ pub fn build_lost_session_replay_context(
          A fresh provider session was started after the previous session could not be resumed. \
          Use this durable history to continue without repeating completed work:\n\n"
     );
-    let header_chars = header.chars().count();
-    if header_chars >= max_chars {
-        return Ok(Some((truncate_chars(&header, max_chars), max_seq)));
+
+    if decisions.is_empty() {
+        let header_chars = header.chars().count();
+        if header_chars >= max_chars {
+            return Ok(Some((truncate_chars(&header, max_chars), max_seq)));
+        }
+
+        let budget = max_chars - header_chars;
+        let mut picked: Vec<String> = Vec::new();
+        let mut used = 0usize;
+        for entry in entries.iter().rev() {
+            let entry_chars = entry.chars().count();
+            let extra = if picked.is_empty() {
+                entry_chars
+            } else {
+                entry_chars + 1
+            };
+            if used + extra > budget {
+                if picked.is_empty() {
+                    picked.push(truncate_chars(entry, budget));
+                }
+                break;
+            }
+            used += extra;
+            picked.push(entry.clone());
+        }
+        picked.reverse();
+
+        let mut out = header;
+        out.push_str(&picked.join("\n"));
+        return Ok(Some((out, max_seq)));
     }
 
-    let budget = max_chars - header_chars;
+    // Recorded decisions are ALWAYS preserved verbatim at the top before the
+    // rolling turn tail, even when chat history exceeds `max_chars`.
+    let decisions_block = format_session_decisions_block(&decisions);
+    if entries.is_empty() {
+        let mut out = header;
+        out.push_str(decisions_block.trim_end());
+        return Ok(Some((out, max_seq)));
+    }
+
+    let mut prefix = header;
+    prefix.push_str(&decisions_block);
+    prefix.push('\n');
+
+    let prefix_chars = prefix.chars().count();
+    let tail_budget = max_chars.saturating_sub(prefix_chars);
+    if tail_budget == 0 {
+        return Ok(Some((prefix.trim_end().to_string(), max_seq)));
+    }
+
     let mut picked: Vec<String> = Vec::new();
     let mut used = 0usize;
     for entry in entries.iter().rev() {
@@ -1237,9 +1409,9 @@ pub fn build_lost_session_replay_context(
         } else {
             entry_chars + 1
         };
-        if used + extra > budget {
+        if used + extra > tail_budget {
             if picked.is_empty() {
-                picked.push(truncate_chars(entry, budget));
+                picked.push(truncate_chars(entry, tail_budget));
             }
             break;
         }
@@ -1248,9 +1420,8 @@ pub fn build_lost_session_replay_context(
     }
     picked.reverse();
 
-    let mut out = header;
-    out.push_str(&picked.join("\n"));
-    Ok(Some((out, max_seq)))
+    prefix.push_str(&picked.join("\n"));
+    Ok(Some((prefix, max_seq)))
 }
 
 /// One page of the session's event log: (seq, event_json) pairs with
@@ -2135,5 +2306,148 @@ mod tests {
             .expect("s-idle disconnected");
         assert!(idle.interrupted_event.is_none());
         assert_eq!(events_page(&conn, "s-idle", 0, 10).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn session_decisions_migration_is_idempotent_and_round_trips() {
+        let conn = test_db();
+        // Re-running init_db must succeed cleanly without clobbering existing rows.
+        crate::db::init_db(&conn).unwrap();
+        insert_test_session(&conn, "s-dec");
+
+        let d1 = record_session_decision(
+            &conn,
+            "s-dec",
+            "Query export table 1 month at a time",
+            "Database kills connections after 60s",
+            "1-year query and 120s client timeout both failed",
+            12,
+        )
+        .unwrap();
+        let d2 = record_session_decision(
+            &conn,
+            "s-dec",
+            "Never restart payments worker automatically",
+            "In-flight settlements can double-charge on abrupt restart",
+            "",
+            25,
+        )
+        .unwrap();
+
+        // Idempotent migration after rows exist.
+        crate::db::init_db(&conn).unwrap();
+
+        let all = list_session_decisions(&conn, "s-dec", 10).unwrap();
+        assert_eq!(all.len(), 2);
+        assert_eq!(all[0], d1);
+        assert_eq!(all[1], d2);
+
+        // Limit keeps the most recent N in chronological order.
+        let latest_one = list_session_decisions(&conn, "s-dec", 1).unwrap();
+        assert_eq!(latest_one, vec![d2.clone()]);
+        assert!(list_session_decisions(&conn, "s-dec", 0).unwrap().is_empty());
+
+        // Deleting the session cleans up its decisions as well.
+        delete_session(&conn, "s-dec").unwrap();
+        assert!(list_session_decisions(&conn, "s-dec", 10).unwrap().is_empty());
+    }
+
+    #[test]
+    fn replay_context_always_injects_decisions_verbatim_ahead_of_long_history() {
+        let conn = test_db();
+        insert_test_session(&conn, "s-dec-replay");
+
+        record_session_decision(
+            &conn,
+            "s-dec-replay",
+            "Batch exports in 1-month slices",
+            "Gateway hard-closes connections at 60s",
+            "1-year range timed out; 120s timeout still killed by gateway",
+            3,
+        )
+        .unwrap();
+        record_session_decision(
+            &conn,
+            "s-dec-replay",
+            "Keep staging flag disabled on weekends",
+            "On-call rotation does not cover staging alerts",
+            "Tried auto-enable once and paged team at 03:00",
+            9,
+        )
+        .unwrap();
+
+        // Append lots of long turns that vastly exceed `max_chars`.
+        for i in 1..=30u64 {
+            let user_ev = offdesk_protocol::AgentEvent::UserMessage {
+                text: format!("Turn {i}: {}", "verbose-history ".repeat(40)),
+            };
+            let reply_ev = offdesk_protocol::AgentEvent::AgentMessageChunk {
+                text: format!("Reply {i}: {}", "long-analysis ".repeat(40)),
+            };
+            append_event_tx(
+                &conn,
+                "s-dec-replay",
+                None,
+                "user_message",
+                &serde_json::to_string(&user_ev).unwrap(),
+                None,
+            )
+            .unwrap();
+            append_event_tx(
+                &conn,
+                "s-dec-replay",
+                None,
+                "agent_message_chunk",
+                &serde_json::to_string(&reply_ev).unwrap(),
+                None,
+            )
+            .unwrap();
+            append_event_tx(
+                &conn,
+                "s-dec-replay",
+                None,
+                "turn_ended",
+                r#"{"type":"turn_ended","stop_reason":"end_turn"}"#,
+                None,
+            )
+            .unwrap();
+        }
+
+        // Case 1: max_chars allows decisions + tail; decisions appear verbatim BEFORE tail.
+        let (ctx, watermark) = build_lost_session_replay_context(&conn, "s-dec-replay", 900)
+            .unwrap()
+            .expect("replay context with decisions");
+        assert_eq!(watermark, 90);
+        let expected_block = concat!(
+            "[Recorded Decisions — Preserve Verbatim]\n",
+            "- Decided: Batch exports in 1-month slices\n",
+            "  Why: Gateway hard-closes connections at 60s\n",
+            "  Tried: 1-year range timed out; 120s timeout still killed by gateway\n",
+            "- Decided: Keep staging flag disabled on weekends\n",
+            "  Why: On-call rotation does not cover staging alerts\n",
+            "  Tried: Tried auto-enable once and paged team at 03:00\n",
+        );
+        let dec_pos = ctx
+            .find(expected_block)
+            .expect("verbatim decisions block must be preserved intact");
+        let tail_pos = ctx
+            .find("[Assistant]: Reply 30:")
+            .expect("recent turn tail should follow decisions");
+        assert!(
+            dec_pos < tail_pos,
+            "recorded decisions must appear before rolling turn tail"
+        );
+
+        // Case 2: even when max_chars is tighter than the decisions block itself,
+        // recorded decisions are NEVER truncated away by long chat history.
+        let (tight_ctx, tight_wm) = build_lost_session_replay_context(&conn, "s-dec-replay", 200)
+            .unwrap()
+            .expect("tight replay context still preserves decisions");
+        assert_eq!(tight_wm, 90);
+        assert!(
+            tight_ctx.contains(expected_block.trim_end()),
+            "decisions must never be truncated away even under tiny max_chars: {tight_ctx}"
+        );
+        assert!(!tight_ctx.contains("Turn 1:"));
     }
 }

@@ -1725,7 +1725,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_tidy_result_from_the_node_is_applied() {
+    async fn a_tidy_result_from_the_node_creates_pending_proposal_until_owner_approves() {
         let (mut f, bot_id, _) = routine_fixture(true).await;
         let memory = {
             let conn = f.manager.db.get().unwrap();
@@ -1743,8 +1743,16 @@ mod tests {
         let run = run_of(&f, &routine);
         assert_eq!(run.status, "done", "{:?}", run.result);
         let conn = f.manager.db.get().unwrap();
-        let live = crate::db::bot_dossier::list_memories(&conn, "u1", &Actor::Owner, &bot_id, false, None).unwrap();
-        assert_eq!(live[0].text, "deploy to the NAS");
+        // Active memory remains untouched until the owner explicitly approves the tidy proposal.
+        let live_before = crate::db::bot_dossier::list_memories(&conn, "u1", &Actor::Owner, &bot_id, false, None).unwrap();
+        assert_eq!(live_before[0].text, "use the NAS");
+        let proposals = crate::db::bot_tidy::list_proposals(&conn, "u1", &Actor::Owner, &bot_id, Some("pending")).unwrap();
+        assert_eq!(proposals.len(), 1);
+        assert_eq!(proposals[0].source_memories[0].text, "use the NAS");
+
+        crate::db::bot_tidy::approve_proposal(&conn, "u1", &Actor::Owner, &bot_id, &proposals[0].id).unwrap();
+        let live_after = crate::db::bot_dossier::list_memories(&conn, "u1", &Actor::Owner, &bot_id, false, None).unwrap();
+        assert_eq!(live_after[0].text, "deploy to the NAS");
     }
 
     #[tokio::test]
@@ -1772,21 +1780,35 @@ mod tests {
 
         let run = run_of(&f, &routine);
         assert_eq!(run.status, "done", "{:?}", run.result);
-        assert!(run.result.as_deref().unwrap().contains("新增 1 条经验"), "{:?}", run.result);
+        assert!(run.result.as_deref().unwrap().contains("新增 1 条待审核经验"), "{:?}", run.result);
 
         let conn = f.manager.db.get().unwrap();
-        let list = crate::db::bot_learning::list_lessons(
+        let pending = crate::db::bot_learning::list_lessons(
             &conn,
             "u1",
             &Actor::Owner,
             &bot_id,
-            &crate::db::bot_learning::LessonFilter::default(),
+            &crate::db::bot_learning::LessonFilter {
+                status: Some("pending"),
+                ..Default::default()
+            },
         )
         .unwrap();
-        assert_eq!(list.lessons.len(), 1);
-        assert_eq!(list.lessons[0].topic, "axum");
-        assert_eq!(list.lessons[0].title, "消费 body 的提取器必须放最后");
-        assert_eq!(list.lessons[0].status, "active");
+        assert_eq!(pending.lessons.len(), 1);
+        assert_eq!(pending.lessons[0].topic, "axum");
+        assert_eq!(pending.lessons[0].title, "消费 body 的提取器必须放最后");
+        assert_eq!(pending.lessons[0].status, "pending");
+        assert_eq!(pending.lessons[0].source_kind, "study");
+
+        let approved = crate::db::bot_learning::approve_lesson(
+            &conn,
+            "u1",
+            &Actor::Owner,
+            &bot_id,
+            &pending.lessons[0].id,
+        )
+        .unwrap();
+        assert_eq!(approved.status, "active");
     }
 
     #[tokio::test]

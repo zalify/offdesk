@@ -199,6 +199,19 @@ async fn dismiss_lesson(
     ))
 }
 
+async fn approve_lesson(
+    State(state): State<AppState>,
+    auth_user: AuthUser,
+    headers: HeaderMap,
+    Path((id, lesson_id)): Path<(String, String)>,
+) -> Result<Json<LessonRow>, ApiErr> {
+    let (conn, actor, bot_id) = ctx(&state, &auth_user, &headers, &id)?;
+    Ok(Json(
+        bot_learning::approve_lesson(&conn, &auth_user.user_id, &actor, &bot_id, &lesson_id)
+            .map_err(bot_err)?,
+    ))
+}
+
 async fn restore_lesson(
     State(state): State<AppState>,
     auth_user: AuthUser,
@@ -216,6 +229,7 @@ pub fn router() -> Router<AppState> {
     Router::new()
         .route("/api/terminal-bots/{id}/lessons", get(list_lessons).post(create_lesson))
         .route("/api/terminal-bots/{id}/lessons/{lesson_id}", get(get_lesson).patch(patch_lesson))
+        .route("/api/terminal-bots/{id}/lessons/{lesson_id}/approve", post(approve_lesson))
         .route("/api/terminal-bots/{id}/lessons/{lesson_id}/feedback", post(feedback_lesson))
         .route("/api/terminal-bots/{id}/lessons/{lesson_id}/dismiss", post(dismiss_lesson))
         .route("/api/terminal-bots/{id}/lessons/{lesson_id}/restore", post(restore_lesson))
@@ -335,7 +349,7 @@ mod tests {
         let bot_a = adopt(&state, "t1", "Learner").await;
         let _bot_b = adopt(&state, "t2", "Peer").await;
 
-        // Bot creates a lesson via `me`.
+        // Bot creates a web lesson via `me`: MUST land as `pending` until owner approves!
         let (s, created) = call(
             &state,
             Method::POST,
@@ -353,8 +367,34 @@ mod tests {
         )
         .await;
         assert_eq!(s, StatusCode::CREATED, "{created}");
-        assert_eq!(created["status"], "active");
+        assert_eq!(created["status"], "pending");
         let lesson_id = created["id"].as_str().unwrap().to_string();
+
+        // Pending lesson does NOT enter dossier before owner approval, and Bot cannot self-approve.
+        let (s, _) = call(
+            &state,
+            Method::POST,
+            &format!("/api/terminal-bots/me/lessons/{lesson_id}/approve"),
+            Some("t1"),
+            None,
+        )
+        .await;
+        assert_eq!(s, StatusCode::FORBIDDEN);
+        let (s, dossier_before) = call(&state, Method::GET, "/api/terminal-bots/me/dossier", Some("t1"), None).await;
+        assert_eq!(s, StatusCode::OK, "{dossier_before}");
+        assert!(!dossier_before["text"].as_str().unwrap().contains("Prefer borrowing over cloning"));
+
+        // Owner approves -> now active!
+        let (s, approved) = call(
+            &state,
+            Method::POST,
+            &format!("/api/terminal-bots/{bot_a}/lessons/{lesson_id}/approve"),
+            None,
+            None,
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK, "{approved}");
+        assert_eq!(approved["status"], "active");
 
         // Peer bot cannot read Bot A's lessons; another user gets 404.
         let (s, _) = call(&state, Method::GET, &format!("/api/terminal-bots/{bot_a}/lessons"), Some("t2"), None).await;
@@ -375,7 +415,7 @@ mod tests {
         assert_eq!(listed["lessons"].as_array().unwrap().len(), 1);
         assert_eq!(listed["counts"]["active"], 1);
 
-        // Detail returns lesson + events.
+        // Detail returns lesson + events (created + approved).
         let (s, detail) = call(
             &state,
             Method::GET,
@@ -386,7 +426,7 @@ mod tests {
         .await;
         assert_eq!(s, StatusCode::OK, "{detail}");
         assert_eq!(detail["lesson"]["id"], lesson_id);
-        assert_eq!(detail["events"].as_array().unwrap().len(), 1);
+        assert_eq!(detail["events"].as_array().unwrap().len(), 2);
 
         // Patch lesson.
         let (s, patched) = call(

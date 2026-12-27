@@ -17,8 +17,9 @@ use axum::{
 use super::bot_dossier::ctx;
 use super::terminal_bots::{actor_from_headers, bot_err, db_err, ApiErr};
 use crate::auth::AuthUser;
-use crate::db::bot_routines::{self, RoutineInput, RoutinePatch, RoutineRow, RunRow};
+use crate::db::bot_routines::{self, OverdueRoutine, RoutineInput, RoutinePatch, RoutineRow, RunRow};
 use crate::db::now_ms;
+use crate::db::terminal_bots::Actor;
 use crate::AppState;
 
 async fn list_routines(
@@ -105,9 +106,26 @@ async fn list_runs(
     Ok(Json(bot_routines::list_runs(&conn, &auth_user.user_id, &actor, &id).map_err(bot_err)?))
 }
 
+async fn list_overdue_routines(
+    State(state): State<AppState>,
+    auth_user: AuthUser,
+    headers: HeaderMap,
+) -> Result<Json<Vec<OverdueRoutine>>, ApiErr> {
+    let conn = state.db.get().map_err(db_err)?;
+    let actor = actor_from_headers(&conn, &auth_user.user_id, &headers)?;
+    let mut overdue =
+        bot_routines::find_overdue_enabled_routines(&conn, Some(&auth_user.user_id), now_ms())
+            .map_err(db_err)?;
+    if let Actor::Bot(own_bot_id) = actor {
+        overdue.retain(|o| o.bot_id == own_bot_id);
+    }
+    Ok(Json(overdue))
+}
+
 pub fn router() -> Router<AppState> {
     Router::new()
         .route("/api/terminal-bots/{id}/routines", get(list_routines).post(create_routine))
+        .route("/api/bot-routines/overdue", get(list_overdue_routines))
         .route("/api/bot-routines/{id}", patch(patch_routine).delete(delete_routine))
         .route("/api/bot-routines/{id}/run", post(run_routine))
         .route("/api/bot-routines/{id}/runs", get(list_runs))
@@ -303,5 +321,39 @@ mod tests {
         }
         let (s, _) = call_as(&state, "user-b", Method::POST, &format!("/api/terminal-bots/{a}/routines"), None, Some(remind_body())).await;
         assert_eq!(s, StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn overdue_routines_endpoint_returns_scoped_stale_routines() {
+        let state = test_state();
+        let a = adopt(&state, "t1", "Probe").await;
+        let b = adopt(&state, "t2", "Mate").await;
+        let (_, r_a) = call(&state, Method::POST, &format!("/api/terminal-bots/{a}/routines"), None, Some(remind_body())).await;
+        let (_, r_b) = call(&state, Method::POST, &format!("/api/terminal-bots/{b}/routines"), None, Some(remind_body())).await;
+        let id_a = r_a["id"].as_str().unwrap().to_string();
+        let id_b = r_b["id"].as_str().unwrap().to_string();
+
+        // Backdate `armed_at` on r_a by > 7 days so it is clearly overdue (> 2x cadence).
+        {
+            let conn = state.db.get().unwrap();
+            let old = crate::db::now_ms() - 8 * 86_400_000;
+            conn.execute("UPDATE bot_routines SET armed_at = ?2 WHERE id = ?1", rusqlite::params![id_a, old]).unwrap();
+        }
+
+        // Owner sees r_a as overdue (r_b is fresh).
+        let (s, list) = call(&state, Method::GET, "/api/bot-routines/overdue", None, None).await;
+        assert_eq!(s, StatusCode::OK, "{list}");
+        let arr = list.as_array().unwrap();
+        assert_eq!(arr.len(), 1);
+        assert_eq!(arr[0]["routine_id"], id_a);
+
+        // Bot t1 sees its own overdue routine; Bot t2 sees empty; user-b sees empty.
+        let (s, t1_list) = call(&state, Method::GET, "/api/bot-routines/overdue", Some("t1"), None).await;
+        assert_eq!((s, t1_list.as_array().map(Vec::len)), (StatusCode::OK, Some(1)));
+        let (s, t2_list) = call(&state, Method::GET, "/api/bot-routines/overdue", Some("t2"), None).await;
+        assert_eq!((s, t2_list.as_array().map(Vec::len)), (StatusCode::OK, Some(0)));
+        let (s, u2_list) = call_as(&state, "user-b", Method::GET, "/api/bot-routines/overdue", None, None).await;
+        assert_eq!((s, u2_list.as_array().map(Vec::len)), (StatusCode::OK, Some(0)));
+        let _ = id_b;
     }
 }

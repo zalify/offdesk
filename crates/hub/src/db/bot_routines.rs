@@ -45,6 +45,53 @@ const MAX_UTC_OFFSET_MINUTES: i64 = 14 * 60;
 pub const STALE_RUN_MS: i64 = 11 * 60 * 1000;
 /// `last_result` keeps only the start of a long patrol answer; the run row has all of it.
 const LAST_RESULT_CHARS: usize = 300;
+/// Default consecutive failed runs before the circuit breaker auto-pauses a routine (Ch 30).
+pub const DEFAULT_FAILURE_TRIP: i64 = 3;
+/// Default rolling-24h cap on unattended LLM runs (`patrol`/`study`/`tidy`) per Bot (Ch 30).
+pub const DEFAULT_MAX_UNATTENDED_RUNS_24H: i64 = 48;
+/// Environment variable overriding `DEFAULT_FAILURE_TRIP`.
+pub const ENV_ROUTINE_FAILURE_TRIP: &str = "OFFDESK_ROUTINE_FAILURE_TRIP";
+/// Environment variable overriding `DEFAULT_MAX_UNATTENDED_RUNS_24H`.
+pub const ENV_ROUTINE_MAX_RUNS_24H: &str = "OFFDESK_ROUTINE_MAX_RUNS_24H";
+const ROLLING_24H_MS: i64 = 86_400_000;
+
+/// Runtime safety limits for unattended routines (circuit breaker + rolling-24h budget).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RoutineGuardConfig {
+    pub failure_trip: i64,
+    pub max_unattended_runs_24h: i64,
+}
+
+impl Default for RoutineGuardConfig {
+    fn default() -> Self {
+        Self {
+            failure_trip: DEFAULT_FAILURE_TRIP,
+            max_unattended_runs_24h: DEFAULT_MAX_UNATTENDED_RUNS_24H,
+        }
+    }
+}
+
+/// Parse a positive `i64` env override, falling back to `default` when unset, non-numeric, or <= 0.
+pub fn parse_positive_i64_env(raw: Option<&str>, default: i64) -> i64 {
+    raw.and_then(|s| s.trim().parse::<i64>().ok())
+        .filter(|&v| v > 0)
+        .unwrap_or(default)
+}
+
+impl RoutineGuardConfig {
+    pub fn from_env() -> Self {
+        Self {
+            failure_trip: parse_positive_i64_env(
+                std::env::var(ENV_ROUTINE_FAILURE_TRIP).ok().as_deref(),
+                DEFAULT_FAILURE_TRIP,
+            ),
+            max_unattended_runs_24h: parse_positive_i64_env(
+                std::env::var(ENV_ROUTINE_MAX_RUNS_24H).ok().as_deref(),
+                DEFAULT_MAX_UNATTENDED_RUNS_24H,
+            ),
+        }
+    }
+}
 
 pub fn init_schema(conn: &Connection) -> rusqlite::Result<()> {
     conn.execute_batch(
@@ -90,6 +137,18 @@ pub fn init_schema(conn: &Connection) -> rusqlite::Result<()> {
     if !super::column_exists(conn, "bot_routines", "every_minutes")? {
         conn.execute(
             "ALTER TABLE bot_routines ADD COLUMN every_minutes INTEGER NOT NULL DEFAULT 0",
+            [],
+        )?;
+    }
+    if !super::column_exists(conn, "bot_routines", "consecutive_failures")? {
+        conn.execute(
+            "ALTER TABLE bot_routines ADD COLUMN consecutive_failures INTEGER NOT NULL DEFAULT 0",
+            [],
+        )?;
+    }
+    if !super::column_exists(conn, "bot_routines", "paused_reason")? {
+        conn.execute(
+            "ALTER TABLE bot_routines ADD COLUMN paused_reason TEXT",
             [],
         )?;
     }
@@ -207,6 +266,8 @@ pub struct RoutineRow {
     pub last_run_at: Option<i64>,
     pub last_result: Option<String>,
     pub missed_count: i64,
+    pub consecutive_failures: i64,
+    pub paused_reason: Option<String>,
     pub created_at: i64,
     pub updated_at: i64,
 }
@@ -241,7 +302,8 @@ pub struct RunRow {
 }
 
 const COLUMNS: &str = "id, user_id, bot_id, name, schedule_kind, at_minute, weekdays, every_hours, utc_offset_minutes, \
-     kind, prompt, enabled, grace_minutes, armed_at, last_run_at, last_result, missed_count, created_at, updated_at, every_minutes";
+     kind, prompt, enabled, grace_minutes, armed_at, last_run_at, last_result, missed_count, created_at, updated_at, every_minutes, \
+     consecutive_failures, paused_reason";
 
 fn routine_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<RoutineRow> {
     let mask: i64 = row.get(6)?;
@@ -265,6 +327,8 @@ fn routine_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<RoutineRow> {
         last_run_at: row.get(14)?,
         last_result: row.get(15)?,
         missed_count: row.get(16)?,
+        consecutive_failures: row.get(20)?,
+        paused_reason: row.get(21)?,
         created_at: row.get(17)?,
         updated_at: row.get(18)?,
     })
@@ -586,11 +650,15 @@ pub fn update_routine(
         || f.every_minutes != current.every_minutes
         || f.utc_offset_minutes != current.utc_offset_minutes;
     let rearm = schedule_changed || (enabled && !current.enabled);
+    let reset_breaker = enabled && !current.enabled;
     let now = now_ms();
     conn.execute(
         "UPDATE bot_routines SET name = ?2, schedule_kind = ?3, at_minute = ?4, weekdays = ?5, every_hours = ?6,
                 every_minutes = ?7, utc_offset_minutes = ?8, kind = ?9, prompt = ?10, grace_minutes = ?11, enabled = ?12,
-                armed_at = CASE WHEN ?13 THEN ?14 ELSE armed_at END, updated_at = ?14
+                armed_at = CASE WHEN ?13 THEN ?14 ELSE armed_at END,
+                consecutive_failures = CASE WHEN ?15 THEN 0 ELSE consecutive_failures END,
+                paused_reason = CASE WHEN ?15 THEN NULL ELSE paused_reason END,
+                updated_at = ?14
          WHERE id = ?1",
         params![
             id,
@@ -606,7 +674,8 @@ pub fn update_routine(
             f.grace_minutes,
             enabled as i64,
             rearm,
-            now
+            now,
+            reset_breaker
         ],
     )?;
     require_routine(conn, user_id, id)
@@ -674,10 +743,47 @@ enum Outcome {
     Dispatched(RoutineJob),
 }
 
+/// Count unattended LLM routine runs (`patrol`, `study`, `tidy`) for `bot_id` in the
+/// rolling 24h window ending at `now`, optionally excluding one `run_id`.
+pub fn unattended_runs_in_24h(
+    conn: &Connection,
+    bot_id: &str,
+    now: i64,
+) -> rusqlite::Result<i64> {
+    unattended_runs_in_24h_excluding(conn, bot_id, now, "")
+}
+
+fn unattended_runs_in_24h_excluding(
+    conn: &Connection,
+    bot_id: &str,
+    now: i64,
+    exclude_run_id: &str,
+) -> rusqlite::Result<i64> {
+    let since = now - ROLLING_24H_MS;
+    conn.query_row(
+        "SELECT COUNT(*) FROM bot_routine_runs rr
+         JOIN bot_routines r ON r.id = rr.routine_id
+         WHERE r.bot_id = ?1
+           AND r.kind IN ('patrol', 'study', 'tidy')
+           AND rr.status IN ('running', 'done', 'failed')
+           AND rr.started_at >= ?2
+           AND rr.id != ?3",
+        params![bot_id, since, exclude_run_id],
+        |r| r.get(0),
+    )
+}
+
 /// Run one claimed slot. `remind` queues a line and is done; `patrol`, `tidy`, and `study`
 /// are handed to the node (`Outcome::Dispatched`) and finish in `complete_run` when its
-/// answer comes back.
-fn execute(conn: &Connection, routine: &RoutineRow, run_id: &str, now: i64) -> rusqlite::Result<Outcome> {
+/// answer comes back. Atomic rolling-24h unattended budget and deterministic tidy expiry
+/// are enforced here inside the claim transaction.
+fn execute(
+    conn: &Connection,
+    routine: &RoutineRow,
+    run_id: &str,
+    now: i64,
+    config: RoutineGuardConfig,
+) -> rusqlite::Result<Outcome> {
     match routine.kind.as_str() {
         "remind" => {
             let prefix = format!("[Offdesk] 定时提醒「{}」：", routine.name);
@@ -725,38 +831,69 @@ fn execute(conn: &Connection, routine: &RoutineRow, run_id: &str, now: i64) -> r
                     }
                 },
             };
-            if kind == "study" {
-                let since = now - 86_400_000;
-                let count: i64 = conn.query_row(
-                    "SELECT COUNT(*) FROM bot_routine_runs rr
-                     JOIN bot_routines r ON r.id = rr.routine_id
-                     WHERE r.bot_id = ?1
-                       AND r.kind = 'study'
-                       AND rr.status IN ('running', 'done', 'failed')
-                       AND rr.started_at >= ?2
-                       AND rr.id != ?3",
-                    params![routine.bot_id, since, run_id],
-                    |r| r.get(0),
-                )?;
-                if count >= bot_study::MAX_STUDY_RUNS_PER_DAY {
-                    return Ok(Outcome::Finished(
-                        "skipped",
-                        format!(
-                            "今日自主学习次数已达上限（{} 次/24h）",
-                            bot_study::MAX_STUDY_RUNS_PER_DAY
-                        ),
-                        false,
-                    ));
-                }
-            }
+
+            // For `tidy`, always execute deterministic expiry (`valid_until < now`) safely in
+            // pure code first (0 tokens) before deciding whether an LLM proposal pass is needed.
+            let mut expired_note: Option<String> = None;
             let (mode, prompt) = match kind {
-                "tidy" => match bot_tidy::tidy_prompt(conn, &bot)? {
-                    Some(prompt) => (RoutineMode::Tidy, prompt),
-                    None => return Ok(Outcome::Finished("done", "没有记忆，无需整理".into(), false)),
-                },
-                "study" => (RoutineMode::Study, bot_study::study_prompt(conn, &bot, routine)?),
+                "tidy" => {
+                    let expiry = bot_tidy::expire_due_memories_in_tx(conn, &bot.id, now)?;
+                    if expiry.expired_count > 0 {
+                        expired_note = Some(format!("已自动清理 {} 条到期记忆", expiry.expired_count));
+                    }
+                    match bot_tidy::tidy_prompt_at(conn, &bot, now)? {
+                        Some(prompt) => (RoutineMode::Tidy, prompt),
+                        None => {
+                            let msg = match expired_note {
+                                Some(note) => format!("{note}；其余记忆无需整理"),
+                                None => "没有记忆，无需整理".to_string(),
+                            };
+                            return Ok(Outcome::Finished("done", msg, false));
+                        }
+                    }
+                }
+                "study" => {
+                    let since = now - ROLLING_24H_MS;
+                    let count: i64 = conn.query_row(
+                        "SELECT COUNT(*) FROM bot_routine_runs rr
+                         JOIN bot_routines r ON r.id = rr.routine_id
+                         WHERE r.bot_id = ?1
+                           AND r.kind = 'study'
+                           AND rr.status IN ('running', 'done', 'failed')
+                           AND rr.started_at >= ?2
+                           AND rr.id != ?3",
+                        params![routine.bot_id, since, run_id],
+                        |r| r.get(0),
+                    )?;
+                    if count >= bot_study::MAX_STUDY_RUNS_PER_DAY {
+                        return Ok(Outcome::Finished(
+                            "skipped",
+                            format!(
+                                "今日自主学习次数已达上限（{} 次/24h）",
+                                bot_study::MAX_STUDY_RUNS_PER_DAY
+                            ),
+                            false,
+                        ));
+                    }
+                    (RoutineMode::Study, bot_study::study_prompt(conn, &bot, routine)?)
+                }
                 _ => (RoutineMode::Patrol, patrol_prompt(conn, &bot, routine)?),
             };
+
+            // Unified rolling-24h unattended LLM budget gate (atomic inside claim transaction).
+            let used_24h = unattended_runs_in_24h_excluding(conn, &routine.bot_id, now, run_id)?;
+            if used_24h >= config.max_unattended_runs_24h {
+                let budget_msg = format!(
+                    "24小时无人值守执行次数已达上限（{}/{} 次/24h），本次跳过",
+                    used_24h, config.max_unattended_runs_24h
+                );
+                let msg = match expired_note {
+                    Some(note) => format!("{note}；{budget_msg}"),
+                    None => budget_msg,
+                };
+                return Ok(Outcome::Finished("skipped", msg, false));
+            }
+
             Ok(Outcome::Dispatched(RoutineJob {
                 run_id: run_id.to_string(),
                 machine_id: bot.machine_id,
@@ -790,6 +927,7 @@ fn claim_and_run(
     routine: &RoutineRow,
     slot: i64,
     now: i64,
+    config: RoutineGuardConfig,
 ) -> rusqlite::Result<Option<(RunRow, bool, Option<RoutineJob>)>> {
     let tx = conn.unchecked_transaction()?;
     let run_id = uuid::Uuid::new_v4().to_string();
@@ -801,9 +939,9 @@ fn claim_and_run(
     if claimed == 0 {
         return Ok(None);
     }
-    let (queued, job, failed_result) = match execute(&tx, routine, &run_id, now)? {
+    let (queued, job, failed_result) = match execute(&tx, routine, &run_id, now, config)? {
         Outcome::Finished(status, result, queued) => {
-            finish_run_row(&tx, &run_id, &routine.id, status, &result, now)?;
+            finish_run_row(&tx, &run_id, &routine.id, status, &result, now, config)?;
             let failed = if status == "failed" { Some(result) } else { None };
             (queued, None, failed)
         }
@@ -824,7 +962,8 @@ fn claim_and_run(
     Ok(Some((run, queued, job)))
 }
 
-/// Store a run's final status and result, and mirror it on the routine.
+/// Store a run's final status and result, mirror it on the routine, and enforce the
+/// consecutive-failure circuit breaker (auto-pausing when consecutive failures hit threshold).
 fn finish_run_row(
     conn: &Connection,
     run_id: &str,
@@ -832,6 +971,7 @@ fn finish_run_row(
     status: &str,
     result: &str,
     now: i64,
+    config: RoutineGuardConfig,
 ) -> rusqlite::Result<()> {
     conn.execute(
         "UPDATE bot_routine_runs SET status = ?2, finished_at = ?3, result = ?4 WHERE id = ?1",
@@ -847,13 +987,46 @@ fn finish_run_row(
         "UPDATE bot_routines SET last_run_at = ?2, last_result = ?3 WHERE id = ?1",
         params![routine_id, now, format!("{status}: {short}")],
     )?;
+    if status == "done" {
+        conn.execute(
+            "UPDATE bot_routines SET consecutive_failures = 0 WHERE id = ?1",
+            params![routine_id],
+        )?;
+    } else if status == "failed" {
+        let prev: i64 = conn
+            .query_row(
+                "SELECT consecutive_failures FROM bot_routines WHERE id = ?1",
+                params![routine_id],
+                |r| r.get(0),
+            )
+            .optional()?
+            .unwrap_or(0);
+        let next = prev + 1;
+        let threshold = config.failure_trip.max(1);
+        if next >= threshold {
+            let reason = format!(
+                "连续失败 {next} 次达到熔断阈值（{threshold}），已自动暂停；最近错误：{short}"
+            );
+            conn.execute(
+                "UPDATE bot_routines
+                 SET consecutive_failures = ?2, enabled = 0, paused_reason = ?3, updated_at = ?4
+                 WHERE id = ?1",
+                params![routine_id, next, reason, now],
+            )?;
+        } else {
+            conn.execute(
+                "UPDATE bot_routines SET consecutive_failures = ?2 WHERE id = ?1",
+                params![routine_id, next],
+            )?;
+        }
+    }
     Ok(())
 }
 
-/// The node's answer for a patrol or tidy run (or the hub giving up on sending it): patrol
-/// stores the output, tidy applies it to the Bot's memory. `Ok(None)` when the run is unknown
-/// or no longer `running` (a late answer after the hub timed it out, or a duplicate). When
-/// `from_machine` is set, the run's Bot must live on that machine.
+/// The node's answer for a patrol, tidy, or study run (or the hub giving up on sending it):
+/// patrol stores the output, tidy converts LLM suggestions into bounded pending review
+/// proposals, and study persists pending lesson proposals. `Ok(None)` when the run is unknown
+/// or no longer `running`. When `from_machine` is set, the run's Bot must live on that machine.
 pub fn complete_run(
     conn: &Connection,
     run_id: &str,
@@ -861,6 +1034,26 @@ pub fn complete_run(
     ok: bool,
     output: &str,
     now: i64,
+) -> rusqlite::Result<Option<RunRow>> {
+    complete_run_with_config(
+        conn,
+        run_id,
+        from_machine,
+        ok,
+        output,
+        now,
+        RoutineGuardConfig::from_env(),
+    )
+}
+
+pub fn complete_run_with_config(
+    conn: &Connection,
+    run_id: &str,
+    from_machine: Option<&str>,
+    ok: bool,
+    output: &str,
+    now: i64,
+    config: RoutineGuardConfig,
 ) -> rusqlite::Result<Option<RunRow>> {
     let found: Option<(String, String)> = conn
         .query_row(
@@ -887,7 +1080,7 @@ pub fn complete_run(
         ("failed", output.trim().to_string())
     } else if routine.kind == "tidy" {
         match &bot {
-            Some(bot) => match bot_tidy::apply_answer(conn, bot, output) {
+            Some(bot) => match bot_tidy::propose_answer(conn, bot, Some(run_id), output) {
                 Ok(summary) => ("done", summary),
                 Err(error) => ("failed", error),
             },
@@ -916,7 +1109,7 @@ pub fn complete_run(
     if changed == 0 {
         return Ok(None);
     }
-    finish_run_row(&tx, run_id, &routine.id, status, &result, now)?;
+    finish_run_row(&tx, run_id, &routine.id, status, &result, now, config)?;
     tx.commit()?;
     if status == "failed" {
         record_routine_failure_improvement(conn, &routine, run_id, &result);
@@ -966,6 +1159,14 @@ fn record_routine_failure_improvement(
 
 /// Fail the patrol and tidy runs the node never answered. Returns how many.
 pub fn fail_stale_runs(conn: &Connection, now: i64) -> rusqlite::Result<usize> {
+    fail_stale_runs_with_config(conn, now, RoutineGuardConfig::from_env())
+}
+
+fn fail_stale_runs_with_config(
+    conn: &Connection,
+    now: i64,
+    config: RoutineGuardConfig,
+) -> rusqlite::Result<usize> {
     let stale: Vec<String> = {
         let mut stmt = conn.prepare(
             "SELECT id FROM bot_routine_runs WHERE status = 'running' AND started_at <= ?1",
@@ -976,7 +1177,7 @@ pub fn fail_stale_runs(conn: &Connection, now: i64) -> rusqlite::Result<usize> {
     let mut failed = 0;
     for id in stale {
         let why = "no answer from the Bot's machine within 11 minutes (offline, or its node is too old for patrol/tidy)";
-        if complete_run(conn, &id, None, false, why, now)?.is_some() {
+        if complete_run_with_config(conn, &id, None, false, why, now, config)?.is_some() {
             failed += 1;
         }
     }
@@ -1004,9 +1205,20 @@ fn record_missed(conn: &Connection, routine: &RoutineRow, slot: i64, now: i64) -
 /// One scheduler pass at `now` (ms): for each enabled routine of a live Bot, handle the
 /// latest due slot if it has no run row yet. Never back-fills older slots.
 pub fn tick(conn: &Connection, now: i64) -> rusqlite::Result<TickReport> {
+    tick_with_config(conn, now, RoutineGuardConfig::from_env())
+}
+
+pub fn tick_with_config(
+    conn: &Connection,
+    now: i64,
+    config: RoutineGuardConfig,
+) -> rusqlite::Result<TickReport> {
     let now_secs = now.div_euclid(1000);
     let _ = super::bot_memory_extract::fail_stale_jobs(conn, now);
-    let mut report = TickReport { failed: fail_stale_runs(conn, now)?, ..Default::default() };
+    let mut report = TickReport {
+        failed: fail_stale_runs_with_config(conn, now, config)?,
+        ..Default::default()
+    };
     let routines = {
         let mut stmt = conn.prepare(&format!(
             "SELECT {} FROM bot_routines r
@@ -1032,7 +1244,7 @@ pub fn tick(conn: &Connection, now: i64) -> rusqlite::Result<TickReport> {
             routine.grace_minutes
         };
         if now_secs - slot <= effective_grace_minutes * 60 {
-            if let Some((run, queued, job)) = claim_and_run(conn, &routine, slot, now)? {
+            if let Some((run, queued, job)) = claim_and_run(conn, &routine, slot, now, config)? {
                 match run.status.as_str() {
                     "done" => report.done += 1,
                     "failed" => report.failed += 1,
@@ -1058,11 +1270,132 @@ pub fn run_now(
     id: &str,
     now: i64,
 ) -> Result<(RunRow, bool, Option<RoutineJob>), BotError> {
+    run_now_with_config(conn, user_id, actor, id, now, RoutineGuardConfig::from_env())
+}
+
+pub fn run_now_with_config(
+    conn: &Connection,
+    user_id: &str,
+    actor: &Actor,
+    id: &str,
+    now: i64,
+    config: RoutineGuardConfig,
+) -> Result<(RunRow, bool, Option<RoutineJob>), BotError> {
     let routine = require_routine(conn, user_id, id)?;
     require_manage(actor, &routine.bot_id, &routine.kind)?;
     let slot = now.div_euclid(60_000) * 60;
-    claim_and_run(conn, &routine, slot, now)?
+    claim_and_run(conn, &routine, slot, now, config)?
         .ok_or_else(|| BotError::Conflict("this routine already ran in the current minute".into()))
+}
+
+// --- Dead Man's Switch stale-check helper (Ch 29) ----------------------------------------
+
+/// An enabled routine that has gone more than 2x its expected cadence without a grounded
+/// completion (`status = 'done'` with non-empty grounded result).
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct OverdueRoutine {
+    pub routine_id: String,
+    pub user_id: String,
+    pub bot_id: String,
+    pub name: String,
+    pub kind: String,
+    pub schedule_kind: String,
+    pub expected_cadence_ms: i64,
+    pub last_grounded_at: Option<i64>,
+    pub elapsed_ms: i64,
+    pub missed_cadences: i64,
+}
+
+/// Compute the maximum expected interval (in ms) between consecutive scheduled runs of a
+/// routine. For weekday-subset `daily` schedules, returns the longest gap between allowed days
+/// (e.g., 3 days for Mon-Fri, 7 days for Sunday-only) so quiet weekends never false-alarm.
+pub fn expected_cadence_ms(routine: &RoutineRow) -> i64 {
+    match routine.schedule_kind.as_str() {
+        "every_minutes" if routine.every_minutes > 0 => {
+            routine.every_minutes.clamp(1, 1_440) * 60_000
+        }
+        "every_hours" if routine.every_hours > 0 => {
+            routine.every_hours.clamp(1, 24) * 3_600_000
+        }
+        _ => {
+            let days = mask_days(routine.weekday_mask);
+            let max_gap_days = if days.is_empty() || days.len() == 7 {
+                1
+            } else {
+                let mut max_gap = 1i64;
+                for w in days.windows(2) {
+                    max_gap = max_gap.max(w[1] - w[0]);
+                }
+                // Wrap around end of week (last allowed day -> first allowed day next week).
+                let wrap = (7 - days[days.len() - 1]) + days[0];
+                max_gap.max(wrap)
+            };
+            max_gap_days * ROLLING_24H_MS
+        }
+    }
+}
+
+/// Dead Man's Switch stale-check helper (Ch 29): identify enabled routines (on non-archived
+/// Bots) that have gone strictly more than `2 * expected_cadence_ms` without a grounded
+/// completion (`status = 'done'` with non-empty, non-`"(no output)"` result), ready to
+/// surface in Hub status or alert channels. Pass `user_id = Some(uid)` to scope to one user
+/// or `None` for a Hub-wide sweep.
+pub fn find_overdue_enabled_routines(
+    conn: &Connection,
+    user_id: Option<&str>,
+    now: i64,
+) -> rusqlite::Result<Vec<OverdueRoutine>> {
+    let routines = {
+        let mut stmt = conn.prepare(&format!(
+            "SELECT {} FROM bot_routines r
+             WHERE r.enabled = 1
+               AND (?1 IS NULL OR r.user_id = ?1)
+               AND r.bot_id IN (SELECT id FROM terminal_bots WHERE archived_at IS NULL)
+             ORDER BY r.created_at ASC, r.id ASC",
+            COLUMNS
+                .split(", ")
+                .map(|c| format!("r.{c}"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ))?;
+        let rows = stmt
+            .query_map(params![user_id], routine_row)?
+            .collect::<Result<Vec<_>, _>>()?;
+        rows
+    };
+
+    let mut overdue = Vec::new();
+    for routine in routines {
+        let cadence_ms = expected_cadence_ms(&routine).max(60_000);
+        let last_grounded_at: Option<i64> = conn.query_row(
+            "SELECT MAX(finished_at) FROM bot_routine_runs
+             WHERE routine_id = ?1
+               AND status = 'done'
+               AND finished_at IS NOT NULL
+               AND COALESCE(TRIM(result), '') NOT IN ('', '(no output)')",
+            params![routine.id],
+            |r| r.get(0),
+        )?;
+        let baseline_ms = last_grounded_at
+            .unwrap_or(routine.armed_at)
+            .max(routine.armed_at);
+        let elapsed_ms = now.saturating_sub(baseline_ms);
+        if elapsed_ms > cadence_ms.saturating_mul(2) {
+            overdue.push(OverdueRoutine {
+                routine_id: routine.id,
+                user_id: routine.user_id,
+                bot_id: routine.bot_id,
+                name: routine.name,
+                kind: routine.kind,
+                schedule_kind: routine.schedule_kind,
+                expected_cadence_ms: cadence_ms,
+                last_grounded_at,
+                elapsed_ms,
+                missed_cadences: elapsed_ms / cadence_ms,
+            });
+        }
+    }
+    Ok(overdue)
 }
 
 // --- tests -------------------------------------------------------------------------------
@@ -1447,8 +1780,8 @@ mod tests {
         let bot = adopt(&conn, "t1", "Probe");
         let r = routine_armed_at(&conn, &bot, 0);
         let slot = utc(2026, 12, 5, 9, 0);
-        assert!(claim_and_run(&conn, &r, slot, ms(slot)).unwrap().is_some());
-        assert!(claim_and_run(&conn, &r, slot, ms(slot) + 5).unwrap().is_none());
+        assert!(claim_and_run(&conn, &r, slot, ms(slot), RoutineGuardConfig::default()).unwrap().is_some());
+        assert!(claim_and_run(&conn, &r, slot, ms(slot) + 5, RoutineGuardConfig::default()).unwrap().is_none());
         assert_eq!(queued_lines(&conn).len(), 1);
     }
 
@@ -1691,27 +2024,58 @@ mod tests {
     }
 
     #[test]
-    fn a_tidy_result_is_applied_to_the_memory_and_summarised() {
+    fn a_tidy_result_emits_bounded_review_proposals_without_mutating_active_memories() {
         use crate::db::bot_dossier::{add_memory, list_memories};
         let conn = test_conn();
         let bot = adopt(&conn, "t1", "Probe");
         let bot_actor = Actor::Bot(bot.clone());
-        let a = add_memory(&conn, "u1", &bot_actor, &bot, "deploy", "use the NAS").unwrap().id;
-        let b = add_memory(&conn, "u1", &bot_actor, &bot, "deploy", "NAS host is nas").unwrap().id;
+        let a = add_memory(&conn, "u1", &bot_actor, &bot, "deploy", "use build server").unwrap().id;
+        let b = add_memory(&conn, "u1", &bot_actor, &bot, "deploy", "build server is build.example.internal").unwrap().id;
         let r = kind_routine(&conn, &bot, "tidy", "");
         let job = only_job(&tick(&conn, ms(utc(2026, 12, 5, 9, 0))).unwrap());
         assert_eq!(job.mode, RoutineMode::Tidy);
         assert!(job.prompt.contains(&a) && job.prompt.contains(&b), "{}", job.prompt);
-        let answer = format!("{{\"ops\":[{{\"op\":\"merge\",\"ids\":[\"{a}\",\"{b}\"],\"topic\":\"deploy\",\"text\":\"deploy to the NAS\"}},{{\"op\":\"forget\",\"id\":\"ghost\"}}]}}");
+        let answer = format!("{{\"ops\":[{{\"op\":\"merge\",\"ids\":[\"{a}\",\"{b}\"],\"topic\":\"deploy\",\"text\":\"deploy via build.example.internal\"}},{{\"op\":\"forget\",\"id\":\"ghost\"}}]}}");
         let run = complete_run(&conn, &job.run_id, Some("m1"), true, &answer, ms(9)).unwrap().unwrap();
         assert_eq!(run.status, "done");
         let result = run.result.unwrap();
-        assert!(result.contains("合并 1 · 改写 0 · 遗忘 0 · 拒绝 1") && result.contains("未知的记忆 id ghost"), "{result}");
+        assert!(result.contains("整理提议已生成：待审核 1 条") && result.contains("未知的记忆 id ghost"), "{result}");
+        // Active memories stay untouched until owner approves the pending tidy proposal!
         let live = list_memories(&conn, "u1", &Actor::Owner, &bot, false, None).unwrap();
-        assert_eq!(live.len(), 1);
-        assert_eq!(live[0].text, "deploy to the NAS");
+        assert_eq!(live.len(), 2);
+        let proposals = bot_tidy::list_proposals(&conn, "u1", &Actor::Owner, &bot, Some("pending")).unwrap();
+        assert_eq!(proposals.len(), 1);
+        assert_eq!(proposals[0].run_id.as_deref(), Some(job.run_id.as_str()));
         let last = find_routine(&conn, "u1", &r.id).unwrap().unwrap().last_result.unwrap();
-        assert!(last.starts_with("done: 整理完成"), "{last}");
+        assert!(last.starts_with("done: 整理提议已生成"), "{last}");
+    }
+
+    #[test]
+    fn tidy_runs_deterministic_expiry_in_code_before_dispatching_llm() {
+        use crate::db::bot_dossier::{add_memory_v2, list_memories, AddMemoryOptions};
+        let conn = test_conn();
+        let bot = adopt(&conn, "t1", "Probe");
+        let now = ms(utc(2026, 12, 5, 9, 0));
+        add_memory_v2(
+            &conn,
+            "u1",
+            &Actor::Bot(bot.clone()),
+            &bot,
+            None,
+            "ooo",
+            "away until yesterday",
+            &AddMemoryOptions {
+                valid_until: Some(now - 60_000),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let r = kind_routine(&conn, &bot, "tidy", "");
+        let report = tick(&conn, now).unwrap();
+        // Expired deterministically in code with 0 LLM jobs dispatched!
+        assert_eq!((report.done, report.jobs.len()), (1, 0));
+        assert!(runs(&conn, &r.id)[0].result.as_deref().unwrap().contains("已自动清理 1 条到期记忆"));
+        assert!(list_memories(&conn, "u1", &Actor::Owner, &bot, false, None).unwrap().is_empty());
     }
 
     #[test]
@@ -1745,13 +2109,26 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(run.status, "done", "{:?}", run.result);
-        assert!(run.result.as_deref().unwrap().contains("新增 1 条经验"), "{:?}", run.result);
+        assert!(run.result.as_deref().unwrap().contains("新增 1 条待审核经验"), "{:?}", run.result);
 
-        let lessons = list_lessons(&conn, "u1", &Actor::Owner, &bot, &LessonFilter::default()).unwrap();
-        assert_eq!(lessons.lessons.len(), 1);
-        assert_eq!(lessons.lessons[0].topic, "rust");
-        assert_eq!(lessons.lessons[0].title, "select 分支需保证取消安全");
-        assert_eq!(lessons.lessons[0].status, "active");
+        // Study lessons land as `pending` review proposals with `source_kind = "study"`.
+        let active = list_lessons(&conn, "u1", &Actor::Owner, &bot, &LessonFilter::default()).unwrap();
+        assert!(active.lessons.is_empty());
+        assert_eq!(active.counts.pending, 1);
+
+        let pending = list_lessons(
+            &conn,
+            "u1",
+            &Actor::Owner,
+            &bot,
+            &LessonFilter { status: Some("pending"), ..Default::default() },
+        )
+        .unwrap();
+        assert_eq!(pending.lessons.len(), 1);
+        assert_eq!(pending.lessons[0].topic, "rust");
+        assert_eq!(pending.lessons[0].title, "select 分支需保证取消安全");
+        assert_eq!(pending.lessons[0].status, "pending");
+        assert_eq!(pending.lessons[0].source_kind, "study");
         let last = find_routine(&conn, "u1", &r.id).unwrap().unwrap().last_result.unwrap();
         assert!(last.starts_with("done: 自主学习完成"), "{last}");
     }
@@ -1862,5 +2239,177 @@ mod tests {
         delete_routine(&conn, "u1", &Actor::Owner, &r.id).unwrap();
         let n: i64 = conn.query_row("SELECT COUNT(*) FROM bot_routine_runs", [], |r| r.get(0)).unwrap();
         assert_eq!(n, 0);
+    }
+
+    #[test]
+    fn consecutive_failure_circuit_breaker_trips_at_three_and_resets_on_reenable_or_success() {
+        let conn = test_conn();
+        let bot = adopt(&conn, "t1", "Probe");
+        let r = kind_routine(&conn, &bot, "patrol", "check health");
+        let base = ms(utc(2026, 12, 5, 9, 0));
+
+        // 2 consecutive failures -> still enabled (below default threshold 3), then 1 success resets counter!
+        for i in 0..2 {
+            let (_, _, job) = run_now(&conn, "u1", &Actor::Owner, &r.id, base + i * 60_000).unwrap();
+            complete_run(&conn, &job.unwrap().run_id, Some("m1"), false, "transient timeout", base + i * 60_000 + 5_000).unwrap();
+        }
+        let after_2 = find_routine(&conn, "u1", &r.id).unwrap().unwrap();
+        assert!(after_2.enabled);
+        assert_eq!(after_2.consecutive_failures, 2);
+        assert!(after_2.paused_reason.is_none());
+
+        let (_, _, ok_job) = run_now(&conn, "u1", &Actor::Owner, &r.id, base + 2 * 60_000).unwrap();
+        complete_run(&conn, &ok_job.unwrap().run_id, Some("m1"), true, "all services healthy", base + 2 * 60_000 + 5_000).unwrap();
+        let after_ok = find_routine(&conn, "u1", &r.id).unwrap().unwrap();
+        assert_eq!(after_ok.consecutive_failures, 0);
+        assert!(after_ok.enabled);
+
+        // Now fail 3 times in a row -> circuit breaker trips and auto-pauses with a clear reason!
+        for i in 3..6 {
+            let (_, _, job) = run_now(&conn, "u1", &Actor::Owner, &r.id, base + i * 60_000).unwrap();
+            complete_run(&conn, &job.unwrap().run_id, Some("m1"), false, "exit code 1: broken cron", base + i * 60_000 + 5_000).unwrap();
+        }
+        let tripped = find_routine(&conn, "u1", &r.id).unwrap().unwrap();
+        assert!(!tripped.enabled, "routine must auto-pause after 3 consecutive failures");
+        assert_eq!(tripped.consecutive_failures, DEFAULT_FAILURE_TRIP);
+        let reason = tripped.paused_reason.as_deref().unwrap();
+        assert!(reason.contains("连续失败 3 次") && reason.contains("broken cron"), "{reason}");
+
+        // Subsequent scheduler ticks do NOT run the auto-paused routine.
+        assert_eq!(tick(&conn, ms(utc(2026, 12, 6, 9, 0))).unwrap(), TickReport::default());
+
+        // Owner re-enabling resets consecutive_failures and clears paused_reason.
+        let resumed = update_routine(
+            &conn,
+            "u1",
+            &Actor::Owner,
+            &r.id,
+            &RoutinePatch { enabled: Some(true), ..Default::default() },
+        )
+        .unwrap();
+        assert!(resumed.enabled);
+        assert_eq!(resumed.consecutive_failures, 0);
+        assert!(resumed.paused_reason.is_none());
+
+        // Env parser handles valid positive overrides and rejects zero/negative/garbage safely.
+        assert_eq!(parse_positive_i64_env(Some("5"), DEFAULT_FAILURE_TRIP), 5);
+        assert_eq!(parse_positive_i64_env(Some("0"), DEFAULT_FAILURE_TRIP), DEFAULT_FAILURE_TRIP);
+        assert_eq!(parse_positive_i64_env(Some("-2"), DEFAULT_FAILURE_TRIP), DEFAULT_FAILURE_TRIP);
+        assert_eq!(parse_positive_i64_env(Some("abc"), DEFAULT_FAILURE_TRIP), DEFAULT_FAILURE_TRIP);
+        assert_eq!(parse_positive_i64_env(None, DEFAULT_FAILURE_TRIP), DEFAULT_FAILURE_TRIP);
+    }
+
+    #[test]
+    fn rolling_24h_unattended_budget_caps_patrol_study_and_tidy_across_bot() {
+        use crate::db::bot_dossier::add_memory;
+
+        let conn = test_conn();
+        let bot = adopt(&conn, "t1", "Probe");
+        add_memory(&conn, "u1", &Actor::Bot(bot.clone()), &bot, "notes", "some note").unwrap();
+        let patrol = kind_routine(&conn, &bot, "patrol", "check status");
+        let study = kind_routine(&conn, &bot, "study", "check docs");
+        let tidy = kind_routine(&conn, &bot, "tidy", "");
+        let remind = kind_routine(&conn, &bot, "remind", "standup");
+
+        let cfg = RoutineGuardConfig {
+            failure_trip: 10,
+            max_unattended_runs_24h: 3,
+        };
+        let base = ms(utc(2026, 12, 5, 10, 0));
+
+        // 1 patrol + 1 study + 1 tidy = 3 unattended LLM runs (reaches cap of 3).
+        let (r1, _, j1) = run_now_with_config(&conn, "u1", &Actor::Owner, &patrol.id, base, cfg).unwrap();
+        assert_eq!(r1.status, "running");
+        assert!(j1.is_some());
+        complete_run_with_config(&conn, &j1.unwrap().run_id, Some("m1"), true, "ok", base + 5_000, cfg).unwrap();
+
+        let (r2, _, j2) = run_now_with_config(&conn, "u1", &Actor::Owner, &study.id, base + 60_000, cfg).unwrap();
+        assert_eq!(r2.status, "running");
+        assert!(j2.is_some());
+        complete_run_with_config(&conn, &j2.unwrap().run_id, Some("m1"), false, "err", base + 65_000, cfg).unwrap();
+
+        let (r3, _, j3) = run_now_with_config(&conn, "u1", &Actor::Owner, &tidy.id, base + 120_000, cfg).unwrap();
+        assert_eq!(r3.status, "running");
+        assert!(j3.is_some());
+        // Still running (counts toward rolling-24h budget!)
+
+        assert_eq!(unattended_runs_in_24h(&conn, &bot, base + 180_000).unwrap(), 3);
+
+        // 4th unattended run (patrol) within 24h is hard-capped and skipped cleanly!
+        let (skipped, _, j4) = run_now_with_config(&conn, "u1", &Actor::Owner, &patrol.id, base + 180_000, cfg).unwrap();
+        assert_eq!(skipped.status, "skipped");
+        assert!(j4.is_none());
+        assert!(skipped.result.as_deref().unwrap().contains("3/3 次/24h"), "{:?}", skipped.result);
+
+        // `remind` (0-token local notice) is NOT blocked by the LLM unattended budget!
+        let (rem_run, queued, _) = run_now_with_config(&conn, "u1", &Actor::Owner, &remind.id, base + 180_000, cfg).unwrap();
+        assert_eq!(rem_run.status, "done");
+        assert!(queued);
+
+        // Once 24h elapses past the oldest run, budget frees up again.
+        let (after_24h, _, j5) = run_now_with_config(&conn, "u1", &Actor::Owner, &patrol.id, base + ROLLING_24H_MS + 1_000, cfg).unwrap();
+        assert_eq!(after_24h.status, "running");
+        assert!(j5.is_some());
+    }
+
+    #[test]
+    fn find_overdue_enabled_routines_detects_missing_grounded_completions_beyond_2x_cadence() {
+        let conn = test_conn();
+        let bot = adopt(&conn, "t1", "Watchdog");
+        let archived_bot = adopt(&conn, "t2", "Archived");
+
+        let start = utc(2026, 12, 1, 0, 0);
+        // 1. Daily routine (cadence 24h -> overdue > 48h).
+        let daily_r = routine_armed_at(&conn, &bot, start);
+        // 2. Every-4h patrol routine (cadence 4h -> overdue > 8h).
+        let hourly_r = create_routine(
+            &conn,
+            "u1",
+            &Actor::Owner,
+            &bot,
+            &RoutineInput {
+                name: "Hourly Patrol".into(),
+                kind: "patrol".into(),
+                schedule_kind: "every_hours".into(),
+                every_hours: Some(4),
+                prompt: "check logs".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        conn.execute("UPDATE bot_routines SET armed_at = ?2 WHERE id = ?1", params![hourly_r.id, ms(start)]).unwrap();
+        // 3. Disabled routine -> must NEVER appear as overdue.
+        let disabled_r = routine_armed_at(&conn, &bot, start);
+        update_routine(&conn, "u1", &Actor::Owner, &disabled_r.id, &RoutinePatch { enabled: Some(false), ..Default::default() }).unwrap();
+        // 4. Archived bot routine -> must NEVER appear as overdue.
+        let _archived_r = routine_armed_at(&conn, &archived_bot, start);
+        archive_bot(&conn, "u1", &archived_bot).unwrap();
+
+        // At +7h: neither daily (>48h) nor every-4h (>8h) is overdue yet.
+        assert!(find_overdue_enabled_routines(&conn, Some("u1"), ms(start + 7 * 3_600)).unwrap().is_empty());
+
+        // Record an UNGROUNDED "(no output)" completion for hourly_r at +4h -> MUST NOT clear overdue!
+        let (_, _, job) = run_now(&conn, "u1", &Actor::Owner, &hourly_r.id, ms(start + 4 * 3_600)).unwrap();
+        complete_run(&conn, &job.unwrap().run_id, Some("m1"), true, "   ", ms(start + 4 * 3_600 + 60)).unwrap();
+
+        // At +9h (> 2 * 4h): hourly_r IS overdue; daily_r is not yet (> 48h).
+        let at_9h = find_overdue_enabled_routines(&conn, Some("u1"), ms(start + 9 * 3_600)).unwrap();
+        assert_eq!(at_9h.len(), 1);
+        assert_eq!(at_9h[0].routine_id, hourly_r.id);
+        assert_eq!(at_9h[0].expected_cadence_ms, 4 * 3_600_000);
+        assert_eq!(at_9h[0].last_grounded_at, None);
+        assert_eq!(at_9h[0].missed_cadences, 2);
+
+        // A grounded completion on hourly_r at +9h clears it!
+        let (_, _, job2) = run_now(&conn, "u1", &Actor::Owner, &hourly_r.id, ms(start + 9 * 3_600)).unwrap();
+        complete_run(&conn, &job2.unwrap().run_id, Some("m1"), true, "checked 12 files, 0 errors", ms(start + 9 * 3_600 + 60)).unwrap();
+        assert!(find_overdue_enabled_routines(&conn, Some("u1"), ms(start + 10 * 3_600)).unwrap().is_empty());
+
+        // At +49h (> 2 * 24h): daily_r and hourly_r (last grounded at +9h, elapsed 40h > 8h) are both overdue.
+        let at_49h = find_overdue_enabled_routines(&conn, None, ms(start + 49 * 3_600)).unwrap();
+        let overdue_ids: Vec<&str> = at_49h.iter().map(|o| o.routine_id.as_str()).collect();
+        assert_eq!(overdue_ids, vec![daily_r.id.as_str(), hourly_r.id.as_str()]);
+        // Other user sees empty.
+        assert!(find_overdue_enabled_routines(&conn, Some("u2"), ms(start + 49 * 3_600)).unwrap().is_empty());
     }
 }
