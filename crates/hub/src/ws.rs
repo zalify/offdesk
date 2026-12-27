@@ -1985,6 +1985,7 @@ mod tests {
                     reset: false,
                     usage: Some(usage.clone()),
                     swarm_members: vec![],
+                    swarm_overview: None,
                 },
             )
             .await;

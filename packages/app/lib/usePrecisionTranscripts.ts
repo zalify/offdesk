@@ -48,6 +48,7 @@ import {
   typedPromptShape,
   withoutEventLogCopies,
   type SwarmMemberInfo,
+  type SwarmOverview,
   type TerminalTranscriptMessage,
   type TerminalTranscriptQuestion,
 } from "@/lib/terminalTranscriptApi";
@@ -1396,6 +1397,9 @@ export function usePrecisionTranscripts({
   const [swarmMembersByThread, setSwarmMembersByThread] = useState<
     Record<string, SwarmMemberInfo[]>
   >({});
+  const [swarmOverviewByThread, setSwarmOverviewByThread] = useState<
+    Record<string, SwarmOverview>
+  >({});
   const [answeredQuestions, setAnsweredQuestions] = useState<
     Record<string, string>
   >({});
@@ -1629,6 +1633,22 @@ export function usePrecisionTranscripts({
           ...prev,
           [terminalId]: nextMembers,
         }));
+      }
+      if (event.swarm_overview !== undefined) {
+        const nextOverview = event.swarm_overview;
+        if (nextOverview) {
+          setSwarmOverviewByThread((prev) => ({
+            ...prev,
+            [terminalId]: nextOverview,
+          }));
+        } else {
+          setSwarmOverviewByThread((prev) => {
+            if (!(terminalId in prev)) return prev;
+            const next = { ...prev };
+            delete next[terminalId];
+            return next;
+          });
+        }
       }
 
       if (event.messages.length === 0 && !event.reset) return;
@@ -2026,6 +2046,20 @@ export function usePrecisionTranscripts({
           }));
         } else if (!after && res.found) {
           setSwarmMembersByThread((prev) => {
+            if (!(thread.id in prev)) return prev;
+            const next = { ...prev };
+            delete next[thread.id];
+            return next;
+          });
+        }
+        if (res.swarm_overview) {
+          const nextOverview = res.swarm_overview;
+          setSwarmOverviewByThread((prev) => ({
+            ...prev,
+            [thread.id]: nextOverview,
+          }));
+        } else if (res.swarm_overview === null || (!after && res.found)) {
+          setSwarmOverviewByThread((prev) => {
             if (!(thread.id in prev)) return prev;
             const next = { ...prev };
             delete next[thread.id];
@@ -3922,6 +3956,18 @@ export function usePrecisionTranscripts({
       delete next[threadId];
       return next;
     });
+    setSwarmMembersByThread((prev) => {
+      if (!(threadId in prev)) return prev;
+      const next = { ...prev };
+      delete next[threadId];
+      return next;
+    });
+    setSwarmOverviewByThread((prev) => {
+      if (!(threadId in prev)) return prev;
+      const next = { ...prev };
+      delete next[threadId];
+      return next;
+    });
     setPendingTurnSinceByThread((prev) => {
       if (!(threadId in prev)) return prev;
       const next = { ...prev };
@@ -4094,6 +4140,7 @@ export function usePrecisionTranscripts({
     interruptedAtByThread,
     usageByThread,
     swarmMembersByThread,
+    swarmOverviewByThread,
     answeredQuestions,
     answeredQuestionAt,
     questionErrorByMsgId,

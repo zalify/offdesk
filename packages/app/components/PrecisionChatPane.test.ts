@@ -18,6 +18,7 @@ import {
   computeVisibleMessageWindow,
   extractAllAttachments,
   formatAttachmentSize,
+  formatLatestToolPreview,
   groupTranscriptBlocks,
   hasOpenTranscriptQuestion,
   isCompactionSummaryMessage,
@@ -1189,5 +1190,96 @@ describe("PrecisionChatPane helpers", () => {
     expect(html).toContain('data-testid="bot-ask-secret-username"');
     // Composer exposes the proactive Vault secret button
     expect(html).toContain('data-testid="composer-vault-secret-btn"');
+  });
+
+  it("formats latest tool preview for multi-tool groups and renders it on collapsed ToolGroupRow", () => {
+    const single: TerminalTranscriptMessage[] = [
+      { id: "t1", role: "tool", tool_name: "Bash", text: "Bash: git status" },
+    ];
+    expect(formatLatestToolPreview(single, true)).toBeNull();
+
+    const multi: TerminalTranscriptMessage[] = [
+      { id: "t1", role: "tool", tool_name: "Read", text: "Read: src/a.ts" },
+      { id: "t2", role: "tool", tool_name: "Bash", text: "Bash: pnpm test" },
+    ];
+    expect(formatLatestToolPreview(multi, true)).toBe("最新：Bash: pnpm test");
+    expect(formatLatestToolPreview(multi, false)).toBe("Latest: Bash: pnpm test");
+
+    const jsonTool: TerminalTranscriptMessage[] = [
+      { id: "t1", role: "tool", tool_name: "read_file", text: '{"Path":"/a.ts"}' },
+      {
+        id: "t2",
+        role: "tool",
+        tool_name: "run_command",
+        text: JSON.stringify({
+          CommandLine: "cargo test",
+          toolSummary: "Run Rust test suite",
+        }),
+      },
+    ];
+    expect(formatLatestToolPreview(jsonTool, false)).toBe(
+      "Latest: run_command: Run Rust test suite",
+    );
+
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    const html = renderToStaticMarkup(
+      createElement(
+        QueryClientProvider,
+        { client: queryClient },
+        createElement(PrecisionChatPane, {
+          activeThread: {
+            id: "term-tools",
+            ref: "ODK-301",
+            title: "Goal Run",
+            machineId: "m-1",
+            cwd: "/tmp",
+            agentKind: "antigravity",
+            status: "in-progress",
+            createdAt: 1000,
+            updatedAt: 2000,
+          },
+          displayRef: "ODK-301",
+          transcriptMessages: [
+            { id: "u1", role: "user", text: "/goal implement" },
+            {
+              id: "p1",
+              role: "tool",
+              tool_name: "update_steps",
+              text: "update_steps",
+              plan: [
+                { title: "Inspect codebase", status: "completed" },
+                { title: "Wire clickable steps popover", status: "in_progress" },
+                { title: "Verify build", status: "pending" },
+              ],
+            },
+            ...multi,
+          ],
+          fallbackMessages: [],
+          isLoadingTranscript: false,
+          agentActivity: {
+            busy: true,
+            phase: "thinking",
+            detail: "Thinking & working…",
+            startedAtMs: Date.now() - 5000,
+          },
+          composerValue: "",
+          onComposerChange: () => {},
+          onSend: () => {},
+          onSubmitQuestions: () => {},
+          answeredQuestions: {},
+        }),
+      ),
+    );
+
+    // Collapsed multi-tool group surfaces latest tool preview
+    expect(html).toContain('data-testid="precision-tool-latest-preview"');
+    expect(html).toContain("Bash: pnpm test");
+    // Bottom seat upgrades generic Thinking & working… to the active in_progress plan step
+    expect(html).toContain("Wire clickable steps popover");
+    // Clickable plan steps popover trigger is rendered with 1/3 progress
+    expect(html).toContain('data-testid="chat-plan-steps"');
+    expect(html).toContain("1/3");
   });
 });

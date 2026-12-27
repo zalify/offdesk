@@ -19,6 +19,7 @@ import {
 } from "@/lib/composerEngineControls";
 import type {
   SwarmMemberInfo,
+  SwarmOverview,
   TerminalTranscriptMessage,
 } from "@/lib/terminalTranscriptApi";
 import {
@@ -199,6 +200,7 @@ export interface AgentTranscriptDeltaEvent {
   reset?: boolean;
   usage?: SessionUsageSummary | null;
   swarm_members?: SwarmMemberInfo[];
+  swarm_overview?: SwarmOverview | null;
 }
 
 const agentTranscriptDeltaListeners = new Set<
@@ -270,6 +272,14 @@ export function dispatchAgentTranscriptDeltaFrame(
       : null),
     ...(Array.isArray(payload.swarm_members)
       ? { swarm_members: payload.swarm_members as SwarmMemberInfo[] }
+      : null),
+    ...(payload.swarm_overview !== undefined
+      ? {
+          swarm_overview:
+            payload.swarm_overview && typeof payload.swarm_overview === "object"
+              ? (payload.swarm_overview as SwarmOverview)
+              : null,
+        }
       : null),
   };
   emitAgentTranscriptDelta(event);

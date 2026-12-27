@@ -1612,6 +1612,33 @@ pub struct SwarmMemberInfo {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
     pub state: SwarmMemberState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub activity: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub activity_at_ms: Option<i64>,
+}
+
+/// One recent post from `<brain>/<root_id>/.system_generated/swarm/board.jsonl`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SwarmBoardPost {
+    pub seq: u64,
+    pub agent: String,
+    pub text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub time: Option<String>,
+}
+
+/// Swarm-level overview metadata parsed from `members.json`, `plan.json`, and `board.jsonl`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SwarmOverview {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub goal: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub recent_posts: Vec<SwarmBoardPost>,
 }
 
 /// A run's conversation as the hub serves it (`GET /api/agent-runs/{id}/messages`).
@@ -1635,6 +1662,9 @@ pub struct AgentConversation {
     /// Active / observed Antigravity Swarm workers for this session, if any.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub swarm_members: Vec<SwarmMemberInfo>,
+    /// Swarm-level overview (title, goal, recent board posts), if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub swarm_overview: Option<SwarmOverview>,
 }
 
 /// A message for a running agent (`POST /api/agent-runs/{id}/message`): typed into its
@@ -3988,6 +4018,9 @@ pub enum MachineToHub {
         /// Active / observed Antigravity Swarm workers for this session, if any.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         swarm_members: Vec<SwarmMemberInfo>,
+        /// Swarm-level overview (title, goal, recent board posts), if any.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        swarm_overview: Option<SwarmOverview>,
     },
     #[serde(rename = "agent_transcript_error")]
     AgentTranscriptError { request_id: String, error: String },
@@ -4019,6 +4052,8 @@ pub enum MachineToHub {
         usage: Option<SessionUsageSummary>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         swarm_members: Vec<SwarmMemberInfo>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        swarm_overview: Option<SwarmOverview>,
     },
     /// The end of a `RunRoutine`: `output` is the final answer (at most 16 KB) or, when
     /// `ok` is false, why it failed.
@@ -4581,6 +4616,8 @@ pub enum BrowserEvent {
         usage: Option<SessionUsageSummary>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         swarm_members: Vec<SwarmMemberInfo>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        swarm_overview: Option<SwarmOverview>,
     },
     /// Live Second Brain (`offdesk consult`) status capsule update for an active conversation.
     #[serde(rename = "consult_progress")]
@@ -4659,6 +4696,8 @@ pub struct BrowserTranscriptDelta {
     pub usage: Option<SessionUsageSummary>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub swarm_members: Vec<SwarmMemberInfo>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub swarm_overview: Option<SwarmOverview>,
 }
 
 /// Magic byte at the head of every per-attach binary frame. Originally
@@ -6781,6 +6820,7 @@ mod login_command_tests {
             reset: true,
             usage: Some(usage.clone()),
             swarm_members: vec![],
+            swarm_overview: None,
         };
         let wire = serde_json::to_value(&delta).unwrap();
         assert_eq!(wire["type"], "agent_transcript_delta");
@@ -6797,6 +6837,7 @@ mod login_command_tests {
                 reset: true,
                 usage: Some(u),
                 swarm_members,
+                swarm_overview: None,
             } if terminal_id == "term-1" && messages == vec![msg.clone()] && u == usage && swarm_members.is_empty()
         ));
 
@@ -6817,6 +6858,7 @@ mod login_command_tests {
                 reset: false,
                 usage: None,
                 swarm_members,
+                swarm_overview: None,
             } if terminal_id == "term-legacy" && messages.is_empty() && swarm_members.is_empty()
         ));
 
@@ -6833,6 +6875,7 @@ mod login_command_tests {
                 found: true,
                 reset: false,
                 usage: None,
+                swarm_overview: None,
                 ..
             }
         ));
@@ -6845,6 +6888,7 @@ mod login_command_tests {
             reset: false,
             usage: Some(usage.clone()),
             swarm_members: vec![],
+            swarm_overview: None,
         };
         let evt_wire = serde_json::to_value(&evt).unwrap();
         assert_eq!(evt_wire["type"], "agent_transcript_delta");
@@ -6862,6 +6906,7 @@ mod login_command_tests {
                 reset: false,
                 usage: Some(u),
                 swarm_members,
+                swarm_overview: None,
             } if machine_id == "m-1" && terminal_id == "term-1" && messages == vec![msg.clone()] && u == usage && swarm_members.is_empty()
         ));
 
@@ -6874,12 +6919,184 @@ mod login_command_tests {
             reset: false,
             usage: Some(usage),
             swarm_members: vec![],
+            swarm_overview: None,
         };
         let btd_wire = serde_json::to_value(&btd).unwrap();
         assert_eq!(btd_wire["type"], "transcript_delta");
         assert!(btd_wire.get("reset").is_none());
+        assert!(btd_wire.get("swarm_overview").is_none());
         let btd_decoded: BrowserTranscriptDelta = serde_json::from_value(btd_wire).unwrap();
         assert_eq!(btd_decoded, btd);
+    }
+
+    #[test]
+    fn swarm_telemetry_fields_round_trip_and_backward_compat() {
+        use super::{
+            AgentConversation, BrowserEvent, BrowserTranscriptDelta, MachineToHub, SwarmBoardPost,
+            SwarmMemberInfo, SwarmMemberState, SwarmOverview,
+        };
+
+        // 1. Legacy SwarmMemberInfo without task/activity/activity_at_ms deserializes cleanly.
+        let legacy_member: SwarmMemberInfo = serde_json::from_value(serde_json::json!({
+            "name": "coder",
+            "conversation_id": "conv-1",
+            "state": "working"
+        }))
+        .unwrap();
+        assert_eq!(legacy_member.name, "coder");
+        assert_eq!(legacy_member.state, SwarmMemberState::Working);
+        assert_eq!(legacy_member.model, None);
+        assert_eq!(legacy_member.task, None);
+        assert_eq!(legacy_member.activity, None);
+        assert_eq!(legacy_member.activity_at_ms, None);
+        // Optional None fields are omitted from serialized JSON.
+        let legacy_serialized = serde_json::to_value(&legacy_member).unwrap();
+        assert!(legacy_serialized.get("task").is_none());
+        assert!(legacy_serialized.get("activity").is_none());
+        assert!(legacy_serialized.get("activity_at_ms").is_none());
+
+        // 2. Full SwarmMemberInfo + SwarmOverview round-trip across all wire types.
+        let member = SwarmMemberInfo {
+            name: "rust-swarm".into(),
+            conversation_id: "11111111-2222-3333-4444-555555555555".into(),
+            model: Some("gemini-3.1-pro".into()),
+            state: SwarmMemberState::Working,
+            task: Some("Implement Plan B telemetry".into()),
+            activity: Some("run_command: cargo test".into()),
+            activity_at_ms: Some(1_735_000_000_000),
+        };
+        let overview = SwarmOverview {
+            title: Some("Swarm visibility".into()),
+            goal: Some("Expose plan, board, and live worker activity".into()),
+            recent_posts: vec![SwarmBoardPost {
+                seq: 4,
+                agent: "rust-swarm".into(),
+                text: "Protocol types updated".into(),
+                time: Some("2026-12-27T11:45:00Z".into()),
+            }],
+        };
+
+        let conv = AgentConversation {
+            messages: vec![],
+            found: true,
+            usage: None,
+            reset: false,
+            has_earlier: Some(false),
+            swarm_members: vec![member.clone()],
+            swarm_overview: Some(overview.clone()),
+        };
+        let conv_json = serde_json::to_value(&conv).unwrap();
+        assert_eq!(conv_json["swarm_overview"]["title"], "Swarm visibility");
+        assert_eq!(conv_json["swarm_overview"]["recent_posts"][0]["seq"], 4);
+        assert_eq!(
+            conv_json["swarm_members"][0]["activity"],
+            "run_command: cargo test"
+        );
+        let conv_back: AgentConversation = serde_json::from_value(conv_json).unwrap();
+        assert_eq!(conv_back, conv);
+
+        // Legacy AgentConversation JSON without swarm_overview deserializes cleanly.
+        let legacy_conv: AgentConversation = serde_json::from_value(serde_json::json!({
+            "messages": [],
+            "found": true
+        }))
+        .unwrap();
+        assert_eq!(legacy_conv.swarm_overview, None);
+        assert!(legacy_conv.swarm_members.is_empty());
+
+        // MachineToHub::AgentTranscriptResult round-trip & backward compat.
+        let res = MachineToHub::AgentTranscriptResult {
+            request_id: "req-1".into(),
+            messages: vec![],
+            found: true,
+            usage: None,
+            reset: false,
+            has_earlier: None,
+            swarm_members: vec![member.clone()],
+            swarm_overview: Some(overview.clone()),
+        };
+        let res_back: MachineToHub =
+            serde_json::from_value(serde_json::to_value(&res).unwrap()).unwrap();
+        assert!(matches!(
+            res_back,
+            MachineToHub::AgentTranscriptResult {
+                swarm_overview: Some(ref ov),
+                ref swarm_members,
+                ..
+            } if ov == &overview && swarm_members == &vec![member.clone()]
+        ));
+        let legacy_res: MachineToHub = serde_json::from_value(serde_json::json!({
+            "type": "agent_transcript_result",
+            "request_id": "req-old",
+            "messages": [],
+            "found": true
+        }))
+        .unwrap();
+        assert!(matches!(
+            legacy_res,
+            MachineToHub::AgentTranscriptResult {
+                swarm_overview: None,
+                ..
+            }
+        ));
+
+        // MachineToHub::AgentTranscriptDelta & BrowserEvent & BrowserTranscriptDelta round-trip.
+        let m_delta = MachineToHub::AgentTranscriptDelta {
+            terminal_id: "t-1".into(),
+            messages: vec![],
+            found: true,
+            reset: false,
+            usage: None,
+            swarm_members: vec![member.clone()],
+            swarm_overview: Some(overview.clone()),
+        };
+        let m_delta_back: MachineToHub =
+            serde_json::from_value(serde_json::to_value(&m_delta).unwrap()).unwrap();
+        assert!(matches!(
+            m_delta_back,
+            MachineToHub::AgentTranscriptDelta {
+                swarm_overview: Some(ref ov),
+                ..
+            } if ov == &overview
+        ));
+
+        let b_evt = BrowserEvent::AgentTranscriptDelta {
+            machine_id: "m-1".into(),
+            terminal_id: "t-1".into(),
+            messages: vec![],
+            reset: false,
+            usage: None,
+            swarm_members: vec![member.clone()],
+            swarm_overview: Some(overview.clone()),
+        };
+        let b_evt_back: BrowserEvent =
+            serde_json::from_value(serde_json::to_value(&b_evt).unwrap()).unwrap();
+        assert!(matches!(
+            b_evt_back,
+            BrowserEvent::AgentTranscriptDelta {
+                swarm_overview: Some(ref ov),
+                ..
+            } if ov == &overview
+        ));
+
+        let btd = BrowserTranscriptDelta {
+            machine_id: "m-1".into(),
+            terminal_id: "t-1".into(),
+            messages: vec![],
+            found: true,
+            reset: false,
+            usage: None,
+            swarm_members: vec![member],
+            swarm_overview: Some(overview.clone()),
+        };
+        let btd_back: BrowserTranscriptDelta =
+            serde_json::from_value(serde_json::to_value(&btd).unwrap()).unwrap();
+        assert_eq!(btd_back, btd);
+
+        // SwarmOverview with empty fields omits optional keys cleanly.
+        let empty_ov = SwarmOverview::default();
+        let empty_json = serde_json::to_value(&empty_ov).unwrap();
+        assert_eq!(empty_json, serde_json::json!({}));
     }
 
     #[test]

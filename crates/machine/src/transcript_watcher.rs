@@ -20,7 +20,9 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
 
-use offdesk_protocol::{AgentMessage, MachineToHub, SessionUsageSummary, SwarmMemberInfo};
+use offdesk_protocol::{
+    AgentMessage, MachineToHub, SessionUsageSummary, SwarmMemberInfo, SwarmOverview,
+};
 
 use crate::agent_transcript::{self, Format, MAX_MESSAGES};
 use crate::pty::PtyManager;
@@ -141,6 +143,8 @@ pub struct WatchedTerminal {
     pub last_agy_step: Option<u64>,
     /// Last observed Swarm worker snapshot for Antigravity sessions.
     pub last_swarm_members: Vec<SwarmMemberInfo>,
+    /// Last observed Swarm overview (title, goal, recent board posts) for Antigravity sessions.
+    pub last_swarm_overview: Option<SwarmOverview>,
     /// Last time `swarm/members.json` was polled for this entry.
     pub last_swarm_checked_at: Option<Instant>,
 }
@@ -160,6 +164,7 @@ impl WatchedTerminal {
             pending_reset: false,
             last_agy_step: None,
             last_swarm_members: Vec::new(),
+            last_swarm_overview: None,
             last_swarm_checked_at: None,
         }
     }
@@ -173,6 +178,7 @@ impl WatchedTerminal {
         self.last_resolved_at = None;
         self.last_agy_step = None;
         self.last_swarm_members.clear();
+        self.last_swarm_overview = None;
         self.last_swarm_checked_at = None;
     }
 }
@@ -185,6 +191,7 @@ pub struct TranscriptDelta {
     pub reset: bool,
     pub usage: Option<SessionUsageSummary>,
     pub swarm_members: Vec<SwarmMemberInfo>,
+    pub swarm_overview: Option<SwarmOverview>,
 }
 
 impl TranscriptDelta {
@@ -196,6 +203,7 @@ impl TranscriptDelta {
             reset: self.reset,
             usage: self.usage,
             swarm_members: self.swarm_members,
+            swarm_overview: self.swarm_overview,
         }
     }
 }
@@ -258,6 +266,7 @@ impl TranscriptWatcher {
                 pending_reset: false,
                 last_agy_step: None,
                 last_swarm_members: Vec::new(),
+                last_swarm_overview: None,
                 last_swarm_checked_at: None,
             },
         );
@@ -347,6 +356,7 @@ impl TranscriptWatcher {
 
                 if let Ok(checked) = read {
                     entry.last_swarm_members = checked.swarm_members.clone();
+                    entry.last_swarm_overview = checked.swarm_overview.clone();
                     entry.last_swarm_checked_at = Some(Instant::now());
                     return MachineToHub::AgentTranscriptDelta {
                         terminal_id: terminal_id.to_string(),
@@ -355,6 +365,7 @@ impl TranscriptWatcher {
                         reset: checked.reset,
                         usage: checked.usage,
                         swarm_members: checked.swarm_members,
+                        swarm_overview: checked.swarm_overview,
                     };
                 }
             }
@@ -369,6 +380,7 @@ impl TranscriptWatcher {
                 reset: checked.reset,
                 usage: checked.usage,
                 swarm_members: checked.swarm_members,
+                swarm_overview: checked.swarm_overview,
             },
             _ => MachineToHub::AgentTranscriptDelta {
                 terminal_id: terminal_id.to_string(),
@@ -377,6 +389,7 @@ impl TranscriptWatcher {
                 reset: false,
                 usage: None,
                 swarm_members: Vec::new(),
+                swarm_overview: None,
             },
         }
     }
@@ -403,37 +416,45 @@ impl TranscriptWatcher {
         let inode = file_inode(&meta);
         let len = meta.len();
 
-        let poll_swarm = |entry: &mut WatchedTerminal, force: bool| -> (Vec<SwarmMemberInfo>, bool) {
-            if format != Format::Antigravity {
-                return (Vec::new(), false);
-            }
-            let now = Instant::now();
-            if !force
-                && entry
-                    .last_swarm_checked_at
-                    .is_some_and(|at| now.saturating_duration_since(at) < SWARM_MEMBERS_POLL_INTERVAL)
-            {
-                return (entry.last_swarm_members.clone(), false);
-            }
-            entry.last_swarm_checked_at = Some(now);
-            let latest = agent_transcript::read_agy_swarm_members(&path).unwrap_or_default();
-            let changed = latest != entry.last_swarm_members;
-            if changed {
-                entry.last_swarm_members = latest.clone();
-            }
-            (latest, changed)
-        };
+        let poll_swarm =
+            |entry: &mut WatchedTerminal, force: bool| -> (Vec<SwarmMemberInfo>, Option<SwarmOverview>, bool) {
+                if format != Format::Antigravity {
+                    return (Vec::new(), None, false);
+                }
+                let now = Instant::now();
+                if !force
+                    && entry
+                        .last_swarm_checked_at
+                        .is_some_and(|at| now.saturating_duration_since(at) < SWARM_MEMBERS_POLL_INTERVAL)
+                {
+                    return (
+                        entry.last_swarm_members.clone(),
+                        entry.last_swarm_overview.clone(),
+                        false,
+                    );
+                }
+                entry.last_swarm_checked_at = Some(now);
+                let latest = agent_transcript::read_agy_swarm_state(&path).unwrap_or_default();
+                let changed = latest.members != entry.last_swarm_members
+                    || latest.overview != entry.last_swarm_overview;
+                if changed {
+                    entry.last_swarm_members = latest.members.clone();
+                    entry.last_swarm_overview = latest.overview.clone();
+                }
+                (latest.members, latest.overview, changed)
+            };
 
         // Fast path: completely unchanged -> 0 bytes read, 0 JSON parsed!
         if inode == entry.inode && len == entry.last_seen_len {
-            let (swarm_members, swarm_changed) = poll_swarm(entry, false);
-            if swarm_changed && !swarm_members.is_empty() {
+            let (swarm_members, swarm_overview, swarm_changed) = poll_swarm(entry, false);
+            if swarm_changed && (!swarm_members.is_empty() || swarm_overview.is_some()) {
                 return Some(TranscriptDelta {
                     terminal_id: entry.terminal_id.clone(),
                     messages: Vec::new(),
                     reset: false,
                     usage: None,
                     swarm_members,
+                    swarm_overview,
                 });
             }
             return None;
@@ -448,13 +469,14 @@ impl TranscriptWatcher {
                 Ok(res) => {
                     entry.byte_offset = res.next_offset;
                     entry.total_bytes_read = entry.total_bytes_read.saturating_add(res.bytes_read);
-                    let (swarm_members, _) = poll_swarm(entry, true);
+                    let (swarm_members, swarm_overview, _) = poll_swarm(entry, true);
                     return Some(TranscriptDelta {
                         terminal_id: entry.terminal_id.clone(),
                         messages: res.messages,
                         reset: true,
                         usage: res.usage,
                         swarm_members,
+                        swarm_overview,
                     });
                 }
                 Err(_) => {
@@ -496,13 +518,14 @@ impl TranscriptWatcher {
                         entry.last_agy_step = full.max_agy_step;
                         entry.total_bytes_read =
                             entry.total_bytes_read.saturating_add(full.bytes_read);
-                        let (swarm_members, _) = poll_swarm(entry, true);
+                        let (swarm_members, swarm_overview, _) = poll_swarm(entry, true);
                         return Some(TranscriptDelta {
                             terminal_id: entry.terminal_id.clone(),
                             messages: full.messages,
                             reset: true,
                             usage: full.usage,
                             swarm_members,
+                            swarm_overview,
                         });
                     }
                 }
@@ -525,8 +548,10 @@ impl TranscriptWatcher {
                         res.next_offset
                     };
                 entry.total_bytes_read = entry.total_bytes_read.saturating_add(res.bytes_read);
-                let (swarm_members, swarm_changed) = poll_swarm(entry, false);
-                if res.messages.is_empty() && res.usage.is_none() && !(swarm_changed && !swarm_members.is_empty()) {
+                let (swarm_members, swarm_overview, swarm_changed) = poll_swarm(entry, false);
+                let has_swarm_update =
+                    swarm_changed && (!swarm_members.is_empty() || swarm_overview.is_some());
+                if res.messages.is_empty() && res.usage.is_none() && !has_swarm_update {
                     None
                 } else {
                     Some(TranscriptDelta {
@@ -535,6 +560,7 @@ impl TranscriptWatcher {
                         reset: false,
                         usage: res.usage,
                         swarm_members,
+                        swarm_overview,
                     })
                 }
             }
@@ -726,19 +752,21 @@ impl TranscriptWatcher {
                 entry.byte_offset = res.next_offset;
                 entry.last_agy_step = res.max_agy_step;
                 entry.total_bytes_read = entry.total_bytes_read.saturating_add(res.bytes_read);
-                let swarm_members = if fmt == Format::Antigravity {
-                    agent_transcript::read_agy_swarm_members(&path).unwrap_or_default()
+                let swarm_state = if fmt == Format::Antigravity {
+                    agent_transcript::read_agy_swarm_state(&path).unwrap_or_default()
                 } else {
-                    Vec::new()
+                    agent_transcript::AgySwarmState::default()
                 };
-                entry.last_swarm_members = swarm_members.clone();
+                entry.last_swarm_members = swarm_state.members.clone();
+                entry.last_swarm_overview = swarm_state.overview.clone();
                 entry.last_swarm_checked_at = Some(now);
                 return Some(TranscriptDelta {
                     terminal_id: tid.to_string(),
                     messages: res.messages,
                     reset: true,
                     usage: res.usage,
-                    swarm_members,
+                    swarm_members: swarm_state.members,
+                    swarm_overview: swarm_state.overview,
                 });
             }
             None
@@ -759,20 +787,26 @@ impl TranscriptWatcher {
                 entry.byte_offset = res.next_offset;
                 entry.last_agy_step = res.max_agy_step;
                 entry.total_bytes_read = entry.total_bytes_read.saturating_add(res.bytes_read);
-                let swarm_members = if fmt == Format::Antigravity {
-                    agent_transcript::read_agy_swarm_members(&path).unwrap_or_default()
+                let swarm_state = if fmt == Format::Antigravity {
+                    agent_transcript::read_agy_swarm_state(&path).unwrap_or_default()
                 } else {
-                    Vec::new()
+                    agent_transcript::AgySwarmState::default()
                 };
-                entry.last_swarm_members = swarm_members.clone();
+                entry.last_swarm_members = swarm_state.members.clone();
+                entry.last_swarm_overview = swarm_state.overview.clone();
                 entry.last_swarm_checked_at = Some(now);
-                if !res.messages.is_empty() || res.usage.is_some() || !swarm_members.is_empty() {
+                if !res.messages.is_empty()
+                    || res.usage.is_some()
+                    || !swarm_state.members.is_empty()
+                    || swarm_state.overview.is_some()
+                {
                     return Some(TranscriptDelta {
                         terminal_id: tid.to_string(),
                         messages: res.messages,
                         reset: true,
                         usage: res.usage,
-                        swarm_members,
+                        swarm_members: swarm_state.members,
+                        swarm_overview: swarm_state.overview,
                     });
                 }
             } else {
@@ -1170,6 +1204,133 @@ mod tests {
         assert_eq!(d.messages[0].text, "first-turn");
 
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn emits_delta_when_only_swarm_board_or_worker_changes_while_parent_transcript_is_silent() {
+        let root = std::env::temp_dir().join(format!(
+            "offdesk-watcher-swarm-silent-{}",
+            uuid::Uuid::new_v4()
+        ));
+        let brain = root.join("brain");
+        let root_id = "11111111-2222-4333-8444-555555555555";
+        let worker_id = "worker-conv-1";
+        let logs = brain.join(root_id).join(".system_generated").join("logs");
+        let swarm = brain.join(root_id).join(".system_generated").join("swarm");
+        let worker_logs = brain.join(worker_id).join(".system_generated").join("logs");
+        std::fs::create_dir_all(&logs).unwrap();
+        std::fs::create_dir_all(&swarm).unwrap();
+        std::fs::create_dir_all(&worker_logs).unwrap();
+
+        let parent_transcript = logs.join("transcript_full.jsonl");
+        std::fs::write(
+            &parent_transcript,
+            format!(
+                "{}\n",
+                serde_json::json!({
+                    "step_index": 1,
+                    "source": "USER_EXPLICIT",
+                    "type": "USER_INPUT",
+                    "content": "Start swarm"
+                })
+            ),
+        )
+        .unwrap();
+
+        std::fs::write(
+            swarm.join("members.json"),
+            serde_json::json!({
+                "title": "Silent Parent Swarm",
+                "members": {
+                    "coordinator": { "conversation_id": root_id, "role": "coordinator" },
+                    "builder": {
+                        "conversation_id": worker_id,
+                        "phase": "RUNNING",
+                        "model": "gemini-3.1-pro"
+                    }
+                }
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        let mut watcher = TranscriptWatcher::new(Arc::new(TranscriptPathCache::new()));
+        // Attach at EOF so parent transcript is completely silent from here on.
+        watcher
+            .watch_file("t-swarm", Format::Antigravity, parent_transcript.clone(), true)
+            .unwrap();
+
+        // Initial poll picks up swarm members + title overview even though parent transcript is quiet.
+        let d1 = watcher
+            .poll_terminal("t-swarm")
+            .expect("initial swarm delta while parent silent");
+        assert!(d1.messages.is_empty());
+        assert_eq!(d1.swarm_members.len(), 1);
+        assert_eq!(
+            d1.swarm_overview.as_ref().and_then(|o| o.title.as_deref()),
+            Some("Silent Parent Swarm")
+        );
+        assert_eq!(watcher.entry("t-swarm").unwrap().total_bytes_read, 0);
+
+        // Bypass 1s throttle in test without sleeping; unchanged swarm emits nothing.
+        watcher.entries.get_mut("t-swarm").unwrap().last_swarm_checked_at = None;
+        assert!(watcher.poll_terminal("t-swarm").is_none());
+
+        // 1. Append to board.jsonl ONLY (parent transcript stays completely silent).
+        std::fs::write(
+            swarm.join("board.jsonl"),
+            format!(
+                "{}\n",
+                serde_json::json!({
+                    "seq": 1,
+                    "agent": "builder",
+                    "text": "Starting backend tests",
+                    "time": "2026-12-27T11:51:00Z"
+                })
+            ),
+        )
+        .unwrap();
+        watcher.entries.get_mut("t-swarm").unwrap().last_swarm_checked_at = None;
+        let d_board = watcher
+            .poll_terminal("t-swarm")
+            .expect("board post must trigger delta while parent silent");
+        assert!(d_board.messages.is_empty());
+        let ov = d_board.swarm_overview.expect("overview");
+        assert_eq!(ov.recent_posts.len(), 1);
+        assert_eq!(ov.recent_posts[0].text, "Starting backend tests");
+
+        // 2. Append to worker transcript ONLY (members.json, board.jsonl, and parent transcript all silent).
+        std::fs::write(
+            worker_logs.join("transcript.jsonl"),
+            format!(
+                "{}\n",
+                serde_json::json!({
+                    "source": "MODEL",
+                    "type": "PLANNER_RESPONSE",
+                    "created_at": "2026-12-27T11:52:00Z",
+                    "tool_calls": [
+                        { "name": "edit_file", "args": { "Path": "crates/protocol/src/lib.rs" } }
+                    ]
+                })
+            ),
+        )
+        .unwrap();
+        watcher.entries.get_mut("t-swarm").unwrap().last_swarm_checked_at = None;
+        let d_worker = watcher
+            .poll_terminal("t-swarm")
+            .expect("worker transcript change must trigger delta while parent silent");
+        assert!(d_worker.messages.is_empty());
+        assert_eq!(
+            d_worker.swarm_members[0].activity.as_deref(),
+            Some("edit_file: crates/protocol/src/lib.rs")
+        );
+        assert_eq!(watcher.entry("t-swarm").unwrap().total_bytes_read, 0);
+
+        // Unchanged again -> None.
+        watcher.entries.get_mut("t-swarm").unwrap().last_swarm_checked_at = None;
+        assert!(watcher.poll_terminal("t-swarm").is_none());
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[cfg(target_os = "linux")]

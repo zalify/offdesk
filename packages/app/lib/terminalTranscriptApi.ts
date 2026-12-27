@@ -41,8 +41,24 @@ export type SwarmMemberState = "working" | "idle" | "stopped";
 export interface SwarmMemberInfo {
   name: string;
   conversation_id: string;
-  model?: string;
+  model?: string | null;
   state: SwarmMemberState;
+  task?: string | null;
+  activity?: string | null;
+  activity_at_ms?: number | null;
+}
+
+export interface SwarmBoardPost {
+  seq: number;
+  agent: string;
+  text: string;
+  time?: string | null;
+}
+
+export interface SwarmOverview {
+  title?: string | null;
+  goal?: string | null;
+  recent_posts?: SwarmBoardPost[];
 }
 
 export interface TerminalTranscriptResponse {
@@ -54,6 +70,8 @@ export interface TerminalTranscriptResponse {
   has_earlier?: boolean;
   /** Observed Antigravity Swarm workers for this session, when present. */
   swarm_members?: SwarmMemberInfo[];
+  /** Observed Swarm metadata and recent message board posts, when present. */
+  swarm_overview?: SwarmOverview | null;
 }
 
 export type SessionViewActivity =
@@ -79,6 +97,8 @@ export interface TerminalSessionViewResponse {
   has_earlier?: boolean;
   /** Observed Antigravity Swarm workers for this session, when present. */
   swarm_members?: SwarmMemberInfo[];
+  /** Observed Swarm metadata and recent message board posts, when present. */
+  swarm_overview?: SwarmOverview | null;
 }
 
 export interface GetTerminalTranscriptOptions {

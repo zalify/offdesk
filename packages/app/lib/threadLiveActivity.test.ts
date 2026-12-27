@@ -847,4 +847,215 @@ describe("buildThreadLiveActivityMap", () => {
     });
     expect(idle.has("sess-structured")).toBe(false);
   });
+
+  it("prioritizes active in_progress plan step when genuinely working with no fresh tool (<=120s)", () => {
+    const thread = makeThread("t-plan", "Long Goal", now - 5_000);
+    const snapshot: BrowserStateSnapshot = {
+      snapshot_seq: 12,
+      machines: [],
+      terminals: [],
+      machine_stats: [],
+      control_leases: [],
+      agent_runs: [
+        {
+          id: "r-plan",
+          machine_id: "mac-1",
+          terminal_id: "t-plan",
+          agent: "antigravity",
+          cwd: "/srv/app",
+          status: "working",
+          started_at_ms: now - 600_000,
+          updated_at_ms: now - 5_000,
+        },
+      ],
+    };
+
+    const map = buildThreadLiveActivityMap({
+      threads: [thread],
+      hubSnapshot: snapshot,
+      transcriptsByThread: {
+        "t-plan": [
+          { id: "u1", role: "user", text: "/goal ship swarm UI", at_ms: now - 600_000 },
+          {
+            id: "p1",
+            role: "tool",
+            tool_name: "update_steps",
+            text: "update_steps",
+            at_ms: now - 300_000,
+            plan: [
+              { title: "Wire backend API", status: "completed" },
+              { title: "Upgrade Swarm progress popover", status: "in_progress" },
+              { title: "Run verification suite", status: "pending" },
+            ],
+          },
+          {
+            id: "t1",
+            role: "tool",
+            tool_name: "Bash",
+            text: "cargo test --workspace",
+            at_ms: now - 180_000,
+          },
+        ],
+      },
+      isZh: false,
+      nowMs: now,
+    });
+
+    expect(map.get("t-plan")).toMatchObject({
+      state: "working",
+      summary: "Upgrade Swarm progress popover",
+      isTooling: false,
+    });
+  });
+
+  it("surfaces >120s in-turn tool call as Last / 最近活动 without misreporting fresh execution", () => {
+    const thread = makeThread("t-long-wait", "Build", now - 5_000);
+    const snapshot: BrowserStateSnapshot = {
+      snapshot_seq: 13,
+      machines: [],
+      terminals: [],
+      machine_stats: [],
+      control_leases: [],
+      agent_runs: [
+        {
+          id: "r-long-wait",
+          machine_id: "mac-1",
+          terminal_id: "t-long-wait",
+          agent: "antigravity",
+          cwd: "/srv/app",
+          status: "working",
+          started_at_ms: now - 400_000,
+          updated_at_ms: now - 3_000,
+        },
+      ],
+    };
+
+    const transcript = [
+      { id: "u1", role: "user" as const, text: "Run full build", at_ms: now - 400_000 },
+      {
+        id: "t1",
+        role: "tool" as const,
+        tool_name: "Bash",
+        text: "cargo test --workspace",
+        at_ms: now - 185_000, // > 120s, <= 30m
+      },
+    ];
+
+    const enMap = buildThreadLiveActivityMap({
+      threads: [thread],
+      hubSnapshot: snapshot,
+      transcriptsByThread: { "t-long-wait": transcript },
+      isZh: false,
+      nowMs: now,
+    });
+    expect(enMap.get("t-long-wait")).toMatchObject({
+      state: "working",
+      summary: "Last: Running cargo test --workspace",
+      isTooling: false,
+    });
+
+    const zhMap = buildThreadLiveActivityMap({
+      threads: [thread],
+      hubSnapshot: snapshot,
+      transcriptsByThread: { "t-long-wait": transcript },
+      isZh: true,
+      nowMs: now,
+    });
+    expect(zhMap.get("t-long-wait")).toMatchObject({
+      state: "working",
+      summary: "最近活动：正在执行 cargo test --workspace",
+      isTooling: false,
+    });
+  });
+
+  it("never leaks prior-turn plan steps or >120s tool calls across a new user message or pendingSince", () => {
+    const thread = makeThread("t-new-turn", "Next turn", now - 2_000);
+    const snapshot: BrowserStateSnapshot = {
+      snapshot_seq: 14,
+      machines: [],
+      terminals: [],
+      machine_stats: [],
+      control_leases: [],
+      agent_runs: [
+        {
+          id: "r-new-turn",
+          machine_id: "mac-1",
+          terminal_id: "t-new-turn",
+          agent: "antigravity",
+          cwd: "/srv/app",
+          status: "working",
+          started_at_ms: now - 10_000,
+          updated_at_ms: now - 2_000,
+        },
+      ],
+    };
+
+    // Case 1: newer user message cuts off prior-turn plan & tool
+    const afterUserMap = buildThreadLiveActivityMap({
+      threads: [thread],
+      hubSnapshot: snapshot,
+      transcriptsByThread: {
+        "t-new-turn": [
+          { id: "u1", role: "user", text: "Old turn", at_ms: now - 300_000 },
+          {
+            id: "p1",
+            role: "tool",
+            tool_name: "update_steps",
+            text: "update_steps",
+            at_ms: now - 290_000,
+            plan: [{ title: "Stale prior step", status: "in_progress" }],
+          },
+          {
+            id: "t1",
+            role: "tool",
+            tool_name: "Bash",
+            text: "rm -rf old-cache",
+            at_ms: now - 280_000,
+          },
+          { id: "a1", role: "agent", text: "Done with old turn.", at_ms: now - 270_000 },
+          { id: "u2", role: "user", text: "Start fresh task", at_ms: now - 5_000 },
+        ],
+      },
+      isZh: false,
+      nowMs: now,
+    });
+    expect(afterUserMap.get("t-new-turn")).toMatchObject({
+      state: "working",
+      summary: "Thinking & working…",
+      isTooling: false,
+    });
+
+    // Case 2: pendingSince is newer than prior-turn plan/tool even before user msg lands
+    const pendingMap = buildThreadLiveActivityMap({
+      threads: [thread],
+      hubSnapshot: snapshot,
+      transcriptsByThread: {
+        "t-new-turn": [
+          {
+            id: "p1",
+            role: "tool",
+            tool_name: "update_steps",
+            text: "update_steps",
+            at_ms: now - 200_000,
+            plan: [{ title: "Stale pending step", status: "in_progress" }],
+          },
+          {
+            id: "t1",
+            role: "tool",
+            tool_name: "Edit",
+            text: "old.ts",
+            at_ms: now - 190_000,
+          },
+        ],
+      },
+      pendingTurnSinceByThread: { "t-new-turn": now - 4_000 },
+      isZh: false,
+      nowMs: now,
+    });
+    expect(pendingMap.get("t-new-turn")).toMatchObject({
+      state: "working",
+      summary: "Thinking & working…",
+      isTooling: false,
+    });
+  });
 });

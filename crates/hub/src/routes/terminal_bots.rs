@@ -5811,6 +5811,7 @@ mod tests {
                                 reset: false,
                                 has_earlier: Some(false),
                                 swarm_members: vec![],
+                                swarm_overview: None,
                                 messages: vec![
                                     AgentMessage {
                                         id: "1".into(),

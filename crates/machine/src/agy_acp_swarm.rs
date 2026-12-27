@@ -18,7 +18,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
-use offdesk_protocol::{AgentEvent, SwarmMemberInfo, SwarmMemberState};
+use offdesk_protocol::{AgentEvent, SwarmMemberInfo, SwarmMemberState, SwarmOverview};
 use serde_json::json;
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
@@ -55,10 +55,11 @@ impl Default for SwarmObserverConfig {
     }
 }
 
-/// Snapshot emitted whenever the observed Swarm roster/states change.
+/// Snapshot emitted whenever the observed Swarm roster/states/overview change.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SwarmSnapshot {
     pub members: Vec<SwarmMemberInfo>,
+    pub overview: Option<SwarmOverview>,
     pub has_active_workers: bool,
 }
 
@@ -207,79 +208,127 @@ impl FileStatKey {
 /// Outcome of one stat-guarded poll tick.
 #[derive(Debug, PartialEq, Eq)]
 enum PollTick {
-    /// File stat matched cache (or file remained absent); no disk read done.
+    /// File stats matched cache (or files remained absent); no disk read done.
     Unchanged,
-    /// Roster read from disk (may still equal the previously emitted roster).
-    Read(Vec<SwarmMemberInfo>),
+    /// Swarm state read from disk (may still equal the previously emitted state).
+    Read(crate::agent_transcript::AgySwarmState),
 }
 
 struct SwarmPollState {
     members_path: PathBuf,
+    plan_path: PathBuf,
+    board_path: PathBuf,
     transcript_path: PathBuf,
-    cached_stat: Option<FileStatKey>,
-    last_emitted: Option<Vec<SwarmMemberInfo>>,
+    cached_members_stat: Option<FileStatKey>,
+    cached_plan_stat: Option<FileStatKey>,
+    cached_board_stat: Option<FileStatKey>,
+    last_emitted: Option<(Vec<SwarmMemberInfo>, Option<SwarmOverview>)>,
     has_active: bool,
 }
 
 impl SwarmPollState {
     fn new(members_path: PathBuf, transcript_path: PathBuf) -> Self {
+        let swarm_dir = members_path.parent().map(Path::to_path_buf).unwrap_or_default();
+        let plan_path = swarm_dir.join("plan.json");
+        let board_path = swarm_dir.join("board.jsonl");
         Self {
             members_path,
+            plan_path,
+            board_path,
             transcript_path,
-            cached_stat: None,
+            cached_members_stat: None,
+            cached_plan_stat: None,
+            cached_board_stat: None,
             last_emitted: None,
             has_active: false,
         }
     }
 
     fn poll_once(&mut self) -> Option<SwarmSnapshot> {
-        let members = match self.read_if_changed() {
+        let state = match self.read_if_changed() {
             PollTick::Unchanged => return None,
-            PollTick::Read(members) => members,
+            PollTick::Read(state) => state,
         };
-        let has_active_workers = members
+        let has_active_workers = state
+            .members
             .iter()
             .any(|m| m.state == SwarmMemberState::Working);
         self.has_active = has_active_workers;
 
         // Avoid emitting an empty Plan for non-Swarm sessions that never had workers.
-        if self.last_emitted.is_none() && members.is_empty() {
+        if self.last_emitted.is_none() && state.members.is_empty() && state.overview.is_none() {
             return None;
         }
-        if self.last_emitted.as_ref() == Some(&members) {
+        let next_key = (state.members.clone(), state.overview.clone());
+        if self.last_emitted.as_ref() == Some(&next_key) {
             return None;
         }
-        self.last_emitted = Some(members.clone());
+        self.last_emitted = Some(next_key);
         Some(SwarmSnapshot {
-            members,
+            members: state.members,
+            overview: state.overview,
             has_active_workers,
         })
     }
 
+    fn optional_file_changed(
+        path: &Path,
+        cached: &mut Option<FileStatKey>,
+        now: SystemTime,
+    ) -> bool {
+        match std::fs::metadata(path) {
+            Ok(meta) if meta.is_file() => {
+                let key = FileStatKey::from_metadata(&meta);
+                let unchanged = cached
+                    .as_ref()
+                    .is_some_and(|prev| key.is_clean_unchanged(prev, now));
+                *cached = Some(key);
+                !unchanged
+            }
+            _ => {
+                let had = cached.is_some();
+                *cached = None;
+                had
+            }
+        }
+    }
+
     fn read_if_changed(&mut self) -> PollTick {
         let now = SystemTime::now();
-        let meta = match std::fs::metadata(&self.members_path) {
+        let members_meta = match std::fs::metadata(&self.members_path) {
             Ok(meta) if meta.is_file() => meta,
             _ => {
-                if self.cached_stat.is_none() && self.last_emitted.is_none() {
+                if self.cached_members_stat.is_none() && self.last_emitted.is_none() {
                     return PollTick::Unchanged;
                 }
-                self.cached_stat = None;
-                return PollTick::Read(Vec::new());
+                self.cached_members_stat = None;
+                self.cached_plan_stat = None;
+                self.cached_board_stat = None;
+                return PollTick::Read(crate::agent_transcript::AgySwarmState::default());
             }
         };
 
-        let stat_key = FileStatKey::from_metadata(&meta);
-        if let Some(prev) = self.cached_stat {
-            if stat_key.is_clean_unchanged(&prev, now) {
-                return PollTick::Unchanged;
-            }
-        }
-        self.cached_stat = Some(stat_key);
+        let members_key = FileStatKey::from_metadata(&members_meta);
+        let members_unchanged = self
+            .cached_members_stat
+            .as_ref()
+            .is_some_and(|prev| members_key.is_clean_unchanged(prev, now));
+        self.cached_members_stat = Some(members_key);
 
-        let members =
-            crate::agent_transcript::read_agy_swarm_members(&self.transcript_path).unwrap_or_default();
-        PollTick::Read(members)
+        let plan_changed =
+            Self::optional_file_changed(&self.plan_path, &mut self.cached_plan_stat, now);
+        let board_changed =
+            Self::optional_file_changed(&self.board_path, &mut self.cached_board_stat, now);
+
+        // When no worker is actively running and none of members/plan/board changed,
+        // skip reading from disk completely.
+        if members_unchanged && !plan_changed && !board_changed && !self.has_active {
+            return PollTick::Unchanged;
+        }
+
+        let state = crate::agent_transcript::read_agy_swarm_state(&self.transcript_path)
+            .unwrap_or_default();
+        PollTick::Read(state)
     }
 }
 
@@ -619,18 +668,27 @@ mod tests {
                 conversation_id: "c1".to_string(),
                 model: Some("gemini-3.8-flash-high".to_string()),
                 state: SwarmMemberState::Working,
+                task: None,
+                activity: None,
+                activity_at_ms: None,
             },
             SwarmMemberInfo {
                 name: "reviewer".to_string(),
                 conversation_id: "c2".to_string(),
                 model: None,
                 state: SwarmMemberState::Idle,
+                task: None,
+                activity: None,
+                activity_at_ms: None,
             },
             SwarmMemberInfo {
                 name: "verifier".to_string(),
                 conversation_id: "c3".to_string(),
                 model: Some("gemini-3.1-pro-high".to_string()),
                 state: SwarmMemberState::Stopped,
+                task: None,
+                activity: None,
+                activity_at_ms: None,
             },
         ];
         let json_str = format_swarm_plan_entries(&members);
@@ -700,6 +758,35 @@ mod tests {
         let snap2 = poller.poll_once().expect("idle transition snapshot");
         assert!(!snap2.has_active_workers);
         assert_eq!(snap2.members[0].state, SwarmMemberState::Idle);
+
+        // Updating plan.json + board.jsonl emits updated overview + task even while members.json is unchanged.
+        let swarm_dir = brain
+            .join(sid)
+            .join(".system_generated")
+            .join("swarm");
+        std::fs::write(
+            swarm_dir.join("plan.json"),
+            serde_json::to_vec_pretty(&json!({
+                "goal": { "title": "ACP Swarm Goal", "line": "Keep plan synced" },
+                "tasks": { "worker-a": "Build telemetry" }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        std::fs::write(
+            swarm_dir.join("board.jsonl"),
+            format!(
+                "{}\n",
+                json!({ "seq": 1, "agent": "worker-a", "text": "Plan ready" })
+            ),
+        )
+        .unwrap();
+        let snap3 = poller.poll_once().expect("plan+board update snapshot");
+        assert_eq!(snap3.members[0].task.as_deref(), Some("Build telemetry"));
+        let ov = snap3.overview.expect("overview present");
+        assert_eq!(ov.title.as_deref(), Some("ACP Swarm Goal"));
+        assert_eq!(ov.recent_posts.len(), 1);
+        assert_eq!(ov.recent_posts[0].text, "Plan ready");
 
         let _ = std::fs::remove_dir_all(&root);
     }

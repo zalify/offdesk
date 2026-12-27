@@ -5,6 +5,7 @@ import type {
   TerminalInfo,
 } from "@offdesk/shared";
 import { stripOaiMemCitations } from "./precisionChatMarkdown";
+import { extractLatestPlanSteps } from "./planSteps";
 import type { TerminalTranscriptMessage } from "./terminalTranscriptApi";
 
 export type ThreadLiveActivityState = "working" | "waiting" | "error";
@@ -27,6 +28,8 @@ export interface ThreadLiveActivity {
  * transcript turn) before we treat it as stale/idle rather than spinning forever.
  */
 const STALE_WORKING_RUN_MS = 3 * 60_000;
+const RECENT_IN_TURN_TOOL_MAX_AGE_MS = 30 * 60_000;
+const OLD_TURN_AGENT_GUARD_MS = 5 * 60_000;
 
 const GENERIC_TITLES = new Set([
   "claude",
@@ -269,6 +272,70 @@ function extractRecentToolMessage(
     if (m.role === "user") break;
     if (m.role === "tool" && !m.questions?.length) {
       if (typeof m.at_ms !== "number" || nowMs - m.at_ms <= maxAgeMs) {
+        return m;
+      }
+    }
+  }
+  return null;
+}
+
+/**
+ * Slice `msgs` to only entries belonging to the current in-flight turn:
+ * - Never crosses back past the most recent `user` message.
+ * - Drops entries older than `pendingSince - 2s` when a fresh local send is pending.
+ * - Returns empty if the trailing message is a stale (>5 min) completed agent reply
+ *   (e.g. waking a previously idle thread before the new user prompt lands).
+ */
+function extractCurrentTurnMessages(
+  msgs: readonly TerminalTranscriptMessage[],
+  pendingSince: number | null,
+  nowMs: number,
+): readonly TerminalTranscriptMessage[] {
+  if (msgs.length === 0) return [];
+  const last = msgs[msgs.length - 1];
+  if (
+    last?.role === "agent" &&
+    typeof last.at_ms === "number" &&
+    nowMs - last.at_ms > OLD_TURN_AGENT_GUARD_MS
+  ) {
+    return [];
+  }
+  let startIdx = 0;
+  for (let i = msgs.length - 1; i >= 0; i -= 1) {
+    if (msgs[i]?.role === "user") {
+      startIdx = i + 1;
+      break;
+    }
+  }
+  const slice = startIdx === 0 ? msgs : msgs.slice(startIdx);
+  if (pendingSince === null) return slice;
+  return slice.filter(
+    (m) => typeof m.at_ms !== "number" || m.at_ms >= pendingSince - 2_000,
+  );
+}
+
+function extractActiveInProgressPlanTitle(
+  turnMsgs: readonly TerminalTranscriptMessage[],
+): string {
+  const steps = extractLatestPlanSteps(turnMsgs);
+  const active = steps.find((step) => step.status === "in_progress");
+  return active ? cleanSingleLine(active.title) : "";
+}
+
+function extractLastInTurnToolMessage(
+  turnMsgs: readonly TerminalTranscriptMessage[],
+  nowMs: number,
+  maxAgeMs = RECENT_IN_TURN_TOOL_MAX_AGE_MS,
+): TerminalTranscriptMessage | null {
+  for (let i = turnMsgs.length - 1; i >= 0; i -= 1) {
+    const m = turnMsgs[i];
+    if (m.role === "user") break;
+    if (
+      m.role === "tool" &&
+      !m.questions?.length &&
+      (!m.plan || m.plan.length === 0)
+    ) {
+      if (typeof m.at_ms === "number" && nowMs - m.at_ms <= maxAgeMs) {
         return m;
       }
     }
@@ -562,6 +629,20 @@ export function buildThreadLiveActivityMap({
         }
       }
 
+      const genuinelyWorking = structuredWorking || runGenuinelyWorking;
+      const turnMsgs = genuinelyWorking
+        ? extractCurrentTurnMessages(msgs, pendingSince, nowMs)
+        : [];
+
+      // Signal 2b: active `in_progress` plan step from current turn when genuinely
+      // working and no fresh tool (<= 120s) is currently running.
+      if (!summary && genuinelyWorking) {
+        const activePlanTitle = extractActiveInProgressPlanTitle(turnMsgs);
+        if (activePlanTitle) {
+          summary = activePlanTitle;
+        }
+      }
+
       // Signal 3: latest live agent report note (within last 10 min)
       if (
         !summary &&
@@ -597,6 +678,20 @@ export function buildThreadLiveActivityMap({
         const interim = extractFirstSentence(lastMsg.text);
         if (interim) {
           summary = interim;
+        }
+      }
+
+      // Signal 5b: recent in-turn tool call older than 120s (within 30 min) surfaced
+      // explicitly as last activity so long waits do not collapse to bare "Thinking".
+      if (!summary && genuinelyWorking) {
+        const lastInTurnTool = extractLastInTurnToolMessage(
+          turnMsgs,
+          nowMs,
+          RECENT_IN_TURN_TOOL_MAX_AGE_MS,
+        );
+        if (lastInTurnTool) {
+          const toolText = summarizeToolMessage(lastInTurnTool, isZh);
+          summary = isZh ? `最近活动：${toolText}` : `Last: ${toolText}`;
         }
       }
 
