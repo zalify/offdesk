@@ -159,6 +159,8 @@ export interface PrecisionChatComposerProps {
   sessionUsage?: SessionUsageSummary | null;
   agentActivity?: ChatAgentActivity;
   queuedPrompts: readonly ChatQueuedPrompt[];
+  /** True when the prompt queue is paused (e.g. after the user clicked Stop). */
+  queuePaused?: boolean;
   onSteerQueuedPrompt?: (id: string, body: string) => void;
   onRemoveQueuedPrompt?: (id: string) => void;
   onInterrupt?: () => void;
@@ -293,6 +295,7 @@ export function PrecisionChatComposer({
   sessionUsage,
   agentActivity,
   queuedPrompts,
+  queuePaused = false,
   onSteerQueuedPrompt,
   onRemoveQueuedPrompt,
   onInterrupt,
@@ -1376,9 +1379,13 @@ export function PrecisionChatComposer({
                       ? isZh
                         ? `队列中 (${queuedPrompts.length}) · 唤醒完成后自动发送`
                         : `Queued (${queuedPrompts.length}) · will send once awake`
-                      : isZh
-                        ? `队列中 (${queuedPrompts.length}) · 当前步骤完成后自动发送`
-                        : `Queued (${queuedPrompts.length}) · will send automatically`}
+                      : queuePaused
+                        ? isZh
+                          ? `队列已暂停 (${queuedPrompts.length}) · 点击「立即发送」插队继续`
+                          : `Queue paused (${queuedPrompts.length}) · click Send now to continue`
+                        : isZh
+                          ? `队列中 (${queuedPrompts.length}) · 当前步骤完成后自动发送`
+                          : `Queued (${queuedPrompts.length}) · will send automatically`}
                   </span>
                 </span>
               </div>

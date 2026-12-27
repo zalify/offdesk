@@ -442,6 +442,26 @@ pub(crate) fn extract_structured_session_messages(
                     &mut messages,
                 );
             }
+            AgentEvent::Error { message } => {
+                flush_assistant(
+                    &mut assistant_buf,
+                    &mut assistant_start_seq,
+                    &mut assistant_at_ms,
+                    &mut messages,
+                );
+                let trimmed = message.trim();
+                if !trimmed.is_empty() {
+                    messages.push(AgentMessage {
+                        id: format!("hub-error-{seq}"),
+                        role: AgentMessageRole::Agent,
+                        text: format!("⚠️ {trimmed}"),
+                        at_ms: (created_at_ms > 0).then_some(created_at_ms),
+                        tool_name: None,
+                        questions: None,
+                        plan: None,
+                    });
+                }
+            }
             _ => {}
         }
     }
