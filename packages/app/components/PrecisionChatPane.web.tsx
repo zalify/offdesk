@@ -1297,6 +1297,16 @@ const FallbackMessageRow = React.memo(function FallbackMessageRow({
   canImproveMessage,
   onImproveMessage,
 }: FallbackMessageRowProps) {
+  const rawTimestamp = msg.timestamp?.trim() || "";
+  const parsedFallbackMs =
+    rawTimestamp && rawTimestamp.includes("T") ? Date.parse(rawTimestamp) : NaN;
+  const fallbackTimeStr = Number.isFinite(parsedFallbackMs)
+    ? chatBubbleTimeLabel(parsedFallbackMs, isZh)
+    : rawTimestamp || undefined;
+  const fallbackTimeTitle = Number.isFinite(parsedFallbackMs)
+    ? chatBubbleFullTime(parsedFallbackMs, isZh)
+    : undefined;
+
   if (msg.role === "user") {
     const { sender: senderName, body: cleanBody } = parseMessageSenderPrefix(
       msg.text,
@@ -1309,7 +1319,8 @@ const FallbackMessageRow = React.memo(function FallbackMessageRow({
         <OffdeskSystemNoticeCard
           notice={parsedSystemNotice}
           isZh={isZh}
-          timeStr={msg.timestamp || undefined}
+          timeStr={fallbackTimeStr}
+          timeTitle={fallbackTimeTitle}
           knownDraftRefs={knownDraftRefs}
           knownAgentRefs={knownAgentRefs}
           onProseClick={onProseClick}
@@ -1317,7 +1328,7 @@ const FallbackMessageRow = React.memo(function FallbackMessageRow({
       );
     }
     return (
-      <ChatMessage align="end" time={msg.timestamp || undefined}>
+      <ChatMessage align="end" time={fallbackTimeStr} timeTitle={fallbackTimeTitle}>
         {senderName ? (
           <div
             className="flex items-center gap-1.5 px-1 text-[11px] font-medium text-foreground-muted"
@@ -1345,7 +1356,8 @@ const FallbackMessageRow = React.memo(function FallbackMessageRow({
   return (
     <ChatMessage
       align="start"
-      time={msg.timestamp || undefined}
+      time={fallbackTimeStr}
+      timeTitle={fallbackTimeTitle}
       actions={
         showImprove ? (
           <Button

@@ -548,6 +548,28 @@ pub fn events_page(
     rows.collect()
 }
 
+/// One page of the session's event log including Hub `created_at` epoch ms timestamps:
+/// `(seq, event_json, created_at_ms)` with `seq > from_seq`, oldest first.
+pub fn events_page_with_timestamps(
+    conn: &Connection,
+    session_id: &str,
+    from_seq: u64,
+    limit: u64,
+) -> rusqlite::Result<Vec<(u64, String, i64)>> {
+    let mut stmt = conn.prepare(
+        "SELECT seq, event_json, created_at FROM agent_session_events
+         WHERE session_id = ?1 AND seq > ?2 ORDER BY seq ASC LIMIT ?3",
+    )?;
+    let rows = stmt.query_map(params![session_id, from_seq as i64, limit as i64], |row| {
+        Ok((
+            row.get::<_, i64>(0)?.max(0) as u64,
+            row.get::<_, String>(1)?,
+            row.get::<_, i64>(2)?,
+        ))
+    })?;
+    rows.collect()
+}
+
 /// Advance the user's read cursor, monotonically (never decreases); returns
 /// the effective cursor after the upsert.
 pub fn upsert_seen(
