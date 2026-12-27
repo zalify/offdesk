@@ -78,7 +78,7 @@ comprueba la accesibilidad cifrada y se reinicia solo tras fallos persistentes
 del túnel, con espera progresiva durante cortes prolongados.
 
 Preguntas, configuraciones que no funcionaron o cosas que te gustaría que
-hiciera: [Discord](https://discord.gg/aFUu6VMzc).
+hiciera: [GitHub Issues](https://github.com/zalify/offdesk/issues).
 
 ## Descargas
 
@@ -643,8 +643,7 @@ de quedar desconectados.
 
 ## Comunidad
 
-[Discord](https://discord.gg/aFUu6VMzc) para preguntas y configuraciones;
-[issues](https://github.com/zalify/offdesk/issues) de GitHub para errores.
+[GitHub Issues](https://github.com/zalify/offdesk/issues) para preguntas, configuraciones y errores.
 
 ## Licencia
 

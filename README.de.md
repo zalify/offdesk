@@ -80,7 +80,7 @@ verschlüsselte Erreichbarkeit und startet nach anhaltenden Tunnel-Ausfällen
 automatisch neu, mit Backoff bei längeren Störungen.
 
 Fragen, Setups, die nicht funktioniert haben, Wünsche:
-[Discord](https://discord.gg/aFUu6VMzc).
+[GitHub Issues](https://github.com/zalify/offdesk/issues).
 
 ## Download
 
@@ -647,8 +647,7 @@ schauen live zu, statt getrennt zu werden.
 
 ## Community
 
-[Discord](https://discord.gg/aFUu6VMzc) für Fragen und Setups; GitHub
-[Issues](https://github.com/zalify/offdesk/issues) für Bugs.
+[GitHub Issues](https://github.com/zalify/offdesk/issues) für Fragen, Setups und Bugs.
 
 ## Lizenz
 

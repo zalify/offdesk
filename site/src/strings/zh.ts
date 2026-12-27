@@ -42,7 +42,7 @@ const zh: Strings = {
       signIn: "登录",
       signUp: "注册",
       community: "更多",
-      discord: "Discord 社区",
+      support: "帮助与反馈",
       madeBy: "Zalify 出品",
       privacy: "隐私政策",
       terms: "服务条款",
