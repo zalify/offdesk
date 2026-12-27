@@ -326,6 +326,7 @@ import { PrecisionLiveChatHeader } from "./PrecisionLiveChatHeader.web";
 import { buildBotSessionTabs } from "./PrecisionBotSessionTabs.web";
 import { ChatSummaryPanel, type ChatOverview } from "./PrecisionChatSummary.web";
 import { ConnectPhoneAside, ConnectPhoneRow } from "./ConnectPhonePanel.web";
+import { useRemoteAccess } from "@/lib/useRemoteAccess";
 import { PreferredNameFirstRunDialog } from "./PrecisionPreferredName.web";
 import { PrecisionBotSkillsSection } from "./PrecisionBotSkillsSection.web";
 import {
@@ -668,6 +669,8 @@ export function PrecisionLiveBridge({
   }, [activeThreadId, records]);
 
   const cloudWorkspace = useCloudWorkspace({ fallbackToMock: false });
+  // On the computer that is the Hub: remote access turns on once the account is signed in
+  const remoteAccess = useRemoteAccess(cloudWorkspace).access;
   const { user: hubUser } = useAuth();
   const preferredNameSuggestion = defaultPreferredName(
     cloudWorkspace.me?.name,
@@ -5853,7 +5856,7 @@ export function PrecisionLiveBridge({
         onDispatchToAgent={(targetAgent, body) =>
           handleDispatchMentionToAgent(null, targetAgent, body)
         }
-        chatAside={<ConnectPhoneAside />}
+        chatAside={<ConnectPhoneAside remoteReady={remoteAccess?.state === "ready"} />}
         sidebarNotice={<ConnectPhoneRow />}
         relay={relayStatus}
         onRelayClick={
