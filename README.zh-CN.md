@@ -12,7 +12,7 @@
   <a href="#快速开始">快速开始</a> ·
   <a href="#设计决策">设计决策</a> ·
   <a href="#架构">架构</a> ·
-  <a href="https://discord.gg/aFUu6VMzc">Discord</a>
+  <a href="https://github.com/zalify/offdesk/issues">Issues</a>
 </p>
 
 <p align="center">
@@ -223,4 +223,4 @@ Offdesk 的界面用 [Coss UI](https://coss.com/ui) 搭建。它是一套 MIT �
 
 ## 参与贡献
 
-构建步骤见 [docs/building.md](docs/building.md)，仓库结构、本地环境搭建和测试说明见 [CONTRIBUTING.md](CONTRIBUTING.md)。提 bug 请到 [Issues](https://github.com/zalify/offdesk/issues)，有问题可以到 [Discord](https://discord.gg/aFUu6VMzc) 交流。
+构建步骤见 [docs/building.md](docs/building.md)，仓库结构、本地环境搭建和测试说明见 [CONTRIBUTING.md](CONTRIBUTING.md)。提 bug 或有问题，都请到 [GitHub Issues](https://github.com/zalify/offdesk/issues)。
