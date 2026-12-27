@@ -146,6 +146,7 @@ import { cn } from "@/lib/cn";
 import {
   parseBotAskDeliveryMessage,
   type SwarmMemberInfo,
+  type SwarmOverview,
   type TerminalTranscriptMessage,
   type TerminalTranscriptQuestion,
 } from "@/lib/terminalTranscriptApi";
@@ -258,6 +259,62 @@ export function cleanToolDisplayText(
     return text.slice(toolName.length + 1).trim();
   }
   return text.trim();
+}
+
+function compactToolPreviewArg(rawArg: string): string {
+  const single = rawArg.replace(/[\r\n\t]+/g, " ").replace(/\s{2,}/g, " ").trim();
+  if (!single) return "";
+  if (single.startsWith("{") && single.endsWith("}")) {
+    try {
+      const parsed = JSON.parse(single) as Record<string, unknown>;
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        for (const key of [
+          "toolSummary",
+          "description",
+          "Description",
+          "CommandLine",
+          "command",
+          "cmd",
+          "Path",
+          "file_path",
+          "path",
+          "TargetFile",
+          "Query",
+          "query",
+          "pattern",
+          "Pattern",
+        ]) {
+          const val = parsed[key];
+          if (typeof val === "string" && val.trim()) {
+            const clean = val.replace(/[\r\n\t]+/g, " ").replace(/\s{2,}/g, " ").trim();
+            return clean.length > 64 ? `${clean.slice(0, 64)}…` : clean;
+          }
+        }
+      }
+    } catch {
+      // Fall back to plain single-line text
+    }
+  }
+  return single.length > 64 ? `${single.slice(0, 64)}…` : single;
+}
+
+/**
+ * Single-line preview of the most recent tool action in a multi-tool group
+ * (`tools.length >= 2`), shown while collapsed so long runs stay legible.
+ */
+export function formatLatestToolPreview(
+  tools: readonly TerminalTranscriptMessage[],
+  isZh: boolean,
+): string | null {
+  if (tools.length < 2) return null;
+  const latest = tools[tools.length - 1];
+  if (!latest) return null;
+  const name = (latest.tool_name ?? "").trim();
+  const arg = compactToolPreviewArg(cleanToolDisplayText(latest.tool_name, latest.text));
+  const detail = name && arg ? `${name}: ${arg}` : arg || name;
+  if (!detail) return null;
+  const clamped = detail.length > 76 ? `${detail.slice(0, 76)}…` : detail;
+  return isZh ? `最新：${clamped}` : `Latest: ${clamped}`;
 }
 
 function isPlanOnlyToolMessage(msg: TerminalTranscriptMessage): boolean {
@@ -554,6 +611,8 @@ interface ToolGroupRowProps {
   id: string;
   tools: readonly TerminalTranscriptMessage[];
   nextAssistantAtMs?: number;
+  /** Show single-line latest-action preview while collapsed (in-progress trailing tool group). */
+  showLatestPreview?: boolean;
   open: boolean;
   isZh: boolean;
   onToggle: (id: string) => void;
@@ -568,6 +627,7 @@ function areToolGroupRowPropsEqual(
     prev.open !== next.open ||
     prev.isZh !== next.isZh ||
     prev.nextAssistantAtMs !== next.nextAssistantAtMs ||
+    prev.showLatestPreview !== next.showLatestPreview ||
     prev.onToggle !== next.onToggle ||
     prev.tools.length !== next.tools.length
   ) {
@@ -593,11 +653,17 @@ const ToolGroupRow = React.memo(function ToolGroupRow({
   id,
   tools,
   nextAssistantAtMs,
+  showLatestPreview = false,
   open,
   isZh,
   onToggle,
 }: ToolGroupRowProps) {
+  const listRef = useRef<HTMLDivElement | null>(null);
   const summary = useMemo(() => summarizeTools(tools, isZh), [tools, isZh]);
+  const latestPreview = useMemo(
+    () => (showLatestPreview ? formatLatestToolPreview(tools, isZh) : null),
+    [showLatestPreview, tools, isZh],
+  );
   // A short run says enough without its duration
   const durationMs = useMemo(
     () => computeToolGroupDurationMs(tools, nextAssistantAtMs),
@@ -607,7 +673,19 @@ const ToolGroupRow = React.memo(function ToolGroupRow({
     durationMs !== null && durationMs >= 60_000 ? formatToolGroupDuration(durationMs, isZh) : null;
   const handleToggle = useCallback(() => onToggle(id), [id, onToggle]);
   const only = tools.length === 1 ? tools[0] : null;
+  const hasMultiple = tools.length > 1;
   const onlyText = only ? cleanToolDisplayText(only.tool_name, only.text) : "";
+  const labelText = duration ? `${summary} · ${duration}` : summary;
+
+  // Auto-scroll the inner tool list to the latest (bottom) item when opened,
+  // without ever touching the outer chat scroll container.
+  useEffect(() => {
+    if (!open || !hasMultiple) return;
+    const el = listRef.current;
+    if (!el) return;
+    el.scrollTop = el.scrollHeight;
+  }, [open, hasMultiple]);
+
   const kinds = new Set(tools.map((tool) => toolKind(tool.tool_name)));
   const Icon = kinds.has("command")
     ? SquareTerminal
@@ -624,7 +702,13 @@ const ToolGroupRow = React.memo(function ToolGroupRow({
       open={open}
       onToggle={handleToggle}
       icon={<Icon size={15} strokeWidth={1.7} />}
-      label={duration ? `${summary} · ${duration}` : summary}
+      label={labelText}
+      detail={
+        !open && latestPreview ? (
+          <span data-testid="precision-tool-latest-preview">{latestPreview}</span>
+        ) : undefined
+      }
+      title={!open && latestPreview ? `${labelText} · ${latestPreview}` : undefined}
     >
       {only ? (
         <div className="max-h-[280px] overflow-y-auto whitespace-pre-wrap break-words px-3 py-2 font-mono text-xs leading-[1.6] text-foreground-secondary [overflow-wrap:anywhere]">
@@ -634,7 +718,7 @@ const ToolGroupRow = React.memo(function ToolGroupRow({
           {onlyText}
         </div>
       ) : (
-        <div className="flex max-h-[320px] flex-col overflow-y-auto">
+        <div ref={listRef} className="flex max-h-[320px] flex-col overflow-y-auto">
           {tools.map((toolMsg) => {
             const arg = cleanToolDisplayText(toolMsg.tool_name, toolMsg.text);
             return (
@@ -1426,6 +1510,7 @@ export interface PrecisionChatPaneProps {
   sessionModels?: readonly { model_id: string; name: string }[] | null;
   sessionUsage?: SessionUsageSummary | null;
   swarmMembers?: readonly SwarmMemberInfo[];
+  swarmOverview?: SwarmOverview | null;
   queuedPrompts?: readonly ChatQueuedPrompt[];
   onSteerQueuedPrompt?: (id: string, body: string) => void;
   onRemoveQueuedPrompt?: (id: string) => void;
@@ -1558,6 +1643,7 @@ export function PrecisionChatPane({
   sessionModels,
   sessionUsage,
   swarmMembers,
+  swarmOverview,
   queuedPrompts = [],
   onSteerQueuedPrompt,
   onRemoveQueuedPrompt,
@@ -2942,10 +3028,10 @@ export function PrecisionChatPane({
           const timeBreak = breakAt ? <ChatTimeBreak atMs={breakAt} isZh={isZh} /> : null;
           if (block.kind === "tool-group") {
             const nextBlock = blocks[globalIdx + 1];
+            const hasFollowingAgent =
+              nextBlock?.kind === "message" && nextBlock.message.role === "agent";
             const nextAssistantAtMs =
-              nextBlock?.kind === "message" &&
-              nextBlock.message.role === "agent" &&
-              typeof nextBlock.message.at_ms === "number"
+              hasFollowingAgent && typeof nextBlock.message.at_ms === "number"
                 ? nextBlock.message.at_ms
                 : undefined;
             return (
@@ -2955,6 +3041,7 @@ export function PrecisionChatPane({
                 id={block.id}
                 tools={block.tools}
                 nextAssistantAtMs={nextAssistantAtMs}
+                showLatestPreview={!hasFollowingAgent}
                 open={Boolean(expandedToolGroups[block.id])}
                 isZh={isZh}
                 onToggle={handleToggleExpandedGroup}
@@ -3141,9 +3228,23 @@ export function PrecisionChatPane({
   const working = useMemo(() => {
     const steps = extractLatestPlanSteps(transcriptMessages);
     const done = steps.filter((step) => step.status === "completed").length;
+    const activeStepTitle = steps
+      .find((step) => step.status === "in_progress")
+      ?.title?.trim();
+    const rawDetail = plainLiveSummary(
+      agentActivity?.detail?.replace(/\s+/g, " ").trim() ?? "",
+      isZh,
+    );
+    const isGenericThinking =
+      !rawDetail ||
+      rawDetail === "Thinking" ||
+      rawDetail === "Thinking & working…" ||
+      rawDetail === "正在思考" ||
+      rawDetail === "正在思考与执行…";
     return {
       text:
-        plainLiveSummary(agentActivity?.detail?.replace(/\s+/g, " ").trim() ?? "", isZh) ||
+        (!isGenericThinking ? rawDetail : activeStepTitle) ||
+        rawDetail ||
         (agentActivity?.phase === "tooling"
           ? isZh
             ? "正在执行工具"
@@ -3152,6 +3253,7 @@ export function PrecisionChatPane({
             ? "正在思考"
             : "Thinking"),
       steps: steps.length > done ? `${done}/${steps.length}` : null,
+      planSteps: steps.length > 0 ? steps : undefined,
     };
   }, [agentActivity?.detail, agentActivity?.phase, isZh, transcriptMessages]);
 
@@ -3436,7 +3538,11 @@ export function PrecisionChatPane({
               state={seatState}
               helpers={
                 swarmMembers?.length ? (
-                  <PrecisionChatHelpers members={swarmMembers} isZh={isZh} />
+                  <PrecisionChatHelpers
+                    members={swarmMembers}
+                    overview={swarmOverview}
+                    isZh={isZh}
+                  />
                 ) : null
               }
               action={stop}

@@ -2,7 +2,11 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import type { AgentRunRequest } from "@offdesk/shared";
-import { PrecisionChatSeat, type ChatSeatState } from "./PrecisionChatSeat.web";
+import {
+  PlanStepsList,
+  PrecisionChatSeat,
+  type ChatSeatState,
+} from "./PrecisionChatSeat.web";
 import { PrecisionRunAsk } from "./PrecisionRunAsk.web";
 
 const request = (extra: Partial<AgentRunRequest>): AgentRunRequest =>
@@ -85,6 +89,38 @@ describe("PrecisionChatSeat", () => {
     expect(html).toContain("正在改导航");
     expect(html).toContain("1/3");
     expect(html).toContain('data-testid="coss-agent-thinking"');
+  });
+
+  it("turns the step badge into a clickable popover trigger when planSteps are provided and renders ordered step states", () => {
+    const planSteps = [
+      { title: "Read backend contract", status: "completed" as const },
+      { title: "Build live seat popover", status: "in_progress" as const },
+      { title: "Run full build", status: "pending" as const },
+    ];
+    const seatHtml = seat({
+      pose: "working",
+      text: "Build live seat popover",
+      steps: "1/3",
+      planSteps,
+      startedAtMs: Date.now(),
+    });
+    expect(seatHtml).toContain('data-testid="chat-plan-steps"');
+    expect(seatHtml).toContain("1/3");
+
+    const listHtml = renderToStaticMarkup(
+      createElement(PlanStepsList, {
+        steps: planSteps,
+        progress: "1/3",
+        isZh: true,
+      }),
+    );
+    expect(listHtml).toContain('data-testid="chat-plan-steps-list"');
+    expect(listHtml).toContain('data-step-status="completed"');
+    expect(listHtml).toContain('data-step-status="in_progress"');
+    expect(listHtml).toContain('data-step-status="pending"');
+    expect(listHtml).toContain("Read backend contract");
+    expect(listHtml).toContain("Build live seat popover");
+    expect(listHtml).toContain("Run full build");
   });
 
   it("only says the word when it waits or is done", () => {

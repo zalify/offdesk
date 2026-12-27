@@ -799,6 +799,7 @@ impl MachineManager {
                     reset: false,
                     has_earlier: Some(false),
                     swarm_members: Vec::new(),
+                    swarm_overview: None,
                 });
             }
 

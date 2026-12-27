@@ -4177,6 +4177,7 @@ impl MachineManager {
                 reset,
                 has_earlier,
                 swarm_members,
+                swarm_overview,
             } => {
                 if let Some(tx) = self.pending.lock().await.remove(&request_id) {
                     let _ = tx.send(Ok(PendingResult::AgentTranscript(
@@ -4187,6 +4188,7 @@ impl MachineManager {
                             reset,
                             has_earlier,
                             swarm_members,
+                            swarm_overview,
                         },
                     )));
                 }
@@ -4265,6 +4267,7 @@ impl MachineManager {
                 reset,
                 usage,
                 swarm_members,
+                swarm_overview,
             } => {
                 // 1. Forward to explicit `/ws/events` `subscribe_transcript` subscribers.
                 let payload = offdesk_protocol::BrowserTranscriptDelta {
@@ -4275,6 +4278,7 @@ impl MachineManager {
                     reset,
                     usage: usage.clone(),
                     swarm_members: swarm_members.clone(),
+                    swarm_overview: swarm_overview.clone(),
                 };
                 if let Ok(json) = serde_json::to_string(&payload) {
                     let mut subs = self.transcript_subs.lock().unwrap();
@@ -4293,7 +4297,12 @@ impl MachineManager {
                 // 2. Broadcast user-scoped `agent_transcript_delta` event to all
                 //    connected browser WS clients for this machine's owner whenever
                 //    there are new messages, a reset, fresh live usage, or Swarm updates.
-                if !messages.is_empty() || reset || usage.is_some() || !swarm_members.is_empty() {
+                if !messages.is_empty()
+                    || reset
+                    || usage.is_some()
+                    || !swarm_members.is_empty()
+                    || swarm_overview.is_some()
+                {
                     let target_user_id = {
                         let machines = self.machines.lock().await;
                         machines.get(machine_id).and_then(|c| c.user_id.clone())
@@ -4307,6 +4316,7 @@ impl MachineManager {
                             reset,
                             usage,
                             swarm_members,
+                            swarm_overview,
                         },
                     );
                 }

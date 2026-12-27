@@ -687,6 +687,7 @@ impl AcpManager {
             swarm_observer: None,
             swarm_observer_config: self.agy_swarm_config.clone(),
             swarm_has_active_workers: false,
+            last_swarm_plan_event: None,
             background_task_tracker: None,
             outbound: self.outbound.clone(),
             self_tx: actor_tx,
@@ -1021,6 +1022,7 @@ struct SessionActor {
     swarm_observer: Option<crate::agy_acp_swarm::AgySwarmObserver>,
     swarm_observer_config: crate::agy_acp_swarm::SwarmObserverConfig,
     swarm_has_active_workers: bool,
+    last_swarm_plan_event: Option<AgentEvent>,
     background_task_tracker: Option<crate::agy_acp_swarm::AgyBackgroundTaskTracker>,
     outbound: mpsc::Sender<MachineToHub>,
     self_tx: mpsc::Sender<ActorMsg>,
@@ -2023,6 +2025,7 @@ impl SessionActor {
             observer.stop();
         }
         self.swarm_has_active_workers = false;
+        self.last_swarm_plan_event = None;
         self.background_task_tracker = None;
     }
 
@@ -2047,8 +2050,11 @@ impl SessionActor {
 
     async fn on_swarm_update(&mut self, snapshot: crate::agy_acp_swarm::SwarmSnapshot) {
         self.swarm_has_active_workers = snapshot.has_active_workers;
-        self.emit_event(crate::agy_acp_swarm::swarm_plan_event(&snapshot.members))
-            .await;
+        let plan_event = crate::agy_acp_swarm::swarm_plan_event(&snapshot.members);
+        if self.last_swarm_plan_event.as_ref() != Some(&plan_event) {
+            self.last_swarm_plan_event = Some(plan_event.clone());
+            self.emit_event(plan_event).await;
+        }
         if snapshot.has_active_workers {
             self.clear_idle_timer();
         } else {

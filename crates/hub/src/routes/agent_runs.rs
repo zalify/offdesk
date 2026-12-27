@@ -1539,6 +1539,7 @@ mod tests {
                     reset: false,
                     has_earlier: None,
                     swarm_members: vec![],
+                    swarm_overview: None,
                 },
             )
             .await;
@@ -1696,6 +1697,7 @@ mod tests {
                     reset: false,
                     has_earlier: None,
                     swarm_members: vec![],
+                    swarm_overview: None,
                 },
             )
             .await;

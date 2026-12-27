@@ -1538,6 +1538,7 @@ async fn handle_hub_message(
                         reset: checked.reset,
                         has_earlier: checked.has_earlier,
                         swarm_members: checked.swarm_members,
+                        swarm_overview: checked.swarm_overview,
                     },
                     Ok(None) => MachineToHub::AgentTranscriptResult {
                         request_id,
@@ -1547,6 +1548,7 @@ async fn handle_hub_message(
                         reset: false,
                         has_earlier: None,
                         swarm_members: Vec::new(),
+                        swarm_overview: None,
                     },
                     Err(error) => MachineToHub::AgentTranscriptError { request_id, error },
                 };
@@ -1660,6 +1662,7 @@ async fn handle_hub_message(
                         reset: checked.reset,
                         has_earlier: checked.has_earlier,
                         swarm_members: checked.swarm_members,
+                        swarm_overview: checked.swarm_overview,
                     },
                     Ok(None) => MachineToHub::AgentTranscriptResult {
                         request_id,
@@ -1669,6 +1672,7 @@ async fn handle_hub_message(
                         reset: false,
                         has_earlier: None,
                         swarm_members: Vec::new(),
+                        swarm_overview: None,
                     },
                     Err(error) => MachineToHub::AgentTranscriptError { request_id, error },
                 };

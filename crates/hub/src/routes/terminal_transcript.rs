@@ -143,6 +143,9 @@ pub struct SessionViewResponse {
     /// Active / observed Antigravity Swarm workers for this session, if any.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub swarm_members: Vec<offdesk_protocol::SwarmMemberInfo>,
+    /// Swarm-level overview (title, goal, recent board posts), if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub swarm_overview: Option<offdesk_protocol::SwarmOverview>,
 }
 
 pub fn derive_session_activity(
@@ -218,6 +221,7 @@ async fn get_terminal_session_view(
             reset: false,
             has_earlier: None,
             swarm_members: Vec::new(),
+            swarm_overview: None,
         },
         Err(AnswerError::BadRequest(msg)) => return Err((StatusCode::BAD_REQUEST, msg).into_response()),
         Err(AnswerError::Conflict(msg)) => return Err((StatusCode::CONFLICT, msg).into_response()),
@@ -311,6 +315,7 @@ async fn get_terminal_session_view(
         reset: conversation.reset,
         has_earlier: conversation.has_earlier,
         swarm_members: conversation.swarm_members,
+        swarm_overview: conversation.swarm_overview,
     }))
 }
 
@@ -413,6 +418,7 @@ mod tests {
                         reset: false,
                         has_earlier: None,
                         swarm_members: vec![],
+                        swarm_overview: None,
                         messages: vec![AgentMessage {
                             id: "20:0".into(),
                             role: AgentMessageRole::Tool,
@@ -494,6 +500,7 @@ mod tests {
                         reset: false,
                         has_earlier: Some(false),
                         swarm_members: vec![],
+                        swarm_overview: None,
                         messages: Vec::new(),
                     },
                 )
@@ -615,6 +622,7 @@ mod tests {
                         reset: false,
                         has_earlier: None,
                         swarm_members: vec![],
+                        swarm_overview: None,
                         messages: vec![AgentMessage {
                             id: "1:0".into(),
                             role: AgentMessageRole::Agent,
@@ -707,6 +715,7 @@ mod tests {
                         reset: false,
                         has_earlier: None,
                         swarm_members: vec![],
+                        swarm_overview: None,
                         messages: vec![AgentMessage {
                             id: "30:0".into(),
                             role: AgentMessageRole::Tool,
@@ -788,6 +797,7 @@ mod tests {
                         reset: false,
                         has_earlier: None,
                         swarm_members: vec![],
+                        swarm_overview: None,
                         messages: Vec::new(),
                     },
                 )
@@ -885,6 +895,7 @@ mod tests {
                                 reset: false,
                                 has_earlier: None,
                                 swarm_members: vec![],
+                                swarm_overview: None,
                                 messages: Vec::new(),
                             },
                         )
@@ -1018,6 +1029,7 @@ mod tests {
                                 reset: false,
                                 has_earlier: Some(false),
                                 swarm_members: vec![],
+                                swarm_overview: None,
                                 messages: vec![
                                     AgentMessage {
                                         id: "10:0".to_string(),

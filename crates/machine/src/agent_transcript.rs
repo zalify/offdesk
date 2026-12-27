@@ -13,7 +13,8 @@ use std::sync::{OnceLock, RwLock};
 
 use offdesk_protocol::{
     AgentMessage, AgentMessageRole, LastSaid, PlanStatus, PlanStep, SessionUsageSummary,
-    SwarmMemberInfo, SwarmMemberState, TranscriptQuestion, TranscriptQuestionOption,
+    SwarmBoardPost, SwarmMemberInfo, SwarmMemberState, SwarmOverview, TranscriptQuestion,
+    TranscriptQuestionOption,
 };
 use serde_json::Value;
 
@@ -21,6 +22,26 @@ use crate::codex_title::{find_named_descendants, open_files, Process};
 
 /// Maximum `swarm/members.json` file size we will read from disk (256 KiB, matching Orca).
 const MAX_SWARM_MEMBERS_BYTES: u64 = 256 * 1024;
+/// Maximum `swarm/plan.json` file size we will read from disk (64 KiB).
+const MAX_SWARM_PLAN_BYTES: u64 = 64 * 1024;
+/// Maximum tail window read from `swarm/board.jsonl` (32 KiB).
+const MAX_SWARM_BOARD_TAIL_BYTES: u64 = 32 * 1024;
+/// Maximum number of recent board posts returned in `SwarmOverview::recent_posts`.
+const MAX_SWARM_BOARD_POSTS: usize = 8;
+/// Maximum character length for `SwarmOverview::title`.
+const MAX_SWARM_TITLE_CHARS: usize = 160;
+/// Maximum character length for `SwarmOverview::goal`.
+const MAX_SWARM_GOAL_CHARS: usize = 240;
+/// Maximum character length for `SwarmMemberInfo::task`.
+const MAX_SWARM_TASK_CHARS: usize = 160;
+/// Maximum character length for `SwarmBoardPost::text`.
+const MAX_SWARM_BOARD_TEXT_CHARS: usize = 200;
+/// Maximum character length for `SwarmMemberInfo::activity`.
+const MAX_SWARM_WORKER_ACTIVITY_CHARS: usize = 120;
+/// Maximum number of non-stopped workers whose transcripts are tail-read per poll.
+const MAX_SWARM_ACTIVE_WORKERS_TAIL: usize = 12;
+/// Maximum tail window read per worker transcript (16 KiB; <= 192 KiB total across 12 workers).
+const MAX_SWARM_WORKER_TAIL_BYTES: u64 = 16 * 1024;
 
 /// The most read from the end of a file when there's no `after`.
 const TAIL_BYTES: u64 = 4 * 1024 * 1024;
@@ -135,10 +156,18 @@ pub(crate) fn agy_transcript_in_logs_dir(logs_dir: &Path) -> PathBuf {
     logs_dir.join("transcript.jsonl")
 }
 
+/// Parsed Swarm state from `<brain>/<root_id>/.system_generated/swarm/` plus
+/// budget-capped live worker transcript tails.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AgySwarmState {
+    pub members: Vec<SwarmMemberInfo>,
+    pub overview: Option<SwarmOverview>,
+}
+
 /// Given an Antigravity transcript path
 /// `.../brain/<root_id>/.system_generated/logs/transcript[_full].jsonl`,
-/// return the sibling `.../brain/<root_id>/.system_generated/swarm/members.json` path.
-pub(crate) fn agy_swarm_members_path(transcript_path: &Path) -> Option<PathBuf> {
+/// return the sibling `.../brain/<root_id>/.system_generated/swarm` directory.
+pub(crate) fn agy_swarm_dir(transcript_path: &Path) -> Option<PathBuf> {
     let logs_dir = transcript_path.parent()?;
     if logs_dir.file_name().and_then(|s| s.to_str()) != Some("logs") {
         return None;
@@ -147,10 +176,174 @@ pub(crate) fn agy_swarm_members_path(transcript_path: &Path) -> Option<PathBuf> 
     if system_generated.file_name().and_then(|s| s.to_str()) != Some(".system_generated") {
         return None;
     }
-    Some(system_generated.join("swarm").join("members.json"))
+    Some(system_generated.join("swarm"))
 }
 
-fn read_swarm_members_json(members_path: &Path) -> Option<serde_json::Map<String, Value>> {
+/// Given an Antigravity transcript path
+/// `.../brain/<root_id>/.system_generated/logs/transcript[_full].jsonl`,
+/// return the sibling `.../brain/<root_id>/.system_generated/swarm/members.json` path.
+pub(crate) fn agy_swarm_members_path(transcript_path: &Path) -> Option<PathBuf> {
+    Some(agy_swarm_dir(transcript_path)?.join("members.json"))
+}
+
+/// Resolve `<brain>` from `<brain>/<root_id>/.system_generated/swarm`.
+fn agy_brain_dir_from_swarm_dir(swarm_dir: &Path) -> Option<PathBuf> {
+    let system_generated = swarm_dir.parent()?;
+    let root_conv_dir = system_generated.parent()?;
+    let brain_dir = root_conv_dir.parent()?;
+    Some(brain_dir.to_path_buf())
+}
+
+/// Strictly validate that a Swarm worker `conversation_id` is a safe single path
+/// component (`[A-Za-z0-9][A-Za-z0-9_-]{0,127}`, rejecting `/`, `\`, `..`, `.`, etc.).
+pub(crate) fn is_safe_swarm_conversation_id(id: &str) -> bool {
+    let bytes = id.as_bytes();
+    if bytes.is_empty() || bytes.len() > 128 {
+        return false;
+    }
+    if !bytes[0].is_ascii_alphanumeric() {
+        return false;
+    }
+    bytes
+        .iter()
+        .all(|b| b.is_ascii_alphanumeric() || *b == b'-' || *b == b'_')
+}
+
+/// Collapse runs of whitespace into single spaces and trim leading/trailing space.
+fn collapse_whitespace(text: &str) -> String {
+    let mut out = String::new();
+    for word in text.split_whitespace() {
+        if !out.is_empty() {
+            out.push(' ');
+        }
+        out.push_str(word);
+    }
+    out
+}
+
+/// Truncate `text` safely on a UTF-8 char boundary so the result has at most `max_chars`
+/// Unicode scalar values (appending `…` when truncated).
+fn truncate_chars(text: &str, max_chars: usize) -> String {
+    if max_chars == 0 {
+        return String::new();
+    }
+    let count = text.chars().count();
+    if count <= max_chars {
+        return text.to_string();
+    }
+    if max_chars == 1 {
+        return "…".to_string();
+    }
+    let mut cut: String = text.chars().take(max_chars - 1).collect();
+    let trimmed_len = cut.trim_end().len();
+    cut.truncate(trimmed_len);
+    cut.push('…');
+    cut
+}
+
+/// Mask obvious Bearer tokens and API keys (`sk-...`, `ghp_...`, `github_pat_...`,
+/// `AIza...`, `xoxb-...`, `Bearer ...`) before surfacing swarm text to clients.
+pub(crate) fn mask_secrets(input: &str) -> String {
+    const PREFIXES: &[(&str, usize)] = &[
+        ("github_pat_", 8),
+        ("sk-", 8),
+        ("ghp_", 8),
+        ("gho_", 8),
+        ("ghu_", 8),
+        ("ghs_", 8),
+        ("ghr_", 8),
+        ("AIza", 16),
+        ("xoxb-", 8),
+        ("xoxp-", 8),
+        ("xoxs-", 8),
+    ];
+
+    let bytes = input.as_bytes();
+    let len = bytes.len();
+    let mut out = String::with_capacity(len);
+    let mut i = 0usize;
+    let mut prev_char: Option<char> = None;
+
+    while i < len {
+        let prev_is_boundary =
+            prev_char.is_none_or(|c| !c.is_ascii_alphanumeric() && c != '_');
+        if prev_is_boundary {
+            // 1. `Bearer <token>` (case-insensitive)
+            if i + 7 <= len
+                && bytes[i..i + 6].eq_ignore_ascii_case(b"bearer")
+                && matches!(bytes[i + 6], b' ' | b'\t')
+            {
+                let mut ws_end = i + 6;
+                while ws_end < len && matches!(bytes[ws_end], b' ' | b'\t') {
+                    ws_end += 1;
+                }
+                let mut tok_end = ws_end;
+                while tok_end < len {
+                    let ch = input[tok_end..].chars().next().unwrap();
+                    if ch.is_whitespace()
+                        || matches!(ch, '"' | '\'' | ',' | ';' | ')' | ']' | '}' | '>' | '`')
+                    {
+                        break;
+                    }
+                    tok_end += ch.len_utf8();
+                }
+                if tok_end.saturating_sub(ws_end) >= 4 {
+                    out.push_str(&input[i..ws_end]);
+                    out.push_str("[REDACTED]");
+                    i = tok_end;
+                    prev_char = Some(']');
+                    continue;
+                }
+            }
+
+            // 2. Known API key / token prefixes
+            let mut matched_prefix = false;
+            for &(prefix, min_suffix) in PREFIXES {
+                if input[i..].starts_with(prefix) {
+                    let mut tok_end = i + prefix.len();
+                    while tok_end < len {
+                        let b = bytes[tok_end];
+                        if b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.') {
+                            tok_end += 1;
+                        } else {
+                            break;
+                        }
+                    }
+                    if tok_end - (i + prefix.len()) >= min_suffix {
+                        out.push_str("[REDACTED]");
+                        i = tok_end;
+                        prev_char = Some(']');
+                        matched_prefix = true;
+                        break;
+                    }
+                }
+            }
+            if matched_prefix {
+                continue;
+            }
+        }
+
+        let ch = input[i..].chars().next().unwrap();
+        out.push(ch);
+        i += ch.len_utf8();
+        prev_char = Some(ch);
+    }
+
+    out
+}
+
+fn sanitize_swarm_text(raw: &str, max_chars: usize) -> Option<String> {
+    let masked = mask_secrets(raw);
+    let collapsed = collapse_whitespace(&masked);
+    if collapsed.is_empty() {
+        return None;
+    }
+    Some(truncate_chars(&collapsed, max_chars))
+}
+
+fn read_swarm_members_root(
+    members_path: &Path,
+) -> Option<(Option<String>, serde_json::Map<String, Value>)> {
     let meta = std::fs::metadata(members_path).ok()?;
     if !meta.is_file() || meta.len() > MAX_SWARM_MEMBERS_BYTES {
         return None;
@@ -159,19 +352,22 @@ fn read_swarm_members_json(members_path: &Path) -> Option<serde_json::Map<String
     let Value::Object(mut root) = serde_json::from_str::<Value>(&text).ok()? else {
         return None;
     };
-    match root.remove("members")? {
-        Value::Object(map) => Some(map),
-        _ => None,
-    }
+    let title = root
+        .get("title")
+        .and_then(Value::as_str)
+        .and_then(|s| sanitize_swarm_text(s, MAX_SWARM_TITLE_CHARS));
+    let members_map = match root.remove("members")? {
+        Value::Object(map) => map,
+        _ => return None,
+    };
+    Some((title, members_map))
 }
 
-/// Parse non-coordinator Swarm workers from a `swarm/members.json` file (capped at 256 KiB),
-/// mirroring Orca's `readSwarmMembersFile` state classification:
-/// - `stopped`: `killed == true` OR `phase`/`desired_state` in `["KILLED", "STOPPED"]`
-/// - `idle`: `wake_mode` (lowercased) in `["mentions", "anything", "all", "any"]`
-/// - `working`: otherwise
-pub(crate) fn read_agy_swarm_members_file(members_path: &Path) -> Option<Vec<SwarmMemberInfo>> {
-    let members_map = read_swarm_members_json(members_path)?;
+fn read_swarm_members_json(members_path: &Path) -> Option<serde_json::Map<String, Value>> {
+    read_swarm_members_root(members_path).map(|(_, map)| map)
+}
+
+fn parse_swarm_members_map(members_map: serde_json::Map<String, Value>) -> Vec<SwarmMemberInfo> {
     let mut members = Vec::with_capacity(members_map.len());
 
     for (name, raw) in members_map {
@@ -239,6 +435,9 @@ pub(crate) fn read_agy_swarm_members_file(members_path: &Path) -> Option<Vec<Swa
             conversation_id: conversation_id.to_string(),
             model,
             state,
+            task: None,
+            activity: None,
+            activity_at_ms: None,
         });
     }
 
@@ -248,22 +447,413 @@ pub(crate) fn read_agy_swarm_members_file(members_path: &Path) -> Option<Vec<Swa
             SwarmMemberState::Idle => 1u8,
             SwarmMemberState::Stopped => 2u8,
         };
-        rank(a.state).cmp(&rank(b.state)).then_with(|| a.name.cmp(&b.name))
+        rank(a.state)
+            .cmp(&rank(b.state))
+            .then_with(|| a.name.cmp(&b.name))
     });
-    Some(members)
+    members
+}
+
+#[derive(Default)]
+struct SwarmPlanData {
+    goal_title: Option<String>,
+    goal_line: Option<String>,
+    tasks: HashMap<String, String>,
+}
+
+fn read_swarm_plan_json(plan_path: &Path) -> Option<SwarmPlanData> {
+    let meta = std::fs::metadata(plan_path).ok()?;
+    if !meta.is_file() || meta.len() > MAX_SWARM_PLAN_BYTES {
+        return None;
+    }
+    let text = std::fs::read_to_string(plan_path).ok()?;
+    let Value::Object(root) = serde_json::from_str::<Value>(&text).ok()? else {
+        return None;
+    };
+
+    let mut data = SwarmPlanData::default();
+    if let Some(goal) = root.get("goal") {
+        match goal {
+            Value::Object(obj) => {
+                data.goal_title = obj
+                    .get("title")
+                    .and_then(Value::as_str)
+                    .and_then(|s| sanitize_swarm_text(s, MAX_SWARM_TITLE_CHARS));
+                data.goal_line = obj
+                    .get("line")
+                    .and_then(Value::as_str)
+                    .and_then(|s| sanitize_swarm_text(s, MAX_SWARM_GOAL_CHARS));
+            }
+            Value::String(s) => {
+                data.goal_line = sanitize_swarm_text(s, MAX_SWARM_GOAL_CHARS);
+            }
+            _ => {}
+        }
+    }
+
+    if let Some(tasks_obj) = root.get("tasks").and_then(Value::as_object) {
+        for (worker, raw_task) in tasks_obj {
+            let task_str = match raw_task {
+                Value::String(s) => Some(s.as_str()),
+                Value::Object(obj) => obj
+                    .get("line")
+                    .or_else(|| obj.get("title"))
+                    .or_else(|| obj.get("description"))
+                    .and_then(Value::as_str),
+                _ => None,
+            };
+            if let Some(clean) =
+                task_str.and_then(|s| sanitize_swarm_text(s, MAX_SWARM_TASK_CHARS))
+            {
+                data.tasks.insert(worker.clone(), clean);
+            }
+        }
+    }
+
+    Some(data)
+}
+
+/// Tail-read at most `MAX_SWARM_BOARD_TAIL_BYTES` (32 KiB) from `swarm/board.jsonl`
+/// and return up to `MAX_SWARM_BOARD_POSTS` (8) recent valid posts in oldest-to-newest
+/// (newest-last) file order.
+fn read_swarm_board_posts(board_path: &Path) -> Vec<SwarmBoardPost> {
+    let Ok(mut file) = std::fs::File::open(board_path) else {
+        return Vec::new();
+    };
+    let Ok(meta) = file.metadata() else {
+        return Vec::new();
+    };
+    if !meta.is_file() || meta.len() == 0 {
+        return Vec::new();
+    }
+    let len = meta.len();
+    let start = len.saturating_sub(MAX_SWARM_BOARD_TAIL_BYTES);
+    if file.seek(SeekFrom::Start(start)).is_err() {
+        return Vec::new();
+    }
+    let to_read = len - start;
+    let mut bytes = Vec::with_capacity(to_read as usize);
+    if (&mut file).take(to_read).read_to_end(&mut bytes).is_err() {
+        return Vec::new();
+    }
+
+    let slice = if start > 0 {
+        // Safely drop the incomplete leading line when seeking into the middle of the file.
+        match bytes.iter().position(|&b| b == b'\n') {
+            Some(pos) => &bytes[pos + 1..],
+            None => return Vec::new(),
+        }
+    } else {
+        &bytes[..]
+    };
+
+    let mut posts = Vec::new();
+    for line in slice.split(|&b| b == b'\n') {
+        if line.is_empty() {
+            continue;
+        }
+        let Ok(val) = serde_json::from_slice::<Value>(line) else {
+            continue;
+        };
+        let Some(seq) = val.get("seq").and_then(Value::as_u64) else {
+            continue;
+        };
+        let Some(agent) = val
+            .get("agent")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        else {
+            continue;
+        };
+        let Some(raw_text) = val.get("text").and_then(Value::as_str) else {
+            continue;
+        };
+        let Some(text) = sanitize_swarm_text(raw_text, MAX_SWARM_BOARD_TEXT_CHARS) else {
+            continue;
+        };
+        let time = val
+            .get("time")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        posts.push(SwarmBoardPost {
+            seq,
+            agent: agent.to_string(),
+            text,
+            time,
+        });
+    }
+
+    if posts.len() > MAX_SWARM_BOARD_POSTS {
+        posts.drain(..posts.len() - MAX_SWARM_BOARD_POSTS);
+    }
+    posts
+}
+
+fn entry_timestamp_ms(value: &Value) -> Option<i64> {
+    let raw = value.get("timestamp").or_else(|| value.get("created_at"))?;
+    if let Some(s) = raw.as_str() {
+        return chrono::DateTime::parse_from_rfc3339(s)
+            .ok()
+            .map(|dt| dt.timestamp_millis());
+    }
+    raw.as_i64()
+        .map(|n| if n > 0 && n < 1_000_000_000_000 { n * 1000 } else { n })
+}
+
+fn summarize_agy_tool_call(name: &str, args: &Value) -> String {
+    let base = tool_line(name, args);
+    if base != name {
+        return base;
+    }
+    let detail = [
+        "toolSummary",
+        "Description",
+        "description",
+        "action",
+        "text",
+        "Path",
+        "path",
+        "CommandLine",
+        "command",
+        "query",
+    ]
+    .iter()
+    .find_map(|key| args.get(*key).and_then(Value::as_str))
+    .and_then(|s| s.lines().map(str::trim).find(|l| !l.is_empty()));
+    match detail {
+        Some(d) => format!("{name}: {d}"),
+        None => name.to_string(),
+    }
+}
+
+fn extract_agy_worker_activity(value: &Value) -> Option<String> {
+    let kind = value.get("type").and_then(Value::as_str).unwrap_or("");
+    let source = value.get("source").and_then(Value::as_str).unwrap_or("");
+
+    if matches!(
+        kind,
+        "SYSTEM_MESSAGE" | "USER_INPUT" | "USER_SETTINGS_CHANGE" | "GENERIC" | "CHECKPOINT"
+    ) {
+        return None;
+    }
+
+    if kind == "PLANNER_RESPONSE" || source == "MODEL" {
+        if let Some(calls) = value.get("tool_calls").and_then(Value::as_array) {
+            for call in calls.iter().rev() {
+                let Some(name) = call
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                else {
+                    continue;
+                };
+                let raw_args = call.get("args").unwrap_or(&Value::Null);
+                let parsed_args = match raw_args {
+                    Value::String(s) => serde_json::from_str::<Value>(s).unwrap_or(Value::Null),
+                    other => other.clone(),
+                };
+                return Some(summarize_agy_tool_call(name, &parsed_args));
+            }
+        }
+        if let Some(reply) = value
+            .get("response")
+            .or_else(|| value.get("content"))
+            .and_then(Value::as_str)
+        {
+            if let Some(first_line) = reply.lines().map(str::trim).find(|l| !l.is_empty()) {
+                return Some(first_line.to_string());
+            }
+        }
+        if let Some(thought) = value
+            .get("thinking")
+            .or_else(|| value.get("thought"))
+            .and_then(Value::as_str)
+        {
+            if let Some(first_line) = thought.lines().map(str::trim).find(|l| !l.is_empty()) {
+                return Some(format!("Thinking: {first_line}"));
+            }
+        }
+        return None;
+    }
+
+    // Fallback for structured tool step lines (e.g. RUN_COMMAND / VIEW_FILE / CODE_ACTION)
+    if !kind.is_empty() {
+        let detail = [
+            "toolSummary",
+            "summary",
+            "command",
+            "CommandLine",
+            "path",
+            "Path",
+        ]
+        .iter()
+        .find_map(|key| value.get(*key).and_then(Value::as_str))
+        .and_then(|s| s.lines().map(str::trim).find(|l| !l.is_empty()));
+        if let Some(d) = detail {
+            return Some(format!("{kind}: {d}"));
+        }
+    }
+
+    None
+}
+
+/// Tail-read at most `MAX_SWARM_WORKER_TAIL_BYTES` (16 KiB) from a worker's
+/// `<brain>/<conversation_id>/.system_generated/logs/transcript.jsonl` to extract
+/// its latest meaningful activity string (`<= 120` chars) and timestamp (`activity_at_ms`).
+fn read_worker_latest_activity(
+    brain_dir: &Path,
+    conversation_id: &str,
+) -> Option<(String, Option<i64>)> {
+    if !is_safe_swarm_conversation_id(conversation_id) {
+        return None;
+    }
+    let logs_dir = brain_dir
+        .join(conversation_id)
+        .join(".system_generated")
+        .join("logs");
+    let compact = logs_dir.join("transcript.jsonl");
+    let path = if compact.is_file() {
+        compact
+    } else {
+        let full = logs_dir.join("transcript_full.jsonl");
+        if full.is_file() {
+            full
+        } else {
+            return None;
+        }
+    };
+
+    let mut file = std::fs::File::open(&path).ok()?;
+    let meta = file.metadata().ok()?;
+    if !meta.is_file() || meta.len() == 0 {
+        return None;
+    }
+    let mtime_ms = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_millis() as i64);
+
+    let len = meta.len();
+    let start = len.saturating_sub(MAX_SWARM_WORKER_TAIL_BYTES);
+    file.seek(SeekFrom::Start(start)).ok()?;
+    let to_read = len - start;
+    let mut bytes = Vec::with_capacity(to_read as usize);
+    (&mut file).take(to_read).read_to_end(&mut bytes).ok()?;
+
+    let slice = if start > 0 {
+        match bytes.iter().position(|&b| b == b'\n') {
+            Some(pos) => &bytes[pos + 1..],
+            None => return None,
+        }
+    } else {
+        &bytes[..]
+    };
+
+    for line in slice.rsplit(|&b| b == b'\n') {
+        if line.is_empty() {
+            continue;
+        }
+        let Ok(value) = serde_json::from_slice::<Value>(line) else {
+            continue;
+        };
+        let Some(raw_activity) = extract_agy_worker_activity(&value) else {
+            continue;
+        };
+        let Some(activity) = sanitize_swarm_text(&raw_activity, MAX_SWARM_WORKER_ACTIVITY_CHARS)
+        else {
+            continue;
+        };
+        let at_ms = entry_timestamp_ms(&value).or(mtime_ms);
+        return Some((activity, at_ms));
+    }
+
+    None
+}
+
+/// Parse non-coordinator Swarm workers from a `swarm/members.json` file (capped at 256 KiB),
+/// mirroring Orca's `readSwarmMembersFile` state classification:
+/// - `stopped`: `killed == true` OR `phase`/`desired_state` in `["KILLED", "STOPPED"]`
+/// - `idle`: `wake_mode` (lowercased) in `["mentions", "anything", "all", "any"]`
+/// - `working`: otherwise
+pub(crate) fn read_agy_swarm_members_file(members_path: &Path) -> Option<Vec<SwarmMemberInfo>> {
+    let (_, members_map) = read_swarm_members_root(members_path)?;
+    Some(parse_swarm_members_map(members_map))
+}
+
+/// Read full Swarm telemetry (`members.json` + optional `plan.json` + optional `board.jsonl`
+/// tail + budget-capped live worker transcript tails) for an Antigravity transcript path.
+/// Returns `None` when no valid `swarm/members.json` exists alongside the transcript.
+pub fn read_agy_swarm_state(transcript_path: &Path) -> Option<AgySwarmState> {
+    let swarm_dir = agy_swarm_dir(transcript_path)?;
+    let (members_title, members_map) = read_swarm_members_root(&swarm_dir.join("members.json"))?;
+    let mut members = parse_swarm_members_map(members_map);
+
+    let plan = read_swarm_plan_json(&swarm_dir.join("plan.json"));
+    let (plan_title, plan_goal, tasks) = match plan {
+        Some(p) => (p.goal_title, p.goal_line, p.tasks),
+        None => (None, None, HashMap::new()),
+    };
+
+    for member in &mut members {
+        if let Some(task) = tasks.get(&member.name) {
+            member.task = Some(task.clone());
+        }
+    }
+
+    // Live worker activity (budget-capped: <= 12 non-stopped workers, Working first then Idle,
+    // <= 16 KiB per worker => <= 192 KiB total).
+    if let Some(brain_dir) = agy_brain_dir_from_swarm_dir(&swarm_dir) {
+        let mut tail_budget_used = 0usize;
+        for member in &mut members {
+            if member.state == SwarmMemberState::Stopped {
+                continue;
+            }
+            if tail_budget_used >= MAX_SWARM_ACTIVE_WORKERS_TAIL {
+                break;
+            }
+            tail_budget_used += 1;
+            if let Some((activity, activity_at_ms)) =
+                read_worker_latest_activity(&brain_dir, &member.conversation_id)
+            {
+                member.activity = Some(activity);
+                member.activity_at_ms = activity_at_ms;
+            }
+        }
+    }
+
+    let title = plan_title.or(members_title);
+    let recent_posts = read_swarm_board_posts(&swarm_dir.join("board.jsonl"));
+    let overview = if title.is_some() || plan_goal.is_some() || !recent_posts.is_empty() {
+        Some(SwarmOverview {
+            title,
+            goal: plan_goal,
+            recent_posts,
+        })
+    } else {
+        None
+    };
+
+    Some(AgySwarmState { members, overview })
 }
 
 /// Read Swarm workers associated with an Antigravity transcript path.
 /// Returns `None` when no valid `swarm/members.json` exists alongside the transcript.
 pub fn read_agy_swarm_members(transcript_path: &Path) -> Option<Vec<SwarmMemberInfo>> {
-    let members_path = agy_swarm_members_path(transcript_path)?;
-    read_agy_swarm_members_file(&members_path)
+    read_agy_swarm_state(transcript_path).map(|state| state.members)
 }
 
 /// Whether the Antigravity session at `transcript_path` currently has at least one
-/// Swarm worker actively in `Working` state.
+/// Swarm worker actively in `Working` state (lightweight: reads only `members.json`).
 pub fn has_active_agy_swarm_workers(transcript_path: &Path) -> bool {
-    read_agy_swarm_members(transcript_path)
+    let Some(members_path) = agy_swarm_members_path(transcript_path) else {
+        return false;
+    };
+    read_agy_swarm_members_file(&members_path)
         .is_some_and(|members| members.iter().any(|m| m.state == SwarmMemberState::Working))
 }
 
@@ -951,6 +1541,8 @@ pub struct CheckedTranscriptRead {
     pub has_earlier: Option<bool>,
     /// Observed Antigravity Swarm workers for this session (empty for non-Swarm sessions).
     pub swarm_members: Vec<SwarmMemberInfo>,
+    /// Swarm-level overview (title, goal, recent board posts), if any.
+    pub swarm_overview: Option<SwarmOverview>,
 }
 
 /// The last `limit` messages before `before`, for reading back through a conversation.
@@ -974,6 +1566,7 @@ pub fn read_before(
             reset: true,
             has_earlier: None,
             swarm_members: Vec::new(),
+            swarm_overview: None,
         });
     };
     let mut end = offset;
@@ -1008,6 +1601,7 @@ pub fn read_before(
                 reset: false,
                 has_earlier: Some(cut > 0 || start > 0),
                 swarm_members: Vec::new(),
+                swarm_overview: None,
             });
         }
         if widest {
@@ -1122,10 +1716,12 @@ pub fn read_with_usage_checked(
         messages.drain(..messages.len() - limit);
         has_earlier = Some(true);
     }
-    let swarm_members = if format == Format::Antigravity {
-        read_agy_swarm_members(path).unwrap_or_default()
+    let (swarm_members, swarm_overview) = if format == Format::Antigravity {
+        read_agy_swarm_state(path)
+            .map(|state| (state.members, state.overview))
+            .unwrap_or_default()
     } else {
-        Vec::new()
+        (Vec::new(), None)
     };
     Ok(CheckedTranscriptRead {
         messages,
@@ -1133,6 +1729,7 @@ pub fn read_with_usage_checked(
         reset,
         has_earlier,
         swarm_members,
+        swarm_overview,
     })
 }
 
@@ -3538,5 +4135,413 @@ mod tests {
         assert!(res.messages[0].text.contains("hello before giant tail"));
 
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn read_agy_swarm_state_parses_plan_board_tail_secrets_and_worker_activity() {
+        use std::io::Write;
+
+        let base = std::env::temp_dir().join(format!(
+            "offdesk-agy-swarm-state-{}",
+            uuid::Uuid::new_v4()
+        ));
+        let root_id = "11111111-2222-4333-8444-555555555555";
+        let brain = base.join("brain");
+        let logs = brain.join(root_id).join(".system_generated").join("logs");
+        let swarm = brain.join(root_id).join(".system_generated").join("swarm");
+        std::fs::create_dir_all(&logs).unwrap();
+        std::fs::create_dir_all(&swarm).unwrap();
+        let transcript = logs.join("transcript_full.jsonl");
+        std::fs::write(&transcript, "{}\n").unwrap();
+
+        // Write members.json with top-level title + workers including a path-traversal id
+        // and a missing worker transcript.
+        std::fs::write(
+            swarm.join("members.json"),
+            serde_json::json!({
+                "title": "Fallback Members Title",
+                "members": {
+                    "coordinator": { "conversation_id": root_id, "role": "coordinator" },
+                    "alpha": {
+                        "conversation_id": "worker_alpha_1",
+                        "phase": "RUNNING",
+                        "applied_model": "gemini-3.1-pro"
+                    },
+                    "beta": {
+                        "conversation_id": "worker_beta_2",
+                        "wake_mode": "mentions",
+                        "model": "claude-sonnet-4-6"
+                    },
+                    "evil": {
+                        "conversation_id": "../escape",
+                        "phase": "RUNNING"
+                    },
+                    "corrupt": {
+                        "conversation_id": "worker_corrupt_3",
+                        "phase": "RUNNING"
+                    },
+                    "done": {
+                        "conversation_id": "worker_done_4",
+                        "killed": true
+                    }
+                }
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        // Create a decoy transcript at `<base>/escape/.system_generated/logs/transcript.jsonl`
+        // to prove path traversal `../escape` is strictly rejected.
+        let escape_logs = base
+            .join("escape")
+            .join(".system_generated")
+            .join("logs");
+        std::fs::create_dir_all(&escape_logs).unwrap();
+        std::fs::write(
+            escape_logs.join("transcript.jsonl"),
+            format!(
+                "{}\n",
+                serde_json::json!({
+                    "source": "MODEL",
+                    "type": "PLANNER_RESPONSE",
+                    "response": "SHOULD NEVER BE READ"
+                })
+            ),
+        )
+        .unwrap();
+
+        // Write worker_alpha_1 transcript (> 16 KiB so tail-read drops partial first line).
+        let alpha_logs = brain
+            .join("worker_alpha_1")
+            .join(".system_generated")
+            .join("logs");
+        std::fs::create_dir_all(&alpha_logs).unwrap();
+        let expected_ts = chrono::DateTime::parse_from_rfc3339("2026-12-27T11:50:00Z")
+            .unwrap()
+            .timestamp_millis();
+        {
+            let mut f = std::fs::File::create(alpha_logs.join("transcript.jsonl")).unwrap();
+            for i in 0..40 {
+                writeln!(
+                    f,
+                    "{}",
+                    serde_json::json!({
+                        "step_index": i,
+                        "source": "MODEL",
+                        "type": "PLANNER_RESPONSE",
+                        "response": format!("old step {i} {}", "p".repeat(600))
+                    })
+                )
+                .unwrap();
+            }
+            writeln!(
+                f,
+                "{}",
+                serde_json::json!({
+                    "step_index": 41,
+                    "source": "MODEL",
+                    "type": "PLANNER_RESPONSE",
+                    "created_at": "2026-12-27T11:50:00Z",
+                    "tool_calls": [
+                        {
+                            "name": "run_command",
+                            "args": {
+                                "CommandLine": "cargo test -p offdesk-machine --token Bearer supersecret999"
+                            }
+                        }
+                    ]
+                })
+            )
+            .unwrap();
+        }
+
+        // Write worker_beta_2 transcript (no explicit timestamp -> falls back to file mtime).
+        let beta_logs = brain
+            .join("worker_beta_2")
+            .join(".system_generated")
+            .join("logs");
+        std::fs::create_dir_all(&beta_logs).unwrap();
+        std::fs::write(
+            beta_logs.join("transcript.jsonl"),
+            format!(
+                "{}\n",
+                serde_json::json!({
+                    "source": "MODEL",
+                    "type": "PLANNER_RESPONSE",
+                    "thinking": "Checking edge cases\nsecond line ignored"
+                })
+            ),
+        )
+        .unwrap();
+
+        // Write corrupt JSON in worker_corrupt_3 -> must not fail whole swarm read.
+        let corrupt_logs = brain
+            .join("worker_corrupt_3")
+            .join(".system_generated")
+            .join("logs");
+        std::fs::create_dir_all(&corrupt_logs).unwrap();
+        std::fs::write(corrupt_logs.join("transcript.jsonl"), "{not valid json\n").unwrap();
+
+        // Write stopped worker_done_4 transcript -> must NOT be read for stopped workers.
+        let done_logs = brain
+            .join("worker_done_4")
+            .join(".system_generated")
+            .join("logs");
+        std::fs::create_dir_all(&done_logs).unwrap();
+        std::fs::write(
+            done_logs.join("transcript.jsonl"),
+            format!(
+                "{}\n",
+                serde_json::json!({
+                    "source": "MODEL",
+                    "type": "PLANNER_RESPONSE",
+                    "response": "stopped worker should not be polled"
+                })
+            ),
+        )
+        .unwrap();
+
+        // Write plan.json with goal + long task (> 160 chars).
+        let long_task = format!("Implement backend telemetry {}", "字".repeat(180));
+        std::fs::write(
+            swarm.join("plan.json"),
+            serde_json::json!({
+                "goal": {
+                    "title": "Plan B Swarm Visibility",
+                    "line": "Show plan, board posts, and live worker activity"
+                },
+                "tasks": {
+                    "alpha": long_task,
+                    "beta": "Review protocol compat"
+                }
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        // Write board.jsonl (> 32 KiB so seek > 0 drops incomplete first line, > 8 posts
+        // so only latest 8 are kept oldest-to-newest, plus secrets and long UTF-8 text).
+        {
+            let mut f = std::fs::File::create(swarm.join("board.jsonl")).unwrap();
+            for seq in 1..=60u64 {
+                writeln!(
+                    f,
+                    "{}",
+                    serde_json::json!({
+                        "seq": seq,
+                        "agent": "worker",
+                        "text": format!("Historical post #{seq} {}", "x".repeat(700)),
+                        "time": "2026-12-27T11:00:00Z"
+                    })
+                )
+                .unwrap();
+            }
+            writeln!(
+                f,
+                "{}",
+                serde_json::json!({
+                    "seq": 61,
+                    "agent": "alpha",
+                    "text": "Auth check: Bearer my_secret_jwt_12345 and sk-ant-api03-abcdef123456 and ghp_9876543210abcdef\nnext   line",
+                    "time": "2026-12-27T11:49:00Z"
+                })
+            )
+            .unwrap();
+            writeln!(
+                f,
+                "{}",
+                serde_json::json!({
+                    "seq": 62,
+                    "agent": "beta",
+                    "text": format!("中文消息 {}", "测".repeat(250)),
+                    "time": "2026-12-27T11:50:00Z"
+                })
+            )
+            .unwrap();
+        }
+        assert!(std::fs::metadata(swarm.join("board.jsonl")).unwrap().len() > MAX_SWARM_BOARD_TAIL_BYTES);
+
+        let state = read_agy_swarm_state(&transcript).expect("swarm state parsed");
+        let overview = state.overview.expect("overview present");
+        assert_eq!(overview.title.as_deref(), Some("Plan B Swarm Visibility"));
+        assert_eq!(
+            overview.goal.as_deref(),
+            Some("Show plan, board posts, and live worker activity")
+        );
+        // Latest 8 posts kept in oldest-to-newest (newest-last) order: seq 55..=62.
+        assert_eq!(overview.recent_posts.len(), 8);
+        assert_eq!(overview.recent_posts[0].seq, 55);
+        assert_eq!(overview.recent_posts[6].seq, 61);
+        assert_eq!(overview.recent_posts[7].seq, 62);
+
+        // Secrets masked and whitespace collapsed on post #61.
+        let p61 = &overview.recent_posts[6].text;
+        assert!(!p61.contains("my_secret_jwt_12345"), "p61={p61}");
+        assert!(!p61.contains("sk-ant-api03-abcdef123456"), "p61={p61}");
+        assert!(!p61.contains("ghp_9876543210abcdef"), "p61={p61}");
+        assert!(p61.contains("Bearer [REDACTED]"), "p61={p61}");
+        assert!(!p61.contains('\n'), "p61={p61}");
+        assert!(p61.contains("next line"), "p61={p61}");
+
+        // UTF-8 safe truncation <= 200 chars on post #62.
+        assert!(overview.recent_posts[7].text.chars().count() <= MAX_SWARM_BOARD_TEXT_CHARS);
+        assert!(overview.recent_posts[7].text.ends_with('…'));
+
+        // Verify members: task, activity, activity_at_ms, traversal rejection, stopped skipped.
+        let by_name: HashMap<&str, &SwarmMemberInfo> =
+            state.members.iter().map(|m| (m.name.as_str(), m)).collect();
+
+        let alpha = by_name["alpha"];
+        assert!(alpha.task.as_ref().unwrap().chars().count() <= MAX_SWARM_TASK_CHARS);
+        assert!(alpha.task.as_ref().unwrap().ends_with('…'));
+        let alpha_act = alpha.activity.as_deref().expect("alpha activity");
+        assert!(alpha_act.starts_with("run_command: cargo test"), "act={alpha_act}");
+        assert!(!alpha_act.contains("supersecret999"), "act={alpha_act}");
+        assert!(alpha_act.chars().count() <= MAX_SWARM_WORKER_ACTIVITY_CHARS);
+        assert_eq!(alpha.activity_at_ms, Some(expected_ts));
+
+        let beta = by_name["beta"];
+        assert_eq!(beta.task.as_deref(), Some("Review protocol compat"));
+        assert_eq!(beta.activity.as_deref(), Some("Thinking: Checking edge cases"));
+        assert!(beta.activity_at_ms.is_some());
+
+        let evil = by_name["evil"];
+        assert_eq!(evil.activity, None);
+        assert_eq!(evil.activity_at_ms, None);
+
+        let corrupt = by_name["corrupt"];
+        assert_eq!(corrupt.activity, None);
+
+        let done = by_name["done"];
+        assert_eq!(done.state, SwarmMemberState::Stopped);
+        assert_eq!(done.activity, None);
+
+        // Removing plan.json falls back to members.json top-level title.
+        std::fs::remove_file(swarm.join("plan.json")).unwrap();
+        let fallback_state = read_agy_swarm_state(&transcript).expect("fallback state");
+        assert_eq!(
+            fallback_state.overview.as_ref().and_then(|o| o.title.as_deref()),
+            Some("Fallback Members Title")
+        );
+        assert_eq!(
+            fallback_state.overview.as_ref().and_then(|o| o.goal.as_deref()),
+            None
+        );
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn read_agy_swarm_state_enforces_worker_budget_cap_and_path_validation() {
+        assert!(is_safe_swarm_conversation_id("abc-123_XYZ"));
+        assert!(!is_safe_swarm_conversation_id(""));
+        assert!(!is_safe_swarm_conversation_id("../escape"));
+        assert!(!is_safe_swarm_conversation_id("a/b"));
+        assert!(!is_safe_swarm_conversation_id("a\\b"));
+        assert!(!is_safe_swarm_conversation_id(".hidden"));
+        assert!(!is_safe_swarm_conversation_id(&"a".repeat(129)));
+
+        let base = std::env::temp_dir().join(format!(
+            "offdesk-agy-swarm-cap-{}",
+            uuid::Uuid::new_v4()
+        ));
+        let root_id = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee";
+        let brain = base.join("brain");
+        let logs = brain.join(root_id).join(".system_generated").join("logs");
+        let swarm = brain.join(root_id).join(".system_generated").join("swarm");
+        std::fs::create_dir_all(&logs).unwrap();
+        std::fs::create_dir_all(&swarm).unwrap();
+        let transcript = logs.join("transcript.jsonl");
+        std::fs::write(&transcript, "{}\n").unwrap();
+
+        // Create 14 Working workers + 2 Idle workers (total 16 non-stopped > cap of 12).
+        let mut members_obj = serde_json::Map::new();
+        for i in 0..14u32 {
+            let name = format!("w-{i:02}");
+            let cid = format!("conv-w-{i:02}");
+            members_obj.insert(
+                name,
+                serde_json::json!({
+                    "conversation_id": cid,
+                    "phase": "RUNNING"
+                }),
+            );
+            let w_logs = brain.join(&cid).join(".system_generated").join("logs");
+            std::fs::create_dir_all(&w_logs).unwrap();
+            std::fs::write(
+                w_logs.join("transcript.jsonl"),
+                format!(
+                    "{}\n",
+                    serde_json::json!({
+                        "source": "MODEL",
+                        "type": "PLANNER_RESPONSE",
+                        "response": format!("Working on slice {i}")
+                    })
+                ),
+            )
+            .unwrap();
+        }
+        for i in 0..2u32 {
+            let name = format!("idle-{i:02}");
+            let cid = format!("conv-idle-{i:02}");
+            members_obj.insert(
+                name,
+                serde_json::json!({
+                    "conversation_id": cid,
+                    "wake_mode": "mentions"
+                }),
+            );
+            let w_logs = brain.join(&cid).join(".system_generated").join("logs");
+            std::fs::create_dir_all(&w_logs).unwrap();
+            std::fs::write(
+                w_logs.join("transcript.jsonl"),
+                format!(
+                    "{}\n",
+                    serde_json::json!({
+                        "source": "MODEL",
+                        "type": "PLANNER_RESPONSE",
+                        "response": format!("Idle worker {i}")
+                    })
+                ),
+            )
+            .unwrap();
+        }
+
+        std::fs::write(
+            swarm.join("members.json"),
+            serde_json::json!({ "members": members_obj }).to_string(),
+        )
+        .unwrap();
+
+        let state = read_agy_swarm_state(&transcript).expect("state");
+        let with_activity: Vec<&SwarmMemberInfo> = state
+            .members
+            .iter()
+            .filter(|m| m.activity.is_some())
+            .collect();
+        assert_eq!(with_activity.len(), MAX_SWARM_ACTIVE_WORKERS_TAIL);
+        // All 12 read workers must be the first 12 Working workers (`w-00`..`w-11`),
+        // never `w-12`, `w-13`, or `idle-*`.
+        assert!(with_activity
+            .iter()
+            .all(|m| m.state == SwarmMemberState::Working));
+        assert_eq!(with_activity[0].name, "w-00");
+        assert_eq!(with_activity[11].name, "w-11");
+        assert!(state
+            .members
+            .iter()
+            .find(|m| m.name == "w-12")
+            .unwrap()
+            .activity
+            .is_none());
+        assert!(state
+            .members
+            .iter()
+            .find(|m| m.name == "idle-00")
+            .unwrap()
+            .activity
+            .is_none());
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 }
