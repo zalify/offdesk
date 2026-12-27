@@ -3,6 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 import {
   MessageSquarePlus,
   Sparkles,
+  SquareTerminal,
   Users,
 } from "lucide-react";
 import type { LocalAgentTaskRecord, SpaceInfo } from "@offdesk/shared";
@@ -116,6 +117,8 @@ export interface PrecisionMobileShellProps {
   activeThreadId: string | null;
   onSelectThread: (record: LocalAgentTaskRecord) => void;
   onNewChat?: () => void;
+  onNewTerminal?: () => void;
+  onToggleQuickTerminal?: () => void;
   onNewTask?: () => void;
   onNewAgent?: () => void;
   /** Start a new session for a specific Agent directly from the foldable/phone Agent tree. */
@@ -240,6 +243,8 @@ export function PrecisionMobileShell({
   activeThreadId,
   onSelectThread,
   onNewChat,
+  onNewTerminal,
+  onToggleQuickTerminal,
   onNewTask,
   onNewAgent,
   onStartAgentThread,
@@ -1062,6 +1067,18 @@ export function PrecisionMobileShell({
       icon: <Sparkles />,
       label: isZh ? "新建智能体" : "New agent",
       onSelect: onNewAgent,
+    });
+  }
+  if (onToggleQuickTerminal || onNewTerminal) {
+    createChoices.push({
+      id: "terminal",
+      icon: <SquareTerminal />,
+      label: isZh ? "随手终端" : "Quick terminal",
+      apart: true,
+      onSelect: () => {
+        if (onToggleQuickTerminal) onToggleQuickTerminal();
+        else onNewTerminal?.();
+      },
     });
   }
   const messageColumn = (welcome?: ReactNode) => (

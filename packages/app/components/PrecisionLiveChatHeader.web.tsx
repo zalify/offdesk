@@ -10,6 +10,7 @@ import {
   Settings,
   SlidersHorizontal,
   Sparkles,
+  SquareTerminal,
   Terminal,
   Trash2,
   UserCheck,
@@ -113,6 +114,10 @@ export interface PrecisionLiveChatHeaderProps {
    * before invoking this callback.
    */
   onOpenSessionTerminal?: (record: LocalAgentTaskRecord) => void | Promise<void>;
+  /** Toggle the floating/docked Quick Shell Terminal drawer (`⌘J`). */
+  onToggleQuickTerminal?: () => void;
+  /** Whether the Quick Shell Terminal drawer is currently open. */
+  quickTerminalOpen?: boolean;
   /** Optional engine session id (`acp_session_id`) shown in the Open-in-Terminal confirmation dialog. */
   sessionAcpId?: string | null;
   /** True while an Open-in-Terminal takeover request is in flight. */
@@ -263,6 +268,8 @@ export function PrecisionLiveChatHeader({
   mainView,
   onSelectMainView,
   onOpenSessionTerminal,
+  onToggleQuickTerminal,
+  quickTerminalOpen = false,
   sessionAcpId,
   openingSessionTerminal = false,
 }: PrecisionLiveChatHeaderProps) {
@@ -325,6 +332,17 @@ export function PrecisionLiveChatHeader({
                     </SegmentedControlItem>
                   </SegmentedControl>
                 ) : null}
+                {!touch && onToggleQuickTerminal ? (
+                  <DetailBarAction
+                    label={isZh ? "随手终端 (⌘J)" : "Quick terminal (⌘J)"}
+                    active={quickTerminalOpen}
+                    aria-pressed={quickTerminalOpen}
+                    data-testid="precision-header-quick-terminal"
+                    onClick={onToggleQuickTerminal}
+                  >
+                    <SquareTerminal />
+                  </DetailBarAction>
+                ) : null}
                 {!touch && activeThread && onOpenSessionTerminal ? (
                   <DetailBarAction
                     label={isZh ? "在终端中打开" : "Open in Terminal"}
@@ -373,6 +391,15 @@ export function PrecisionLiveChatHeader({
                     >
                       <Terminal size={14} />
                       <span>{isZh ? "打开终端" : "Open terminal"}</span>
+                    </MenuItem>
+                  ) : null}
+                  {onToggleQuickTerminal ? (
+                    <MenuItem
+                      data-testid="precision-header-quick-terminal-item"
+                      onClick={onToggleQuickTerminal}
+                    >
+                      <SquareTerminal size={14} />
+                      <span>{isZh ? "随手终端" : "Quick terminal"}</span>
                     </MenuItem>
                   ) : null}
                   {onOpenSessionTerminal ? (

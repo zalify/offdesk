@@ -213,6 +213,10 @@ export interface PrecisionWorkbenchProps {
   onNewChat?: () => void;
   /** OFF-194: open a plain shell terminal (no agent) as a new conversation. */
   onNewTerminal?: () => void;
+  /** Toggle the floating/docked Quick Shell Terminal drawer (`⌘J` / `Ctrl+\``). */
+  onToggleQuickTerminal?: () => void;
+  /** Whether the Quick Shell Terminal drawer is currently open. */
+  quickTerminalOpen?: boolean;
   /** Called when the user triggers New Task (`⌘T` or Command Palette). */
   onNewTask?: () => void;
   /** Called when the user clicks the circular `+` button at the end of the Agents strip. */
@@ -480,6 +484,8 @@ export function PrecisionWorkbench({
   onRenameThread,
   onNewChat,
   onNewTerminal,
+  onToggleQuickTerminal,
+  quickTerminalOpen = false,
   onNewTask,
   onNewAgent,
   agents,
@@ -1655,6 +1661,8 @@ export function PrecisionWorkbench({
           activeThreadId={activeThreadId ?? null}
           onSelectThread={(record) => onSelectThread?.(record)}
           onNewChat={onNewChat}
+          onNewTerminal={onNewTerminal}
+          onToggleQuickTerminal={onToggleQuickTerminal}
           onNewTask={onNewTask}
           onNewAgent={onNewAgent}
           onStartAgentThread={onStartAgentSession}
@@ -1729,6 +1737,8 @@ export function PrecisionWorkbench({
         onRenameThread={onRenameThread}
         onNewChat={onNewChat}
         onNewTerminal={onNewTerminal}
+        onToggleQuickTerminal={onToggleQuickTerminal}
+        quickTerminalOpen={quickTerminalOpen}
         onNewTask={onNewTask}
         onNewAgent={onNewAgent}
         onStartAgentThread={onStartAgentSession}

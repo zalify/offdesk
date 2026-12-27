@@ -124,8 +124,8 @@ export function PrecisionCreateCloneDialog({
         </DialogTitle>
         <DialogDescription>
           {isZh
-            ? `基于「${sourceLabel}」开启一个原生结构化分身会话，主对话不受影响。`
-            : `Start a structured clone from "${sourceLabel}" without interrupting the main chat.`}
+            ? `基于「${sourceLabel}」开启一个分身对话，主对话不受影响。`
+            : `Start a clone from "${sourceLabel}" without interrupting the main chat.`}
         </DialogDescription>
       </DialogHeader>
 
