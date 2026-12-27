@@ -17,7 +17,8 @@ import {
   Input,
   ListEmpty,
   ListRow,
-  ListSectionHeading,
+  ListRows,
+  ListSection,
   MachineModelUsagePanel,
   MenuItem,
   Meters,
@@ -130,8 +131,7 @@ export function ComputerTerminals({
 
   const renderGroup = (label: string, rows: readonly ComputerTerminalRow[]) =>
     rows.length === 0 ? null : (
-      <React.Fragment key={label}>
-        <ListSectionHeading label={label} />
+      <ListSection key={label} label={label}>
         {rows.map((row) => (
           <ListRow
             key={row.terminal.id}
@@ -153,7 +153,7 @@ export function ComputerTerminals({
             onOpen={() => onOpenIdChange(row.terminal.id)}
           />
         ))}
-      </React.Fragment>
+      </ListSection>
     );
 
   return (
@@ -359,7 +359,7 @@ export function ComputerBrowsers({
       </DetailBar>
       {notice}
       <DetailRows testId="computer-browsers">
-        <form onSubmit={tabs.submit} className="flex shrink-0 items-center gap-2 px-3 pt-1.5 pb-2">
+        <form onSubmit={tabs.submit} className="flex shrink-0 items-center gap-2 px-3">
           <Input
             value={tabs.address}
             onChange={(e) => {
@@ -390,7 +390,8 @@ export function ComputerBrowsers({
               : "No pages are open. Pages agents open appear here, live."}
           </ListEmpty>
         ) : (
-          pages.map((page) => (
+          <ListRows>
+            {pages.map((page) => (
             <ListRow
               key={page.id}
               testId={`computer-browser-${page.id}`}
@@ -409,7 +410,8 @@ export function ComputerBrowsers({
                 setShowing(true);
               }}
             />
-          ))
+            ))}
+          </ListRows>
         )}
       </DetailRows>
     </>

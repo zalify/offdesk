@@ -26,6 +26,7 @@ import {
   ListLinks,
   ListLoading,
   ListRow,
+  ListRows,
   ListSection,
   ListState,
   NameDialog,
@@ -287,7 +288,7 @@ export function PrecisionAgentList({
                 </ListSection>
               );
             })
-          : groups.flatMap((group) => group.agents.map(renderAgent))}
+          : <ListRows>{groups.flatMap((group) => group.agents.map(renderAgent))}</ListRows>}
         {archivedAgents.length > 0 && !needle ? (
           <ListSection
             testId="agent-group-archived"

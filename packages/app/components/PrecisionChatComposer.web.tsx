@@ -1754,6 +1754,7 @@ export function PrecisionChatComposer({
           <ComposerCard
             ref={cardRef}
             compact={compact}
+            seat={seat}
             dragging={isDragging}
             onDragOver={(e) => {
               e.preventDefault();
@@ -1767,7 +1768,6 @@ export function PrecisionChatComposer({
               if (dropped.length > 0) addFiles(dropped);
             }}
           >
-            {seat}
             {ask}
 
             {/* Staged Attachment Tray — crisp 56×56 squares, click to zoom with filename & size */}

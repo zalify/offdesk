@@ -1,0 +1,428 @@
+{
+  "components/AgentBrowserOverlay.web.tsx": {
+    "font-size": 1,
+    "shadow": 1
+  },
+  "components/AgentBrowserPane.web.tsx": {
+    "font-size": 1,
+    "shadow": 2
+  },
+  "components/AgentFigure.web.tsx": {
+    "radius": 1,
+    "colour": 2
+  },
+  "components/AppUpdateCard.web.tsx": {
+    "shadow": 1
+  },
+  "components/BootScreen.web.tsx": {
+    "font-size": 1
+  },
+  "components/BotAskCard.web.tsx": {
+    "font-size": 5
+  },
+  "components/BotDueStatusLine.web.tsx": {
+    "font-size": 3
+  },
+  "components/BotImproveDialog.web.tsx": {
+    "font-size": 3
+  },
+  "components/BotImprovementsPanel.web.tsx": {
+    "font-size": 15,
+    "radius": 1
+  },
+  "components/ChatFileMediaStrip.web.tsx": {
+    "font-size": 3,
+    "shadow": 1
+  },
+  "components/CloudCanvasEmbed.web.tsx": {
+    "font-size": 6,
+    "radius": 2
+  },
+  "components/CloudMultiListView.web.tsx": {
+    "font-size": 5,
+    "radius": 1
+  },
+  "components/ConsultStatusPill.web.tsx": {
+    "font-size": 1
+  },
+  "components/DesktopSetup.web.tsx": {
+    "font-size": 1
+  },
+  "components/DocumentReaderModal.web.tsx": {
+    "font-size": 1,
+    "shadow": 1
+  },
+  "components/DocxViewer.web.tsx": {
+    "font-size": 11
+  },
+  "components/DraftArtifactPreview.web.tsx": {
+    "font-size": 10,
+    "shadow": 1
+  },
+  "components/DraftArtifactStage.web.tsx": {
+    "font-size": 6,
+    "shadow": 1
+  },
+  "components/HubPickerPanel.tsx": {
+    "font-size": 1
+  },
+  "components/LiveCanvasStage.web.tsx": {
+    "font-size": 5,
+    "shadow": 2
+  },
+  "components/MediaLightbox.web.tsx": {
+    "font-size": 3,
+    "shadow": 5
+  },
+  "components/OutputCover.web.tsx": {
+    "font-size": 5,
+    "radius": 3,
+    "colour": 12,
+    "shadow": 2
+  },
+  "components/PdfCanvasViewer.web.tsx": {
+    "font-size": 1
+  },
+  "components/PrecisionAccountMenu.web.tsx": {
+    "font-size": 8
+  },
+  "components/PrecisionAdoptAgentDialog.web.tsx": {
+    "font-size": 2
+  },
+  "components/PrecisionAgentDialogs.web.tsx": {
+    "font-size": 30
+  },
+  "components/PrecisionAgentDossierPanel.web.tsx": {
+    "font-size": 26,
+    "radius": 2
+  },
+  "components/PrecisionAgentRoster.web.tsx": {
+    "font-size": 9
+  },
+  "components/PrecisionAgentWorkspace.web.tsx": {
+    "font-size": 25
+  },
+  "components/PrecisionAppearancePanel.web.tsx": {
+    "font-size": 5
+  },
+  "components/PrecisionArchiveBotDialog.web.tsx": {
+    "font-size": 4
+  },
+  "components/PrecisionBotGroupChat.web.tsx": {
+    "font-size": 25
+  },
+  "components/PrecisionBotLearningTab.web.tsx": {
+    "font-size": 16,
+    "radius": 1
+  },
+  "components/PrecisionBotSessionTabs.web.tsx": {
+    "font-size": 1
+  },
+  "components/PrecisionBotSettingsDrawer.web.tsx": {
+    "font-size": 11
+  },
+  "components/PrecisionBotShareDialog.web.tsx": {
+    "font-size": 8
+  },
+  "components/PrecisionBotSkillsSection.web.tsx": {
+    "font-size": 6
+  },
+  "components/PrecisionChatComposer.web.tsx": {
+    "font-size": 13,
+    "shadow": 2
+  },
+  "components/PrecisionChatHelpers.web.tsx": {
+    "font-size": 5
+  },
+  "components/PrecisionChatLetter.web.tsx": {
+    "font-size": 1,
+    "radius": 1
+  },
+  "components/PrecisionChatMenuItems.web.tsx": {
+    "font-size": 2
+  },
+  "components/PrecisionChatMessageParts.web.tsx": {
+    "font-size": 4
+  },
+  "components/PrecisionChatPane.web.tsx": {
+    "font-size": 20,
+    "radius": 3,
+    "shadow": 2
+  },
+  "components/PrecisionChatSeat.web.tsx": {
+    "font-size": 1
+  },
+  "components/PrecisionChatSummary.web.tsx": {
+    "font-size": 6
+  },
+  "components/PrecisionChatTitle.web.tsx": {
+    "font-size": 2
+  },
+  "components/PrecisionCloudConnectPanel.web.tsx": {
+    "font-size": 10
+  },
+  "components/PrecisionCommandPalette.web.tsx": {
+    "font-size": 2
+  },
+  "components/PrecisionComposerControls.web.tsx": {
+    "font-size": 29
+  },
+  "components/PrecisionConnectionDialog.web.tsx": {
+    "font-size": 4
+  },
+  "components/PrecisionCreateCloneDialog.web.tsx": {
+    "font-size": 6
+  },
+  "components/PrecisionDesktopShell.web.tsx": {
+    "font-size": 2
+  },
+  "components/PrecisionDocsCanvasWorkspace.web.tsx": {
+    "font-size": 5
+  },
+  "components/PrecisionFeedback.web.tsx": {
+    "font-size": 6
+  },
+  "components/PrecisionFileMobileView.web.tsx": {
+    "font-size": 3
+  },
+  "components/PrecisionFilePreviewPanel.web.tsx": {
+    "font-size": 1
+  },
+  "components/PrecisionFileSidebar.web.tsx": {
+    "font-size": 2
+  },
+  "components/PrecisionFileToolbar.web.tsx": {
+    "font-size": 2
+  },
+  "components/PrecisionFileTreeRow.web.tsx": {
+    "font-size": 4
+  },
+  "components/PrecisionFilesView.web.tsx": {
+    "font-size": 2
+  },
+  "components/PrecisionForkBotDialog.web.tsx": {
+    "font-size": 7
+  },
+  "components/PrecisionHandoffAgentDialog.web.tsx": {
+    "font-size": 2
+  },
+  "components/PrecisionLiveBridge.web.tsx": {
+    "font-size": 1,
+    "shadow": 1
+  },
+  "components/PrecisionLiveChatHeader.web.tsx": {
+    "font-size": 2
+  },
+  "components/PrecisionMainNav.web.tsx": {
+    "font-size": 2
+  },
+  "components/PrecisionMcpCatalogPage.web.tsx": {
+    "font-size": 2
+  },
+  "components/PrecisionMcpErrorCard.web.tsx": {
+    "font-size": 1
+  },
+  "components/PrecisionMcpServersView.web.tsx": {
+    "font-size": 2
+  },
+  "components/PrecisionMobilePullDownTray.web.tsx": {
+    "font-size": 4,
+    "shadow": 1
+  },
+  "components/PrecisionMobileShell.web.tsx": {
+    "font-size": 2,
+    "shadow": 2
+  },
+  "components/PrecisionNewAgentDialog.web.tsx": {
+    "font-size": 9
+  },
+  "components/PrecisionNewChatPage.web.tsx": {
+    "font-size": 1,
+    "radius": 1
+  },
+  "components/PrecisionOpsDebugTab.web.tsx": {
+    "font-size": 30
+  },
+  "components/PrecisionPairMobileCard.web.tsx": {
+    "font-size": 1
+  },
+  "components/PrecisionPixelOffice.web.tsx": {
+    "font-size": 33,
+    "shadow": 1
+  },
+  "components/PrecisionQuestionCard.web.tsx": {
+    "font-size": 8
+  },
+  "components/PrecisionQuickTerminalDrawer.web.tsx": {
+    "font-size": 4,
+    "colour": 2,
+    "shadow": 1
+  },
+  "components/PrecisionRemoteFilePreview.web.tsx": {
+    "font-size": 18,
+    "shadow": 1
+  },
+  "components/PrecisionSettingsView.web.tsx": {
+    "font-size": 1
+  },
+  "components/PrecisionSpaceMembersDialog.web.tsx": {
+    "font-size": 11
+  },
+  "components/PrecisionStackedChatDrawer.web.tsx": {
+    "font-size": 1
+  },
+  "components/PrecisionStackedPanes.web.tsx": {
+    "font-size": 3,
+    "shadow": 1
+  },
+  "components/PrecisionTaskDetailParts.web.tsx": {
+    "font-size": 2,
+    "radius": 1
+  },
+  "components/PrecisionTeamOpsDashboard.web.tsx": {
+    "font-size": 22
+  },
+  "components/PrecisionTerminalSlot.web.tsx": {
+    "font-size": 1,
+    "colour": 1
+  },
+  "components/PrecisionUiUpdateCard.web.tsx": {
+    "font-size": 2
+  },
+  "components/PrecisionWorkItemDetail.web.tsx": {
+    "font-size": 11
+  },
+  "components/PrecisionWorkbench.web.tsx": {
+    "font-size": 2
+  },
+  "components/PrecisionWorkspaceLogo.web.tsx": {
+    "font-size": 3
+  },
+  "components/SecondBrainSettingsCard.web.tsx": {
+    "font-size": 8
+  },
+  "components/SecureConnectionPanel.tsx": {
+    "font-size": 1
+  },
+  "components/TaskAttachmentPreviewDialog.web.tsx": {
+    "font-size": 1
+  },
+  "components/TaskCommentComposer.web.tsx": {
+    "font-size": 4,
+    "shadow": 1
+  },
+  "components/TaskDocStage.web.tsx": {
+    "font-size": 16
+  },
+  "components/TaskFileChips.web.tsx": {
+    "font-size": 1
+  },
+  "components/VaultSecretPasteDialog.web.tsx": {
+    "font-size": 3
+  },
+  "components/WorkItemActivityFeed.web.tsx": {
+    "font-size": 3
+  },
+  "components/WorkspaceNoticeHost.web.tsx": {
+    "font-size": 1,
+    "shadow": 1
+  },
+  "components/XlsxViewer.web.tsx": {
+    "font-size": 7,
+    "shadow": 1
+  },
+  "components/cloud/CloudWebAuthScreen.web.tsx": {
+    "font-size": 1
+  },
+  "components/cloud/CloudWebCollabViews.web.tsx": {
+    "font-size": 1
+  },
+  "components/cloud/CloudWebOrgViews.web.tsx": {
+    "font-size": 1
+  },
+  "components/cloud/CloudWebSharedBotViews.web.tsx": {
+    "font-size": 1
+  },
+  "components/cloud/CloudWebShell.web.tsx": {
+    "font-size": 18
+  },
+  "components/cloud/CloudWebSpaceImSync.web.tsx": {
+    "font-size": 3
+  },
+  "components/cloud/CloudWebSpecialtyViews.web.tsx": {
+    "font-size": 2
+  },
+  "components/draftdb/DatabaseEmbed.web.tsx": {
+    "font-size": 1
+  },
+  "components/draftdb/ui.web.tsx": {
+    "font-size": 1,
+    "radius": 1
+  },
+  "components/drafts/DraftCard.web.tsx": {
+    "font-size": 7
+  },
+  "components/drafts/DraftsBrowser.web.tsx": {
+    "font-size": 1
+  },
+  "components/drafts/EmbedTableButton.web.tsx": {
+    "font-size": 1
+  },
+  "components/drafts/MemoDetail.web.tsx": {
+    "font-size": 3
+  },
+  "components/drafts/QuickComposer.web.tsx": {
+    "font-size": 3,
+    "shadow": 1
+  },
+  "components/drafts/TagEditor.web.tsx": {
+    "font-size": 1,
+    "shadow": 1
+  },
+  "components/embed/EmbedChatShell.web.tsx": {
+    "font-size": 32
+  },
+  "components/odk-ui/calendar.tsx": {
+    "font-size": 3
+  },
+  "components/odk-ui/composer.tsx": {
+    "font-size": 1,
+    "radius": 1
+  },
+  "components/odk-ui/controls.tsx": {
+    "font-size": 11
+  },
+  "components/odk-ui/date-time-pickers.tsx": {
+    "font-size": 2
+  },
+  "components/odk-ui/edge-back.tsx": {
+    "shadow": 1
+  },
+  "components/odk-ui/layout.tsx": {
+    "font-size": 3,
+    "radius": 1
+  },
+  "components/odk-ui/list-pins.tsx": {
+    "radius": 1,
+    "shadow": 1
+  },
+  "components/odk-ui/overlays.tsx": {
+    "font-size": 6,
+    "radius": 1,
+    "shadow": 4
+  },
+  "components/odk-ui/patterns.tsx": {
+    "font-size": 11,
+    "radius": 3
+  },
+  "components/odk-ui/sidebar.tsx": {
+    "font-size": 3,
+    "radius": 7
+  },
+  "components/odk-ui/surfaces.tsx": {
+    "font-size": 4
+  },
+  "components/odk-ui/usage.tsx": {
+    "font-size": 10
+  }
+}

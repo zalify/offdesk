@@ -16,7 +16,6 @@ import {
   ListRow,
   ListRowMenu,
   ListSection,
-  ListSectionHeading,
   ListTitleMenu,
   PageFrameProvider,
   type PageFrame,
@@ -79,7 +78,7 @@ describe("ListDetailPage", () => {
     expect(foldable).toContain('id="navigation"');
     expect(foldable).toContain("w-[400px]");
     const desktop = render(page());
-    expect(desktop).toContain("w-[296px]");
+    expect(desktop).toContain("w-74");
     expect(desktop).not.toContain('id="avatar"');
   });
 });
@@ -162,12 +161,12 @@ describe("the list's parts", () => {
 
   it("folds a group only when it can be", () => {
     const plain = render(
-      createElement(ListBody, { children: createElement(ListSectionHeading, { label: "今天" }) }),
+      createElement(ListBody, { children: createElement(ListSection, { label: "今天" }) }),
     );
     expect(plain).toContain("<h3");
     expect(plain).not.toContain("aria-expanded");
     const folding = render(
-      createElement(ListSectionHeading, {
+      createElement(ListSection, {
         label: "已完成",
         count: 3,
         collapsed: true,

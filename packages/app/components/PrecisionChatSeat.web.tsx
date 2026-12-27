@@ -109,7 +109,7 @@ export function PrecisionChatSeat({
     <ComposerSeat
       testId="precision-chat-seat"
       figure={
-        <AgentFigure agent={agent} tool={tool} pose={pose} className="rounded-t-[10px] rounded-b-none" />
+        <AgentFigure agent={agent} tool={tool} pose={pose} className="rounded-t-lg rounded-b-none" />
       }
       action={action}
     >

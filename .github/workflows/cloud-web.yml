@@ -49,6 +49,7 @@ jobs:
           pnpm --filter @offdesk/app exec tsc -b
           pnpm exec vitest run \
             packages/app/components/odk-ui-architecture.test.ts \
+            packages/app/components/odk-ui-style.test.ts \
             packages/app/lib/runtimeMode.test.ts \
             packages/app/lib/cloudWebApi.test.ts \
             packages/app/lib/cloudWebRouter.test.ts \

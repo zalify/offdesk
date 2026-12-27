@@ -45,16 +45,24 @@ When reviewing screens, replace these common hand-rolled anti-patterns with the 
 - **Cards**: Must use `SectionCard` or `CardFrame*` (`Frame` tray + white `FramePanel`) with consistent hierarchy (`15px` semibold title, `12px` muted description & footer). Which slot takes what (header `action`, `rows`, footer hint, footer `actions`) is in `docs/STYLEGUIDE.md` › Cards; inside a card use container variants (`@md:`), never `sm:` / `md:`.
 - **Banners**: Must use `NoticeBanner` (`odk-ui/patterns.tsx`) — NEVER `flex flex-wrap items-center justify-between` with a `min-w-0 flex-1` text block next to `shrink-0` actions: on a phone the text collapses into a one-character-wide column. `NoticeBanner` stacks text over actions below a 32rem container and goes single-row above it. Long text goes in `title`/`description`, never in a fixed-width column. Buttons that start work are `NoticeBannerAction` (tap state recorded in Zustand `actionStates` via `runTrackedAction`: spinner + "重试中…" while running, no double taps), not a bare `Button` with a local loading flag.
 - **Scrollable Flex Lists**: Every row (`NavRow`, `MenuItem`, etc.) inside `flex flex-col overflow-y-auto` MUST have `shrink-0` so WebKit/Safari never squashes row height when overflowing.
-- **Shadows**: Only whisper-light Coss shadows (`shadow-xs/5`, `shadow-sm/5`, `shadow-lg/5`). Flag any heavy `shadow-md`, `shadow-lg`, `shadow-xl` without alpha suffix.
+- **Shadows**: `shadow-xs/5` on a panel; what floats (menus, dialogs, sheets) brings its own from the odk-ui popup parts. Flag any `shadow-md`, `shadow-lg`, `shadow-xl` written in a screen.
 - **No Hardcoded Brand Hexes**: Zero `#4F46E5` / `#111318` / `#FFFFFF` scattered in screens (except brand SVG logos or accent swatch previews).
 
-## 5. Verification Checklist
+## 5. One Look: Ground, Tray, Panel and Five Text Sizes
+The full rules are in `docs/STYLEGUIDE.md` (› Ground, Tray, Panel · Five Text Sizes · Keeping It One Look). In short:
+- **Three layers, one of each**: the ground (`bg-canvas` on touch, a white pane on the desktop), a tray (`CardFrame`: light grey, `rounded-2xl`), a panel on it (`CardPanel`: white, `rounded-xl`, hairline, `shadow-xs/5`). Rows, fields and text are on a panel. A group's name stands on the tray as a strip.
+- **Screens never paint these**: no `bg-frame` / `bg-canvas`, no hand-made `rounded-* border shadow-*` box. Take `ListSection`, `ListRows`, `ListLinks`, `SectionCard`, `ComposerCard`, `DetailProperties` … and fill their slots.
+- **Five text sizes by role**: `text-page`, `text-row`, `text-body`, `text-sub`, `text-tiny`. They shrink one step on the desktop by themselves. Never `text-[13px]`, never `touch ? "text-…" : "text-…"`.
+- **Corners** `rounded-lg` / `rounded-xl` / `rounded-2xl` / `rounded-full` only. **Colour** only from an Agent's picture and from a state.
+- **Design drafts follow the same rules**: build a draft from the parts shown at `/examples/page-layout.html`, on a phone, a foldable and the desktop. Something the parts can't do is proposed as a change to a part, not drawn as a one-off.
+
+## 6. Verification Checklist
 Before shipping any UI change:
 1. Run the recursive architectural guard test (CI-enforced for ALL `packages/app/components/**/*.web.tsx` including `drafts/`, `draftdb/`, etc.):
    ```bash
-   pnpm typecheck && pnpm exec vitest run packages/app/components/odk-ui-architecture.test.ts
+   pnpm typecheck && pnpm exec vitest run packages/app/components/odk-ui-architecture.test.ts packages/app/components/odk-ui-style.test.ts
    ```
-   Must pass with 0 raw HTML controls, 0 direct `components/ui` bypasses, 0 `fixed inset-0` hand-rolled overlays, and 0 bare `<SelectValue />` tags.
+   Must pass with 0 raw HTML controls, 0 direct `components/ui` bypasses, 0 `fixed inset-0` hand-rolled overlays, 0 bare `<SelectValue />` tags, and no file with more hand-written font sizes, corners, colours or heavy shadows than `odk-ui-style-baseline.json` records (a new file starts at none).
 2. Inspect compiled CSS if tokens changed (`global-*.css`) to confirm valid `border-color` and distinct `--background` vs `--muted`.
 3. Verify motion on open & close for every Dialog, Sheet, Menu, and CommandDialog.
 4. Check Light + Dark + Monochrome + Colored Accent modes.

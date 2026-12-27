@@ -15,7 +15,7 @@ import {
   ListLink,
   ListLinks,
   ListRow,
-  ListSectionHeading,
+  ListSection,
   ListTitleMenu,
   MenuRadioGroup,
   MenuRadioItem,
@@ -248,8 +248,8 @@ export function PrecisionComputerView({
     `${row.name} ${row.cwd}`.toLowerCase().includes(q),
   );
 
-  const folderLinks = (items: readonly PinnedFolderItem[]) => (
-    <ListLinks label={isZh ? "常用文件夹" : "Folders you use"}>
+  const folderLinks = (items: readonly PinnedFolderItem[], label: string) => (
+    <ListLinks titled label={label}>
       {items.map((folder) => (
         <ListLink
           key={folder.id}
@@ -336,14 +336,10 @@ export function PrecisionComputerView({
               </ListLinks>
             ) : null}
             {foundFolders.length > 0 ? (
-              <>
-                <ListSectionHeading label={isZh ? "文件夹" : "Folders"} />
-                {folderLinks(foundFolders)}
-              </>
+              folderLinks(foundFolders, isZh ? "文件夹" : "Folders")
             ) : null}
             {foundTerminals.length > 0 ? (
-              <>
-                <ListSectionHeading label={isZh ? "终端" : "Terminals"} />
+              <ListSection label={isZh ? "终端" : "Terminals"}>
                 {foundTerminals.map((row) => (
                   <ListRow
                     key={row.terminal.id}
@@ -354,7 +350,7 @@ export function PrecisionComputerView({
                     onOpen={() => openTerminal(row.terminal.id)}
                   />
                 ))}
-              </>
+              </ListSection>
             ) : null}
             {!isPath && foundFolders.length === 0 && foundTerminals.length === 0 ? (
               <ListEmpty testId="computer-no-match">
@@ -401,12 +397,9 @@ export function PrecisionComputerView({
                 />
               ))}
             </ListLinks>
-            {machineFolders.length > 0 ? (
-              <>
-                <ListSectionHeading label={isZh ? "常用文件夹" : "Folders you use"} />
-                {folderLinks(machineFolders)}
-              </>
-            ) : null}
+            {machineFolders.length > 0
+              ? folderLinks(machineFolders, isZh ? "常用文件夹" : "Folders you use")
+              : null}
           </>
         )}
       </ListBody>

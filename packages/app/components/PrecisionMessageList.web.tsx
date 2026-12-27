@@ -38,6 +38,7 @@ import {
   ListLoading,
   ListNotice,
   ListRow,
+  ListRows,
   ListSection,
   NameDialog,
   type ActionsAt,
@@ -338,12 +339,9 @@ export function PrecisionMessageList({
             >
               {view.pins.map(renderRow)}
             </ListSection>
-            {view.rows.length > 0 ? (
-              <div className="mx-3 my-1.5 h-px shrink-0 bg-border/70" aria-hidden="true" />
-            ) : null}
           </>
         ) : null}
-        {view.rows.map(renderRow)}
+        <ListRows>{view.rows.map(renderRow)}</ListRows>
         {isEmpty ? (
           <ListEmpty
             testId="message-list-empty"

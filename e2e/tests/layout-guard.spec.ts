@@ -694,7 +694,8 @@ interface LayoutFinding {
     | "CLIPPED_CONTROL"
     | "CRUSHED_INPUT"
     | "OVERLAPPING_CONTROLS"
-    | "NEAR_MISS_SCROLL";
+    | "NEAR_MISS_SCROLL"
+    | "OFF_STYLE";
   state: string;
   detail: string;
 }
@@ -887,6 +888,27 @@ async function auditLayout(page: Page, stateLabel: string): Promise<LayoutFindin
             detail: `${describeEl(a.el)} overlaps ${describeEl(b.el)} by ${Math.round(ox)}x${Math.round(oy)}px`,
           });
         }
+      }
+    }
+
+    // 6. One look (docs/STYLEGUIDE.md › Ground, Tray, Panel): a row is in a ListSection or
+    // ListRows, and a tray holds panels, never another tray
+    for (const row of Array.from(document.querySelectorAll('[data-slot="list-row"]'))) {
+      if (isVisible(row) && !row.closest('[data-slot="list-rows"]')) {
+        findings.push({
+          type: "OFF_STYLE",
+          state: label,
+          detail: `${describeEl(row)} is a ListRow outside ListSection / ListRows`,
+        });
+      }
+    }
+    for (const tray of Array.from(document.querySelectorAll('[data-slot="frame"] [data-slot="frame"]'))) {
+      if (isVisible(tray)) {
+        findings.push({
+          type: "OFF_STYLE",
+          state: label,
+          detail: `${describeEl(tray)} is a tray (CardFrame) inside another tray`,
+        });
       }
     }
 
@@ -1463,11 +1485,11 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
       if (!screen.touch) {
         await expect(page.getByTestId("message-row-term-11").getByTestId("list-working")).toHaveText("工作中");
       }
-      // It is the first row in the box, which stays one row under it on a phone
+      // It is first on the box's tray (4px in), and the box stays one row under it on a phone
       await expect(seat).toContainText("正在改首页导航");
       await expect(page.getByTestId("coss-composer-stop-btn")).toHaveText("停下");
       await expect(card.locator(seat)).toBeVisible();
-      expect((await seat.boundingBox())!.y - (await card.boundingBox())!.y).toBeLessThanOrEqual(1);
+      expect((await seat.boundingBox())!.y - (await card.boundingBox())!.y).toBeLessThanOrEqual(4);
       if (screen.name === "phone") {
         await expect(card).toHaveAttribute("data-compact", "");
         expect((await card.boundingBox())!.height).toBeLessThanOrEqual(98);
