@@ -97,8 +97,8 @@ describe("origin kinds", () => {
     expect(threadOriginKind(null)).toBe("switch");
     expect(formatThreadOriginKind("subtask", true)).toBe("子任务");
     expect(formatThreadOriginKind("subtask", false)).toBe("Subtask");
-    expect(formatThreadOriginKind("branch", true)).toBe("支线");
-    expect(formatThreadOriginKind("branch", false)).toBe("Side chat");
+    expect(formatThreadOriginKind("branch", true)).toBe("分身");
+    expect(formatThreadOriginKind("branch", false)).toBe("Clone");
     expect(formatThreadOriginKind("switch", true)).toBe("临时切换");
     expect(formatThreadOriginKind("switch", false)).toBe("Switched engine");
   });

@@ -26,18 +26,18 @@ function clipText(raw: string, maxChars: number): string {
 }
 
 /**
- * What an agent in a side chat (支线对话) is told first: it's a branch for one thing,
+ * What an agent in a clone chat (分身对话) is told first: it's a branch for one thing,
  * names it short, hands it back with `offdesk chat done`, and never closes it itself.
  */
 export function sideChatRules(isZh: boolean): string {
   return isZh
     ? [
-        "[支线对话] 这是从主对话分出来的支线，用来顺手处理一件事。主对话还在继续，这里的工作不会影响它，也不要接着做主对话里的事。",
+        "[分身对话] 这是从主对话开出来的分身，用来顺手处理一件事。主对话还在继续，这里的工作不会影响它，也不要接着做主对话里的事。",
         "先用 `offdesk chat title <要做的事>` 起个短标题（12 个字以内，不带引号和表情）。",
         "做完后用 `offdesk chat done \"<一句话结果>\"` 交给我确认；不要自己关闭或删除对话。",
       ].join("\n")
     : [
-        "[Side chat] This is a side chat branched off the main conversation to handle one thing. The main conversation goes on; nothing here changes it, and don't carry on its work here.",
+        "[Clone chat] This is a clone branched off the main conversation to handle one thing. The main conversation goes on; nothing here changes it, and don't carry on its work here.",
         "First name it with `offdesk chat title <what it's for>` (24 letters at most, no quotes or emoji).",
         "When it's done, hand it back with `offdesk chat done \"<the result in one line>\"` for me to confirm; never close or delete the conversation yourself.",
       ].join("\n");

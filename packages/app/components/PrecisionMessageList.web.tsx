@@ -372,7 +372,7 @@ export function PrecisionMessageList({
         {view.done.length > 0 ? (
           <ListSection
             testId="message-section-__done__"
-            label={isZh ? "已完成的支线" : "Finished side chats"}
+            label={isZh ? "已完成的分身" : "Finished clones"}
             count={view.done.length}
             collapsed={doneFolded}
             onToggle={() => toggleCollapsed(DONE, doneFolded)}

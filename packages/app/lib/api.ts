@@ -1771,6 +1771,8 @@ export const createBotSession = (
     space_id?: string;
     handle?: string;
     persistent?: boolean;
+    bot?: boolean;
+    external_ref?: string;
   },
 ) =>
   request<BotSessionInfo>(
@@ -1852,6 +1854,21 @@ export const deleteBotSession = (
   request<void>(
     "DELETE",
     `/api/machines/${encodeURIComponent(machineId)}/agent-sessions/${encodeURIComponent(sessionId)}${deviceId ? `?device_id=${encodeURIComponent(deviceId)}` : ""}`,
+  );
+
+export const renameBotSession = (
+  machineId: string,
+  sessionId: string,
+  title: string,
+  deviceId?: string,
+) =>
+  request<BotSessionInfo>(
+    "PATCH",
+    `/api/machines/${encodeURIComponent(machineId)}/agent-sessions/${encodeURIComponent(sessionId)}`,
+    {
+      title,
+      ...(deviceId ? { device_id: deviceId } : {}),
+    },
   );
 
 export const getBotSessionEvents = (

@@ -277,7 +277,7 @@ export function chatName({
   const taskRef = cleanSingleLine(agent?.sessionTaskRefs?.[thread.id]) || named.ref || undefined;
   if (isPrimary && !taskRef) return { title: agentName, isTask: false };
   return {
-    title: named.title || (isPrimary ? agentName : taskRef || (isZh ? "支线会话" : "Sub-chat")),
+    title: named.title || (isPrimary ? agentName : taskRef || (isZh ? "分身对话" : "Clone chat")),
     taskRef,
     isTask: true,
   };

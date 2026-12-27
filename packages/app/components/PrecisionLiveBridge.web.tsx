@@ -24,6 +24,7 @@ import type {
 } from "@offdesk/shared";
 import {
   ApiError,
+  createBotSession,
   createSpace,
   createTodo,
   handTodo,
@@ -33,6 +34,7 @@ import {
   getSettings,
   openAgentSessionTerminal,
   patchTodo,
+  promptBotSession,
   renameTerminal,
   requestControl,
   setAgentSessionModel,
@@ -62,7 +64,6 @@ import {
   removeSideChat,
   setSideChatState,
   startAgentRun,
-  startSideChat,
   switchBotModel,
   switchBotRuntime,
   switchBotRuntimeMode,
@@ -102,7 +103,6 @@ import {
 } from "@/lib/botNotifications";
 import {
   buildConversationHandoffPrompt,
-  buildSideChatIntro,
   formatRuntimeDisplayName,
 } from "@/lib/conversationRuntimeSwitch";
 import {
@@ -325,6 +325,11 @@ import {
   PrecisionForkBotDialog,
   type ForkBotDialogTarget,
 } from "./PrecisionForkBotDialog.web";
+import {
+  PrecisionCreateCloneDialog,
+  type CreateCloneDialogTarget,
+  type CreateCloneSubmitPayload,
+} from "./PrecisionCreateCloneDialog.web";
 
 const PrecisionBotSettingsDrawer = lazyComponent(() =>
   import("./PrecisionBotSettingsDrawer.web").then((m) => ({
@@ -526,6 +531,8 @@ export function PrecisionLiveBridge({
   } | null>(null);
   const [forkBotTarget, setForkBotTarget] =
     useState<ForkBotDialogTarget | null>(null);
+  const [createCloneTarget, setCreateCloneTarget] =
+    useState<CreateCloneDialogTarget | null>(null);
   const customOrgName = useOdkUiStore((s) => s.customOrgName);
   const setCustomOrgName = useOdkUiStore((s) => s.setCustomOrgName);
   const secureConnection = useSecureConnectionStatus();
@@ -3616,39 +3623,200 @@ export function PrecisionLiveBridge({
   );
 
   /**
-   * 支线对话 (OFF-172): branch the conversation into a side chat nested under it.
-   * Claude Code and Codex fork their session on the machine (the whole history,
-   * full tools, the original untouched). Antigravity, or a machine that can't fork
-   * yet, gets a fresh session in the same folder seeded with the latest turns.
+   * Open the unified Clone (分身) creation dialog for either a Bot or a standalone chat.
    */
-  const handleBranchThread = useCallback(
-    async (thread: LocalAgentTaskRecord) => {
-      const kind = (thread.agentKind ?? "").toLowerCase();
-      const agent: BotRuntimeEngine | null =
+  const openCreateCloneDialog = useCallback(
+    (
+      agent: PrecisionAgentMember | null,
+      thread: LocalAgentTaskRecord | null,
+    ) => {
+      const resolvedAgent =
+        agent ??
+        (thread
+          ? (agentMembers.find(
+              (a) =>
+                a.terminalId === thread.id ||
+                a.structuredSessionId === thread.id ||
+                Boolean(a.sessionIds?.includes(thread.id)),
+            ) ?? null)
+          : null);
+      const resolvedThread =
+        thread ??
+        (resolvedAgent
+          ? (() => {
+              const primaryId = resolveBotActiveThreadId(resolvedAgent);
+              return (
+                (primaryId
+                  ? records.find((r) => r.id === primaryId)
+                  : undefined) ?? null
+              );
+            })()
+          : null);
+      setCreateCloneTarget({
+        agent: resolvedAgent,
+        thread: resolvedThread,
+      });
+    },
+    [agentMembers, records],
+  );
+
+  /**
+   * Unified Clone (分身) creation: always spawns a native structured `agent_session`
+   * (no legacy PTY) for both Bot clones and standalone chat clones.
+   * - `carryContext: false` → fresh parallel clone (Bot clones inherit identity & dossier).
+   * - `carryContext: true`  → carries recent turns from the source chat and registers
+   *   in `side_chats` for `offdesk chat title/done` + review confirmation + fold-away.
+   */
+  const handleCreateClone = useCallback(
+    async (
+      target: CreateCloneDialogTarget,
+      payload: CreateCloneSubmitPayload,
+    ) => {
+      const sourceThread = target.thread;
+      const customTitle = payload.title.trim();
+
+      const loadRecentTurns = async (
+        machineId: string,
+        source: LocalAgentTaskRecord,
+      ): Promise<Array<{ role: string; text: string }>> => {
+        const localTurns = (
+          messagesByThread[source.id] ??
+          transcriptsByThread[source.id] ??
+          []
+        )
+          .filter((m) => Boolean(m.text?.trim()))
+          .map((m) => ({ role: m.role, text: m.text }));
+        if (localTurns.length > 0) return localTurns;
+        const isStructured = Boolean(
+          hubSnapshot?.agent_sessions?.some((s) => s.id === source.id),
+        );
+        if (!isStructured) {
+          try {
+            const fetched = await getTerminalTranscript(machineId, source.id, {
+              limit: 40,
+            });
+            if (fetched.found) {
+              return fetched.messages.map((m) => ({
+                role: m.role,
+                text: m.text,
+              }));
+            }
+          } catch {
+            // Fall back to empty context if transcript unavailable
+          }
+        }
+        return [];
+      };
+
+      // Case 1: Agent (Bot) clone — attached to the Bot's session tabs & inherits identity.
+      if (target.agent) {
+        const ownerAgent = target.agent;
+        const machineId =
+          ownerAgent.machineId ||
+          sourceThread?.machineId ||
+          primaryMachine?.id ||
+          hubChat.hubStatus.machineId;
+        if (!machineId) {
+          throw new Error(isZh ? "未找到可用机器" : "No available machine");
+        }
+        const kind = (
+          ownerAgent.engine ||
+          sourceThread?.agentKind ||
+          "antigravity"
+        ).toLowerCase();
+        const engine: BotRuntimeEngine =
+          kind === "claude" || kind === "codex" || kind === "antigravity"
+            ? kind
+            : "antigravity";
+
+        if (payload.carryContext && sourceThread) {
+          if (
+            openSideChatCount(threadForks, sourceThread.id) >=
+            MAX_OPEN_SIDE_CHATS
+          ) {
+            throw new Error(
+              isZh
+                ? `这个对话已有 ${MAX_OPEN_SIDE_CHATS} 个分身没收尾，先确认或关掉一个再开`
+                : `This chat already has ${MAX_OPEN_SIDE_CHATS} open clones: confirm or close one first`,
+            );
+          }
+          const turns = await loadRecentTurns(machineId, sourceThread);
+          const handoff = buildConversationHandoffPrompt({
+            fromAgent: sourceThread.agentKind,
+            toAgent: engine,
+            messages: turns,
+            carryContext: true,
+            isZh,
+            purpose: "branch",
+          });
+          const baseTitle =
+            stripRuntimeSuffix(
+              cleanConversationTitle(sourceThread.title || ownerAgent.name),
+            ) || ownerAgent.name;
+          const label =
+            customTitle ||
+            (isZh ? `${baseTitle} · 分身` : `${baseTitle} · clone`);
+          const record = await startAgentSession(ownerAgent, {
+            title: label,
+            initialPrompt: handoff.prompt,
+            fallbackMachineId:
+              primaryMachine?.id ?? hubChat.hubStatus.machineId ?? undefined,
+            fallbackCwd: recentCwds[0] ?? "~",
+          });
+          seedOptimisticTurn(record.id, handoff.prompt);
+          void saveThreadForkLink(record.id, {
+            parentId: sourceThread.id,
+            agent: engine,
+            at: Date.now(),
+            kind: "branch",
+          }).catch(() => {});
+          void registerSideChat(record.id, sourceThread.id).catch(() => {});
+          showNotice(
+            isZh
+              ? `已创建分身（带入 ${handoff.carriedMessages} 条上下文），主对话不受影响`
+              : `Clone opened (${handoff.carriedMessages} context turns carried); the main chat is untouched`,
+          );
+          return;
+        }
+
+        await startAgentSession(ownerAgent, {
+          title: customTitle || undefined,
+          fallbackMachineId:
+            primaryMachine?.id ?? hubChat.hubStatus.machineId ?? undefined,
+          fallbackCwd: recentCwds[0] ?? "~",
+        });
+        showNotice(
+          isZh
+            ? "已创建分身（全新上下文）"
+            : "Blank clone opened",
+        );
+        return;
+      }
+
+      // Case 2: Standalone conversation clone — structured session nested under parent.
+      if (!sourceThread) {
+        throw new Error(isZh ? "未找到源对话" : "No source conversation");
+      }
+      const kind = (sourceThread.agentKind ?? "").toLowerCase();
+      const agent: BotRuntimeEngine =
         kind === "claude" || kind === "codex" || kind === "antigravity"
           ? kind
-          : null;
-      if (!agent) {
-        showNotice(
+          : "antigravity";
+      if (
+        openSideChatCount(threadForks, sourceThread.id) >= MAX_OPEN_SIDE_CHATS
+      ) {
+        throw new Error(
           isZh
-            ? "这个对话里没有在跑 Claude Code、Codex 或 Antigravity，没法开支线"
-            : "No Claude Code, Codex or Antigravity runs in this chat to branch from",
+            ? `这个对话已有 ${MAX_OPEN_SIDE_CHATS} 个分身没收尾，先确认或关掉一个再开`
+            : `This chat already has ${MAX_OPEN_SIDE_CHATS} open clones: confirm or close one first`,
         );
-        return;
-      }
-      if (openSideChatCount(threadForks, thread.id) >= MAX_OPEN_SIDE_CHATS) {
-        showNotice(
-          isZh
-            ? `这个对话已有 ${MAX_OPEN_SIDE_CHATS} 条支线没收尾，先确认或关掉一条再开`
-            : `This chat already has ${MAX_OPEN_SIDE_CHATS} side chats that aren't done: confirm or close one first`,
-        );
-        return;
       }
       const machineId =
-        thread.machineId || primaryMachine?.id || hubChat.hubStatus.machineId;
+        sourceThread.machineId ||
+        primaryMachine?.id ||
+        hubChat.hubStatus.machineId;
       if (!machineId) {
-        showNotice(isZh ? "未找到可用机器" : "No available machine");
-        return;
+        throw new Error(isZh ? "未找到可用机器" : "No available machine");
       }
       const deviceId = getDeviceId();
       try {
@@ -3656,82 +3824,29 @@ export function PrecisionLiveBridge({
       } catch {
         // Best-effort control lease
       }
-      const cwd = thread.cwd || recentCwds[0] || "~";
+      const cwd = sourceThread.cwd || recentCwds[0] || "~";
       const baseTitle =
-        stripRuntimeSuffix(cleanConversationTitle(thread.title || "")) ||
+        stripRuntimeSuffix(cleanConversationTitle(sourceThread.title || "")) ||
         (isZh ? "对话" : "Chat");
-      const label = isZh ? `${baseTitle} · 支线` : `${baseTitle} · side chat`;
+      const label =
+        customTitle || (isZh ? `${baseTitle} · 分身` : `${baseTitle} · clone`);
 
-      let started: Awaited<ReturnType<typeof startAgentRun>> | null = null;
-      let seed: string | null = null;
-      let carried = -1; // -1: the whole history (a real fork)
-      if (agent !== "antigravity") {
-        try {
-          started = await startSideChat({
-            machine_id: machineId,
-            agent,
-            cwd,
-            label,
-            // Only a Hub that keeps side chats (it sends `side_chats`) has `offdesk chat`
-            prompt: hubSnapshot?.side_chats ? buildSideChatIntro(isZh) : undefined,
-            device_id: deviceId,
-            fork_of: thread.id,
-          });
-        } catch (err) {
-          // Too many open side chats: say so rather than start one anyway
-          if (err instanceof ApiError && err.status === 409) throw err;
-          // An older Hub (404) or node (503), or no session found there yet: seed a
-          // fresh one below
-        }
-      }
-      if (!started) {
-        let turns: Array<{ role: string; text: string }> = [];
-        try {
-          const fetched = await getTerminalTranscript(machineId, thread.id, {
-            limit: 40,
-          });
-          if (fetched.found) {
-            turns = fetched.messages.map((m) => ({ role: m.role, text: m.text }));
-          }
-        } catch {
-          // Fall back to what this device already loaded
-        }
-        if (turns.length === 0) {
-          turns = (transcriptsByThread[thread.id] ?? messagesByThread[thread.id] ?? []).map(
-            (m) => ({ role: m.role, text: m.text }),
-          );
-        }
-        const handoff = buildConversationHandoffPrompt({
-          fromAgent: thread.agentKind,
-          toAgent: agent,
-          messages: turns,
-          carryContext: true,
-          isZh,
-          purpose: "branch",
-        });
-        seed = handoff.prompt;
-        carried = handoff.carriedMessages;
-        started = await startAgentRun({
-          machine_id: machineId,
-          agent,
-          cwd,
-          label,
-          prompt: seed,
-          device_id: deviceId,
-          permission_mode: "auto",
-        });
-      }
+      const session = await createBotSession(machineId, {
+        agent_kind: agent,
+        cwd,
+        title: label,
+        auto_run: true,
+        device_id: deviceId,
+      });
 
-      const term = started.terminal;
-      const run = started.run;
       const branchRecord =
-        taskRefStore.getBySessionId(term.id) ??
+        taskRefStore.getBySessionId(session.id) ??
         taskRefStore.allocate({
-          sessionId: term.id,
-          title: label,
-          cwd: term.cwd || cwd,
-          machineId: term.machine_id || machineId,
-          agentKind: agent,
+          sessionId: session.id,
+          title: session.title || label,
+          cwd: session.cwd || cwd,
+          machineId: session.machine_id || machineId,
+          agentKind: session.agent_kind || agent,
           status: "in-progress",
         });
       protectSessionRecord(branchRecord);
@@ -3739,41 +3854,66 @@ export function PrecisionLiveBridge({
         prev
           ? {
               ...prev,
-              terminals: [term, ...(prev.terminals ?? []).filter((t) => t.id !== term.id)],
-              agent_runs: [run, ...(prev.agent_runs ?? []).filter((r) => r.id !== run.id)],
+              agent_sessions: [
+                session,
+                ...(prev.agent_sessions ?? []).filter(
+                  (s) => s.id !== session.id,
+                ),
+              ],
             }
           : prev,
       );
-      void saveThreadForkLink(term.id, {
-        parentId: thread.id,
+
+      void saveThreadForkLink(session.id, {
+        parentId: sourceThread.id,
         agent,
         at: Date.now(),
         kind: "branch",
       }).catch(() => {});
-      // A seeded side chat: the Hub records it too (an older Hub has no such route)
-      if (seed) void registerSideChat(term.id, thread.id).catch(() => {});
-      if (seed) seedOptimisticTurn(term.id, seed);
-      setActiveThreadId(term.id);
-      showNotice(
-        isZh
-          ? carried < 0
-            ? "已开支线对话：带着主对话的完整上下文，主对话不受影响"
-            : `已开支线对话（带入 ${carried} 条上下文），主对话不受影响`
-          : carried < 0
-            ? "Side chat opened with the main conversation's full context; the main one is untouched"
-            : `Side chat opened (${carried} context turns carried); the main one is untouched`,
-      );
+      void registerSideChat(session.id, sourceThread.id).catch(() => {});
+
+      if (payload.carryContext) {
+        const turns = await loadRecentTurns(machineId, sourceThread);
+        const handoff = buildConversationHandoffPrompt({
+          fromAgent: sourceThread.agentKind,
+          toAgent: agent,
+          messages: turns,
+          carryContext: true,
+          isZh,
+          purpose: "branch",
+        });
+        seedOptimisticTurn(session.id, handoff.prompt);
+        void promptBotSession(machineId, session.id, {
+          text: handoff.prompt,
+          device_id: deviceId,
+        }).catch(() => {});
+        setActiveThreadId(session.id);
+        showNotice(
+          isZh
+            ? `已创建分身（带入 ${handoff.carriedMessages} 条上下文），主对话不受影响`
+            : `Clone opened (${handoff.carriedMessages} context turns carried); the main chat is untouched`,
+        );
+      } else {
+        setActiveThreadId(session.id);
+        showNotice(
+          isZh
+            ? "已创建分身（全新上下文）"
+            : "Blank clone opened",
+        );
+      }
     },
     [
       hubChat.hubStatus.machineId,
-      hubSnapshot?.side_chats,
+      hubSnapshot?.agent_sessions,
       isZh,
       messagesByThread,
       primaryMachine?.id,
+      protectSessionRecord,
       recentCwds,
       seedOptimisticTurn,
       setActiveThreadId,
       setHubSnapshot,
+      startAgentSession,
       taskRefStore,
       threadForks,
       transcriptsByThread,
@@ -3809,8 +3949,8 @@ export function PrecisionLiveBridge({
         .then(() =>
           showNotice(
             accept
-              ? isZh ? "支线已完成，已收起" : "Side chat done and folded away"
-              : isZh ? "已打回，支线继续" : "Sent back to the side chat",
+              ? isZh ? "分身已完成，已收起" : "Clone done and folded away"
+              : isZh ? "已打回，分身继续" : "Sent back to the clone",
           ),
         )
         .catch((err) => showNotice(err instanceof Error ? err.message : String(err)));
@@ -4375,9 +4515,7 @@ export function PrecisionLiveBridge({
             }
             onDeleteThread={handleDeleteThread}
             onStartAgentThread={(agent) => {
-              void handleStartAgentSession(agent).catch((err) =>
-                showNotice(err instanceof Error ? err.message : String(err)),
-              );
+              openCreateCloneDialog(agent, activeThread ?? null);
             }}
             onForkThreadToBot={(record, sourceAgent) =>
               setForkBotTarget({ thread: record, sourceAgent })
@@ -4402,9 +4540,7 @@ export function PrecisionLiveBridge({
               activeThread && openingTerminalSessionId === activeThread.id,
             )}
             onBranchThread={(record) => {
-              void handleBranchThread(record).catch((err) =>
-                showNotice(err instanceof Error ? err.message : String(err)),
-              );
+              openCreateCloneDialog(activeAgent ?? null, record);
             }}
             onUnnestThread={
               activeThread && canUnnest(threadForks, activeThread.id)
@@ -4453,7 +4589,7 @@ export function PrecisionLiveBridge({
                   data-testid="precision-side-chat-review-banner"
                   tone="success"
                   icon={<CheckCircle2 size={15} className="text-success" />}
-                  title={isZh ? "支线说做完了，等你确认" : "The side chat says it's done"}
+                  title={isZh ? "分身说做完了，等你确认" : "This clone says it's done"}
                   description={sideChatInReview.summary || undefined}
                   actions={
                     <>
@@ -4987,7 +5123,7 @@ export function PrecisionLiveBridge({
       handleAnswerBotAsk,
       handleAnswerRunRequest,
       handleDispatchMentionToAgent,
-      handleBranchThread,
+      openCreateCloneDialog,
       handleOpenSessionTerminal,
       handleRenameThread,
       handleRestartBot,
@@ -5333,9 +5469,7 @@ export function PrecisionLiveBridge({
         }
         onHandoffThread={setHandoffTargetThread}
         onBranchThread={(record) => {
-          void handleBranchThread(record).catch((err) =>
-            showNotice(err instanceof Error ? err.message : String(err)),
-          );
+          openCreateCloneDialog(null, record);
         }}
         onUnnestThread={handleUnnestThread}
         onArchiveAgent={archiveAgent}
@@ -5347,7 +5481,19 @@ export function PrecisionLiveBridge({
         onRestoreAgent={restoreAgent}
         onAgentUpdated={updateAgent}
         onSwitchAgentRuntime={handleSwitchAgentRuntime}
-        onStartAgentSession={handleStartAgentSession}
+        onStartAgentSession={async (agent, options) => {
+          if (
+            options &&
+            (options.initialPrompt ||
+              options.title ||
+              options.taskRef ||
+              options.model ||
+              options.effort)
+          ) {
+            return handleStartAgentSession(agent, options);
+          }
+          openCreateCloneDialog(agent, null);
+        }}
         onDispatchToAgent={(targetAgent, body) =>
           handleDispatchMentionToAgent(null, targetAgent, body)
         }
@@ -5476,6 +5622,14 @@ export function PrecisionLiveBridge({
           />
         </React.Suspense>
       ) : null}
+
+      <PrecisionCreateCloneDialog
+        target={createCloneTarget}
+        onOpenChange={(open) => {
+          if (!open) setCreateCloneTarget(null);
+        }}
+        onSubmit={handleCreateClone}
+      />
 
       <PrecisionForkBotDialog
         target={forkBotTarget}

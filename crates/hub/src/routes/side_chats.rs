@@ -55,36 +55,51 @@ fn calling_terminal(headers: &HeaderMap) -> Option<String> {
         .map(str::to_string)
 }
 
-/// The machine of one of the user's open terminals.
-async fn user_terminal_machine(
+enum ConversationTarget {
+    Terminal(String),
+    AgentSession(String),
+}
+
+/// The machine of one of the user's open terminals or structured agent sessions.
+async fn user_conversation_target(
     state: &AppState,
     user_id: &str,
-    terminal_id: &str,
-) -> Option<String> {
+    conversation_id: &str,
+) -> Option<ConversationTarget> {
     let pool = state.db.clone();
     let uid = user_id.to_string();
-    let tid = terminal_id.to_string();
-    let (machine_id, owned) = tokio::task::spawn_blocking(move || {
+    let cid = conversation_id.to_string();
+    let found = tokio::task::spawn_blocking(move || {
         let conn = pool.get().ok()?;
-        let row = crate::db::terminal_sessions::find_by_id(&conn, &tid).ok()??;
-        if row.destroyed_at.is_some() {
-            return None;
+        if let Some(row) = crate::db::terminal_sessions::find_by_id(&conn, &cid).ok()? {
+            if row.destroyed_at.is_none() {
+                // Theirs by the machine's row, so a side chat can be confirmed while its machine sleeps
+                let owned = crate::db::machines::find_machines_by_user(&conn, &uid)
+                    .ok()
+                    .is_some_and(|machines| machines.iter().any(|m| m.id == row.machine_id));
+                return Some((ConversationTarget::Terminal(row.machine_id), owned));
+            }
         }
-        // Theirs by the machine's row, so a side chat can be confirmed while its machine sleeps
-        let owned = crate::db::machines::find_machines_by_user(&conn, &uid)
-            .ok()
-            .is_some_and(|machines| machines.iter().any(|m| m.id == row.machine_id));
-        Some((row.machine_id, owned))
+        if let Some(session) = crate::db::agent_sessions::find_session(&conn, &cid).ok()? {
+            if session.user_id == uid {
+                return Some((ConversationTarget::AgentSession(session.machine_id), true));
+            }
+        }
+        None
     })
     .await
     .ok()??;
+    let (target, owned) = found;
+    let machine_id = match &target {
+        ConversationTarget::Terminal(m) | ConversationTarget::AgentSession(m) => m,
+    };
     if owned
         || state
             .manager
-            .user_can_access_machine(user_id, &machine_id)
+            .user_can_access_machine(user_id, machine_id)
             .await
     {
-        Some(machine_id)
+        Some(target)
     } else {
         None
     }
@@ -166,7 +181,7 @@ async fn register_side_chat(
         ));
     }
     for id in [&child, &parent] {
-        if user_terminal_machine(&state, user_id, id).await.is_none() {
+        if user_conversation_target(&state, user_id, id).await.is_none() {
             return Err((StatusCode::NOT_FOUND, "Conversation not found".into()));
         }
     }
@@ -238,15 +253,39 @@ async fn update_side_chat(
         .map(side_chats::check_title)
         .transpose()
         .map_err(|e| (StatusCode::BAD_REQUEST, e))?;
+    let mut title_updated = false;
     if let Some(title) = title {
-        let Some(machine_id) = user_terminal_machine(&state, user_id, &terminal_id).await else {
+        let Some(target) = user_conversation_target(&state, user_id, &terminal_id).await else {
             return Err((StatusCode::NOT_FOUND, "Conversation not found".into()));
         };
-        state
-            .manager
-            .set_terminal_custom_title(user_id, &machine_id, &terminal_id, Some(title))
-            .await
-            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
+        match target {
+            ConversationTarget::Terminal(machine_id) => {
+                state
+                    .manager
+                    .set_terminal_custom_title(user_id, &machine_id, &terminal_id, Some(title))
+                    .await
+                    .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
+            }
+            ConversationTarget::AgentSession(_) => {
+                let tid = terminal_id.clone();
+                let next_title = title.clone();
+                let updated_session = db_blocking(&state, move |conn| {
+                    crate::db::agent_sessions::set_title(conn, &tid, &next_title)
+                        .map_err(db_err)?;
+                    Ok(crate::db::agent_sessions::find_session(conn, &tid)
+                        .ok()
+                        .flatten()
+                        .map(|row| crate::db::agent_sessions::row_to_info(&row)))
+                })
+                .await?;
+                if let Some(session_info) = updated_session {
+                    state
+                        .manager
+                        .publish_agent_session_updated(user_id, session_info);
+                }
+            }
+        }
+        title_updated = true;
     }
     let info = match update.state {
         Some(next) => {
@@ -254,6 +293,15 @@ async fn update_side_chat(
             let tid = terminal_id.clone();
             db_blocking(&state, move |conn| {
                 side_chats::set_state(conn, &uid, &tid, next, summary.as_deref()).map_err(db_err)
+            })
+            .await?
+            .unwrap_or(existing)
+        }
+        None if title_updated => {
+            let uid = user_id.clone();
+            let tid = terminal_id.clone();
+            db_blocking(&state, move |conn| {
+                side_chats::find(conn, &uid, &tid).map_err(db_err)
             })
             .await?
             .unwrap_or(existing)
@@ -626,5 +674,123 @@ mod tests {
             .0,
             StatusCode::CREATED
         );
+    }
+
+    #[tokio::test]
+    async fn structured_agent_session_supports_register_title_review_done_and_remove() {
+        let state = test_state();
+        {
+            let conn = state.db.get().unwrap();
+            crate::db::agent_sessions::insert_session(
+                &conn,
+                "sess-parent",
+                "user-a",
+                "m-a",
+                offdesk_protocol::AgentKind::Antigravity,
+                "/work",
+                "Parent Bot",
+                offdesk_protocol::AgentSessionStatus::Idle,
+                true,
+                None,
+                None,
+            )
+            .unwrap();
+            crate::db::agent_sessions::insert_session(
+                &conn,
+                "sess-clone",
+                "user-a",
+                "m-a",
+                offdesk_protocol::AgentKind::Antigravity,
+                "/work",
+                "Parent Bot · 分身",
+                offdesk_protocol::AgentSessionStatus::Idle,
+                true,
+                None,
+                None,
+            )
+            .unwrap();
+        }
+
+        // Register structured clone under structured parent
+        let (status, text) = call(
+            &state,
+            "user-a",
+            Method::POST,
+            "/api/side-chats/register",
+            None,
+            Some(json!({
+                "terminal_id": "sess-clone",
+                "parent_terminal_id": "sess-parent",
+            })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED, "{text}");
+        let created: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(created["title"].as_str(), Some("Parent Bot · 分身"));
+        assert_eq!(created["machine_id"].as_str(), Some("m-a"));
+
+        // Agent updates title and hands back for review via X-Offdesk-Terminal-Id
+        let uri = "/api/side-chats/sess-clone";
+        let (status, text) = call(
+            &state,
+            "user-a",
+            Method::PATCH,
+            uri,
+            Some("sess-clone"),
+            Some(json!({ "title": "查分身状态" })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{text}");
+        let titled: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(titled["title"].as_str(), Some("查分身状态"));
+
+        // Title persisted to agent_sessions row
+        {
+            let conn = state.db.get().unwrap();
+            let row = crate::db::agent_sessions::find_session(&conn, "sess-clone")
+                .unwrap()
+                .unwrap();
+            assert_eq!(row.title, "查分身状态");
+        }
+
+        let (status, text) = call(
+            &state,
+            "user-a",
+            Method::PATCH,
+            uri,
+            Some("sess-clone"),
+            Some(json!({ "state": "review", "summary": "已完成检查" })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{text}");
+        let review: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(review["state"].as_str(), Some("review"));
+        assert_eq!(review["summary"].as_str(), Some("已完成检查"));
+
+        // Snapshot includes the structured clone in side_chats
+        let snapshot = state.manager.snapshot_for_user("user-a").await;
+        assert_eq!(snapshot.side_chats.len(), 1);
+        assert_eq!(snapshot.side_chats[0].terminal_id, "sess-clone");
+        assert_eq!(snapshot.side_chats[0].title.as_deref(), Some("查分身状态"));
+
+        // User confirms done, then removes
+        let (status, _) = call(
+            &state,
+            "user-a",
+            Method::PATCH,
+            uri,
+            None,
+            Some(json!({ "state": "done" })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let (status, _) = call(&state, "user-a", Method::DELETE, uri, None, None).await;
+        assert_eq!(status, StatusCode::NO_CONTENT);
+        assert!(state
+            .manager
+            .snapshot_for_user("user-a")
+            .await
+            .side_chats
+            .is_empty());
     }
 }

@@ -55,14 +55,14 @@ describe("conversationRuntimeSwitch", () => {
       messages: [{ role: "user", text: "把 OFF-172 做了" }],
     });
     expect(res.carriedMessages).toBe(1);
-    expect(res.prompt).toContain("[支线对话]");
+    expect(res.prompt).toContain("[分身对话]");
     expect(res.prompt).toContain("OFF-172");
     expect(res.prompt).not.toContain("临时切换");
     expect(res.prompt).toContain("不要接着做主对话里的事");
   });
   test("a forked side chat is told to name itself and hand back, never to close", () => {
     const zh = buildSideChatIntro(true);
-    expect(zh).toContain("[支线对话]");
+    expect(zh).toContain("[分身对话]");
     expect(zh).toContain("offdesk chat title");
     expect(zh).toContain("offdesk chat done");
     expect(zh).toContain("不要自己关闭");

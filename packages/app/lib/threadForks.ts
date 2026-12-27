@@ -264,7 +264,7 @@ export function threadOriginKind(link?: ThreadForkLink | null): ThreadOriginKind
 
 export function formatThreadOriginKind(kind: ThreadOriginKind, isZh: boolean): string {
   if (kind === "subtask") return isZh ? "子任务" : "Subtask";
-  if (kind === "branch") return isZh ? "支线" : "Side chat";
+  if (kind === "branch") return isZh ? "分身" : "Clone";
   return isZh ? "临时切换" : "Switched engine";
 }
 

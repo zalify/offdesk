@@ -48,7 +48,7 @@ function stripLeadingDecorators(raw: string): string {
 }
 
 const OFFDESK_BOILERPLATE_LINE_RE =
-  /^(?:\[Offdesk\]\s*(?:你是\s*Bot|你的运行引擎已)|\[支线对话\]|请简短确认，然后等待我的问题|Briefly confirm, then wait for my question|请先运行\s+offdesk\s+dossier)/i;
+  /^(?:\[Offdesk\]\s*(?:你是\s*Bot|你的运行引擎已)|\[(?:支线|分身)对话\]|\[(?:Side|Clone) chat\]|请简短确认，然后等待我的问题|Briefly confirm, then wait for my question|请先运行\s+offdesk\s+dossier)/i;
 
 const DELEGATION_TAIL_MARKERS = [
   "（验收标准：",
