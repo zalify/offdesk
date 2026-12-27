@@ -3,11 +3,7 @@ import type { LocalAgentTaskRecord } from "@offdesk/shared";
 import type { BotGroupSummary } from "@/lib/botGroupsApi";
 import type { PrecisionAgentMember } from "@/components/PrecisionDesktopShell.web";
 import {
-  computePullDownOffset,
   filterPullDownResults,
-  PULL_DOWN_ACTIVATION_PX,
-  PULL_DOWN_MAX_PX,
-  PULL_DOWN_TRIGGER_PX,
   readStoredRecentEntries,
   recordRecentMobileEntry,
   resolveRecentMobileItems,
@@ -24,22 +20,6 @@ function memoryStorage() {
 }
 
 describe("mobilePullDown", () => {
-  it("computes smooth rubber-band pull offset and armed threshold", () => {
-    expect(computePullDownOffset(0)).toEqual({ offset: 0, armed: false });
-    expect(computePullDownOffset(PULL_DOWN_ACTIVATION_PX)).toEqual({
-      offset: 0,
-      armed: false,
-    });
-    const mild = computePullDownOffset(40);
-    expect(mild.offset).toBeGreaterThan(0);
-    expect(mild.armed).toBe(false);
-
-    const deep = computePullDownOffset(240);
-    expect(deep.offset).toBeGreaterThanOrEqual(PULL_DOWN_TRIGGER_PX);
-    expect(deep.offset).toBeLessThanOrEqual(PULL_DOWN_MAX_PX);
-    expect(deep.armed).toBe(true);
-  });
-
   it("records, deduplicates, and caps recently used mobile entries", () => {
     const store = memoryStorage();
     recordRecentMobileEntry({ kind: "agent", id: "a1" }, 100, store);

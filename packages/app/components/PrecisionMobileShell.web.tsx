@@ -48,10 +48,7 @@ import {
   readStoredRecentEntries,
   recordRecentMobileEntry,
 } from "@/lib/mobilePullDown";
-import {
-  PrecisionMobilePullDownArea,
-  PrecisionMobilePullDownTray,
-} from "./PrecisionMobilePullDownTray.web";
+import { PrecisionMobilePullDown } from "./PrecisionMobilePullDownTray.web";
 import {
   canSwipeBack,
   swipeBack,
@@ -556,7 +553,6 @@ export function PrecisionMobileShell({
     [pinnedEntries, scopedAgents, regularThreads, threadLiveActivityById],
   );
 
-  const [pullDownTrayOpen, setPullDownTrayOpen] = useState(false);
   const [recentSaved] = useHubPref(MOBILE_RECENT_STORAGE_KEY);
   const recentMobileEntries = useMemo(() => readStoredRecentEntries(), [recentSaved]);
 
@@ -917,36 +913,6 @@ export function PrecisionMobileShell({
       onUploadSpaceLogo={onUploadSpaceLogo}
       onRemoveSpaceLogo={onRemoveSpaceLogo}
     />
-    <PrecisionMobilePullDownTray
-      open={pullDownTrayOpen}
-      onOpenChange={setPullDownTrayOpen}
-      agents={scopedAgents}
-      threads={regularThreads}
-      botGroups={scopedBotGroups}
-      recentEntries={recentMobileEntries}
-      unreadOnly={messageSearch.filter === "unread"}
-      onSelectAgent={handleSelectInboxAgent}
-      onSelectThread={handleSelectInboxThread}
-      onSelectBotGroup={handleSelectInboxBotGroup}
-      onNewChat={onNewChat}
-      onNewBotGroup={handleOpenCreateBotGroup}
-      onNewAgent={onNewAgent}
-      onManageAgents={() => {
-        clearBotGroup();
-        setBotChatOpen(false);
-        setAgentWorkspaceOpen(false);
-        setPhoneInboxChatOpen(false);
-        setFoldableStageOpen(false);
-        setManageAgentsOpen(true);
-      }}
-      onToggleUnreadOnly={() => {
-        setActiveNav("chat");
-        messageSearch.setFilter(
-          messageSearch.filter === "unread" ? "all" : "unread",
-        );
-      }}
-      nativeSafeAreaHandled={nativeSafeAreaHandled}
-    />
     {onCreateBotGroup === undefined ? (
       <CreateBotGroupDialog
         open={internalCreateGroupOpen}
@@ -1082,9 +1048,36 @@ export function PrecisionMobileShell({
     });
   }
   const messageColumn = (welcome?: ReactNode) => (
-    <PrecisionMobilePullDownArea
-      enabled={!welcome && !pullDownTrayOpen}
-      onTrigger={() => setPullDownTrayOpen(true)}
+    <PrecisionMobilePullDown
+      enabled={!welcome}
+      tray={{
+        agents: scopedAgents,
+        threads: regularThreads,
+        botGroups: scopedBotGroups,
+        recentEntries: recentMobileEntries,
+        unreadOnly: messageSearch.filter === "unread",
+        onSelectAgent: handleSelectInboxAgent,
+        onSelectThread: handleSelectInboxThread,
+        onSelectBotGroup: handleSelectInboxBotGroup,
+        onNewChat,
+        onNewBotGroup: handleOpenCreateBotGroup,
+        onNewAgent,
+        onManageAgents: () => {
+          clearBotGroup();
+          setBotChatOpen(false);
+          setAgentWorkspaceOpen(false);
+          setPhoneInboxChatOpen(false);
+          setFoldableStageOpen(false);
+          setManageAgentsOpen(true);
+        },
+        onToggleUnreadOnly: () => {
+          setActiveNav("chat");
+          messageSearch.setFilter(
+            messageSearch.filter === "unread" ? "all" : "unread",
+          );
+        },
+        nativeSafeAreaHandled,
+      }}
     >
       <PrecisionMessageColumn
         segment={listSegment}
@@ -1151,7 +1144,7 @@ export function PrecisionMobileShell({
           onRestoreAgent,
         }}
       />
-    </PrecisionMobilePullDownArea>
+    </PrecisionMobilePullDown>
   );
 
   const manageAgentsContent = (

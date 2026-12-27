@@ -1,7 +1,6 @@
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import {
   Bot,
-  ChevronDown,
   ListFilter,
   MessageSquarePlus,
   Search,
@@ -16,6 +15,7 @@ import {
   InputGroup,
   InputGroupAddon,
   InputGroupInput,
+  PullDownArea,
   Sheet,
   SheetPopup,
   UnstyledAction,
@@ -25,7 +25,6 @@ import { cn } from "@/lib/cn";
 import { useI18n } from "@/lib/i18n";
 import { useMobileBackHandler } from "@/lib/mobileBackNavigation";
 import {
-  computePullDownOffset,
   filterPullDownResults,
   resolveRecentMobileItems,
   type StoredRecentEntry,
@@ -38,144 +37,34 @@ import {
 } from "./PrecisionAgentIcon.web";
 import type { PrecisionAgentMember } from "./PrecisionDesktopShell.web";
 
-export interface PrecisionMobilePullDownAreaProps {
-  enabled: boolean;
-  onTrigger: () => void;
-  children: React.ReactNode;
-}
-
 /**
- * Wraps the mobile list column to detect WeChat-style downward pull-to-reveal when
- * the inner scroll container is at `scrollTop <= 1`. Never interferes with normal
- * scrolling or pinned-row drag-to-reorder.
+ * The phone's and the foldable's message list, with search, recents and quick actions behind a
+ * pull down. Whether they are open is kept here, so that opening them doesn't render the list.
  */
-export function PrecisionMobilePullDownArea({
+export function PrecisionMobilePullDown({
   enabled,
-  onTrigger,
+  tray,
   children,
-}: PrecisionMobilePullDownAreaProps) {
+}: {
+  enabled: boolean;
+  tray: Omit<PrecisionMobilePullDownTrayProps, "open" | "onOpenChange">;
+  children: React.ReactNode;
+}) {
   const { locale } = useI18n();
   const isZh = locale === "zh-CN";
-  const hostRef = useRef<HTMLDivElement | null>(null);
-  const gestureRef = useRef<{
-    startX: number;
-    startY: number;
-    tracking: boolean;
-    locked: boolean;
-    armed: boolean;
-  } | null>(null);
-  const [pullState, setPullState] = useState<{ offset: number; armed: boolean }>({
-    offset: 0,
-    armed: false,
-  });
-
-  const isAtTop = (target: EventTarget | null): boolean => {
-    const host = hostRef.current;
-    if (!host) return false;
-    let node = target instanceof HTMLElement ? target : null;
-    while (node && node !== host) {
-      if (node.dataset.pinnedReordering === "true") return false;
-      if (node.scrollTop > 1) return false;
-      node = node.parentElement;
-    }
-    return host.scrollTop <= 1;
-  };
-
-  const handleTouchStart = (e: React.TouchEvent<HTMLDivElement>) => {
-    if (!enabled || e.touches.length !== 1) return;
-    const t = e.touches[0];
-    if (!isAtTop(e.target)) return;
-    gestureRef.current = {
-      startX: t.clientX,
-      startY: t.clientY,
-      tracking: true,
-      locked: false,
-      armed: false,
-    };
-  };
-
-  const handleTouchMove = (e: React.TouchEvent<HTMLDivElement>) => {
-    const g = gestureRef.current;
-    if (!g || !g.tracking || e.touches.length !== 1) return;
-    const t = e.touches[0];
-    const dx = t.clientX - g.startX;
-    const dy = t.clientY - g.startY;
-    if (!g.locked) {
-      if (dy <= 0 || Math.abs(dx) > dy * 0.75) {
-        g.tracking = false;
-        setPullState({ offset: 0, armed: false });
-        return;
-      }
-      if (!isAtTop(e.target)) {
-        g.tracking = false;
-        setPullState({ offset: 0, armed: false });
-        return;
-      }
-      if (dy > 12) {
-        g.locked = true;
-      }
-    }
-    if (g.locked) {
-      const next = computePullDownOffset(dy);
-      g.armed = next.armed;
-      setPullState(next);
-    }
-  };
-
-  const finishGesture = (allowTrigger: boolean) => {
-    const g = gestureRef.current;
-    gestureRef.current = null;
-    setPullState({ offset: 0, armed: false });
-    if (allowTrigger && g?.locked && g.armed) {
-      onTrigger();
-    }
-  };
-
-  const indicatorHeight = pullState.offset;
-
+  const [open, setOpen] = useState(false);
   return (
-    <div
-      ref={hostRef}
-      data-testid="mobile-pulldown-area"
-      className="relative flex min-h-0 flex-1 flex-col overflow-hidden"
-      onTouchStart={handleTouchStart}
-      onTouchMove={handleTouchMove}
-      onTouchEnd={() => finishGesture(true)}
-      onTouchCancel={() => finishGesture(false)}
-    >
-      {/* Elastic pull-down hint strip */}
-      <div
-        aria-hidden={indicatorHeight === 0}
-        data-testid="mobile-pulldown-indicator"
-        style={{
-          height: `${indicatorHeight}px`,
-          transition: gestureRef.current?.locked ? "none" : "height 180ms ease-out",
-        }}
-        className="flex shrink-0 items-center justify-center overflow-hidden bg-background-secondary/80 text-xs text-foreground-muted"
+    <>
+      <PullDownArea
+        enabled={enabled && !open}
+        onPull={() => setOpen(true)}
+        hint={isZh ? "下拉打开搜索与最近使用" : "Pull down for search & recents"}
+        armedHint={isZh ? "松开打开搜索与最近使用" : "Release for search & recents"}
       >
-        {indicatorHeight > 14 ? (
-          <div className="flex items-center gap-1.5 px-3">
-            <ChevronDown
-              size={14}
-              className={cn(
-                "transition-transform duration-150",
-                pullState.armed && "rotate-180 text-foreground",
-              )}
-            />
-            <span className={cn(pullState.armed && "font-medium text-foreground")}>
-              {pullState.armed
-                ? isZh
-                  ? "松开打开搜索与最近使用"
-                  : "Release for search & recents"
-                : isZh
-                  ? "下拉打开搜索与最近使用"
-                  : "Pull down for search & recents"}
-            </span>
-          </div>
-        ) : null}
-      </div>
-      {children}
-    </div>
+        {children}
+      </PullDownArea>
+      <PrecisionMobilePullDownTray {...tray} open={open} onOpenChange={setOpen} />
+    </>
   );
 }
 
@@ -212,7 +101,11 @@ export function PrecisionMobilePullDownTray(
         showCloseButton={false}
         initialFocus={false}
         data-testid="precision-mobile-pulldown-tray"
+        // Only dimmed: blurring the whole screen while it slides drops frames on phones
+        portalProps={{ className: "[&_[data-slot=sheet-backdrop]]:backdrop-blur-none" }}
         className={cn(
+          // Comes all the way down from the top edge, on from the pull
+          "duration-300 ease-[cubic-bezier(0.32,0.72,0,1)] data-starting-style:-translate-y-full data-starting-style:opacity-100 data-ending-style:-translate-y-full data-ending-style:opacity-100",
           "max-h-[82dvh] w-full overflow-hidden rounded-b-2xl border-b border-border-outline bg-surface p-0 shadow-xl",
           !nativeSafeAreaHandled && "pt-[env(safe-area-inset-top)]",
         )}

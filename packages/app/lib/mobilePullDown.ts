@@ -8,34 +8,6 @@ import type { PrecisionAgentMember } from "@/components/PrecisionDesktopShell.we
 export const MOBILE_RECENT_STORAGE_KEY = "odk.mobile.recent.v1";
 export const MAX_MOBILE_RECENT_ITEMS = 8;
 
-/** Minimum downward finger travel (px) before capturing pull-down gesture. */
-export const PULL_DOWN_ACTIVATION_PX = 12;
-/** Rubber-banded offset (px) at which releasing triggers the pull-down tray. */
-export const PULL_DOWN_TRIGGER_PX = 64;
-/** Maximum visual pull-down offset (px). */
-export const PULL_DOWN_MAX_PX = 112;
-
-export interface PullDownProgress {
-  offset: number;
-  armed: boolean;
-}
-
-/** Pure rubber-band resistance calculation for vertical pull-down distance. */
-export function computePullDownOffset(rawDeltaY: number): PullDownProgress {
-  if (!Number.isFinite(rawDeltaY) || rawDeltaY <= PULL_DOWN_ACTIVATION_PX) {
-    return { offset: 0, armed: false };
-  }
-  const effective = rawDeltaY - PULL_DOWN_ACTIVATION_PX;
-  // Smooth diminishing curve approaching PULL_DOWN_MAX_PX
-  const damped =
-    (PULL_DOWN_MAX_PX * effective) / (effective + PULL_DOWN_MAX_PX * 0.9);
-  const offset = Math.min(PULL_DOWN_MAX_PX, Math.round(damped));
-  return {
-    offset,
-    armed: offset >= PULL_DOWN_TRIGGER_PX,
-  };
-}
-
 export interface StoredRecentEntry {
   kind: "agent" | "thread";
   id: string;
