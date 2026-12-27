@@ -12,6 +12,7 @@ import {
   TooltipProvider,
   TooltipTrigger,
 } from "./overlays";
+import { PANE_GAP, PANE_LOOK, PANE_RESIZER, PaneGroupContext, usePaneGroup } from "./panes";
 import { UnstyledAction } from "./patterns";
 import { StatusDot } from "./surfaces";
 
@@ -226,7 +227,7 @@ export function AppSidebar<T extends string>({
           aria-label={label}
           style={dragStyle}
           className={cn(
-            "box-border flex h-full shrink-0 flex-col bg-sidebar select-none",
+            "box-border flex h-full shrink-0 flex-col bg-canvas select-none",
             folded ? "w-[60px] items-center gap-1 pt-2.5 pb-3" : "w-[296px] pt-2.5",
           )}
         >
@@ -399,7 +400,29 @@ export function SidebarGlance({
   );
 }
 
-/** The page beside an `AppSidebar`, as one sheet with an edge: its list and what is open. */
+/** What a desktop app stands on: the canvas, under its `AppSidebar` and `AppSheet`. */
+export function AppGround({
+  className,
+  ...props
+}: React.ComponentProps<"div">): React.ReactElement {
+  return (
+    <div
+      className={cn(
+        "relative box-border flex h-full min-h-0 w-full overflow-hidden bg-canvas font-sans text-foreground",
+        className,
+      )}
+      {...props}
+    />
+  );
+}
+
+/** Something in the `AppSheet` brings panes of its own. */
+const PanesClaimedContext = React.createContext(false);
+
+/**
+ * The page beside an `AppSidebar`: its panes, side by side on the ground and a little apart.
+ * A `ListPane` and an `AppMain` in it are panes by themselves.
+ */
 export function AppSheet({
   underTitleBar = false,
   children,
@@ -408,15 +431,99 @@ export function AppSheet({
   underTitleBar?: boolean;
   children?: React.ReactNode;
 }): React.ReactElement {
+  const [claims, setClaims] = React.useState(0);
+  const claim = React.useCallback(() => {
+    setClaims((n) => n + 1);
+    return () => setClaims((n) => n - 1);
+  }, []);
+  return (
+    <PaneGroupContext.Provider value={claim}>
+      <PanesClaimedContext.Provider value={claims > 0}>
+        <div
+          data-testid="app-sheet"
+          className={cn(
+            "mr-2 mb-2 box-border flex min-h-0 min-w-0 flex-1",
+            PANE_GAP,
+            !underTitleBar && "mt-2",
+          )}
+        >
+          {children}
+        </div>
+      </PanesClaimedContext.Provider>
+    </PaneGroupContext.Provider>
+  );
+}
+
+/**
+ * What is open, in an `AppSheet`: one pane. When what it holds brings panes of its own (a
+ * `ListDetailPage`, `AppPanes`), it only gives them their place.
+ */
+export function AppMain({
+  className,
+  ...props
+}: React.ComponentProps<"main">): React.ReactElement {
+  const claimed = React.useContext(PanesClaimedContext);
+  return (
+    <main
+      className={cn(
+        "@container/main box-border flex min-h-0 min-w-0 flex-1 flex-col",
+        claimed ? PANE_GAP : cn("overflow-hidden", PANE_LOOK),
+        className,
+      )}
+      {...props}
+    />
+  );
+}
+
+/** Panes side by side in an `AppMain`: each child is an `AppPane`, with an `AppPaneResizer` between two. */
+export function AppPanes({
+  className,
+  ...props
+}: React.ComponentProps<"div">): React.ReactElement {
+  usePaneGroup(true);
+  return <div className={cn("flex min-h-0 min-w-0 flex-1", PANE_GAP, className)} {...props} />;
+}
+
+/** One pane among `AppPanes`: a chat, the side panel beside it. */
+export function AppPane({
+  className,
+  ...props
+}: React.ComponentProps<"section">): React.ReactElement {
+  return (
+    <section
+      className={cn("box-border flex min-h-0 flex-col overflow-hidden", PANE_LOOK, className)}
+      {...props}
+    />
+  );
+}
+
+/** The handle between two `AppPane`s. It stands in the gap between them and shows while it is used. */
+export function AppPaneResizer({
+  resizing = false,
+  className,
+  ...props
+}: React.ComponentProps<"div"> & { resizing?: boolean }): React.ReactElement {
   return (
     <div
-      data-testid="app-sheet"
+      role="separator"
+      aria-orientation="vertical"
+      tabIndex={0}
       className={cn(
-        "mr-2 mb-2 box-border flex min-h-0 min-w-0 flex-1 overflow-hidden rounded-xl border border-border bg-background-secondary",
-        !underTitleBar && "mt-2",
+        "group relative z-10 flex shrink-0 cursor-col-resize touch-none select-none items-center justify-center focus:outline-none",
+        PANE_RESIZER,
+        className,
       )}
+      {...props}
     >
-      {children}
+      <span
+        aria-hidden="true"
+        className={cn(
+          "h-full w-0.5 rounded-full transition-colors",
+          resizing
+            ? "bg-brand"
+            : "bg-transparent group-hover:bg-brand/60 group-focus-visible:bg-brand",
+        )}
+      />
     </div>
   );
 }

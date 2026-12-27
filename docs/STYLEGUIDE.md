@@ -22,7 +22,7 @@ Three layers, and nothing in between. This is Coss UI's frame pattern, used ever
 | Panel | `bg-background`, `rounded-xl`, hairline border, `shadow-xs/5` | `CardPanel` | The white sheet on a tray. Rows, fields and text are on a panel, with hairlines between rows |
 
 - **One layer of each.** No tray in a tray, no panel in a panel, no panel without a tray. Inside a panel, separate with a hairline.
-- **A pane of the desktop is a panel itself**: in its list, rows lie flat with a plain heading over a group (`ListSection` does this by itself). Trays come back in what is open beside it.
+- **A pane of the desktop is a panel itself**: the list, what is open and a side panel are white panels 6px apart on the canvas (`AppSheet` lays them out; a screen never draws a line between two columns). In the list's pane, rows lie flat with a plain heading over a group (`ListSection` does this by itself). Trays come back in what is open beside it.
 - A screen never writes `bg-frame` or `bg-canvas`, a border with a radius and a shadow, or its own card: it takes a part from the table. `odk-ui-style.test.ts` checks.
 - Selected is a grey fill (`bg-accent`) with the same text; hover is half of it. No coloured edge, no bold on selection.
 - Corners: `rounded-lg` a control or a small tile, `rounded-xl` a panel, `rounded-2xl` a tray, `rounded-full` a dot or a count. Nothing else.
@@ -78,8 +78,11 @@ A page is built from the named parts in `odk-ui/layout.tsx` and `odk-ui/actions.
 | `ListDetailPage` | A list and what is picked in it: beside it on the foldable and the desktop, a full page over it on a phone |
 | `AppSidebar` | The desktop's way around: the space, the one thing to start, the pages, the computer and settings. Folded it is a column of icons with their names on hover; open it says the names and holds the chats |
 | `SidebarGlance` | In the folded sidebar while the chats are out of sight: who works or waits, as an `AgentFigure` |
-| `AppSheet` | The page beside an `AppSidebar`, as one sheet with an edge |
-| `ListPane` | Only the list's side of that, where the shell itself holds what is open (the chats); `hidden` keeps its scroll and search |
+| `AppGround` | What the desktop app stands on: the canvas, under its `AppSidebar` and `AppSheet` |
+| `AppSheet` | The page beside an `AppSidebar`: its panes, side by side on the canvas and a little apart |
+| `AppMain` | What is open, in an `AppSheet`: one pane. When what it holds brings its own panes (a `ListDetailPage`, `AppPanes`) it only gives them their place |
+| `AppPanes`, `AppPane`, `AppPaneResizer` | Panes the shell lays out itself: a chat and the side panel beside it, with the handle in the gap between them |
+| `ListPane` | Only the list's side of that, where the shell itself holds what is open (the chats); `hidden` keeps its scroll and search. In an `AppSheet` it is a pane of its own |
 | `ListHeader` | The one row over the list: avatar (or `onBack`, for a list opened from another), name (or a menu), search, then `ListHeaderAction`s with + last |
 | `ListTitleMenu` | The page's name as a menu, in `ListHeader`'s `title`: which computer, which list |
 | `FilterChips` | One row of kinds, states or the person's own groups, one of them on (with `onClear` none until one is picked, and tapping it again turns it off); a group has its actions behind a long press or right click |

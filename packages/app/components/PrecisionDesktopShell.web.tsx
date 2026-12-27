@@ -102,6 +102,11 @@ import { listBotGroups, type BotGroupSummary } from "@/lib/botGroupsApi";
 import { odkQueryClient, odkQueryKeys } from "@/lib/queryClient";
 import {
   DetailBar,
+  AppGround,
+  AppMain,
+  AppPane,
+  AppPaneResizer,
+  AppPanes,
   DetailPane,
   DetailTabs,
   AppSheet,
@@ -1843,12 +1848,8 @@ export function PrecisionDesktopShell({
   );
 
   return (
-    <div
-      className={cn(
-        "relative box-border flex h-full min-h-0 w-full overflow-hidden bg-sidebar font-sans text-foreground",
-        macTitleBar && "pt-9",
-        className,
-      )}
+    <AppGround
+      className={cn(macTitleBar && "pt-9", className)}
       data-testid="precision-desktop-shell"
       data-density="dense"
       data-active-nav={activeNav}
@@ -1909,13 +1910,10 @@ export function PrecisionDesktopShell({
         ) : null}
 
         {/* What is open, beside the list */}
-        <main
-          className="@container/main box-border flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-background-secondary"
-          data-testid="precision-main-panel"
-        >
+        <AppMain data-testid="precision-main-panel">
           {showStackBar ? (
             <div
-              className="hidden shrink-0 items-center justify-end gap-2 border-b border-border-outline/80 bg-surface/90 px-2.5 py-0.5 @min-[1024px]/main:flex"
+              className="hidden shrink-0 items-center justify-end gap-2 px-1 @min-[1024px]/main:flex"
               data-testid="precision-top-workspace-bar"
               style={noDragRegionStyle}
             >
@@ -2057,22 +2055,16 @@ export function PrecisionDesktopShell({
               onEnterThreadMode: () => setAgentViewMode("thread"),
             })
           ) : splitMode ? (
-            <div
+            <AppPanes
               ref={splitContainerRef}
-              className={cn(
-                "flex min-h-0 min-w-0 flex-1",
-                resizingSplit && "select-none",
-              )}
+              className={cn(resizingSplit && "select-none")}
               data-testid="precision-chat-split"
             >
               {commandGridMode === "stack" &&
               reconciledGridSlots.length >= 2 &&
               renderChat ? (
-                <section
-                  className={cn(
-                    "box-border flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-background-secondary",
-                    stageOpen && stageMaximized && "hidden",
-                  )}
+                <AppPane
+                  className={cn("min-w-0 flex-1", stageOpen && stageMaximized && "hidden")}
                   aria-label={isZh ? "堆叠分屏工作台" : "Stacked panes"}
                   data-testid="precision-chat-column"
                 >
@@ -2199,17 +2191,16 @@ export function PrecisionDesktopShell({
                       renderChat={renderChat}
                     />
                   </Suspense>
-                </section>
+                </AppPane>
               ) : (
               <>
-              <section
+              <AppPane
                 className={cn(
-                  "box-border flex min-h-0 flex-col overflow-hidden bg-background-secondary",
                   stageOpen && stageMaximized
                     ? "hidden"
                     : stageOpen
                       ? "shrink-0"
-                      : "odk-shell-chat--expanded w-auto flex-1 border-r-0",
+                      : "odk-shell-chat--expanded w-auto flex-1",
                 )}
                 style={
                   stageOpen && !stageMaximized
@@ -2237,20 +2228,18 @@ export function PrecisionDesktopShell({
                 ) : (
                   <div className={SLOT_EMPTY_CLASS}>{t("nav.chat")}</div>
                 )}
-              </section>
+              </AppPane>
               </>
               )}
 
               {stageOpen && !stageMaximized && commandGridMode === "single" ? (
-                <div
-                  role="separator"
-                  aria-orientation="vertical"
+                <AppPaneResizer
+                  resizing={resizingSplit}
                   aria-label={
                     isZh ? "拖动调整对话与工作区宽度" : "Resize chat and stage panes"
                   }
                   aria-valuemin={PRECISION_CHAT_COLUMN_MIN_WIDTH}
                   aria-valuenow={chatSplitWidth}
-                  tabIndex={0}
                   title={
                     isZh
                       ? "拖动调整宽度（双击恢复默认）"
@@ -2263,27 +2252,14 @@ export function PrecisionDesktopShell({
                   onPointerCancel={finishSplitDrag}
                   onDoubleClick={handleSplitDoubleClick}
                   onKeyDown={handleSplitKeyDown}
-                  className="group relative z-10 -mx-1 flex w-2 shrink-0 cursor-col-resize touch-none select-none items-center justify-center focus:outline-none"
-                >
-                  <span
-                    aria-hidden="true"
-                    className={cn(
-                      "h-full transition-colors",
-                      resizingSplit
-                        ? "w-[2px] bg-brand"
-                        : "w-px bg-border-outline group-hover:w-[2px] group-hover:bg-brand/60 group-focus-visible:w-[2px] group-focus-visible:bg-brand",
-                    )}
-                  />
-                </div>
+                />
               ) : null}
 
               {stageOpen ? (
-                <section
+                <AppPane
                   className={cn(
-                    "flex min-h-0 min-w-0 flex-col overflow-hidden bg-background-secondary",
-                    commandGridMode !== "single" && !stageMaximized
-                      ? "w-[380px] shrink-0 border-l border-border-outline"
-                      : "flex-1",
+                    "min-w-0",
+                    commandGridMode !== "single" && !stageMaximized ? "w-95 shrink-0" : "flex-1",
                   )}
                   aria-label="Live stage"
                   data-testid="precision-live-stage"
@@ -2321,11 +2297,11 @@ export function PrecisionDesktopShell({
                   >
                     {renderStageContent()}
                   </div>
-                </section>
+                </AppPane>
               ) : (
                 chatAside
               )}
-            </div>
+            </AppPanes>
           ) : (
             <div
               className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden"
@@ -2371,7 +2347,7 @@ export function PrecisionDesktopShell({
               )}
             </div>
           )}
-        </main>
+        </AppMain>
       </AppSheet>
 
       <PrecisionWorkspaceEditDialogs
@@ -2420,6 +2396,6 @@ export function PrecisionDesktopShell({
           }}
         />
       ) : null}
-    </div>
+    </AppGround>
   );
 }
