@@ -1435,7 +1435,7 @@ async fn events_handler(
     let after_seq = params
         .get("after_seq")
         .and_then(|value| value.parse::<u64>().ok())
-        .unwrap_or(0);
+        .filter(|&seq| seq > 0);
     ws.on_upgrade(move |socket| handle_events(socket, user_id, device_id, after_seq, state))
 }
 
@@ -1443,7 +1443,7 @@ async fn handle_events(
     socket: WebSocket,
     user_id: Option<String>,
     device_id: String,
-    after_seq: u64,
+    after_seq: Option<u64>,
     state: AppState,
 ) {
     let session_user_id = user_id.clone();
@@ -1453,10 +1453,11 @@ async fn handle_events(
     }
 
     let (mut sender, mut receiver) = socket.split();
-    let subscription = if let Some(user_id) = session_user_id.as_deref() {
-        state.manager.subscribe_events_after(user_id, after_seq)
-    } else {
-        state.manager.subscribe_public_events_after(after_seq)
+    let subscription = match (session_user_id.as_deref(), after_seq) {
+        (Some(user_id), Some(seq)) => state.manager.subscribe_events_after(user_id, seq),
+        (Some(user_id), None) => state.manager.subscribe_events_live(user_id),
+        (None, Some(seq)) => state.manager.subscribe_public_events_after(seq),
+        (None, None) => state.manager.subscribe_public_events_live(),
     };
     if subscription.requires_resync {
         schedule_device_disconnect_cleanup(&state, session_user_id.as_deref(), &device_id);
@@ -2024,5 +2025,57 @@ mod tests {
         assert_ne!(other_env.target_user_id.as_deref(), Some("user-b"));
 
         manager.unsubscribe_transcript("m-1", "term-1", sub_id).await;
+    }
+
+    #[tokio::test]
+    async fn live_subscription_omits_stale_history_while_after_seq_replays_deltas() {
+        let pool = r2d2::Pool::builder()
+            .max_size(1)
+            .build(r2d2_sqlite::SqliteConnectionManager::memory())
+            .unwrap();
+        {
+            let conn = pool.get().unwrap();
+            crate::db::init_db(&conn).unwrap();
+        }
+        let manager = crate::machine_manager::MachineManager::new(pool);
+
+        // Push a historical AgentSessionEvent before a browser opens `/ws/events`.
+        manager.send_event(
+            Some("user-a".into()),
+            offdesk_protocol::BrowserEvent::AgentSessionEvent {
+                session_id: "sess-1".into(),
+                seq: 1,
+                event: offdesk_protocol::AgentEvent::AgentMessageChunk {
+                    text: "stale chunk".into(),
+                },
+            },
+        );
+
+        // Fresh `/ws/events` without `after_seq` uses `subscribe_events_live`: 0 replay frames.
+        let mut live = manager.subscribe_events_live("user-a");
+        assert!(live.replay.is_empty(), "live subscription must not replay stale history");
+        assert!(!live.requires_resync);
+
+        // New events published AFTER subscribing still stream immediately.
+        manager.send_event(
+            Some("user-a".into()),
+            offdesk_protocol::BrowserEvent::AgentSessionEvent {
+                session_id: "sess-1".into(),
+                seq: 2,
+                event: offdesk_protocol::AgentEvent::AgentMessageChunk {
+                    text: "live chunk".into(),
+                },
+            },
+        );
+        let received = live.receiver.recv().await.expect("live event delivered");
+        match received.event {
+            offdesk_protocol::BrowserEvent::AgentSessionEvent { seq, .. } => assert_eq!(seq, 2),
+            other => panic!("unexpected live event: {other:?}"),
+        }
+
+        // Explicit `after_seq > 0` still replays only strictly newer events.
+        let delta = manager.subscribe_events_after("user-a", 1);
+        assert_eq!(delta.replay.len(), 1);
+        assert_eq!(delta.replay[0].seq, 2);
     }
 }
