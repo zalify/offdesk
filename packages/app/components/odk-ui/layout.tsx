@@ -1692,8 +1692,8 @@ export function ListRows({ testId, children }: { testId?: string; children?: Rea
 }
 
 const AVATAR_SIZE = {
-  touch: { xs: 26, sm: 36, md: 44, lg: 54 },
-  dense: { xs: 22, sm: 28, md: 32, lg: 44 },
+  touch: { line: 20, xs: 26, sm: 36, md: 44, lg: 54 },
+  dense: { line: 18, xs: 22, sm: 28, md: 32, lg: 44 },
 } as const;
 
 /** A folder's name short enough for a tile: "acme-shop" → "acme". */
@@ -1725,8 +1725,8 @@ export function ListAvatar({
   text?: string;
   /** With `text`: a small picture on the corner. */
   mark?: React.ReactNode;
-  /** `xs` in a `ListTile`, `sm` in a card, `lg` in `ListPins`. */
-  size?: "xs" | "sm" | "md" | "lg";
+  /** `line` in a row's second line (`who`), `xs` in a `ListTile`, `sm` in a card, `lg` in `ListPins`. */
+  size?: "line" | "xs" | "sm" | "md" | "lg";
   children?: React.ReactNode;
 }) {
   const { density } = usePageFrame();
@@ -1804,6 +1804,7 @@ export function ListRow({
   badge,
   time,
   working,
+  who,
   meta,
   metaTone = "default",
   metaEnd,
@@ -1832,6 +1833,11 @@ export function ListRow({
   time?: string;
   /** In place of `time`, that it is being worked on right now: 工作中. */
   working?: string;
+  /**
+   * Before `meta`, whose it is when the row's own picture says something else (a task's state):
+   * a `ListAvatar` of size `line`. Their name is the first of the words in `meta`.
+   */
+  who?: React.ReactNode;
   /** Who and when, or what is happening. */
   meta?: React.ReactNode;
   /** `live`: it is happening now. `attention`: it waits for the person. */
@@ -1966,12 +1972,14 @@ export function ListRow({
           {meta || metaEnd ? (
             <span
               className={cn(
-                "flex min-w-0 items-center gap-2 text-sub leading-tight",
+                "flex min-w-0 items-center text-sub leading-tight",
+                who ? "gap-1.5" : "gap-2",
                 // As tall with a `ListCount` as without
                 picture && "min-h-4.5",
                 LIST_TONE[metaTone],
               )}
             >
+              {who}
               <span className="min-w-0 flex-1 truncate">{meta}</span>
               {!metaEnd ? null : React.isValidElement(metaEnd) ? (
                 metaEnd

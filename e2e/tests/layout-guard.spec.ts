@@ -4653,6 +4653,24 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
       await page.getByTestId("precision-nav-tasks").click();
       const row = page.getByTestId("task-row-ODK-12");
       await expect(row).toHaveCount(1);
+      // Whose it is starts the second line: a small picture, the name, then the ref. Nothing
+      // stands at the row's end
+      {
+        const who = row.locator("[data-avatar]").first();
+        const words = row.getByText(/ODK开发 · ODK-12/);
+        await expect(words).toBeVisible();
+        const [rowBox, whoBox, titleBox, wordsBox] = await Promise.all(
+          [row, who, row.getByText(item.title), words].map(async (l) => (await l.boundingBox())!),
+        );
+        expect(whoBox.width).toBeLessThanOrEqual(20);
+        expect(Math.abs(whoBox.x - titleBox.x)).toBeLessThanOrEqual(1);
+        expect(whoBox.y).toBeGreaterThanOrEqual(titleBox.y + titleBox.height - 1);
+        expect(wordsBox.x).toBeGreaterThanOrEqual(whoBox.x + whoBox.width + 4);
+        expect(Math.abs(whoBox.y + whoBox.height / 2 - (wordsBox.y + wordsBox.height / 2))).toBeLessThanOrEqual(1.5);
+        expect(await row.locator("[data-avatar]").count()).toBe(1);
+        expect(whoBox.x + whoBox.width).toBeLessThan(rowBox.x + rowBox.width / 2);
+        if (process.env.LAYOUT_SHOTS) await page.screenshot({ path: path.join(process.env.LAYOUT_SHOTS, `bot-task-list-${viewport.width}.png`) });
+      }
       await row.getByText(item.title).click();
       const detail = page.locator("[data-task-detail]");
       for (const text of [item.title, item.body, item.done_means, "删了 21 个，留下 6 个", "交给"]) {
