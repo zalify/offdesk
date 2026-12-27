@@ -140,11 +140,14 @@ fn collect_dir_files(root: &Path, dir: &Path, out: &mut BTreeMap<String, String>
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 pub async fn create(
     client: &HubClient,
     artifact_type: &str,
     title: &str,
     space: Option<&str>,
+    tags: &[String],
+    project: Option<&str>,
     dir: Option<&str>,
     json_out: bool,
 ) -> Result<(), CliError> {
@@ -171,6 +174,8 @@ pub async fn create(
         "title": title,
         "space_id": space_id,
         "terminal_id": terminal_id,
+        "tags": tags,
+        "project_group": project.unwrap_or(""),
     });
     if let Some(files) = files_map {
         payload["files"] = json!(files);
@@ -416,5 +421,239 @@ pub async fn comments(client: &HubClient, id_query: &str, json_out: bool) -> Res
             out_line(&format!("  {name}: {text}"));
         }
     }
+    Ok(())
+}
+
+/// Fetch the official Open Artifacts authoring guide (`SKILL.md` or a specific `reference/<file>`)
+/// from the Hub so any Bot on any machine can author valid `slides`, `sheets`, `design`,
+/// `whiteboard`, `data`, `docs`, `motion`, or `page` artifacts without guessing schemas.
+pub async fn guide(
+    client: &HubClient,
+    artifact_type: Option<&str>,
+    reference: Option<&str>,
+    list_refs: bool,
+    json_out: bool,
+) -> Result<(), CliError> {
+    let Some(kind) = artifact_type.map(str::trim).filter(|s| !s.is_empty()) else {
+        let resp = client.oa_guides_list().await?;
+        if json_out {
+            out_line(&json_pretty(&resp)?);
+            return Ok(());
+        }
+        let guides = resp
+            .get("guides")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        if guides.is_empty() {
+            out_line("No Open Artifact guides available on this Hub.");
+            return Ok(());
+        }
+        out_line("Available Open Artifact guides (`offdesk oa guide <type> [--ref <file>]`):");
+        for g in guides {
+            let t = g.get("type").and_then(Value::as_str).unwrap_or("?");
+            let refs: Vec<&str> = g
+                .get("references")
+                .and_then(Value::as_array)
+                .map(|a| a.iter().filter_map(Value::as_str).collect())
+                .unwrap_or_default();
+            out_line(&format!("  {t:<14} ({} reference files)", refs.len()));
+        }
+        return Ok(());
+    };
+
+    if !VALID_TYPES.contains(&kind) {
+        return Err(CliError::Usage(format!(
+            "unsupported type '{kind}'; expected one of: {}",
+            VALID_TYPES.join(", ")
+        )));
+    }
+    let resp = client.oa_guide(kind, reference).await?;
+    if json_out {
+        out_line(&json_pretty(&resp)?);
+        return Ok(());
+    }
+    if list_refs {
+        let refs: Vec<&str> = resp
+            .get("references")
+            .and_then(Value::as_array)
+            .map(|a| a.iter().filter_map(Value::as_str).collect())
+            .unwrap_or_default();
+        if refs.is_empty() {
+            out_line(&format!("No reference files for '{kind}'."));
+        } else {
+            out_line(&format!("Reference files for '{kind}' (`offdesk oa guide {kind} --ref <file>`):"));
+            for r in refs {
+                out_line(&format!("  {r}"));
+            }
+        }
+        return Ok(());
+    }
+    let content = resp.get("content").and_then(Value::as_str).unwrap_or("");
+    out_line(content);
+    if reference.is_none() {
+        let refs: Vec<&str> = resp
+            .get("references")
+            .and_then(Value::as_array)
+            .map(|a| a.iter().filter_map(Value::as_str).collect())
+            .unwrap_or_default();
+        if !refs.is_empty() {
+            out_line(&format!(
+                "\n---\nReference docs (`offdesk oa guide {kind} --ref <name>`): {}",
+                refs.join(", ")
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn wrap_page_html(raw: &str, title: &str) -> String {
+    let trimmed = raw.trim();
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.starts_with("<!doctype html") || lower.starts_with("<html") {
+        return raw.to_string();
+    }
+    let esc_title = title
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;");
+    if lower.starts_with("<svg") && lower.ends_with("</svg>") {
+        return format!(
+            "<!doctype html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\n<title>{esc_title}</title>\n<style>html,body{{margin:0;min-height:100vh;display:grid;place-items:center;background:#fafaf9;padding:24px;box-sizing:border-box;}}svg{{max-width:100%;height:auto;}}</style>\n</head>\n<body>\n{trimmed}\n</body>\n</html>\n"
+        );
+    }
+    format!(
+        "<!doctype html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\n<title>{esc_title}</title>\n</head>\n<body>\n{trimmed}\n</body>\n</html>\n"
+    )
+}
+
+/// 1-command ergonomic push of a standalone HTML/SVG file (or stdin) into an Open Artifact `page`.
+/// Reuses an existing `page` with the same title in the target Space unless `--new` is passed,
+/// or updates `--id` in place.
+#[allow(clippy::too_many_arguments)]
+pub async fn push_page(
+    client: &HubClient,
+    file: Option<&str>,
+    title: Option<&str>,
+    id_override: Option<&str>,
+    space: Option<&str>,
+    tags: &[String],
+    project: Option<&str>,
+    force_new: bool,
+    json_out: bool,
+) -> Result<(), CliError> {
+    let raw_content = if let Some(f) = file.filter(|p| *p != "-") {
+        std::fs::read_to_string(f)
+            .map_err(|e| CliError::Usage(format!("cannot read {f}: {e}")))?
+    } else {
+        let mut buf = String::new();
+        std::io::stdin()
+            .read_to_string(&mut buf)
+            .map_err(|e| CliError::Usage(format!("failed to read stdin: {e}")))?;
+        buf
+    };
+    if raw_content.trim().is_empty() {
+        return Err(CliError::Usage("page content cannot be empty".into()));
+    }
+
+    let resolved_title = title
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned)
+        .or_else(|| {
+            file.filter(|p| *p != "-")
+                .and_then(|p| Path::new(p).file_stem())
+                .and_then(|s| s.to_str())
+                .map(ToOwned::to_owned)
+        })
+        .unwrap_or_else(|| "Interactive Page".to_string());
+
+    let html = wrap_page_html(&raw_content, &resolved_title);
+    let space_id = match space {
+        Some(s) => Some(resolve_space_id(client, s).await?),
+        None => None,
+    };
+
+    let target_id = if let Some(explicit_id) = id_override.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(resolve_oa_id(client, explicit_id).await?)
+    } else if !force_new {
+        let list_resp = client.oa_list(Some("page"), space_id.as_deref()).await?;
+        list_resp
+            .get("artifacts")
+            .and_then(Value::as_array)
+            .and_then(|arr| {
+                arr.iter().find_map(|item| {
+                    let t = item.get("title").and_then(Value::as_str)?;
+                    if t.trim().eq_ignore_ascii_case(resolved_title.trim()) {
+                        item.get("id").and_then(Value::as_str).map(ToOwned::to_owned)
+                    } else {
+                        None
+                    }
+                })
+            })
+    } else {
+        None
+    };
+
+    if let Some(existing_id) = target_id {
+        let mut writes = BTreeMap::new();
+        writes.insert("project/index.html".to_string(), html);
+        let pub_resp = client
+            .oa_publish(
+                &existing_id,
+                &json!({ "writes": writes, "deletes": [], "record_history": true }),
+            )
+            .await?;
+        if title.is_some() || !tags.is_empty() || project.is_some() {
+            let mut patch = serde_json::Map::new();
+            if let Some(t) = title.map(str::trim).filter(|s| !s.is_empty()) {
+                patch.insert("title".into(), json!(t));
+            }
+            if !tags.is_empty() {
+                patch.insert("tags".into(), json!(tags));
+            }
+            if let Some(pg) = project {
+                patch.insert("project_group".into(), json!(pg));
+            }
+            let _ = client.oa_patch(&existing_id, &Value::Object(patch)).await;
+        }
+        if json_out {
+            out_line(&json_pretty(&json!({
+                "id": existing_id,
+                "updated": true,
+                "link": format!("odk://open-artifact/{existing_id}"),
+                "publish": pub_resp,
+            }))?);
+            return Ok(());
+        }
+        out_line(&format!(
+            "Updated Open Artifact (page): {resolved_title}\n  id:   {existing_id}\n  link: odk://open-artifact/{existing_id}"
+        ));
+        return Ok(());
+    }
+
+    let mut files = BTreeMap::new();
+    files.insert("project/index.html".to_string(), html);
+    let payload = json!({
+        "artifact_type": "page",
+        "title": resolved_title,
+        "space_id": space_id,
+        "terminal_id": terminal_id_from_env(),
+        "tags": tags,
+        "project_group": project.unwrap_or(""),
+        "files": files,
+    });
+    let resp = client.oa_create(&payload).await?;
+    if json_out {
+        out_line(&json_pretty(&resp)?);
+        return Ok(());
+    }
+    let id = resp
+        .pointer("/artifact/id")
+        .and_then(Value::as_str)
+        .unwrap_or("?");
+    out_line(&format!(
+        "Created Open Artifact (page): {resolved_title}\n  id:   {id}\n  link: odk://open-artifact/{id}"
+    ));
     Ok(())
 }

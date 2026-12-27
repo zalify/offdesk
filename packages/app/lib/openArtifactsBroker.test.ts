@@ -274,4 +274,70 @@ describe("Open Artifacts broker wire protocol", () => {
       vi.restoreAllMocks();
     }
   });
+
+  it("routes private OA page window.offdesk.sendPrompt and notify strictly from matching iframe", () => {
+    let onMessage: ((event: MessageEvent) => void) | undefined;
+    vi.stubGlobal("window", {
+      addEventListener: (name: string, fn: (event: MessageEvent) => void) => {
+        if (name === "message") onMessage = fn;
+      },
+      removeEventListener: vi.fn(),
+    });
+    const deliver = (event: { source: Window; origin: string; data: Record<string, unknown> }) => {
+      onMessage?.(event as unknown as MessageEvent);
+    };
+    const contentWindow = { postMessage: vi.fn() } as unknown as Window;
+    const otherWindow = { postMessage: vi.fn() } as unknown as Window;
+    const onSendToAgent = vi.fn();
+    const onNotify = vi.fn();
+    const origin = "https://hub.example.com";
+    const dispose = attachOpenArtifactBroker({
+      iframe: {
+        contentWindow,
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+      } as unknown as HTMLIFrameElement,
+      artifact: { id: "oa_page_1", artifact_type: "page", title: "Pricing Board" } as OpenArtifactInfo,
+      actor: { id: "u1", name: "Alice" },
+      targetOrigin: origin,
+      frameToken: "tok",
+      onSendToAgent,
+      onNotify,
+    });
+    try {
+      // Untrusted source or origin is strictly ignored.
+      deliver({
+        source: otherWindow,
+        origin,
+        data: { __offdesk_oa_page_bridge: true, action: "sendPrompt", text: "Spoofed" },
+      });
+      deliver({
+        source: contentWindow,
+        origin: "https://evil.example.com",
+        data: { __offdesk_oa_page_bridge: true, action: "sendPrompt", text: "Evil origin" },
+      });
+      expect(onSendToAgent).not.toHaveBeenCalled();
+
+      // Matching authenticated frame routes sendPrompt and notify cleanly.
+      deliver({
+        source: contentWindow,
+        origin,
+        data: { __offdesk_oa_page_bridge: true, action: "sendPrompt", text: "Approve layout B" },
+      });
+      expect(onSendToAgent).toHaveBeenCalledWith(
+        "[Artifact: Pricing Board (page) odk://open-artifact/oa_page_1] Approve layout B",
+      );
+
+      deliver({
+        source: contentWindow,
+        origin,
+        data: { __offdesk_oa_page_bridge: true, action: "notify", text: "Copied spec" },
+      });
+      expect(onNotify).toHaveBeenCalledWith("Copied spec");
+    } finally {
+      dispose();
+      vi.unstubAllGlobals();
+      vi.restoreAllMocks();
+    }
+  });
 });

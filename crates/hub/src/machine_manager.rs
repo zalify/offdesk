@@ -5888,6 +5888,12 @@ impl MachineManager {
                     })
                     .unwrap_or_default()
             }
+            BrowserEvent::OpenArtifactChanged { space_id, .. } => space_id
+                .as_deref()
+                .and_then(|sid| {
+                    crate::db::space_members::list_space_member_user_ids(&conn, sid).ok()
+                })
+                .unwrap_or_default(),
             BrowserEvent::TodoCreated { todo } | BrowserEvent::TodoUpdated { todo } => todo
                 .space_id
                 .as_deref()

@@ -104,7 +104,37 @@ async function buildEditors() {
   console.log(`built all ${Object.keys(EDITORS).length} editors in ${((performance.now() - t0) / 1000).toFixed(1)}s`);
 }
 
+async function copyGuides() {
+  const t0 = performance.now();
+  const srcRoot = join(ROOT, 'artifact-types');
+  const outRoot = join(OUT, 'guides');
+  if (!existsSync(srcRoot)) return;
+  await rm(outRoot, { recursive: true, force: true });
+  await mkdir(outRoot, { recursive: true });
+  const allowedRefExts = new Set(['.md', '.json', '.ts']);
+  for (const typeName of await readdir(srcRoot)) {
+    const typeSrc = join(srcRoot, typeName);
+    const skillSrc = join(typeSrc, 'SKILL.md');
+    if (!existsSync(skillSrc)) continue;
+    const typeOut = join(outRoot, typeName);
+    await mkdir(typeOut, { recursive: true });
+    await cp(skillSrc, join(typeOut, 'SKILL.md'));
+    const refSrc = join(typeSrc, 'reference');
+    if (existsSync(refSrc)) {
+      const refOut = join(typeOut, 'reference');
+      await mkdir(refOut, { recursive: true });
+      for (const fileName of await readdir(refSrc)) {
+        const ext = fileName.slice(fileName.lastIndexOf('.')).toLowerCase();
+        if (!allowedRefExts.has(ext)) continue;
+        await cp(join(refSrc, fileName), join(refOut, fileName));
+      }
+    }
+  }
+  console.log(`copied authoring guides in ${((performance.now() - t0) / 1000).toFixed(1)}s`);
+}
+
 await mkdir(OUT, { recursive: true });
 if (wants('support')) await buildSupport();
 if (wants('bridge')) await buildBridge();
 if (wants('editors')) await buildEditors();
+if (wants('guides')) await copyGuides();

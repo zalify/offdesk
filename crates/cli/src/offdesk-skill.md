@@ -41,15 +41,19 @@ offdesk artifact share <id>            # create a live public /s/... link (only 
 - Supports `.html`/`.htm`, `.svg`, and `.mmd`/`.mermaid` (auto-detected or via `--type html|svg|mermaid`); automatically tagged `#artifact`.
 - **One deliverable = one doc.** Every doc is also uploaded to the user's Offdesk docs list, and a push or write under a *new* title makes a *new* doc there. To rename, extend, or turn a note you already wrote into an artifact (e.g. a plan that now gets a wireframe), update the same id: `offdesk artifact push ./plan.html --id <id> --title "Plan & wireframe"` or `offdesk note edit <id> --title "…"`. Never re-create it under a changed title.
 
-### 1b. Rich Editable Open Artifacts (Slides, UI Design, Design System, Whiteboard, Sheets, Data Dashboard, Docs, Motion) → `offdesk artifact oa`
-When the user asks for an editable **slide deck (`slides`)**, **UI design (`design`)**, **design system (`design-system`)**, **whiteboard (`whiteboard`)**, **spreadsheet (`sheets`)**, **data dashboard (`data`)**, **rich document (`docs`)**, **motion animation (`motion`)**, or **interactive page (`page`)**, use Offdesk's built-in Open Artifacts engine:
+### 1b. Rich Editable Open Artifacts (Slides, UI Design, Design System, Whiteboard, Sheets, Data Dashboard, Docs, Motion, Interactive Page) → `offdesk oa` *(alias: `offdesk artifact oa`)*
+When creating **slide decks (`slides`, exports native PPTX/PDF)**, **multi-artboard UI designs (`design`)**, **design systems (`design-system`)**, **whiteboards/diagrams (`whiteboard`)**, **formula spreadsheets (`sheets`)**, **data dashboards (`data`)**, **collaborative rich documents (`docs`)**, **motion animations (`motion`)**, or **interactive pages (`page`, supports `window.offdesk.sendPrompt` & `notify`)**, use Offdesk's built-in Open Artifacts engine:
 ```bash
-offdesk artifact oa create --type slides --title "Q3 Pitch Deck" [--dir ./my-deck]
-offdesk artifact oa ls [--type slides]
-offdesk artifact oa pull <oa_id> ./my-deck       # inspect/edit files locally
-offdesk artifact oa push <oa_id> ./my-deck       # live-reloads open editor in Offdesk
-offdesk artifact oa write <oa_id> project/slides/s1.html --file ./s1.html
-offdesk artifact oa comments <oa_id>             # read user comments left on the artifact
+# Always read the official authoring guide & schema before authoring a structured type!
+offdesk oa guide slides                          # prints official SKILL.md + available reference docs
+offdesk oa guide slides --ref format.md          # prints specific reference / example.json
+offdesk oa create --type slides --title "Q3 Pitch Deck" [--tag sales/q3] [--dir ./my-deck]
+offdesk oa push-page ./demo.html --title "Interactive Comparison" [--tag visual]  # 1-command HTML/SVG -> OA `page`
+offdesk oa ls [--type slides]
+offdesk oa pull <oa_id> ./my-deck                # inspect/edit files locally
+offdesk oa push <oa_id> ./my-deck                # live-reloads open editor in Offdesk
+offdesk oa write <oa_id> project/slides/s1.html --file ./s1.html
+offdesk oa comments <oa_id>                      # read user comments left on the artifact
 ```
 - Always include the returned `odk://open-artifact/<oa_id>` link in your chat reply so Offdesk renders a clickable card that opens the full interactive editor side-by-side in chat.
 

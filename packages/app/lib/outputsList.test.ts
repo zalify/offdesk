@@ -134,6 +134,21 @@ describe("filterOutputs", () => {
     expect(filterOutputs(items, "all", "ppt").map((i) => i.title)).toEqual(["Partner deck"]);
     expect(filterOutputs(items, "table", "pricing")).toEqual([]);
   });
+  it("indexes Open Artifact excerpt, tags and search_text for unified search and covers", () => {
+    const rich = build({
+      openArtifacts: [
+        artifact("Interactive Board", {
+          artifact_type: "page",
+          tags: ["visual/v4"],
+          excerpt: "Side-by-side monochrome layout comparison",
+          search_text: "Interactive Board monochrome raw indigo archive",
+        }),
+      ],
+    });
+    expect(rich[0]?.excerpt).toBe("Side-by-side monochrome layout comparison");
+    expect(filterOutputs(rich, "canvas", "visual/v4").map((i) => i.title)).toEqual(["Interactive Board"]);
+    expect(filterOutputs(rich, "all", "indigo archive").map((i) => i.title)).toEqual(["Interactive Board"]);
+  });
 });
 
 describe("outputRowMeta", () => {

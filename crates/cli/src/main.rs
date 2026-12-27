@@ -1381,6 +1381,21 @@ enum OpenArtifactAction {
         #[arg(long)]
         json: bool,
     },
+    /// Show the official authoring guide (SKILL.md or reference doc) for an Open Artifact type
+    Guide {
+        /// Artifact type (slides|design|design-system|whiteboard|sheets|data|docs|motion|page); omit to list all
+        #[arg(value_name = "TYPE")]
+        kind: Option<String>,
+        /// Optional reference filename (e.g. `format.md`, `example.json`)
+        #[arg(long = "ref", value_name = "FILE")]
+        reference: Option<String>,
+        /// List available reference filenames for this type
+        #[arg(long)]
+        list_refs: bool,
+        /// Machine-readable JSON on stdout
+        #[arg(long)]
+        json: bool,
+    },
     /// Create a new Open Artifact (slides|design|design-system|whiteboard|sheets|data|docs|motion|page)
     Create {
         /// Artifact type
@@ -1392,9 +1407,41 @@ enum OpenArtifactAction {
         /// Optional Space name or id
         #[arg(short, long)]
         space: Option<String>,
+        /// Tag(s) to attach (repeatable)
+        #[arg(long = "tag", value_name = "TAG")]
+        tags: Vec<String>,
+        /// Optional project group
+        #[arg(short = 'p', long)]
+        project: Option<String>,
         /// Optional local folder of initial files to upload immediately
         #[arg(long)]
         dir: Option<String>,
+        /// Machine-readable JSON on stdout
+        #[arg(long)]
+        json: bool,
+    },
+    /// Push a single HTML/SVG file (or stdin) straight into an Open Artifact `page` (auto-reuses by title)
+    PushPage {
+        /// Local HTML/SVG file path (or `-` / omitted for stdin)
+        file: Option<String>,
+        /// Page title (defaults to filename stem)
+        #[arg(short = 't', long)]
+        title: Option<String>,
+        /// Explicit Open Artifact id (`oa_...`) to update in place
+        #[arg(long)]
+        id: Option<String>,
+        /// Optional Space name or id
+        #[arg(short, long)]
+        space: Option<String>,
+        /// Tag(s) to attach (repeatable)
+        #[arg(long = "tag", value_name = "TAG")]
+        tags: Vec<String>,
+        /// Optional project group
+        #[arg(short = 'p', long)]
+        project: Option<String>,
+        /// Always create a new page instead of reusing by title
+        #[arg(long = "new")]
+        force_new: bool,
         /// Machine-readable JSON on stdout
         #[arg(long)]
         json: bool,
@@ -1496,10 +1543,27 @@ async fn run_open_artifact_action(
             commands::open_artifact::list_types(json);
             Ok(())
         }
+        OpenArtifactAction::Guide {
+            kind,
+            reference,
+            list_refs,
+            json,
+        } => {
+            commands::open_artifact::guide(
+                hub_client,
+                kind.as_deref(),
+                reference.as_deref(),
+                list_refs,
+                json,
+            )
+            .await
+        }
         OpenArtifactAction::Create {
             kind,
             title,
             space,
+            tags,
+            project,
             dir,
             json,
         } => {
@@ -1508,7 +1572,32 @@ async fn run_open_artifact_action(
                 &kind,
                 &title,
                 space.as_deref(),
+                &tags,
+                project.as_deref(),
                 dir.as_deref(),
+                json,
+            )
+            .await
+        }
+        OpenArtifactAction::PushPage {
+            file,
+            title,
+            id,
+            space,
+            tags,
+            project,
+            force_new,
+            json,
+        } => {
+            commands::open_artifact::push_page(
+                hub_client,
+                file.as_deref(),
+                title.as_deref(),
+                id.as_deref(),
+                space.as_deref(),
+                &tags,
+                project.as_deref(),
+                force_new,
                 json,
             )
             .await

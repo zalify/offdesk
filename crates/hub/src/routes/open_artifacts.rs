@@ -132,6 +132,8 @@ fn extract_cookie<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
 pub fn router() -> Router<AppState> {
     Router::new()
         .route("/api/open-artifacts", get(list_artifacts).post(create_artifact))
+        .route("/api/open-artifacts/guides", get(list_guides))
+        .route("/api/open-artifacts/guides/{artifact_type}", get(get_guide))
         .route(
             "/api/open-artifacts/{id}",
             get(get_artifact).patch(patch_artifact).delete(delete_artifact),
@@ -268,8 +270,31 @@ struct CreateRequest {
     space_id: Option<String>,
     terminal_id: Option<String>,
     bot_id: Option<String>,
+    #[serde(default)]
+    tags: Vec<String>,
+    #[serde(default)]
+    project_group: String,
+    #[serde(default)]
+    pinned: bool,
     /// Optional map of relative file path -> UTF-8 text content overriding/extending the starter.
     files: Option<BTreeMap<String, String>>,
+}
+
+fn emit_open_artifact_changed(
+    state: &AppState,
+    owner_user_id: &str,
+    artifact_id: &str,
+    action: &str,
+    space_id: Option<&str>,
+) {
+    state.manager.send_event(
+        Some(owner_user_id.to_string()),
+        offdesk_protocol::BrowserEvent::OpenArtifactChanged {
+            artifact_id: artifact_id.to_string(),
+            action: action.to_string(),
+            space_id: space_id.map(ToOwned::to_owned),
+        },
+    );
 }
 
 async fn create_artifact(
@@ -305,7 +330,7 @@ async fn create_artifact(
                         Json(json!({ "error": e.to_string() })),
                     )
                 })?;
-        open_artifacts::create(
+        open_artifacts::create_with_meta(
             &conn,
             &effective_owner,
             &req.artifact_type,
@@ -313,6 +338,9 @@ async fn create_artifact(
             req.space_id.as_deref(),
             req.terminal_id.as_deref(),
             req.bot_id.as_deref(),
+            &req.tags,
+            &req.project_group,
+            req.pinned,
             initial.as_ref(),
         )
         .map_err(|e| {
@@ -329,6 +357,13 @@ async fn create_artifact(
             Json(json!({ "error": "Database task failed" })),
         )
     })??;
+    emit_open_artifact_changed(
+        &state,
+        &row.user_id,
+        &row.id,
+        "created",
+        row.space_id.as_deref(),
+    );
     Ok((StatusCode::CREATED, Json(json!({ "artifact": row }))))
 }
 
@@ -387,6 +422,12 @@ struct PatchRequest {
     #[serde(default)]
     bot_id: Option<Option<String>>,
     archived: Option<bool>,
+    #[serde(default)]
+    tags: Option<Vec<String>>,
+    #[serde(default)]
+    project_group: Option<String>,
+    #[serde(default)]
+    pinned: Option<bool>,
 }
 
 async fn patch_artifact(
@@ -397,20 +438,31 @@ async fn patch_artifact(
 ) -> Result<Json<Value>, StatusCode> {
     let user_id = auth.user_id;
     let updated = run_db(&state.db, move |conn| {
-        open_artifacts::update_meta(
+        let existing = require_artifact_conn(conn, &user_id, &id)?;
+        open_artifacts::update_meta_full(
             conn,
-            &user_id,
+            &existing.user_id,
             &id,
             req.title.as_deref(),
             req.space_id.as_ref().map(|o| o.as_deref()),
             req.terminal_id.as_ref().map(|o| o.as_deref()),
             req.bot_id.as_ref().map(|o| o.as_deref()),
             req.archived,
+            req.tags.as_deref(),
+            req.project_group.as_deref(),
+            req.pinned,
         )
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
         .ok_or(StatusCode::NOT_FOUND)
     })
     .await?;
+    emit_open_artifact_changed(
+        &state,
+        &updated.user_id,
+        &updated.id,
+        "updated",
+        updated.space_id.as_deref(),
+    );
     Ok(Json(json!({ "artifact": updated })))
 }
 
@@ -420,13 +472,28 @@ async fn delete_artifact(
     Path(id): Path<String>,
 ) -> Result<Json<Value>, StatusCode> {
     let user_id = auth.user_id;
-    let deleted = run_db(&state.db, move |conn| {
-        open_artifacts::delete(conn, &user_id, &id).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)
+    let id_for_db = id.clone();
+    let deleted_space = run_db(&state.db, move |conn| {
+        let existing = open_artifacts::get_for_user(conn, &user_id, &id_for_db)
+            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+        let Some(row) = existing else {
+            return Ok(None);
+        };
+        let ok = open_artifacts::delete(conn, &user_id, &id_for_db)
+            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+        Ok(if ok { Some(row) } else { None })
     })
     .await?;
-    if !deleted {
+    let Some(row) = deleted_space else {
         return Err(StatusCode::NOT_FOUND);
-    }
+    };
+    emit_open_artifact_changed(
+        &state,
+        &row.user_id,
+        &row.id,
+        "deleted",
+        row.space_id.as_deref(),
+    );
     Ok(Json(json!({ "ok": true })))
 }
 
@@ -515,14 +582,22 @@ async fn write_file(
     let user_id = auth.user_id;
     let id_for_db = id.clone();
     let norm_for_db = norm.clone();
-    let hash = run_db(&state.db, move |conn| {
-        let _ = require_artifact_conn(conn, &user_id, &id_for_db)?;
-        open_artifacts::write_file(conn, &id_for_db, &norm_for_db, &body)
+    let (row, hash) = run_db(&state.db, move |conn| {
+        let row = require_artifact_conn(conn, &user_id, &id_for_db)?;
+        let hash = open_artifacts::write_file(conn, &id_for_db, &norm_for_db, &body)
             .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
-            .ok_or(StatusCode::BAD_REQUEST)
+            .ok_or(StatusCode::BAD_REQUEST)?;
+        Ok((row, hash))
     })
     .await?;
     broadcast_artifact_event(&id, "files", json!({ "changed": [norm] }));
+    emit_open_artifact_changed(
+        &state,
+        &row.user_id,
+        &row.id,
+        "updated",
+        row.space_id.as_deref(),
+    );
     Ok(Json(json!({ "path": norm, "hash": hash })))
 }
 
@@ -538,14 +613,22 @@ async fn delete_file(
     let user_id = auth.user_id;
     let id_for_db = id.clone();
     let norm_for_db = norm.clone();
-    let deleted = run_db(&state.db, move |conn| {
-        let _ = require_artifact_conn(conn, &user_id, &id_for_db)?;
-        open_artifacts::delete_file(conn, &id_for_db, &norm_for_db)
-            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)
+    let (row, deleted) = run_db(&state.db, move |conn| {
+        let row = require_artifact_conn(conn, &user_id, &id_for_db)?;
+        let deleted = open_artifacts::delete_file(conn, &id_for_db, &norm_for_db)
+            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+        Ok((row, deleted))
     })
     .await?;
     if deleted {
         broadcast_artifact_event(&id, "files", json!({ "changed": [norm] }));
+        emit_open_artifact_changed(
+            &state,
+            &row.user_id,
+            &row.id,
+            "updated",
+            row.space_id.as_deref(),
+        );
     }
     Ok(Json(json!({ "ok": true, "deleted": deleted })))
 }
@@ -582,10 +665,10 @@ async fn publish_files(
         .collect();
     let deletes = req.deletes;
     let note = req.note;
-    let hashes = run_db(&state.db, move |conn| {
-        let _ = require_artifact_conn(conn, &user_id, &id_for_db)?;
+    let (row, hashes) = run_db(&state.db, move |conn| {
+        let row = require_artifact_conn(conn, &user_id, &id_for_db)?;
         let actor = user_display_name_conn(conn, &user_id);
-        open_artifacts::publish_batch(
+        let hashes = open_artifacts::publish_batch(
             conn,
             &id_for_db,
             &writes,
@@ -594,7 +677,8 @@ async fn publish_files(
             note.as_deref(),
             record_history,
         )
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+        Ok((row, hashes))
     })
     .await?;
     let changed: Vec<String> = hashes.keys().cloned().collect();
@@ -603,8 +687,131 @@ async fn publish_files(
         if record_history {
             broadcast_artifact_event(&id, "history", json!({ "changed": true }));
         }
+        emit_open_artifact_changed(
+            &state,
+            &row.user_id,
+            &row.id,
+            "updated",
+            row.space_id.as_deref(),
+        );
     }
     Ok(Json(json!({ "hashes": hashes })))
+}
+
+// ---------------------------------------------------------------------------
+// Authoring Guides API (`/api/open-artifacts/guides/{artifact_type}`)
+// Strict file allowlist serving official SKILL.md + reference/*.{md,json,ts}.
+// ---------------------------------------------------------------------------
+
+fn resolve_guides_dir() -> Option<PathBuf> {
+    let env_dir = std::env::var("OFFDESK_OPEN_ARTIFACTS_DIR")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .map(|s| PathBuf::from(s).join("guides"));
+    let candidates = [
+        env_dir,
+        Some(PathBuf::from("/app/open-artifacts/guides")),
+        Some(PathBuf::from("vendor/open-artifacts/dist/server/guides")),
+        Some(PathBuf::from("vendor/open-artifacts/artifact-types")),
+        Some(PathBuf::from("../../vendor/open-artifacts/artifact-types")),
+    ];
+    for cand in candidates.into_iter().flatten() {
+        if cand.join("slides").join("SKILL.md").is_file() {
+            return Some(cand);
+        }
+    }
+    None
+}
+
+fn is_allowed_guide_ref_filename(name: &str) -> bool {
+    let trimmed = name.trim();
+    if trimmed.is_empty()
+        || trimmed.contains('/')
+        || trimmed.contains('\\')
+        || trimmed.contains("..")
+        || trimmed.starts_with('.')
+        || trimmed.bytes().any(|b| b == 0 || b < 0x20)
+    {
+        return false;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    lower.ends_with(".md") || lower.ends_with(".json") || lower.ends_with(".d.ts")
+}
+
+fn list_guide_refs_for_type(guides_root: &FsPath, artifact_type: &str) -> Vec<String> {
+    let ref_dir = guides_root.join(artifact_type).join("reference");
+    let Ok(rd) = std::fs::read_dir(ref_dir) else {
+        return Vec::new();
+    };
+    let mut names: Vec<String> = rd
+        .filter_map(|e| e.ok())
+        .filter(|e| e.file_type().map(|t| t.is_file()).unwrap_or(false))
+        .filter_map(|e| e.file_name().into_string().ok())
+        .filter(|n| is_allowed_guide_ref_filename(n))
+        .collect();
+    names.sort();
+    names
+}
+
+#[derive(Deserialize, Default)]
+struct GuideQuery {
+    #[serde(rename = "ref")]
+    reference: Option<String>,
+}
+
+async fn list_guides(_auth: AuthUser) -> Result<Json<Value>, StatusCode> {
+    let Some(root) = resolve_guides_dir() else {
+        return Ok(Json(json!({ "guides": [] })));
+    };
+    let mut guides = Vec::new();
+    for t in open_artifacts::VALID_TYPES {
+        if root.join(t).join("SKILL.md").is_file() {
+            let refs = list_guide_refs_for_type(&root, t);
+            guides.push(json!({
+                "type": t,
+                "references": refs,
+            }));
+        }
+    }
+    Ok(Json(json!({ "guides": guides })))
+}
+
+async fn get_guide(
+    _auth: AuthUser,
+    Path(artifact_type): Path<String>,
+    Query(q): Query<GuideQuery>,
+) -> Result<Json<Value>, StatusCode> {
+    if !is_valid_type(&artifact_type) {
+        return Err(StatusCode::NOT_FOUND);
+    }
+    let Some(root) = resolve_guides_dir() else {
+        return Err(StatusCode::NOT_FOUND);
+    };
+    let refs = list_guide_refs_for_type(&root, &artifact_type);
+    let (file_label, target_path) = match q.reference.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        Some(ref_name) => {
+            if !is_allowed_guide_ref_filename(ref_name) {
+                return Err(StatusCode::BAD_REQUEST);
+            }
+            (
+                format!("reference/{ref_name}"),
+                root.join(&artifact_type).join("reference").join(ref_name),
+            )
+        }
+        None => (
+            "SKILL.md".to_string(),
+            root.join(&artifact_type).join("SKILL.md"),
+        ),
+    };
+    let content = tokio::fs::read_to_string(&target_path)
+        .await
+        .map_err(|_| StatusCode::NOT_FOUND)?;
+    Ok(Json(json!({
+        "type": artifact_type,
+        "file": file_label,
+        "content": content,
+        "references": refs,
+    })))
 }
 
 fn resolve_artifact_user(
@@ -1269,12 +1476,15 @@ async fn serve_oa_index(
         })
         .await;
         match page_res {
-            Ok(bytes) => (
-                StatusCode::OK,
-                [(header::CONTENT_TYPE, HeaderValue::from_static("text/html; charset=utf-8"))],
-                bytes,
-            )
-                .into_response(),
+            Ok(bytes) => {
+                let html = inject_private_page_offdesk_bridge(&bytes);
+                (
+                    StatusCode::OK,
+                    [(header::CONTENT_TYPE, HeaderValue::from_static("text/html; charset=utf-8"))],
+                    html,
+                )
+                    .into_response()
+            }
             Err(status) => status.into_response(),
         }
     } else {
@@ -1443,6 +1653,39 @@ fn guess_mime(path: &str) -> &'static str {
     }
 }
 
+const PRIVATE_PAGE_OFFDESK_BRIDGE_SCRIPT: &str = r#"<script>(function(){if(window.offdesk)return;function post(action,text){try{if(window.parent&&window.parent!==window){window.parent.postMessage({__offdesk_oa_page_bridge:true,action:action,text:String(text==null?'':text)},'*');}}catch(_){}}window.offdesk={sendPrompt:function(t){post('sendPrompt',t);},notify:function(t){post('notify',t);}};})();</script>"#;
+
+/// Inject the private-only `window.offdesk` bridge into authenticated Open Artifact `page`
+/// HTML documents so interactive buttons can call `window.offdesk.sendPrompt(...)` / `notify(...)`
+/// identically to legacy `#artifact` HTML frames. Never used for public `/s/` viewers.
+fn inject_private_page_offdesk_bridge(bytes: &[u8]) -> Vec<u8> {
+    let Ok(html) = std::str::from_utf8(bytes) else {
+        return bytes.to_vec();
+    };
+    if html.contains("__offdesk_oa_page_bridge") {
+        return bytes.to_vec();
+    }
+    let lower = html.to_ascii_lowercase();
+    if let Some(pos) = lower.find("</head>") {
+        let mut out = String::with_capacity(html.len() + PRIVATE_PAGE_OFFDESK_BRIDGE_SCRIPT.len());
+        out.push_str(&html[..pos]);
+        out.push_str(PRIVATE_PAGE_OFFDESK_BRIDGE_SCRIPT);
+        out.push_str(&html[pos..]);
+        return out.into_bytes();
+    }
+    if let Some(pos) = lower.find("</body>") {
+        let mut out = String::with_capacity(html.len() + PRIVATE_PAGE_OFFDESK_BRIDGE_SCRIPT.len());
+        out.push_str(&html[..pos]);
+        out.push_str(PRIVATE_PAGE_OFFDESK_BRIDGE_SCRIPT);
+        out.push_str(&html[pos..]);
+        return out.into_bytes();
+    }
+    let mut out = String::with_capacity(html.len() + PRIVATE_PAGE_OFFDESK_BRIDGE_SCRIPT.len());
+    out.push_str(PRIVATE_PAGE_OFFDESK_BRIDGE_SCRIPT);
+    out.push_str(html);
+    out.into_bytes()
+}
+
 pub fn resolve_assets_dir(explicit: Option<&str>, static_dir: Option<&str>) -> PathBuf {
     if let Some(dir) = explicit.filter(|s| !s.trim().is_empty()) {
         return PathBuf::from(dir);
@@ -1506,5 +1749,29 @@ mod tests {
             .to_string();
         assert!(http.contains("SameSite=Lax"));
         assert!(!http.contains("Secure"));
+    }
+
+    #[test]
+    fn guide_ref_filename_allowlist_blocks_traversal_and_unknown_exts() {
+        assert!(is_allowed_guide_ref_filename("format.md"));
+        assert!(is_allowed_guide_ref_filename("example.json"));
+        assert!(is_allowed_guide_ref_filename("capabilities.d.ts"));
+        assert!(!is_allowed_guide_ref_filename("../SKILL.md"));
+        assert!(!is_allowed_guide_ref_filename("sub/format.md"));
+        assert!(!is_allowed_guide_ref_filename(".hidden.md"));
+        assert!(!is_allowed_guide_ref_filename("script.sh"));
+        assert!(!is_allowed_guide_ref_filename(""));
+    }
+
+    #[test]
+    fn private_page_bridge_injection_is_idempotent_and_safe() {
+        let raw = b"<!doctype html><html><head><title>Demo</title></head><body><h1>Hi</h1></body></html>";
+        let injected = String::from_utf8(inject_private_page_offdesk_bridge(raw)).unwrap();
+        assert!(injected.contains("__offdesk_oa_page_bridge"));
+        assert!(injected.contains("window.offdesk="));
+        assert!(injected.find("__offdesk_oa_page_bridge") < injected.find("</head>"));
+        // Calling a second time is a strict no-op.
+        let again = String::from_utf8(inject_private_page_offdesk_bridge(injected.as_bytes())).unwrap();
+        assert_eq!(again, injected);
     }
 }
