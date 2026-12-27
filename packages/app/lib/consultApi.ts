@@ -2,6 +2,7 @@ import { ApiError, eventsWsUrl, getAuthToken, getBaseUrl } from "./api";
 import { isSecureConnection, secureFetch } from "./secureTransport";
 
 export type ConsultMode = "auto" | "manual" | "off";
+export type ConsultSensitivity = "proactive" | "balanced" | "conservative";
 export type ConsultEffort = "medium" | "high" | "xhigh";
 export type ConsultEngine = "claude" | "codex" | "antigravity" | "other";
 export type ConsultProgressPhase =
@@ -17,6 +18,7 @@ export interface ConsultPreferredEntry {
 
 export interface SecondBrainConfig {
   mode: ConsultMode;
+  sensitivity?: ConsultSensitivity;
   preferred: ConsultPreferredEntry[];
   effort: ConsultEffort;
   allow_fallback: boolean;
@@ -76,6 +78,7 @@ export interface ConsultProgressEvent {
 
 export const DEFAULT_SECOND_BRAIN_CONFIG: SecondBrainConfig = {
   mode: "auto",
+  sensitivity: "proactive",
   preferred: [],
   effort: "high",
   allow_fallback: true,
