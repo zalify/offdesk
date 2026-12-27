@@ -340,6 +340,7 @@ impl HubConnection {
                 offdesk_protocol::MCP_EDIT_CAPABILITY.to_string(),
                 offdesk_protocol::BOT_SKILLS_CAPABILITY.to_string(),
                 offdesk_protocol::AGENT_SESSION_KEEPALIVE_CAPABILITY.to_string(),
+                offdesk_protocol::AGENT_NATIVE_STEER_CAPABILITY.to_string(),
                 offdesk_protocol::CONSULT_CAPABILITY.to_string(),
             ],
             version: Some(env!("CARGO_PKG_VERSION").to_string()),

@@ -1594,6 +1594,25 @@ fn compose_codex_prompt(
     }
 }
 
+/// Escape lines beginning with `/command` inside Antigravity `[Bot Context]`
+/// headers so `agy acp`'s slash-command parser does not misinterpret injected
+/// context instructions (e.g. `/path` or `/plan`) as interactive CLI commands.
+pub(crate) fn escape_agy_context_commands(context: &str) -> String {
+    context
+        .split('\n')
+        .map(|line| {
+            let trimmed = line.trim_start();
+            if trimmed.starts_with('/') {
+                let indent_len = line.len() - trimmed.len();
+                format!("{}\\{}", &line[..indent_len], trimmed)
+            } else {
+                line.to_string()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 /// Compose the `-p` prompt for `AgentKind::Antigravity`.
 ///
 /// - If `system_prompt_delta` is `Some(delta)` (non-empty), prepend it on ANY
@@ -1609,7 +1628,8 @@ pub(crate) fn compose_antigravity_prompt(
     sandbox_rules: Option<&str>,
 ) -> String {
     if let Some(delta) = system_prompt_delta.map(str::trim).filter(|s| !s.is_empty()) {
-        return format!("[Bot Context]\n{delta}\n\n[User Message]\n{prompt}");
+        let safe = escape_agy_context_commands(delta);
+        return format!("[Bot Context]\n{safe}\n\n[User Message]\n{prompt}");
     }
     if !is_first_turn {
         return prompt.to_string();
@@ -1619,14 +1639,21 @@ pub(crate) fn compose_antigravity_prompt(
     match (extra, rules) {
         (Some(e), Some(r)) => {
             let first_line = r.lines().find(|l| !l.trim().is_empty()).unwrap_or("");
-            if !first_line.is_empty() && e.contains(first_line.trim()) {
-                format!("[Bot Context]\n{e}\n\n[User Message]\n{prompt}")
+            let body = if !first_line.is_empty() && e.contains(first_line.trim()) {
+                escape_agy_context_commands(e)
             } else {
-                format!("[Bot Context]\n{e}\n\n{r}\n\n[User Message]\n{prompt}")
-            }
+                escape_agy_context_commands(&format!("{e}\n\n{r}"))
+            };
+            format!("[Bot Context]\n{body}\n\n[User Message]\n{prompt}")
         }
-        (Some(e), None) => format!("[Bot Context]\n{e}\n\n[User Message]\n{prompt}"),
-        (None, Some(r)) => format!("[Bot Context]\n{r}\n\n[User Message]\n{prompt}"),
+        (Some(e), None) => {
+            let safe = escape_agy_context_commands(e);
+            format!("[Bot Context]\n{safe}\n\n[User Message]\n{prompt}")
+        }
+        (None, Some(r)) => {
+            let safe = escape_agy_context_commands(r);
+            format!("[Bot Context]\n{safe}\n\n[User Message]\n{prompt}")
+        }
         (None, None) => prompt.to_string(),
     }
 }

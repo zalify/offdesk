@@ -1,4 +1,5 @@
 mod acp;
+mod agent_io;
 mod agy_acp_swarm;
 mod bwrap_sandbox;
 mod claude_stream_json;

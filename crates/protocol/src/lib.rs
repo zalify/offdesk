@@ -2257,6 +2257,13 @@ pub const BOT_SKILLS_CAPABILITY: &str = "bot-skills-v1";
 /// reconnect, and reports still-live sessions via `MachineToHub::ExistingAgentSessions`.
 pub const AGENT_SESSION_KEEPALIVE_CAPABILITY: &str = "agent-session-keepalive-v1";
 
+/// The node supports native non-destructive mid-turn steering (`promptSteers`
+/// for Antigravity ACP, `priority: "now"/"next"` for Claude stream-json, and
+/// `turn/steer` for Codex app-server) when `HubToMachine::AgentSessionPrompt`
+/// arrives while a turn is active, without requiring destructive
+/// `AgentSessionCancel` first.
+pub const AGENT_NATIVE_STEER_CAPABILITY: &str = "agent-native-steer-v1";
+
 /// Longest Bot skill folder name accepted for workspace sync.
 pub const BOT_SKILL_NAME_MAX: usize = 128;
 
