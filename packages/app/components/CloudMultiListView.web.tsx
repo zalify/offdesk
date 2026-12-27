@@ -2852,8 +2852,8 @@ export function CloudMultiListView({
   const personPicture = (task: CloudTaskItem, person: TaskRowPerson) => {
     if (!person.isAgent) {
       return (
-        <ListAvatar size="sm">
-          <TaskPortrait name={person.name} className="size-full rounded-full text-xs" />
+        <ListAvatar size="line">
+          <TaskPortrait name={person.name} className="size-full rounded-full text-tiny" />
         </ListAvatar>
       );
     }
@@ -2864,7 +2864,7 @@ export function CloudMultiListView({
         (link) => link.thread.status === "in-progress",
       );
     return (
-      <ListAvatar size="sm">
+      <ListAvatar size="line">
         <AgentPortrait agent={agent} mood={working ? "thinking" : "static"} />
       </ListAvatar>
     );
@@ -2900,6 +2900,7 @@ export function CloudMultiListView({
       weekday: groupBy === "due_date" && groupLabel === dueDateBucketLabel("this_week", isZh),
     });
     const person = personOnTask(task);
+    const other = person && !person.isMe ? person : null;
     const statusLabel = taskStatusLabel(task.status, isZh);
     return (
       <ListRow
@@ -2922,8 +2923,11 @@ export function CloudMultiListView({
             </Badge>
           ) : null
         }
+        // Someone else's, or an Agent's: their picture and name start the second line
+        who={other ? personPicture(task, other) : undefined}
         meta={
           <>
+            {other ? `${other.name} · ` : null}
             {task.ref}
             {/* Not what the group over it says */}
             {due && due.label !== groupLabel ? (
@@ -2940,18 +2944,7 @@ export function CloudMultiListView({
               : null}
           </>
         }
-        trailing={
-          person && !person.isMe ? (
-            <span
-              role="img"
-              aria-label={taskRowMeta(task.status, person, isZh)}
-              title={taskRowMeta(task.status, person, isZh)}
-              className="flex shrink-0"
-            >
-              {personPicture(task, person)}
-            </span>
-          ) : undefined
-        }
+        hint={other ? taskRowMeta(task.status, other, isZh) : undefined}
         ended={ended}
         active={selectedTask?.id === task.id}
         onOpen={() => openTask(task)}
