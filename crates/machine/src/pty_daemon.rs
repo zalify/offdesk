@@ -35,15 +35,18 @@ mod unix_impl {
     // protocol over a socket file in the user's profile on every platform.
     #[cfg(unix)]
     use std::os::unix::net::{UnixListener, UnixStream};
-    #[cfg(unix)]
-    use std::os::unix::process::CommandExt;
     #[cfg(windows)]
     use uds_windows::{UnixListener, UnixStream};
     use std::path::{Path, PathBuf};
     use std::process::Stdio;
     use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU16, AtomicU64, Ordering};
     use std::sync::{mpsc as std_mpsc, Arc, Mutex};
-    use std::time::{Duration, SystemTime, UNIX_EPOCH};
+    use std::time::Duration;
+
+    use crate::daemon_common::{
+        is_pid_alive, now_ms, read_bin_frame, read_json_frame, resolve_env_or_offdesk_path,
+        restrict_file_mode_0600, spawn_detached_command, write_bin_frame, write_json_frame,
+    };
 
     const SCROLLBACK_LEN: usize = 10_000;
     const SUBSCRIBER_QUEUE_CAP: usize = 256;
@@ -137,13 +140,6 @@ mod unix_impl {
         Sessions { sessions: Vec<DaemonSessionSnapshot> },
         Screen { contents: Option<String> },
         Attached,
-    }
-
-    fn now_ms() -> i64 {
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_millis() as i64)
-            .unwrap_or_default()
     }
 
     /// Intercept standard terminal queries (DSR `ESC[6n`/`ESC[5n`, DA1
@@ -245,67 +241,7 @@ mod unix_impl {
     }
 
     pub fn default_socket_path() -> PathBuf {
-        if let Ok(path) = std::env::var("OFFDESK_PTY_DAEMON_SOCK") {
-            if !path.trim().is_empty() {
-                return PathBuf::from(path);
-            }
-        }
-        let home = dirs::home_dir().unwrap_or_else(|| PathBuf::from("/tmp"));
-        home.join(".offdesk").join("pty-daemon.sock")
-    }
-
-    fn write_json_frame<W: Write, T: Serialize>(w: &mut W, msg: &T) -> std::io::Result<()> {
-        let payload = serde_json::to_vec(msg)
-            .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
-        let len = payload.len() as u32;
-        w.write_all(&len.to_be_bytes())?;
-        w.write_all(&payload)?;
-        w.flush()
-    }
-
-    fn read_json_frame<R: Read, T: for<'de> Deserialize<'de>>(r: &mut R) -> std::io::Result<T> {
-        let mut len_buf = [0u8; 4];
-        r.read_exact(&mut len_buf)?;
-        let len = u32::from_be_bytes(len_buf) as usize;
-        if len > 32 * 1024 * 1024 {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::InvalidData,
-                "frame too large",
-            ));
-        }
-        let mut buf = vec![0u8; len];
-        r.read_exact(&mut buf)?;
-        serde_json::from_slice(&buf)
-            .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))
-    }
-
-    fn write_bin_frame<W: Write>(w: &mut W, tag: u8, payload: &[u8]) -> std::io::Result<()> {
-        let mut header = [0u8; 5];
-        header[0] = tag;
-        header[1..5].copy_from_slice(&(payload.len() as u32).to_be_bytes());
-        w.write_all(&header)?;
-        if !payload.is_empty() {
-            w.write_all(payload)?;
-        }
-        w.flush()
-    }
-
-    fn read_bin_frame<R: Read>(r: &mut R) -> std::io::Result<(u8, Vec<u8>)> {
-        let mut header = [0u8; 5];
-        r.read_exact(&mut header)?;
-        let tag = header[0];
-        let len = u32::from_be_bytes([header[1], header[2], header[3], header[4]]) as usize;
-        if len > 32 * 1024 * 1024 {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::InvalidData,
-                "binary frame too large",
-            ));
-        }
-        let mut buf = vec![0u8; len];
-        if len > 0 {
-            r.read_exact(&mut buf)?;
-        }
-        Ok((tag, buf))
+        resolve_env_or_offdesk_path("OFFDESK_PTY_DAEMON_SOCK", "pty-daemon.sock")
     }
 
     #[derive(Clone, Default)]
@@ -1640,12 +1576,7 @@ mod unix_impl {
             .map_err(|e| format!("bind {:?} failed: {}", socket_path, e))?;
 
         // Restrict socket permissions to owner (0600).
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let _ =
-                std::fs::set_permissions(socket_path, std::fs::Permissions::from_mode(0o600));
-        }
+        restrict_file_mode_0600(socket_path);
 
         tracing::info!("offdesk pty-daemon listening on {:?}", socket_path);
         let state = Arc::new(DaemonState::new());
@@ -1702,34 +1633,8 @@ mod unix_impl {
             .stdout(Stdio::null())
             .stderr(Stdio::null());
         // Detach into its own session so restarting offdesk-node never kills the daemon.
-        #[cfg(unix)]
-        unsafe {
-            cmd.pre_exec(|| {
-                libc::setsid();
-                Ok(())
-            });
-        }
-        #[cfg(unix)]
-        cmd.spawn()
+        let _ = spawn_detached_command(&mut cmd)
             .map_err(|e| format!("spawn pty-daemon failed: {}", e))?;
-        // Windows: no console of its own, its own process group, and out of
-        // the job object a scheduled task runs the node in, so stopping or
-        // updating the node never takes the terminals down. A job that
-        // forbids breaking away refuses the spawn: retry inside it.
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            const DETACHED_PROCESS: u32 = 0x0000_0008;
-            const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
-            const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
-            let flags = DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP;
-            cmd.creation_flags(flags | CREATE_BREAKAWAY_FROM_JOB);
-            if cmd.spawn().is_err() {
-                cmd.creation_flags(flags);
-                cmd.spawn()
-                    .map_err(|e| format!("spawn pty-daemon failed: {}", e))?;
-            }
-        }
 
         for _ in 0..40 {
             std::thread::sleep(Duration::from_millis(50));
@@ -2157,36 +2062,6 @@ mod unix_impl {
             mem.swap_pss_bytes = swap_fallback;
         }
         mem
-    }
-
-    #[cfg(target_os = "linux")]
-    fn is_pid_alive(pid: u32) -> bool {
-        let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) else {
-            return false;
-        };
-        match parse_proc_stat_fields(&stat) {
-            Some((state, _, _, _)) => !matches!(state, 'Z' | 'X' | 'x'),
-            None => false,
-        }
-    }
-
-    #[cfg(all(unix, not(target_os = "linux")))]
-    fn is_pid_alive(pid: u32) -> bool {
-        if pid <= 1 {
-            return false;
-        }
-        unsafe { libc::kill(pid as libc::pid_t, 0) == 0 }
-    }
-
-    #[cfg(windows)]
-    fn is_pid_alive(pid: u32) -> bool {
-        if pid <= 4 {
-            return false;
-        }
-        let target = sysinfo::Pid::from_u32(pid);
-        let mut system = sysinfo::System::new();
-        system.refresh_processes(sysinfo::ProcessesToUpdate::Some(&[target]), true);
-        system.process(target).is_some()
     }
 
     #[cfg(target_os = "linux")]

@@ -33,14 +33,12 @@ use offdesk_protocol::{
     AgentEvent, AgentQuestionOption, AgentSessionStatus, HeadlessSandboxConfig, MachineToHub,
 };
 use serde_json::{json, Value};
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-use tokio::process::{Child, ChildStdin};
 use tokio::sync::mpsc;
 
 use crate::acp::SessionCommand;
-use crate::agent_io::{
-    configure_process_group, kill_process_group, read_bounded_ndjson_line, BoundedLine,
-    StderrRingBuffer, MAX_NDJSON_LINE_BYTES,
+use crate::agent_io::configure_process_group;
+use crate::agent_transport::{
+    AgentDaemonClient, AgentSpawnSpec, AgentTransport, ReattachSnapshot, RelayedAgentHandle,
 };
 use crate::headless_agent::{spawn_error_message, HeadlessSessionHandle};
 
@@ -62,9 +60,6 @@ const RESUME_TRANSIENT_BACKOFFS: [Duration; 3] = [
 /// Maximum time to wait for `initialize` + `thread/start` / `thread/resume`.
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(60);
 
-/// Grace period after closing stdin before sending SIGKILL on idle release or shutdown.
-const GRACEFUL_EXIT_TIMEOUT: Duration = Duration::from_millis(250);
-
 /// Cap serialized tool output to keep the hub event log bounded.
 const TOOL_CONTENT_CAP: usize = 8 * 1024;
 
@@ -72,7 +67,7 @@ const TOOL_CONTENT_CAP: usize = 8 * 1024;
 const MAX_QUEUED_PROMPTS: usize = 16;
 
 /// Spawn a persistent `codex app-server` JSON-RPC session actor.
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, dead_code)]
 pub fn spawn_codex_app_server_session(
     session_id: String,
     binary: String,
@@ -86,7 +81,38 @@ pub fn spawn_codex_app_server_session(
     sandbox: Option<HeadlessSandboxConfig>,
     outbound: mpsc::Sender<MachineToHub>,
 ) -> HeadlessSessionHandle {
-    spawn_codex_app_server_session_with_idle_timeout(
+    spawn_codex_app_server_session_with_daemon(
+        session_id,
+        binary,
+        cwd,
+        auto_run,
+        resume_acp_session_id,
+        requested_model_id,
+        initial_seq,
+        env_vars,
+        system_prompt_extra,
+        sandbox,
+        None,
+        outbound,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn spawn_codex_app_server_session_with_daemon(
+    session_id: String,
+    binary: String,
+    cwd: String,
+    auto_run: bool,
+    resume_acp_session_id: Option<String>,
+    requested_model_id: Option<String>,
+    initial_seq: u64,
+    env_vars: HashMap<String, String>,
+    system_prompt_extra: Option<String>,
+    sandbox: Option<HeadlessSandboxConfig>,
+    agent_daemon: Option<AgentDaemonClient>,
+    outbound: mpsc::Sender<MachineToHub>,
+) -> HeadlessSessionHandle {
+    spawn_codex_app_server_session_inner(
         session_id,
         binary,
         cwd,
@@ -98,10 +124,59 @@ pub fn spawn_codex_app_server_session(
         system_prompt_extra,
         sandbox,
         DEFAULT_IDLE_RELEASE_TIMEOUT,
+        DEFAULT_CANCEL_ESCALATION_TIMEOUT,
+        agent_daemon,
+        None,
+        None,
         outbound,
     )
 }
 
+/// Reattach to an existing `codex app-server` session managed by `agent-daemon`.
+pub(crate) fn reattach_codex_app_server_session(
+    handle: RelayedAgentHandle,
+    snapshot: ReattachSnapshot,
+    agent_daemon: AgentDaemonClient,
+    outbound: mpsc::Sender<MachineToHub>,
+) -> HeadlessSessionHandle {
+    let meta = &snapshot.meta;
+    let binary = meta
+        .argv
+        .first()
+        .cloned()
+        .unwrap_or_else(|| "codex".to_string());
+    let mut env_vars = HashMap::new();
+    if let Some(ref tid) = meta.linked_terminal_id {
+        env_vars.insert("OFFDESK_TERMINAL_ID".to_string(), tid.clone());
+        env_vars.insert("OFFDESK_SESSION".to_string(), tid.clone());
+    }
+    let next_rpc_id = meta.max_client_rpc_id.saturating_add(1).max(1);
+    let srv = RunningServer {
+        transport: AgentTransport::Relayed(handle),
+        next_rpc_id,
+        pending_rpcs: HashMap::new(),
+    };
+    spawn_codex_app_server_session_inner(
+        meta.session_id.clone(),
+        binary,
+        meta.cwd.clone(),
+        meta.auto_run,
+        meta.acp_session_id.clone(),
+        meta.current_model_id.clone(),
+        meta.last_hub_seq,
+        env_vars,
+        None,
+        None,
+        DEFAULT_IDLE_RELEASE_TIMEOUT,
+        DEFAULT_CANCEL_ESCALATION_TIMEOUT,
+        Some(agent_daemon),
+        Some(srv),
+        Some(snapshot),
+        outbound,
+    )
+}
+
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn spawn_codex_app_server_session_with_idle_timeout(
     session_id: String,
@@ -134,6 +209,7 @@ pub(crate) fn spawn_codex_app_server_session_with_idle_timeout(
     )
 }
 
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 fn spawn_codex_app_server_session_with_timeouts(
     session_id: String,
@@ -150,8 +226,48 @@ fn spawn_codex_app_server_session_with_timeouts(
     cancel_escalation_timeout: Duration,
     outbound: mpsc::Sender<MachineToHub>,
 ) -> HeadlessSessionHandle {
+    spawn_codex_app_server_session_inner(
+        session_id,
+        binary,
+        cwd,
+        auto_run,
+        resume_acp_session_id,
+        requested_model_id,
+        initial_seq,
+        env_vars,
+        system_prompt_extra,
+        sandbox,
+        idle_release_timeout,
+        cancel_escalation_timeout,
+        None,
+        None,
+        None,
+        outbound,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn spawn_codex_app_server_session_inner(
+    session_id: String,
+    binary: String,
+    cwd: String,
+    auto_run: bool,
+    resume_acp_session_id: Option<String>,
+    requested_model_id: Option<String>,
+    initial_seq: u64,
+    env_vars: HashMap<String, String>,
+    system_prompt_extra: Option<String>,
+    sandbox: Option<HeadlessSandboxConfig>,
+    idle_release_timeout: Duration,
+    cancel_escalation_timeout: Duration,
+    agent_daemon: Option<AgentDaemonClient>,
+    server: Option<RunningServer>,
+    reattach_snapshot: Option<ReattachSnapshot>,
+    outbound: mpsc::Sender<MachineToHub>,
+) -> HeadlessSessionHandle {
     let (cmd_tx, cmd_rx) = mpsc::channel::<SessionCommand>(64);
     let ended = Arc::new(AtomicBool::new(false));
+    let initial_ready_emitted = reattach_snapshot.is_some();
 
     let (current_model, current_effort) = requested_model_id
         .as_deref()
@@ -174,15 +290,17 @@ fn spawn_codex_app_server_session_with_timeouts(
         sandbox,
         idle_release_timeout,
         cancel_escalation_timeout,
+        agent_daemon,
+        reattach_snapshot,
         outbound,
         ended: ended.clone(),
-        server: None,
+        server,
         active_turn: None,
         pending_approvals: HashMap::new(),
         queued_prompts: VecDeque::new(),
         bg_work: CodexBackgroundWorkTracker::default(),
         cancel_deadline: None,
-        initial_ready_emitted: false,
+        initial_ready_emitted,
     };
 
     tokio::spawn(actor.run(cmd_rx));
@@ -305,28 +423,30 @@ struct ActiveTurnState {
 }
 
 struct RunningServer {
-    child: Child,
-    stdin: ChildStdin,
-    line_rx: mpsc::Receiver<Option<String>>,
-    stderr_tail: StderrRingBuffer,
+    transport: AgentTransport,
     next_rpc_id: u64,
     pending_rpcs: HashMap<u64, PendingRpc>,
 }
 
 impl RunningServer {
     async fn write_message(&mut self, value: &Value) -> Result<(), String> {
-        let mut line = serde_json::to_vec(value)
+        let line = serde_json::to_vec(value)
             .map_err(|err| format!("failed to serialize JSON-RPC message: {err}"))?;
-        line.push(b'\n');
-        self.stdin
-            .write_all(&line)
-            .await
-            .map_err(|err| format!("codex app-server stdin write failed: {err}"))?;
-        self.stdin
-            .flush()
-            .await
-            .map_err(|err| format!("codex app-server stdin flush failed: {err}"))?;
-        Ok(())
+        self.transport.write_line(&line).await
+    }
+
+    async fn write_answer_message(
+        &mut self,
+        request_id: &str,
+        value: &Value,
+    ) -> Result<(), String> {
+        let line = serde_json::to_vec(value)
+            .map_err(|err| format!("failed to serialize JSON-RPC message: {err}"))?;
+        if self.transport.is_relayed() {
+            self.transport.write_answer_line(request_id, &line).await
+        } else {
+            self.transport.write_line(&line).await
+        }
     }
 
     async fn send_request(
@@ -372,6 +492,7 @@ enum EnsureServerOutcome {
     Ready { cancelled: bool },
     Failed(String),
     Killed,
+    Detached,
 }
 
 struct CodexAppServerActor {
@@ -390,6 +511,8 @@ struct CodexAppServerActor {
     sandbox: Option<HeadlessSandboxConfig>,
     idle_release_timeout: Duration,
     cancel_escalation_timeout: Duration,
+    agent_daemon: Option<AgentDaemonClient>,
+    reattach_snapshot: Option<ReattachSnapshot>,
     outbound: mpsc::Sender<MachineToHub>,
     ended: Arc<AtomicBool>,
     server: Option<RunningServer>,
@@ -402,32 +525,65 @@ struct CodexAppServerActor {
 }
 
 impl CodexAppServerActor {
-    async fn run(mut self, mut cmd_rx: mpsc::Receiver<SessionCommand>) {
-        // Eagerly establish the persistent app-server + thread on session start
-        // so `acp_session_id` (thread.id) and `Idle` status are reported immediately.
-        match self.ensure_server_ready(&mut cmd_rx).await {
-            EnsureServerOutcome::Ready { .. } => {
-                self.initial_ready_emitted = true;
-                self.send_update(
-                    Some(AgentSessionStatus::Idle),
-                    self.thread_id.clone(),
-                    self.current_model_spec.clone(),
-                )
+    async fn apply_reattach_snapshot(&mut self, snapshot: ReattachSnapshot) -> Option<String> {
+        if !snapshot.replayed_lines.is_empty() || !snapshot.pending_requests.is_empty() {
+            self.active_turn
+                .get_or_insert_with(ActiveTurnState::default);
+        }
+        for line in &snapshot.replayed_lines {
+            self.handle_line(line).await;
+        }
+        for req in &snapshot.pending_requests {
+            self.restore_pending_server_request(req);
+        }
+        if !self.pending_approvals.is_empty() {
+            self.active_turn
+                .get_or_insert_with(ActiveTurnState::default);
+            self.send_update(Some(AgentSessionStatus::Asked), None, None)
                 .await;
-            }
-            EnsureServerOutcome::Killed => {
-                self.shutdown_server().await;
-                self.finish_session("session closed").await;
+        }
+        snapshot.meta.exited
+    }
+
+    async fn run(mut self, mut cmd_rx: mpsc::Receiver<SessionCommand>) {
+        if let Some(snapshot) = self.reattach_snapshot.take() {
+            if let Some(reason) = self.apply_reattach_snapshot(snapshot).await {
+                self.handle_unexpected_eof(Some(reason.clone())).await;
+                self.finish_session(&reason).await;
                 return;
             }
-            EnsureServerOutcome::Failed(message) => {
-                tracing::error!(session_id = %self.session_id, "{message}");
-                self.emit(AgentEvent::Error { message }).await;
-                self.send_update(Some(AgentSessionStatus::Error), None, None)
+        } else {
+            // Eagerly establish the persistent app-server + thread on session start
+            // so `acp_session_id` (thread.id) and `Idle` status are reported immediately.
+            match self.ensure_server_ready(&mut cmd_rx).await {
+                EnsureServerOutcome::Ready { .. } => {
+                    self.initial_ready_emitted = true;
+                    self.send_update(
+                        Some(AgentSessionStatus::Idle),
+                        self.thread_id.clone(),
+                        self.current_model_spec.clone(),
+                    )
                     .await;
-                self.shutdown_server().await;
-                self.finish_session("startup failed").await;
-                return;
+                }
+                EnsureServerOutcome::Detached => {
+                    self.detach_server().await;
+                    self.ended.store(true, Ordering::Release);
+                    return;
+                }
+                EnsureServerOutcome::Killed => {
+                    self.shutdown_server().await;
+                    self.finish_session("session closed").await;
+                    return;
+                }
+                EnsureServerOutcome::Failed(message) => {
+                    tracing::error!(session_id = %self.session_id, "{message}");
+                    self.emit(AgentEvent::Error { message }).await;
+                    self.send_update(Some(AgentSessionStatus::Error), None, None)
+                        .await;
+                    self.shutdown_server().await;
+                    self.finish_session("startup failed").await;
+                    return;
+                }
             }
         }
 
@@ -440,9 +596,14 @@ impl CodexAppServerActor {
             if self.active_turn.is_none() && self.pending_approvals.is_empty() {
                 if let Some(queued) = self.queued_prompts.pop_front() {
                     idle_armed = false;
-                    let killed = self.start_prompt_turn(queued, &mut cmd_rx).await;
-                    if killed {
-                        break;
+                    match self.start_prompt_turn(queued, &mut cmd_rx).await {
+                        TurnStartOutcome::Continue => {}
+                        TurnStartOutcome::Killed => break,
+                        TurnStartOutcome::Detached => {
+                            self.detach_server().await;
+                            self.ended.store(true, Ordering::Release);
+                            return;
+                        }
                     }
                     continue;
                 }
@@ -467,6 +628,11 @@ impl CodexAppServerActor {
 
                 maybe_cmd = cmd_rx.recv() => {
                     match maybe_cmd {
+                        Some(SessionCommand::Detach) => {
+                            self.detach_server().await;
+                            self.ended.store(true, Ordering::Release);
+                            return;
+                        }
                         Some(SessionCommand::Kill) | None => {
                             break;
                         }
@@ -519,7 +685,7 @@ impl CodexAppServerActor {
                                 }
                             } else {
                                 idle_armed = false;
-                                let killed = self
+                                match self
                                     .start_prompt_turn(
                                         QueuedPrompt {
                                             text,
@@ -528,9 +694,15 @@ impl CodexAppServerActor {
                                         },
                                         &mut cmd_rx,
                                     )
-                                    .await;
-                                if killed {
-                                    break;
+                                    .await
+                                {
+                                    TurnStartOutcome::Continue => {}
+                                    TurnStartOutcome::Killed => break,
+                                    TurnStartOutcome::Detached => {
+                                        self.detach_server().await;
+                                        self.ended.store(true, Ordering::Release);
+                                        return;
+                                    }
                                 }
                             }
                         }
@@ -548,15 +720,19 @@ impl CodexAppServerActor {
 
                 maybe_line = recv_server_line(&mut self.server), if self.server.is_some() => {
                     match maybe_line {
-                        Some(Some(line)) => {
+                        Some(Ok(line)) => {
                             // Any live output from Codex refreshes the idle countdown so
                             // autonomous/background work is never killed by a stale timer.
                             idle_armed = false;
                             self.handle_line(&line).await;
                         }
-                        Some(None) | None => {
+                        Some(Err(reason)) => {
                             idle_armed = false;
-                            self.handle_unexpected_eof().await;
+                            self.handle_unexpected_eof(Some(reason)).await;
+                        }
+                        None => {
+                            idle_armed = false;
+                            self.handle_unexpected_eof(None).await;
                         }
                     }
                 }
@@ -603,7 +779,7 @@ impl CodexAppServerActor {
             return EnsureServerOutcome::Ready { cancelled: false };
         }
 
-        let mut srv = match self.spawn_server_process() {
+        let mut srv = match self.spawn_server_process().await {
             Ok(srv) => srv,
             Err(err) => return EnsureServerOutcome::Failed(err),
         };
@@ -639,6 +815,10 @@ impl CodexAppServerActor {
 
                 maybe_cmd = cmd_rx.recv() => {
                     match maybe_cmd {
+                        Some(SessionCommand::Detach) => {
+                            self.server = Some(srv);
+                            return EnsureServerOutcome::Detached;
+                        }
                         Some(SessionCommand::Kill) | None => {
                             Self::terminate_server(srv).await;
                             return EnsureServerOutcome::Killed;
@@ -677,17 +857,27 @@ impl CodexAppServerActor {
                     }
                 }
 
-                line_res = tokio::time::timeout_at(deadline, srv.line_rx.recv()) => {
+                line_res = tokio::time::timeout_at(deadline, srv.transport.next_line()) => {
                     let line = match line_res {
-                        Ok(Some(Some(line))) => line,
-                        Ok(Some(None)) | Ok(None) => {
-                            let detail = srv.stderr_tail.snapshot();
-                            let status = srv.child.wait().await.ok();
+                        Ok(Some(Ok(line))) => line,
+                        Ok(Some(Err(reason))) => {
+                            let detail = srv.transport.stderr_snapshot();
                             let msg = if detail.is_empty() {
-                                format!(
-                                    "codex app-server exited during handshake (status: {:?})",
-                                    status.and_then(|s| s.code())
-                                )
+                                format!("codex app-server exited during handshake ({reason})")
+                            } else {
+                                format!("codex app-server exited during handshake: {detail}")
+                            };
+                            Self::terminate_server(srv).await;
+                            return EnsureServerOutcome::Failed(msg);
+                        }
+                        Ok(None) => {
+                            if !srv.transport.is_relayed() {
+                                tokio::time::sleep(Duration::from_millis(25)).await;
+                            }
+                            let detail = srv.transport.stderr_snapshot();
+                            Self::terminate_server(srv).await;
+                            let msg = if detail.is_empty() {
+                                "codex app-server exited during handshake".to_string()
                             } else {
                                 format!("codex app-server exited during handshake: {detail}")
                             };
@@ -937,7 +1127,58 @@ impl CodexAppServerActor {
         }
     }
 
-    fn spawn_server_process(&self) -> Result<RunningServer, String> {
+    fn build_relay_env(&self) -> Vec<(String, String)> {
+        let mut env = Vec::new();
+        env.push(("OFFDESK_BOT_SESSION_ID".to_string(), self.session_id.clone()));
+        let is_read_only = crate::bwrap_sandbox::is_read_only_capability_profile(&self.env_vars);
+        if !self.env_vars.contains_key("PATH") {
+            if let Some(path) = crate::agent_launch::augmented_user_path() {
+                env.push(("PATH".to_string(), path.to_string_lossy().into_owned()));
+            }
+        }
+        for (k, v) in &self.env_vars {
+            if is_read_only && crate::bwrap_sandbox::is_stripped_in_read_only_profile(k) {
+                continue;
+            }
+            if matches!(
+                k.as_str(),
+                "CLAUDECODE" | "CLAUDE_CODE_ENTRYPOINT" | "CODEX_THREAD_ID" | "CODEX_SANDBOX"
+            ) {
+                continue;
+            }
+            env.push((k.clone(), v.clone()));
+        }
+        env
+    }
+
+    async fn spawn_server_process(&self) -> Result<RunningServer, String> {
+        if let Some(daemon) = self.agent_daemon.clone() {
+            let argv = vec![self.binary.clone(), "app-server".to_string()];
+            let linked_terminal_id = self
+                .env_vars
+                .get("OFFDESK_TERMINAL_ID")
+                .or_else(|| self.env_vars.get("OFFDESK_SESSION"))
+                .cloned();
+            let spec = AgentSpawnSpec {
+                session_id: self.session_id.clone(),
+                agent_kind: "codex_app_server".to_string(),
+                cwd: self.cwd.clone(),
+                argv,
+                env: self.build_relay_env(),
+                auto_run: self.auto_run,
+                acp_session_id: self.thread_id.clone(),
+                current_model_id: self.current_model_spec.clone(),
+                linked_terminal_id,
+                last_hub_seq: self.seq,
+            };
+            let (handle, _snapshot, _reattached) = daemon.spawn_or_attach(spec, 0).await?;
+            return Ok(RunningServer {
+                transport: AgentTransport::Relayed(handle),
+                next_rpc_id: 1,
+                pending_rpcs: HashMap::new(),
+            });
+        }
+
         let mut cmd = crate::agent_launch::agent_command(&self.binary);
         cmd.arg("app-server")
             .current_dir(&self.cwd)
@@ -971,54 +1212,14 @@ impl CodexAppServerActor {
 
         configure_process_group(&mut cmd);
 
-        let mut child = cmd
+        let child = cmd
             .spawn()
             .map_err(|err| spawn_error_message(&self.binary, &self.cwd, &err))?;
 
-        let stdin = child.stdin.take().expect("stdin was piped");
-        let stdout = child.stdout.take().expect("stdout was piped");
-        let stderr = child.stderr.take().expect("stderr was piped");
-
-        let (line_tx, line_rx) = mpsc::channel::<Option<String>>(256);
-        let session_id_stdout = self.session_id.clone();
-        tokio::spawn(async move {
-            let mut reader = BufReader::new(stdout);
-            loop {
-                match read_bounded_ndjson_line(&mut reader, MAX_NDJSON_LINE_BYTES).await {
-                    Ok(BoundedLine::Line(line)) => {
-                        if line_tx.send(Some(line)).await.is_err() {
-                            return;
-                        }
-                    }
-                    Ok(BoundedLine::Oversized { dropped_bytes }) => {
-                        tracing::warn!(
-                            session_id = %session_id_stdout,
-                            dropped_bytes,
-                            "codex app-server emitted oversized NDJSON stdout line; skipping"
-                        );
-                    }
-                    Ok(BoundedLine::Eof) | Err(_) => {
-                        break;
-                    }
-                }
-            }
-            let _ = line_tx.send(None).await;
-        });
-
-        let stderr_tail = StderrRingBuffer::default();
-        let stderr_tail_writer = stderr_tail.clone();
-        tokio::spawn(async move {
-            let mut lines = BufReader::new(stderr).lines();
-            while let Ok(Some(line)) = lines.next_line().await {
-                stderr_tail_writer.push_line(&line);
-            }
-        });
+        let transport = AgentTransport::from_direct_child(child)?;
 
         Ok(RunningServer {
-            child,
-            stdin,
-            line_rx,
-            stderr_tail,
+            transport,
             next_rpc_id: 1,
             pending_rpcs: HashMap::new(),
         })
@@ -1135,13 +1336,13 @@ impl CodexAppServerActor {
         }
     }
 
-    /// Start a prompt turn. Returns `true` if `SessionCommand::Kill` arrived
-    /// while transparently respawning an idle-released server.
+    /// Start a prompt turn. Returns `TurnStartOutcome::Killed` / `Detached` if
+    /// `Kill`/`Detach` arrived while transparently respawning an idle-released server.
     async fn start_prompt_turn(
         &mut self,
         queued: QueuedPrompt,
         cmd_rx: &mut mpsc::Receiver<SessionCommand>,
-    ) -> bool {
+    ) -> TurnStartOutcome {
         let QueuedPrompt {
             text: prompt,
             system_prompt_delta,
@@ -1167,9 +1368,10 @@ impl CodexAppServerActor {
                     .await;
                     self.send_update(Some(AgentSessionStatus::Idle), None, None)
                         .await;
-                    return false;
+                    return TurnStartOutcome::Continue;
                 }
-                EnsureServerOutcome::Killed => return true,
+                EnsureServerOutcome::Killed => return TurnStartOutcome::Killed,
+                EnsureServerOutcome::Detached => return TurnStartOutcome::Detached,
                 EnsureServerOutcome::Failed(message) => {
                     self.emit(AgentEvent::Error { message }).await;
                     self.emit(AgentEvent::TurnEnded {
@@ -1178,7 +1380,7 @@ impl CodexAppServerActor {
                     .await;
                     self.send_update(Some(AgentSessionStatus::Idle), None, None)
                         .await;
-                    return false;
+                    return TurnStartOutcome::Continue;
                 }
             }
         }
@@ -1194,7 +1396,7 @@ impl CodexAppServerActor {
             .await;
             self.send_update(Some(AgentSessionStatus::Idle), None, None)
                 .await;
-            return false;
+            return TurnStartOutcome::Continue;
         };
 
         let input_text = format_prompt_input(&prompt, system_prompt_delta.as_deref());
@@ -1233,7 +1435,7 @@ impl CodexAppServerActor {
                 .await;
         }
 
-        false
+        TurnStartOutcome::Continue
     }
 
     async fn handle_cancel(&mut self) {
@@ -1375,11 +1577,14 @@ impl CodexAppServerActor {
         let result = build_server_request_reply(&pending.kind, option_id.as_deref(), text.as_deref());
         if let Some(ref mut srv) = self.server {
             let _ = srv
-                .write_message(&json!({
-                    "jsonrpc": "2.0",
-                    "id": pending.rpc_id,
-                    "result": result,
-                }))
+                .write_answer_message(
+                    &request_id,
+                    &json!({
+                        "jsonrpc": "2.0",
+                        "id": pending.rpc_id,
+                        "result": result,
+                    }),
+                )
                 .await;
         }
 
@@ -1880,14 +2085,60 @@ impl CodexAppServerActor {
             .await;
     }
 
+    fn restore_pending_server_request(&mut self, msg: &Value) {
+        let Some(method) = msg.get("method").and_then(Value::as_str) else {
+            return;
+        };
+        let Some(rpc_id) = msg.get("id").filter(|v| !v.is_null()).cloned() else {
+            return;
+        };
+        let request_id = rpc_id_string(&rpc_id);
+        if self.pending_approvals.contains_key(&request_id) {
+            return;
+        }
+        let params = msg.get("params").cloned().unwrap_or(Value::Null);
+        let kind = match method {
+            "item/commandExecution/requestApproval" | "item/fileChange/requestApproval" => {
+                ServerRequestKind::V2Approval
+            }
+            "execCommandApproval" | "applyPatchApproval" => ServerRequestKind::LegacyApproval,
+            "item/permissions/requestApproval" => ServerRequestKind::PermissionsApproval {
+                requested_permissions: params
+                    .get("permissions")
+                    .cloned()
+                    .unwrap_or_else(|| json!({})),
+            },
+            "item/tool/requestUserInput" => {
+                let question_ids = params
+                    .get("questions")
+                    .and_then(Value::as_array)
+                    .map(|qs| {
+                        qs.iter()
+                            .filter_map(|q| q.get("id").and_then(Value::as_str).map(str::to_string))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                ServerRequestKind::UserInput { question_ids }
+            }
+            "mcpServer/elicitation/request" => ServerRequestKind::McpElicitation,
+            _ => return,
+        };
+        self.pending_approvals
+            .insert(request_id, PendingServerRequest { rpc_id, kind });
+    }
+
     async fn send_server_reply(&mut self, rpc_id: Value, result: Value) {
+        let req_id = rpc_id_string(&rpc_id);
         if let Some(ref mut srv) = self.server {
             let _ = srv
-                .write_message(&json!({
-                    "jsonrpc": "2.0",
-                    "id": rpc_id,
-                    "result": result,
-                }))
+                .write_answer_message(
+                    &req_id,
+                    &json!({
+                        "jsonrpc": "2.0",
+                        "id": rpc_id,
+                        "result": result,
+                    }),
+                )
                 .await;
         }
     }
@@ -2273,19 +2524,17 @@ impl CodexAppServerActor {
             .and_then(|t| t.tool_output_buffers.remove(id))
     }
 
-    async fn handle_unexpected_eof(&mut self) {
+    async fn handle_unexpected_eof(&mut self, exit_reason: Option<String>) {
         let Some(mut srv) = self.server.take() else {
             return;
         };
-        drop(srv.stdin);
-        let status = match tokio::time::timeout(GRACEFUL_EXIT_TIMEOUT, srv.child.wait()).await {
-            Ok(res) => res.ok(),
-            Err(_) => {
-                kill_process_group(&mut srv.child).await;
-                srv.child.wait().await.ok()
-            }
-        };
-        let detail = srv.stderr_tail.snapshot();
+        if !srv.transport.is_relayed() {
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        let detail = srv.transport.stderr_snapshot();
+        if !srv.transport.is_relayed() {
+            let _ = srv.transport.kill().await;
+        }
 
         self.cancel_deadline = None;
         self.bg_work.clear();
@@ -2297,13 +2546,12 @@ impl CodexAppServerActor {
         }
 
         if self.active_turn.take().is_some() {
-            let message = if detail.is_empty() {
-                format!(
-                    "codex app-server exited unexpectedly (status: {:?})",
-                    status.and_then(|s| s.code())
-                )
-            } else {
+            let message = if !detail.is_empty() {
                 format!("codex app-server exited unexpectedly: {detail}")
+            } else if let Some(ref reason) = exit_reason {
+                format!("codex app-server exited unexpectedly ({reason})")
+            } else {
+                "codex app-server exited unexpectedly".to_string()
             };
             self.emit(AgentEvent::Error { message }).await;
             self.emit(AgentEvent::TurnEnded {
@@ -2318,7 +2566,7 @@ impl CodexAppServerActor {
         } else {
             tracing::info!(
                 session_id = %self.session_id,
-                status = ?status,
+                reason = ?exit_reason,
                 "idle codex app-server exited; will respawn on next prompt"
             );
         }
@@ -2344,14 +2592,39 @@ impl CodexAppServerActor {
         }
     }
 
-    async fn terminate_server(mut srv: RunningServer) {
-        // Close stdin first so `codex app-server` can exit cleanly on EOF.
-        drop(srv.stdin);
-        let exited = tokio::time::timeout(GRACEFUL_EXIT_TIMEOUT, srv.child.wait()).await;
-        if exited.is_err() {
-            kill_process_group(&mut srv.child).await;
-            let _ = srv.child.wait().await;
+    async fn detach_server(&mut self) {
+        self.checkpoint_daemon().await;
+        self.bg_work.clear();
+        if let Some(mut srv) = self.server.take() {
+            let _ = srv.transport.detach().await;
         }
+    }
+
+    async fn checkpoint_daemon(&self) {
+        if let Some(ref srv) = self.server {
+            if srv.transport.is_relayed() {
+                let _ = srv
+                    .transport
+                    .checkpoint(
+                        self.seq,
+                        self.thread_id.as_deref(),
+                        self.current_model_spec.as_deref(),
+                    )
+                    .await;
+            }
+        }
+    }
+
+    async fn terminate_server(mut srv: RunningServer) {
+        if let AgentTransport::Direct(ref mut h) = srv.transport {
+            // Close stdin first so `codex app-server` can exit cleanly on EOF.
+            h.close_stdin();
+            let _ = tokio::time::timeout(Duration::from_millis(250), async {
+                while h.next_line().await.is_some() {}
+            })
+            .await;
+        }
+        let _ = srv.transport.kill().await;
     }
 
     fn redact(&self, mut text: String) -> String {
@@ -2397,6 +2670,7 @@ impl CodexAppServerActor {
                 event,
             })
             .await;
+        self.checkpoint_daemon().await;
     }
 
     async fn send_update(
@@ -2416,12 +2690,19 @@ impl CodexAppServerActor {
                 current_model_id,
             })
             .await;
+        self.checkpoint_daemon().await;
     }
 }
 
-async fn recv_server_line(server: &mut Option<RunningServer>) -> Option<Option<String>> {
+enum TurnStartOutcome {
+    Continue,
+    Killed,
+    Detached,
+}
+
+async fn recv_server_line(server: &mut Option<RunningServer>) -> Option<Result<String, String>> {
     match server {
-        Some(srv) => srv.line_rx.recv().await,
+        Some(srv) => srv.transport.next_line().await,
         None => std::future::pending().await,
     }
 }
@@ -4647,6 +4928,8 @@ log({"event": "exit"})
             sandbox: None,
             idle_release_timeout: DEFAULT_IDLE_RELEASE_TIMEOUT,
             cancel_escalation_timeout: DEFAULT_CANCEL_ESCALATION_TIMEOUT,
+            agent_daemon: None,
+            reattach_snapshot: None,
             outbound,
             ended: Arc::new(AtomicBool::new(false)),
             server: None,
@@ -6459,5 +6742,142 @@ log({"event": "exit"})
             matches!(m, MachineToHub::AgentSessionExited { .. })
         })
         .await;
+    }
+
+    #[tokio::test]
+    async fn reattach_snapshot_seeds_active_turn_for_mid_turn_deltas_and_approvals() {
+        let make_meta = || crate::agent_transport::AgentRelayMeta {
+            session_id: "codex-reattach-1".to_string(),
+            incarnation_id: "inc-1".to_string(),
+            agent_kind: "codex_app_server".to_string(),
+            cwd: "/tmp".to_string(),
+            argv: vec!["codex".to_string(), "app-server".to_string()],
+            auto_run: false,
+            acp_session_id: Some("thr-1".to_string()),
+            current_model_id: None,
+            linked_terminal_id: None,
+            pid: Some(12345),
+            pgid: Some(12345),
+            last_hub_seq: 4,
+            max_client_rpc_id: 2,
+            initialize_response: None,
+            session_start_response: None,
+            exited: None,
+            detached_at_ms: None,
+            created_at_ms: 0,
+            last_spool_seq: 0,
+            acked_spool_seq: 0,
+            exited_at_ms: None,
+            pending_requests: Vec::new(),
+            answered_request_ids: Vec::new(),
+        };
+
+        // 1. Idle reattach keeps active_turn = None.
+        let (tx1, _rx1) = mpsc::channel(32);
+        let mut idle_actor =
+            make_test_actor("codex-reattach-1", Some("thr-1"), false, HashMap::new(), tx1);
+        assert!(idle_actor
+            .apply_reattach_snapshot(ReattachSnapshot {
+                meta: make_meta(),
+                replayed_lines: Vec::new(),
+                pending_requests: Vec::new(),
+                stderr_tail: String::new(),
+            })
+            .await
+            .is_none());
+        assert!(idle_actor.active_turn.is_none());
+
+        // 2. Mid-turn reattach seeds active_turn so replayed deltas deduplicate item/completed
+        //    and answering a restored approval returns status to Working (not Idle).
+        let (tx2, mut rx2) = mpsc::channel(64);
+        let mut mid_actor =
+            make_test_actor("codex-reattach-1", Some("thr-1"), false, HashMap::new(), tx2);
+        let delta_line = json!({
+            "jsonrpc": "2.0",
+            "method": "item/agentMessage/delta",
+            "params": { "threadId": "thr-1", "itemId": "msg-1", "delta": "hello from replay" }
+        })
+        .to_string();
+        let approval_req = json!({
+            "jsonrpc": "2.0",
+            "id": 42,
+            "method": "item/commandExecution/requestApproval",
+            "params": { "threadId": "thr-1", "command": "ls" }
+        });
+        assert!(mid_actor
+            .apply_reattach_snapshot(ReattachSnapshot {
+                meta: make_meta(),
+                replayed_lines: vec![delta_line],
+                pending_requests: vec![approval_req],
+                stderr_tail: String::new(),
+            })
+            .await
+            .is_none());
+        assert!(mid_actor.active_turn.is_some());
+        assert!(mid_actor
+            .active_turn
+            .as_ref()
+            .unwrap()
+            .streamed_agent_message_ids
+            .contains("msg-1"));
+        assert!(mid_actor.pending_approvals.contains_key("42"));
+
+        // Drain replay messages (delta + Asked).
+        let mut drained = Vec::new();
+        while let Ok(m) = rx2.try_recv() {
+            drained.push(m);
+        }
+        assert!(drained.iter().any(|m| matches!(
+            m,
+            MachineToHub::AgentSessionUpdate {
+                status: Some(AgentSessionStatus::Asked),
+                ..
+            }
+        )));
+
+        // Answering restored approval MUST transition status to Working (not Idle).
+        mid_actor
+            .handle_answer("42".to_string(), Some("accept".to_string()), None)
+            .await;
+        let mut ans_msgs = Vec::new();
+        while let Ok(m) = rx2.try_recv() {
+            ans_msgs.push(m);
+        }
+        assert!(
+            ans_msgs.iter().any(|m| matches!(
+                m,
+                MachineToHub::AgentSessionUpdate {
+                    status: Some(AgentSessionStatus::Working),
+                    ..
+                }
+            )),
+            "answering restored Codex approval mid-turn must transition to Working: {ans_msgs:?}"
+        );
+
+        // Subsequent item/completed for msg-1 MUST NOT emit a duplicate AgentMessageChunk!
+        let completed_line = json!({
+            "jsonrpc": "2.0",
+            "method": "item/completed",
+            "params": {
+                "threadId": "thr-1",
+                "item": { "id": "msg-1", "type": "agentMessage", "text": "hello from replay" }
+            }
+        })
+        .to_string();
+        mid_actor.handle_line(&completed_line).await;
+        let mut comp_msgs = Vec::new();
+        while let Ok(m) = rx2.try_recv() {
+            comp_msgs.push(m);
+        }
+        assert!(
+            !comp_msgs.iter().any(|m| matches!(
+                m,
+                MachineToHub::AgentSessionEvent {
+                    event: AgentEvent::AgentMessageChunk { .. },
+                    ..
+                }
+            )),
+            "item/completed must not duplicate already-streamed replayed delta: {comp_msgs:?}"
+        );
     }
 }

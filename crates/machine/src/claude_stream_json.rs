@@ -19,15 +19,13 @@ use offdesk_protocol::{
     AgentEvent, AgentQuestionOption, AgentSessionStatus, HeadlessSandboxConfig, MachineToHub,
 };
 use serde_json::{json, Value};
-use tokio::io::{AsyncWriteExt, BufReader};
-use tokio::process::{Child, ChildStdin};
 use tokio::sync::{mpsc, OwnedSemaphorePermit};
 use tokio::time::Instant;
 
 use crate::acp::SessionCommand;
-use crate::agent_io::{
-    configure_process_group, kill_process_group, read_bounded_ndjson_line, send_sigint_group,
-    BoundedLine, StderrRingBuffer, MAX_NDJSON_LINE_BYTES,
+use crate::agent_io::configure_process_group;
+use crate::agent_transport::{
+    AgentDaemonClient, AgentSpawnSpec, AgentTransport, ReattachSnapshot, RelayedAgentHandle,
 };
 use crate::headless_agent::{spawn_error_message, HeadlessSessionHandle};
 
@@ -39,17 +37,6 @@ pub const DEFAULT_IDLE_RELEASE_TIMEOUT: Duration = Duration::from_secs(15 * 60);
 /// Grace window to wait after sending a `control_request` `interrupt` (and again
 /// after sending `SIGINT`) before force-killing an unresponsive child process.
 const DEFAULT_INTERRUPT_GRACE: Duration = Duration::from_secs(3);
-
-/// Maximum time to wait for a child process to exit cleanly after closing stdin
-/// during idle auto-release before escalating to `kill_process_group()`.
-const IDLE_SHUTDOWN_GRACE: Duration = Duration::from_secs(2);
-
-/// Maximum time to wait for `stderr` to drain after child exit so a grandchild
-/// process holding the stderr pipe open can never hang `handle_child_eof`.
-const STDERR_DRAIN_TIMEOUT: Duration = Duration::from_secs(2);
-
-/// Maximum single stderr line length read before draining to the next newline.
-const MAX_STDERR_LINE_BYTES: usize = 256 * 1024;
 
 const TOOL_CONTENT_CAP: usize = 8 * 1024;
 const PERMISSION_INPUT_SUMMARY_CAP: usize = 240;
@@ -95,7 +82,7 @@ a shareable/public link.";
 /// Spawn a persistent bidirectional `claude stream-json` session actor.
 ///
 /// Returns the exact same `HeadlessSessionHandle` used by `AcpManager`.
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, dead_code)]
 pub fn spawn_claude_stream_json_session(
     session_id: String,
     binary: String,
@@ -109,7 +96,38 @@ pub fn spawn_claude_stream_json_session(
     sandbox: Option<HeadlessSandboxConfig>,
     outbound: mpsc::Sender<MachineToHub>,
 ) -> HeadlessSessionHandle {
-    spawn_claude_stream_json_session_with_timeouts(
+    spawn_claude_stream_json_session_with_daemon(
+        session_id,
+        binary,
+        cwd,
+        auto_run,
+        resume_session_id,
+        requested_model_id,
+        initial_seq,
+        env_vars,
+        system_prompt_extra,
+        sandbox,
+        None,
+        outbound,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn spawn_claude_stream_json_session_with_daemon(
+    session_id: String,
+    binary: String,
+    cwd: String,
+    auto_run: bool,
+    resume_session_id: Option<String>,
+    requested_model_id: Option<String>,
+    initial_seq: u64,
+    env_vars: HashMap<String, String>,
+    system_prompt_extra: Option<String>,
+    sandbox: Option<HeadlessSandboxConfig>,
+    agent_daemon: Option<AgentDaemonClient>,
+    outbound: mpsc::Sender<MachineToHub>,
+) -> HeadlessSessionHandle {
+    spawn_claude_stream_json_session_inner(
         session_id,
         binary,
         cwd,
@@ -122,10 +140,54 @@ pub fn spawn_claude_stream_json_session(
         sandbox,
         DEFAULT_IDLE_RELEASE_TIMEOUT,
         DEFAULT_INTERRUPT_GRACE,
+        agent_daemon,
+        None,
+        None,
         outbound,
     )
 }
 
+/// Reattach to an existing `claude stream-json` session managed by `agent-daemon`.
+pub(crate) fn reattach_claude_stream_json_session(
+    handle: RelayedAgentHandle,
+    snapshot: ReattachSnapshot,
+    agent_daemon: AgentDaemonClient,
+    outbound: mpsc::Sender<MachineToHub>,
+) -> HeadlessSessionHandle {
+    let meta = &snapshot.meta;
+    let binary = meta
+        .argv
+        .first()
+        .cloned()
+        .unwrap_or_else(|| "claude".to_string());
+    let mut env_vars = HashMap::new();
+    if let Some(ref tid) = meta.linked_terminal_id {
+        env_vars.insert("OFFDESK_TERMINAL_ID".to_string(), tid.clone());
+        env_vars.insert("OFFDESK_SESSION".to_string(), tid.clone());
+    }
+    spawn_claude_stream_json_session_inner(
+        meta.session_id.clone(),
+        binary,
+        meta.cwd.clone(),
+        meta.auto_run,
+        meta.acp_session_id.clone(),
+        meta.current_model_id.clone(),
+        meta.last_hub_seq,
+        env_vars,
+        None,
+        None,
+        DEFAULT_IDLE_RELEASE_TIMEOUT,
+        DEFAULT_INTERRUPT_GRACE,
+        Some(agent_daemon),
+        Some(LiveProcess {
+            transport: AgentTransport::Relayed(handle),
+        }),
+        Some(snapshot),
+        outbound,
+    )
+}
+
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn spawn_claude_stream_json_session_with_timeouts(
     session_id: String,
@@ -140,6 +202,45 @@ pub(crate) fn spawn_claude_stream_json_session_with_timeouts(
     sandbox: Option<HeadlessSandboxConfig>,
     idle_release_timeout: Duration,
     interrupt_grace: Duration,
+    outbound: mpsc::Sender<MachineToHub>,
+) -> HeadlessSessionHandle {
+    spawn_claude_stream_json_session_inner(
+        session_id,
+        binary,
+        cwd,
+        auto_run,
+        resume_session_id,
+        requested_model_id,
+        initial_seq,
+        env_vars,
+        system_prompt_extra,
+        sandbox,
+        idle_release_timeout,
+        interrupt_grace,
+        None,
+        None,
+        None,
+        outbound,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn spawn_claude_stream_json_session_inner(
+    session_id: String,
+    binary: String,
+    cwd: String,
+    auto_run: bool,
+    resume_session_id: Option<String>,
+    requested_model_id: Option<String>,
+    initial_seq: u64,
+    env_vars: HashMap<String, String>,
+    system_prompt_extra: Option<String>,
+    sandbox: Option<HeadlessSandboxConfig>,
+    idle_release_timeout: Duration,
+    interrupt_grace: Duration,
+    agent_daemon: Option<AgentDaemonClient>,
+    live: Option<LiveProcess>,
+    reattach_snapshot: Option<ReattachSnapshot>,
     outbound: mpsc::Sender<MachineToHub>,
 ) -> HeadlessSessionHandle {
     let (cmd_tx, cmd_rx) = mpsc::channel::<SessionCommand>(64);
@@ -158,9 +259,11 @@ pub(crate) fn spawn_claude_stream_json_session_with_timeouts(
         sandbox,
         idle_release_timeout,
         interrupt_grace,
+        agent_daemon,
+        reattach_snapshot,
         outbound,
         ended: ended.clone(),
-        live: None,
+        live,
         active_turn: false,
         active_turn_permit: None,
         pending_permissions: HashMap::new(),
@@ -183,11 +286,7 @@ pub(crate) fn spawn_claude_stream_json_session_with_timeouts(
 }
 
 struct LiveProcess {
-    child: Child,
-    stdin: ChildStdin,
-    line_rx: mpsc::Receiver<Option<String>>,
-    stderr_ring: StderrRingBuffer,
-    stderr_task: tokio::task::JoinHandle<()>,
+    transport: AgentTransport,
 }
 
 #[derive(Debug, Clone)]
@@ -594,6 +693,8 @@ struct ClaudeStreamJsonActor {
     sandbox: Option<HeadlessSandboxConfig>,
     idle_release_timeout: Duration,
     interrupt_grace: Duration,
+    agent_daemon: Option<AgentDaemonClient>,
+    reattach_snapshot: Option<ReattachSnapshot>,
     outbound: mpsc::Sender<MachineToHub>,
     ended: Arc<AtomicBool>,
     live: Option<LiveProcess>,
@@ -615,14 +716,52 @@ struct ClaudeStreamJsonActor {
 }
 
 impl ClaudeStreamJsonActor {
+    async fn apply_reattach_snapshot(&mut self, snapshot: ReattachSnapshot) -> Option<String> {
+        for line in &snapshot.replayed_lines {
+            self.handle_stdout_line(line).await;
+        }
+        for req in &snapshot.pending_requests {
+            self.restore_pending_control_request(req);
+        }
+        if !self.pending_permissions.is_empty() {
+            self.active_turn = true;
+            self.idle_deadline = None;
+            self.send_update(Some(AgentSessionStatus::Asked), None, None)
+                .await;
+        }
+        if let Some(exit_reason) = snapshot.meta.exited {
+            return Some(exit_reason);
+        }
+        if !self.active_turn && self.live.is_some() {
+            self.arm_idle_timer();
+        }
+        None
+    }
+
     async fn run(mut self, mut cmd_rx: mpsc::Receiver<SessionCommand>) {
-        // Ready immediately — no cold npx handshake.
-        self.send_update(
-            Some(AgentSessionStatus::Idle),
-            self.cli_session_id.clone(),
-            self.model_id.clone(),
-        )
-        .await;
+        if let Some(snapshot) = self.reattach_snapshot.take() {
+            if let Some(exit_reason) = self.apply_reattach_snapshot(snapshot).await {
+                self.handle_child_eof(Some(exit_reason)).await;
+                self.active_turn_permit = None;
+                self.ended.store(true, Ordering::Release);
+                let _ = self
+                    .outbound
+                    .send(MachineToHub::AgentSessionExited {
+                        session_id: self.session_id.clone(),
+                        reason: "session exited while detached".to_string(),
+                    })
+                    .await;
+                return;
+            }
+        } else {
+            // Ready immediately — no cold npx handshake.
+            self.send_update(
+                Some(AgentSessionStatus::Idle),
+                self.cli_session_id.clone(),
+                self.model_id.clone(),
+            )
+            .await;
+        }
 
         loop {
             let idle_deadline = self.idle_deadline;
@@ -631,6 +770,15 @@ impl ClaudeStreamJsonActor {
             tokio::select! {
                 maybe_cmd = cmd_rx.recv() => {
                     match maybe_cmd {
+                        Some(SessionCommand::Detach) => {
+                            self.checkpoint_daemon().await;
+                            if let Some(mut live) = self.live.take() {
+                                let _ = live.transport.detach().await;
+                            }
+                            self.active_turn_permit = None;
+                            self.ended.store(true, Ordering::Release);
+                            return;
+                        }
                         Some(SessionCommand::Kill) | None => {
                             self.queued_prompts.clear();
                             self.stop_live_process(true).await;
@@ -643,11 +791,14 @@ impl ClaudeStreamJsonActor {
                 }
                 maybe_line = next_live_line(&mut self.live) => {
                     match maybe_line {
-                        Some(Some(line)) => {
+                        Some(Ok(line)) => {
                             self.handle_stdout_line(&line).await;
                         }
-                        Some(None) | None => {
-                            self.handle_child_eof().await;
+                        Some(Err(reason)) => {
+                            self.handle_child_eof(Some(reason)).await;
+                        }
+                        None => {
+                            self.handle_child_eof(None).await;
                         }
                     }
                 }
@@ -719,7 +870,7 @@ impl ClaudeStreamJsonActor {
             } => {
                 self.handle_answer(request_id, option_id, text).await;
             }
-            SessionCommand::Kill => {
+            SessionCommand::Kill | SessionCommand::Detach => {
                 // Handled in the main select loop.
             }
         }
@@ -789,7 +940,7 @@ impl ClaudeStreamJsonActor {
         }
 
         if self.live.is_none() {
-            if let Err(err_msg) = self.spawn_child() {
+            if let Err(err_msg) = self.spawn_child().await {
                 self.active_turn_permit = None;
                 self.current_turn_prompt = None;
                 self.emit(AgentEvent::Error { message: err_msg }).await;
@@ -812,7 +963,7 @@ impl ClaudeStreamJsonActor {
                 "failed to write user prompt to warm claude process ({first_err}); respawning"
             );
             self.stop_live_process(true).await;
-            if let Err(err_msg) = self.spawn_child() {
+            if let Err(err_msg) = self.spawn_child().await {
                 self.active_turn_permit = None;
                 self.current_turn_prompt = None;
                 self.emit(AgentEvent::Error { message: err_msg }).await;
@@ -936,8 +1087,9 @@ impl ClaudeStreamJsonActor {
                 self.pending_permissions.drain().map(|(_, p)| p).collect();
             drained.sort_by(|a, b| a.request_id.cmp(&b.request_id));
             for pending in drained {
+                let req_id = pending.request_id.clone();
                 let resp = build_cancel_control_response(&pending, "User cancelled this request.");
-                let _ = self.write_json_line(&resp).await;
+                let _ = self.write_answer_json_line(&req_id, &resp).await;
                 self.emit(AgentEvent::QuestionResolved {
                     request_id: pending.request_id,
                 })
@@ -965,7 +1117,7 @@ impl ClaudeStreamJsonActor {
             // A second Cancel while already waiting escalates immediately to SIGINT on the process group.
             if !pending_cancel.sent_sigint {
                 if let Some(ref live) = self.live {
-                    send_sigint_group(&live.child);
+                    let _ = live.transport.send_sigint().await;
                 }
                 pending_cancel.sent_sigint = true;
                 pending_cancel.deadline = Instant::now() + self.interrupt_grace;
@@ -1007,7 +1159,7 @@ impl ClaudeStreamJsonActor {
         }
         if !cancel.sent_sigint {
             if let Some(ref live) = self.live {
-                send_sigint_group(&live.child);
+                let _ = live.transport.send_sigint().await;
             }
             cancel.sent_sigint = true;
             cancel.deadline = Instant::now() + self.interrupt_grace;
@@ -1067,7 +1219,10 @@ impl ClaudeStreamJsonActor {
         let response_frame =
             build_answer_control_response(pending, option_id.as_deref(), text.as_deref());
 
-        if let Err(err) = self.write_json_line(&response_frame).await {
+        if let Err(err) = self
+            .write_answer_json_line(&request_id, &response_frame)
+            .await
+        {
             tracing::warn!(
                 session_id = %self.session_id,
                 request_id = %request_id,
@@ -1140,8 +1295,8 @@ impl ClaudeStreamJsonActor {
         }
     }
 
-    async fn handle_child_eof(&mut self) {
-        let Some(live) = self.live.take() else {
+    async fn handle_child_eof(&mut self, exit_reason: Option<String>) {
+        let Some(mut live) = self.live.take() else {
             return;
         };
         self.idle_deadline = None;
@@ -1151,21 +1306,14 @@ impl ClaudeStreamJsonActor {
         self.pending_steer_count = 0;
         self.api_retry_401_count = 0;
 
-        let mut child = live.child;
-        drop(live.stdin);
-        let exit_status = child.wait().await.ok();
-        let mut stderr_task = live.stderr_task;
-        if tokio::time::timeout(STDERR_DRAIN_TIMEOUT, &mut stderr_task)
-            .await
-            .is_err()
-        {
-            tracing::warn!(
-                session_id = %self.session_id,
-                "timed out draining claude stderr after child exit; aborting stderr reader"
-            );
-            stderr_task.abort();
+        // Give stderr a brief moment to flush on Direct transport before snapshotting.
+        if !live.transport.is_relayed() {
+            tokio::time::sleep(Duration::from_millis(25)).await;
         }
-        let stderr_text = live.stderr_ring.snapshot();
+        let stderr_text = live.transport.stderr_snapshot();
+        if !live.transport.is_relayed() {
+            let _ = live.transport.kill().await;
+        }
 
         let had_pending_permissions = !self.pending_permissions.is_empty();
         if had_pending_permissions {
@@ -1208,16 +1356,17 @@ impl ClaudeStreamJsonActor {
                     .await;
                 }
             } else if !self.turn_state.saw_turn_end {
-                let failed = exit_status.map(|s| !s.success()).unwrap_or(true);
+                let clean_zero_exit = exit_reason
+                    .as_deref()
+                    .is_some_and(|r| r.contains("(status 0)"));
+                let failed = !clean_zero_exit;
                 if failed {
-                    let msg = if stderr_text.trim().is_empty() {
-                        format!(
-                            "{} exited with status {:?}",
-                            self.binary,
-                            exit_status.and_then(|s| s.code())
-                        )
-                    } else {
+                    let msg = if !stderr_text.trim().is_empty() {
                         stderr_text.trim().to_string()
+                    } else if let Some(ref reason) = exit_reason {
+                        format!("{} {reason}", self.binary)
+                    } else {
+                        format!("{} exited unexpectedly before turn completion", self.binary)
                     };
                     self.emit(AgentEvent::Error { message: msg }).await;
                 }
@@ -1590,7 +1739,7 @@ impl ClaudeStreamJsonActor {
                     tool_use_id.as_deref(),
                     input,
                 );
-                let _ = self.write_json_line(&resp).await;
+                let _ = self.write_answer_json_line(request_id, &resp).await;
                 return;
             }
 
@@ -1754,65 +1903,128 @@ impl ClaudeStreamJsonActor {
         }
     }
 
-    fn spawn_child(&mut self) -> Result<(), String> {
+    fn restore_pending_control_request(&mut self, value: &Value) {
+        if value.get("type").and_then(Value::as_str) != Some("control_request") {
+            return;
+        }
+        let Some(request_id) = value.get("request_id").and_then(Value::as_str) else {
+            return;
+        };
+        if self.pending_permissions.contains_key(request_id) {
+            return;
+        }
+        let Some(request) = value.get("request") else {
+            return;
+        };
+        let subtype = request
+            .get("subtype")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        let kind = match subtype {
+            "can_use_tool" => {
+                let tool_name = request
+                    .get("tool_name")
+                    .and_then(Value::as_str)
+                    .unwrap_or("Tool")
+                    .to_string();
+                let tool_use_id = request
+                    .get("tool_use_id")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string);
+                let input = request
+                    .get("input")
+                    .filter(|v| v.is_object())
+                    .cloned()
+                    .unwrap_or_else(|| json!({}));
+                let ask_questions = if tool_name == "AskUserQuestion" {
+                    format_ask_user_question_prompt(&input).2
+                } else {
+                    None
+                };
+                PendingControlKind::CanUseTool {
+                    tool_name,
+                    tool_use_id,
+                    input,
+                    ask_questions,
+                }
+            }
+            "elicitation" => PendingControlKind::Elicitation,
+            "request_user_dialog" => PendingControlKind::UserDialog,
+            _ => return,
+        };
+        self.idle_deadline = None;
+        self.pending_permissions.insert(
+            request_id.to_string(),
+            PendingPermission {
+                request_id: request_id.to_string(),
+                kind,
+            },
+        );
+    }
+
+    fn uses_bwrap(&self) -> bool {
+        self.sandbox.as_ref().is_some_and(|s| s.use_bwrap)
+    }
+
+    fn build_relay_env(&self) -> Vec<(String, String)> {
+        let mut env = Vec::new();
+        env.push(("OFFDESK_BOT_SESSION_ID".to_string(), self.session_id.clone()));
+        let is_read_only = crate::bwrap_sandbox::is_read_only_capability_profile(&self.env_vars);
+        if !self.env_vars.contains_key("PATH") {
+            if let Some(path) = crate::agent_launch::augmented_user_path() {
+                env.push(("PATH".to_string(), path.to_string_lossy().into_owned()));
+            }
+        }
+        for (k, v) in &self.env_vars {
+            if is_read_only && crate::bwrap_sandbox::is_stripped_in_read_only_profile(k) {
+                continue;
+            }
+            if k == "CLAUDECODE" || k == "CLAUDE_CODE_ENTRYPOINT" {
+                continue;
+            }
+            env.push((k.clone(), v.clone()));
+        }
+        env
+    }
+
+    async fn spawn_child(&mut self) -> Result<(), String> {
+        if let Some(daemon) = self.agent_daemon.clone() {
+            if !self.uses_bwrap() {
+                let mut argv = Vec::with_capacity(16);
+                argv.push(self.binary.clone());
+                argv.extend(self.build_claude_args());
+                let linked_terminal_id = self
+                    .env_vars
+                    .get("OFFDESK_TERMINAL_ID")
+                    .or_else(|| self.env_vars.get("OFFDESK_SESSION"))
+                    .cloned();
+                let spec = AgentSpawnSpec {
+                    session_id: self.session_id.clone(),
+                    agent_kind: "claude_stream_json".to_string(),
+                    cwd: self.cwd.clone(),
+                    argv,
+                    env: self.build_relay_env(),
+                    auto_run: self.auto_run,
+                    acp_session_id: self.cli_session_id.clone(),
+                    current_model_id: self.model_id.clone(),
+                    linked_terminal_id,
+                    last_hub_seq: self.seq,
+                };
+                let (handle, _snapshot, _reattached) = daemon.spawn_or_attach(spec, 0).await?;
+                self.live = Some(LiveProcess {
+                    transport: AgentTransport::Relayed(handle),
+                });
+                return Ok(());
+            }
+        }
+
         let mut cmd = self.build_command()?;
-        let mut child = cmd
+        let child = cmd
             .spawn()
             .map_err(|err| spawn_error_message(&self.binary, &self.cwd, &err))?;
-
-        let stdin = child.stdin.take().expect("stdin was piped");
-        let stdout = child.stdout.take().expect("stdout was piped");
-        let stderr = child.stderr.take().expect("stderr was piped");
-
-        let (line_tx, line_rx) = mpsc::channel::<Option<String>>(256);
-        let sid_for_stdout = self.session_id.clone();
-        tokio::spawn(async move {
-            let mut reader = BufReader::new(stdout);
-            loop {
-                match read_bounded_ndjson_line(&mut reader, MAX_NDJSON_LINE_BYTES).await {
-                    Ok(BoundedLine::Line(line)) => {
-                        if line_tx.send(Some(line)).await.is_err() {
-                            return;
-                        }
-                    }
-                    Ok(BoundedLine::Oversized { dropped_bytes }) => {
-                        tracing::warn!(
-                            session_id = %sid_for_stdout,
-                            dropped_bytes,
-                            "dropped oversized claude stream-json stdout line"
-                        );
-                    }
-                    Ok(BoundedLine::Eof) | Err(_) => break,
-                }
-            }
-            let _ = line_tx.send(None).await;
-        });
-
-        let stderr_ring = StderrRingBuffer::default();
-        let ring_writer = stderr_ring.clone();
-        let stderr_task = tokio::spawn(async move {
-            let mut reader = BufReader::new(stderr);
-            loop {
-                match read_bounded_ndjson_line(&mut reader, MAX_STDERR_LINE_BYTES).await {
-                    Ok(BoundedLine::Line(line)) => {
-                        ring_writer.push_line(&line);
-                    }
-                    Ok(BoundedLine::Oversized { dropped_bytes }) => {
-                        ring_writer
-                            .push_line(&format!("[stderr line truncated: {dropped_bytes} bytes]"));
-                    }
-                    Ok(BoundedLine::Eof) | Err(_) => break,
-                }
-            }
-        });
-
-        self.live = Some(LiveProcess {
-            child,
-            stdin,
-            line_rx,
-            stderr_ring,
-            stderr_task,
-        });
+        let transport = AgentTransport::from_direct_child(child)?;
+        self.live = Some(LiveProcess { transport });
         Ok(())
     }
 
@@ -1942,14 +2154,39 @@ impl ClaudeStreamJsonActor {
         let Some(live) = self.live.as_mut() else {
             return Err("claude process is not running".to_string());
         };
-        let mut line = serde_json::to_vec(value).map_err(|e| e.to_string())?;
-        line.push(b'\n');
-        live.stdin
-            .write_all(&line)
-            .await
-            .map_err(|e| e.to_string())?;
-        live.stdin.flush().await.map_err(|e| e.to_string())?;
-        Ok(())
+        let line = serde_json::to_vec(value).map_err(|e| e.to_string())?;
+        live.transport.write_line(&line).await
+    }
+
+    async fn write_answer_json_line(
+        &mut self,
+        request_id: &str,
+        value: &Value,
+    ) -> Result<(), String> {
+        let Some(live) = self.live.as_mut() else {
+            return Err("claude process is not running".to_string());
+        };
+        let line = serde_json::to_vec(value).map_err(|e| e.to_string())?;
+        if live.transport.is_relayed() {
+            live.transport.write_answer_line(request_id, &line).await
+        } else {
+            live.transport.write_line(&line).await
+        }
+    }
+
+    async fn checkpoint_daemon(&self) {
+        if let Some(ref live) = self.live {
+            if live.transport.is_relayed() {
+                let _ = live
+                    .transport
+                    .checkpoint(
+                        self.seq,
+                        self.cli_session_id.as_deref(),
+                        self.model_id.as_deref(),
+                    )
+                    .await;
+            }
+        }
     }
 
     async fn stop_live_process(&mut self, force_kill: bool) {
@@ -1959,22 +2196,17 @@ impl ClaudeStreamJsonActor {
         let Some(mut live) = self.live.take() else {
             return;
         };
-        // Closing stdin signals a clean EOF to Claude Code.
-        drop(live.stdin);
-
-        if force_kill {
-            kill_process_group(&mut live.child).await;
-            let _ = live.child.wait().await;
-        } else {
-            match tokio::time::timeout(IDLE_SHUTDOWN_GRACE, live.child.wait()).await {
-                Ok(_) => {}
-                Err(_) => {
-                    kill_process_group(&mut live.child).await;
-                    let _ = live.child.wait().await;
-                }
+        if !force_kill {
+            if let AgentTransport::Direct(ref mut h) = live.transport {
+                // Closing stdin signals a clean EOF to Claude Code before escalating to SIGKILL.
+                h.close_stdin();
+                let _ = tokio::time::timeout(Duration::from_secs(2), async {
+                    while h.next_line().await.is_some() {}
+                })
+                .await;
             }
         }
-        live.stderr_task.abort();
+        let _ = live.transport.kill().await;
     }
 
     fn arm_idle_timer(&mut self) {
@@ -2046,6 +2278,7 @@ impl ClaudeStreamJsonActor {
                 event,
             })
             .await;
+        self.checkpoint_daemon().await;
     }
 
     async fn send_update(
@@ -2065,12 +2298,13 @@ impl ClaudeStreamJsonActor {
                 current_model_id,
             })
             .await;
+        self.checkpoint_daemon().await;
     }
 }
 
-async fn next_live_line(live: &mut Option<LiveProcess>) -> Option<Option<String>> {
+async fn next_live_line(live: &mut Option<LiveProcess>) -> Option<Result<String, String>> {
     match live.as_mut() {
-        Some(proc) => proc.line_rx.recv().await,
+        Some(proc) => proc.transport.next_line().await,
         None => std::future::pending().await,
     }
 }
@@ -4294,6 +4528,8 @@ log({"event": "eof_exit"})
             sandbox: None,
             idle_release_timeout: DEFAULT_IDLE_RELEASE_TIMEOUT,
             interrupt_grace: DEFAULT_INTERRUPT_GRACE,
+            agent_daemon: None,
+            reattach_snapshot: None,
             outbound: tx,
             ended: Arc::new(AtomicBool::new(false)),
             live: None,
@@ -5753,5 +5989,100 @@ log({"event": "eof_exit"})
             e,
             AgentEvent::Error { message } if message.contains("rate limit exceeded") && message.contains("retry later")
         )));
+    }
+
+    #[tokio::test]
+    async fn reattach_snapshot_preserves_idle_vs_pending_permission_turn_state() {
+        let make_meta = || crate::agent_transport::AgentRelayMeta {
+            session_id: "claude-reattach-1".to_string(),
+            incarnation_id: "inc-1".to_string(),
+            agent_kind: "claude_stream_json".to_string(),
+            cwd: "/tmp".to_string(),
+            argv: vec!["claude".to_string()],
+            auto_run: false,
+            acp_session_id: Some("cli-1".to_string()),
+            current_model_id: Some("sonnet".to_string()),
+            linked_terminal_id: None,
+            pid: Some(12345),
+            pgid: Some(12345),
+            last_hub_seq: 5,
+            max_client_rpc_id: 0,
+            initialize_response: None,
+            session_start_response: None,
+            exited: None,
+            detached_at_ms: None,
+            created_at_ms: 0,
+            last_spool_seq: 0,
+            acked_spool_seq: 0,
+            exited_at_ms: None,
+            pending_requests: Vec::new(),
+            answered_request_ids: Vec::new(),
+        };
+
+        // 1. Idle reattach: empty replayed_lines & pending_requests -> active_turn MUST stay false!
+        let (mut idle_actor, _rx1) = make_unit_actor(
+            "claude-reattach-1",
+            false,
+            Some("cli-1"),
+            Some("sonnet"),
+            HashMap::new(),
+            None,
+        );
+        let exited = idle_actor
+            .apply_reattach_snapshot(ReattachSnapshot {
+                meta: make_meta(),
+                replayed_lines: Vec::new(),
+                pending_requests: Vec::new(),
+                stderr_tail: String::new(),
+            })
+            .await;
+        assert!(exited.is_none());
+        assert!(
+            !idle_actor.active_turn,
+            "idle recovered Claude session must NOT set active_turn=true"
+        );
+        assert!(idle_actor.pending_permissions.is_empty());
+
+        // 2. Pending permission reattach: active_turn MUST be true and status Asked emitted.
+        let (mut asked_actor, mut rx2) = make_unit_actor(
+            "claude-reattach-1",
+            false,
+            Some("cli-1"),
+            Some("sonnet"),
+            HashMap::new(),
+            None,
+        );
+        let perm_req = json!({
+            "type": "control_request",
+            "request_id": "req-perm-9",
+            "request": {
+                "subtype": "can_use_tool",
+                "tool_name": "Bash",
+                "tool_use_id": "tu-9",
+                "input": { "command": "ls" }
+            }
+        });
+        let exited = asked_actor
+            .apply_reattach_snapshot(ReattachSnapshot {
+                meta: make_meta(),
+                replayed_lines: Vec::new(),
+                pending_requests: vec![perm_req],
+                stderr_tail: String::new(),
+            })
+            .await;
+        assert!(exited.is_none());
+        assert!(
+            asked_actor.active_turn,
+            "pending permission on reattach must mark active_turn=true"
+        );
+        assert!(asked_actor.pending_permissions.contains_key("req-perm-9"));
+        assert!(asked_actor.idle_deadline.is_none());
+        assert!(matches!(
+            rx2.try_recv(),
+            Ok(MachineToHub::AgentSessionUpdate {
+                status: Some(AgentSessionStatus::Asked),
+                ..
+            })
+        ));
     }
 }
