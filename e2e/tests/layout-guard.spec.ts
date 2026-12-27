@@ -2845,6 +2845,20 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
           created_at: nowSec - 100,
           updated_at: nowSec - 50,
         },
+        {
+          id: "27cacdca-second",
+          title: "第二份线稿：首页导航改成四个入口",
+          content: "# 第二份线稿\n\n四个入口：消息、任务、产出、电脑。",
+          status: "active",
+          user_id: "u1",
+          project_group: "ODK",
+          source_terminal_id: "term-11",
+          pinned: false,
+          archived: false,
+          tags: [],
+          created_at: nowSec - 300,
+          updated_at: nowSec - 200,
+        },
       ]);
       await hideFeedbackHint(page);
       await page.goto(`${baseUrl}/?token=layout-guard`, { waitUntil: "networkidle" });
@@ -2918,6 +2932,25 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
         await page.keyboard.press("Escape");
         await expect(popover).toHaveCount(0);
       }
+
+      // A second output: now a row of tabs, which alone widens and closes
+      await openOutput(page, "第二份线稿");
+      const tabs = page.getByTestId("unified-content-viewer-bar");
+      await expect(tabs).toBeVisible();
+      await expect(tabs.getByRole("tab")).toHaveCount(2);
+      await expect(page.getByTestId("unified-viewer-expand-toggle")).toBeVisible();
+      await expect(page.getByTestId("unified-viewer-close-all")).toBeVisible();
+      await expect(stage.getByTestId("detail-expand")).toHaveCount(0);
+      await expect(stage.getByTestId("detail-close")).toHaveCount(0);
+      await expect(stage.getByTestId("draft-artifact-stage-title")).toContainText("第二份线稿");
+      await page.waitForTimeout(300);
+      findings.push(...(await auditLayout(page, `${name}/artifact-tabs`)));
+      await shot("tabs");
+      // Closing one leaves a single output, and its one bar
+      await tabs.getByRole("tab").first().click();
+      await page.locator('[data-testid^="unified-viewer-tab-close-"]').first().click();
+      await expect(tabs).toHaveCount(0);
+      await expect(stage.getByTestId("detail-close")).toBeVisible();
 
       await context.close();
       expect(findings).toEqual([]);
