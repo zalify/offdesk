@@ -9,6 +9,7 @@ import {
   typedPromptShape,
   type TerminalTranscriptMessage,
 } from "./terminalTranscriptApi";
+import { mergeTranscriptDelta } from "./usePrecisionTranscripts";
 
 describe("terminalTranscriptApi", () => {
   it("builds transcript URL with encoded ids and optional query params", () => {
@@ -301,5 +302,51 @@ describe("a conversation never shows with a piece missing", () => {
       ],
     );
     expect(seqFallback.map((m) => m.id)).toEqual(["seq-1", "seq-2"]);
+  });
+});
+
+describe("the Hub's event log standing in for the agent's file", () => {
+  const t0 = 1_800_000_000_000;
+  const prompt = "Please review these requests [Attached image: /tmp/requests.jpg]";
+  const fromLog: TerminalTranscriptMessage = { id: "seq-1", role: "user", text: prompt, at_ms: t0 };
+  const fromFile: TerminalTranscriptMessage = { id: "3284:0", role: "user", text: prompt, at_ms: t0 + 1_000 };
+  const ids = (messages: readonly TerminalTranscriptMessage[]) => messages.map((m) => m.id);
+
+  it("shows the first message once when the file appears", () => {
+    expect(ids(mergeTranscriptMessages([fromLog], [fromFile]))).toEqual(["3284:0"]);
+    expect(ids(mergeTranscriptDelta([fromLog], [fromFile]))).toEqual(["3284:0"]);
+    expect(ids(applyTranscriptTail([fromLog], [fromFile]))).toEqual(["3284:0"]);
+  });
+
+  it("shows it once when the Hub's clock is ahead of the machine's", () => {
+    const ahead = { ...fromLog, at_ms: t0 + 5_000 };
+    expect(ids(mergeTranscriptMessages([ahead], [fromFile]))).toEqual(["3284:0"]);
+  });
+
+  it("repairs a copy kept on the device with both", () => {
+    expect(ids(applyTranscriptTail([fromLog, fromFile], [fromFile]))).toEqual(["3284:0"]);
+    expect(ids(mergeTranscriptMessages([fromLog, fromFile], [fromFile]))).toEqual(["3284:0"]);
+  });
+
+  it("doesn't add the log to a conversation read from the file", () => {
+    const read: TerminalTranscriptMessage[] = [
+      fromFile,
+      { id: "9000:0", role: "agent", text: "Done.", at_ms: t0 + 9_000 },
+      { id: "live-tool-1", role: "tool", text: "Read", at_ms: t0 + 9_500 },
+    ];
+    const log: TerminalTranscriptMessage[] = [
+      fromLog,
+      { id: "seq-8", role: "agent", text: "Done.", at_ms: t0 + 8_900 },
+    ];
+    expect(mergeTranscriptMessages(read, log)).toBe(read);
+  });
+
+  it("keeps a message the file doesn't have yet, until it does", () => {
+    const second: TerminalTranscriptMessage = { id: "seq-9", role: "user", text: "And this one", at_ms: t0 + 20_000 };
+    const waiting = mergeTranscriptMessages([fromLog, second], [fromFile]);
+    expect(ids(waiting)).toEqual(["3284:0", "seq-9"]);
+    expect(
+      ids(mergeTranscriptMessages(waiting, [{ ...second, id: "12000:0", at_ms: t0 + 21_000 }])),
+    ).toEqual(["3284:0", "12000:0"]);
   });
 });

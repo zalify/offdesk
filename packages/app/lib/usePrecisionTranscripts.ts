@@ -46,6 +46,7 @@ import {
   shouldPruneLiveMessage,
   shouldPruneOptimisticMessage,
   typedPromptShape,
+  withoutEventLogCopies,
   type SwarmMemberInfo,
   type TerminalTranscriptMessage,
   type TerminalTranscriptQuestion,
@@ -139,6 +140,17 @@ export function mergeTranscriptDelta(
   incoming: readonly TerminalTranscriptMessage[],
   reset = false,
   maxMessages = MAX_TRANSCRIPT_MESSAGES,
+): TerminalTranscriptMessage[] {
+  return withoutEventLogCopies(
+    mergeDeltaById(existing, incoming, reset, maxMessages),
+  );
+}
+
+function mergeDeltaById(
+  existing: readonly TerminalTranscriptMessage[],
+  incoming: readonly TerminalTranscriptMessage[],
+  reset: boolean,
+  maxMessages: number,
 ): TerminalTranscriptMessage[] {
   if (reset) {
     const deduped: TerminalTranscriptMessage[] = [];

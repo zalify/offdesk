@@ -247,6 +247,48 @@ function findLastOffsetId(
   return null;
 }
 
+/** From the Hub's own event log (`seq-3`), not from the agent's file (`3284:0`). */
+function isEventLogId(id: string): boolean {
+  return id.startsWith("seq-");
+}
+
+/** How far the Hub's clock and the machine's may differ for the same message. */
+const EVENT_LOG_CLOCK_SKEW_MS = 60_000;
+
+/**
+ * Until a structured session's file exists, the Hub answers from its event log, and the
+ * same messages come again under other ids once it does. So next to messages from the
+ * file (in `messages` or `others`), those from the log go, except the ones the file
+ * doesn't have yet (newer than all of it and not the same text), which follow it.
+ */
+export function withoutEventLogCopies(
+  messages: TerminalTranscriptMessage[],
+  others: readonly TerminalTranscriptMessage[] = [],
+): TerminalTranscriptMessage[] {
+  if (!messages.some((m) => isEventLogId(m.id))) return messages;
+  const fromFile = [...messages, ...others].filter((m) => parseOffsetId(m.id));
+  if (fromFile.length === 0) return messages;
+  const readUpTo = Math.max(0, ...fromFile.map((m) => m.at_ms ?? 0));
+  const waiting = messages.filter((m) => {
+    if (!isEventLogId(m.id)) return false;
+    const at = m.at_ms;
+    if (at === undefined || at === null || at <= readUpTo) return false;
+    const text = typedPromptShape(m.text);
+    return !fromFile.some(
+      (f) =>
+        f.role === m.role &&
+        at - (f.at_ms ?? 0) < EVENT_LOG_CLOCK_SKEW_MS &&
+        typedPromptShape(f.text).startsWith(text),
+    );
+  });
+  const next = messages.filter((m) => !isEventLogId(m.id));
+  const lastFromFile = next.map((m) => parseOffsetId(m.id) !== null).lastIndexOf(true);
+  next.splice(lastFromFile + 1, 0, ...waiting);
+  return next.length === messages.length && next.every((m, i) => m === messages[i])
+    ? messages
+    : next;
+}
+
 /**
  * Merge newly polled transcript messages into the existing list.
  * - Preserves accumulated earlier history when an overlapping tail window or
@@ -473,6 +515,16 @@ export function mergeTranscriptMessages(
   incoming: TerminalTranscriptMessage[],
   maxMessages = 400,
 ): TerminalTranscriptMessage[] {
+  return withoutEventLogCopies(
+    mergeById(existing, withoutEventLogCopies(incoming, existing), maxMessages),
+  );
+}
+
+function mergeById(
+  existing: TerminalTranscriptMessage[],
+  incoming: TerminalTranscriptMessage[],
+  maxMessages: number,
+): TerminalTranscriptMessage[] {
   if (incoming.length === 0) return existing;
   if (existing.length === 0) {
     return incoming.length > maxMessages ? incoming.slice(-maxMessages) : incoming;
@@ -646,9 +698,11 @@ export function applyTranscriptTail(
       !shouldPruneOptimisticMessage(m, confirmed) &&
       !shouldPruneLiveMessage(m, confirmed, newCanonical),
   );
-  const next = opts.reset
-    ? [...older, ...snapshot]
-    : [...older, ...snapshot, ...newer, ...waiting];
+  const next = withoutEventLogCopies(
+    opts.reset
+      ? [...older, ...snapshot]
+      : [...older, ...snapshot, ...newer, ...waiting],
+  );
   if (next.length === existing.length && next.every((m, i) => m.id === existing[i].id && m.text === existing[i].text)) {
     return existing;
   }
