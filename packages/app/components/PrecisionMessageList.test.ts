@@ -203,11 +203,10 @@ describe("PrecisionMessageList", () => {
     return index;
   };
 
-  it("shows what waits, filter chips, the Pinned list-row section in pin order, then unpinned chats by time without duplicates", () => {
+  it("shows what waits, the Pinned list-row section in pin order, then unpinned chats by time without duplicates", () => {
     const html = render();
     const order = [
       "message-waiting-term-beta",
-      "messages-filter-all",
       "message-section-__pinned__",
       "message-section-__pinned__-heading",
       "message-row-term-gamma",
@@ -305,6 +304,18 @@ describe("PrecisionMessageList", () => {
     at(searched, "message-row-term-alpha");
     // A group deleted on another device doesn't leave an empty list behind
     at(render({ filter: "folder:gone" }), "message-row-term-alpha");
+  });
+
+  it("has no row of filters until there is a group, or only the unread are shown", () => {
+    expect(render()).not.toContain('data-testid="messages-filters"');
+    const unread = render({ filter: "unread" });
+    expect(unread).toMatch(/aria-pressed="true"[^>]*data-testid="messages-filter-unread"/);
+    const groups = render({
+      defaultCustomFolders: { folders: [{ id: "vip", name: "VIP" }], assignments: {} },
+    });
+    at(groups, "messages-filter-folder:vip");
+    expect(groups).not.toContain('data-testid="messages-filter-all"');
+    expect(groups).not.toContain('data-testid="messages-filter-unread"');
   });
 
   it("offers the way back from a search or 只看未读 that found nothing", () => {

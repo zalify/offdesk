@@ -1185,12 +1185,15 @@ function Chip({
   testId,
   onClick,
   onOpenActions,
+  clearable = false,
   children,
 }: {
   on: boolean;
   testId: string;
   onClick: () => void;
   onOpenActions?: (at: { x: number; y: number }) => void;
+  /** Tapping it again turns it off, which its × says. */
+  clearable?: boolean;
   children: string;
 }) {
   const touch = usePageFrame().density === "touch";
@@ -1201,7 +1204,7 @@ function Chip({
       data-testid={testId}
       {...press}
       className={cn(
-        "inline-flex shrink-0 items-center justify-center whitespace-nowrap font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+        "inline-flex shrink-0 items-center justify-center gap-1 whitespace-nowrap font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
         touch
           ? "h-9 rounded-[11px] px-3 text-sm @max-[380px]:px-2.5"
           : "h-7 rounded-[9px] px-2.5 text-[12.5px]",
@@ -1210,6 +1213,9 @@ function Chip({
       )}
     >
       {children}
+      {on && clearable ? (
+        <X aria-hidden="true" className={cn("-me-0.5 opacity-60", touch ? "size-3.5" : "size-3")} />
+      ) : null}
     </UnstyledAction>
   );
 }
@@ -1221,21 +1227,27 @@ export interface FilterChip<Id extends string> {
   onOpenActions?: (at: { x: number; y: number }) => void;
 }
 
-/** One row of kinds or states; one of them is on. It scrolls sideways when they don't fit. */
+/**
+ * One row of kinds or states; one of them is on, or with `onClear` none until one is picked.
+ * It scrolls sideways when they don't fit.
+ */
 export function FilterChips<Id extends string>({
   label,
   testId,
   items,
   value,
   onChange,
+  onClear,
 }: {
   /** What they choose between: 类型. */
   label: string;
   /** Prefix: `<testId>-filters`, `<testId>-filter-<id>`. */
   testId: string;
   items: readonly FilterChip<Id>[];
-  value: Id;
+  value: Id | null;
   onChange: (next: Id) => void;
+  /** The one that is on was tapped again: back to everything. */
+  onClear?: () => void;
 }) {
   const touch = usePageFrame().density === "touch";
   return (
@@ -1255,7 +1267,8 @@ export function FilterChips<Id extends string>({
             key={item.id}
             on={item.id === value}
             testId={`${testId}-filter-${item.id}`}
-            onClick={() => onChange(item.id)}
+            clearable={Boolean(onClear)}
+            onClick={() => (onClear && item.id === value ? onClear() : onChange(item.id))}
             onOpenActions={item.onOpenActions}
           >
             {item.label}

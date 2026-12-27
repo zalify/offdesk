@@ -271,9 +271,11 @@ export function PrecisionMessageList({
     );
   };
 
+  // Only the groups they made; 只看未读 comes from the pull-down, and shows here while it is on
   const chips = [
-    { id: "all" as InboxFilter, label: isZh ? "全部" : "All" },
-    { id: "unread" as InboxFilter, label: isZh ? "未读" : "Unread" },
+    ...(filter === "unread"
+      ? [{ id: "unread" as InboxFilter, label: isZh ? "未读" : "Unread" }]
+      : []),
     ...folders.customFolders.folders.map((folder) => ({
       id: folderFilter(folder.id),
       label: folder.name,
@@ -309,13 +311,14 @@ export function PrecisionMessageList({
                   threadLiveActivityById={threadLiveActivityById}
                   onOpen={open}
                 />
-                {all.length > 0 ? (
+                {chips.length > 0 && all.length > 0 ? (
                   <FilterChips
                     testId="messages"
                     label={isZh ? "看哪些对话" : "Which chats"}
                     items={chips}
                     value={filter}
                     onChange={(next) => onFilterChange?.(next)}
+                    onClear={() => onFilterChange?.("all")}
                   />
                 ) : null}
               </>

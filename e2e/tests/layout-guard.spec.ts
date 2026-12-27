@@ -2304,7 +2304,8 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
     await page.getByTestId("message-folder-delete").click();
     await page.getByTestId("message-folder-delete-confirm").click();
     await expect(group).toHaveCount(0);
-    await expect(page.getByTestId("messages-filter-all")).toHaveAttribute("aria-pressed", "true");
+    // It was the only group, so the row goes with it
+    await expect(page.getByTestId("messages-filters")).toHaveCount(0);
     expect(await rows.count()).toBeGreaterThan(3);
 
     // An agent's conversation can be closed there, but the agent itself can't be archived
@@ -2408,6 +2409,18 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
       await shot("open");
       await page.getByTestId("mobile-pulldown-close").tap();
       await expect(tray).toHaveCount(0);
+
+      // 只看未读 is in there, and one tap over the list undoes it
+      const unread = page.getByTestId("messages-filter-unread");
+      await expect(unread).toHaveCount(0);
+      await drag(300, 540);
+      await touch("touchEnd");
+      await page.getByTestId("pulldown-action-unread").tap();
+      await expect(tray).toHaveCount(0);
+      await expect(unread).toHaveAttribute("aria-pressed", "true");
+      await shot("unread");
+      await unread.tap();
+      await expect(unread).toHaveCount(0);
       // Nothing of the pull is left behind
       await expect.poll(() => page.getByTestId("pull-down-content").getAttribute("style")).toBeFalsy();
       await page.getByTestId("message-row-term-3").tap();
@@ -3091,7 +3104,10 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
         await group.click();
         await expect(rows).toHaveCount(2);
         await audit("group");
-        await page.getByTestId("messages-filter-all").click();
+        // Tapped again, everything is back
+        await expect(group).toHaveAttribute("aria-pressed", "true");
+        await group.click();
+        await expect(group).toHaveAttribute("aria-pressed", "false");
         await expect(page.getByTestId("message-row-term-1")).toBeVisible();
 
         // Four pages, the same everywhere; the left column alone holds them on a foldable

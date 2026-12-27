@@ -66,7 +66,7 @@ A page is built from the named parts in `odk-ui/layout.tsx` and `odk-ui/actions.
 | `ListPane` | Only the list's side of that, where the shell itself holds what is open (the chats); `hidden` keeps its scroll and search |
 | `ListHeader` | The one row over the list: avatar (or `onBack`, for a list opened from another), name (or a menu), search, then `ListHeaderAction`s with + last |
 | `ListTitleMenu` | The page's name as a menu, in `ListHeader`'s `title`: which computer, which list |
-| `FilterChips` | One row of kinds, states or the person's own groups, one of them on; a group has its actions behind a long press or right click |
+| `FilterChips` | One row of kinds, states or the person's own groups, one of them on (with `onClear` none until one is picked, and tapping it again turns it off); a group has its actions behind a long press or right click |
 | `ListPins` | Over the rows, what is kept at hand: `lg` pictures with names, five in a row. Folded it is one row; unfolded it adds `others` and `actions`. Pins are dragged into order |
 | `ListAsks`, `ListAsk`, `ListAskRow`, `ListAsksMore` | Over the rows, what waits for the person: one in full with its answers and an `AgentFigure`, others in a line, the rest behind 还有 N 个. An answer is offered only with what it is about; `openToo` when it is something to look at first |
 | `ListBody`, `ListSectionHeading` | The scrolling part, with those three in `top`; the line over a group, which folds it when it gets `onToggle` |
