@@ -1590,6 +1590,47 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
       }
       await audit("working");
 
+      // Writing while it works: what is at the box's foot stands side by side inside the box,
+      // nothing over anything else, and the model's name is whole
+      const box = page.getByTestId("precision-chat-composer");
+      await box.fill("顺便把搜索页也走一遍");
+      // On a phone the one row becomes a box: it takes its room without covering the latest message
+      await page.waitForTimeout(200);
+      expect(await distanceFromBottom(page)).toBeLessThanOrEqual(1);
+      const field = card.locator('[data-slot="composer-field"]');
+      const fieldBox = (await field.boundingBox())!;
+      const controls: { x: number; right: number; y: number; bottom: number; name: string }[] = [];
+      for (const button of await field.getByRole("button").all()) {
+        const b = await button.boundingBox();
+        if (!b || b.width === 0) continue;
+        controls.push({
+          x: b.x, right: b.x + b.width, y: b.y, bottom: b.y + b.height,
+          name: (await button.getAttribute("data-testid")) ?? (await button.getAttribute("aria-label")) ?? "?",
+        });
+      }
+      expect(controls.length).toBeGreaterThanOrEqual(3);
+      for (const a of controls) {
+        expect(a.x, a.name).toBeGreaterThanOrEqual(fieldBox.x);
+        expect(a.right, a.name).toBeLessThanOrEqual(fieldBox.x + fieldBox.width);
+        for (const b of controls) {
+          if (a === b) continue;
+          const apart = a.right <= b.x + 0.5 || b.right <= a.x + 0.5 || a.bottom <= b.y + 0.5 || b.bottom <= a.y + 0.5;
+          expect(apart, `${a.name} over ${b.name}`).toBe(true);
+        }
+      }
+      const model = field.getByTestId("composer-model-trigger");
+      if (await model.isVisible()) {
+        expect(await model.evaluate((el) => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
+      }
+      // In a narrow box the ones that can be done another way give way
+      const narrow = fieldBox.width < 480;
+      for (const id of ["composer-vault-secret-btn", "coss-composer-mention-btn"]) {
+        const extra = field.getByTestId(id);
+        if ((await extra.count()) > 0) expect(await extra.isVisible(), id).toBe(!narrow);
+      }
+      await audit("working-writing");
+      await box.fill("");
+
       // A step to allow says what it is
       await become({
         status: "waiting",

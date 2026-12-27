@@ -2056,11 +2056,29 @@ export function PrecisionChatPane({
     }
   }, [openBotAsks.length]);
 
+  /** How tall the messages' box was when last looked at, to tell how much the composer took. */
+  const scrollerHeightRef = useRef<number | null>(null);
   const scrollToBottom = useCallback(() => {
     const el = scrollRef.current;
     if (!el) return;
     el.scrollTop = el.scrollHeight;
+    scrollerHeightRef.current = el.clientHeight;
     setShowJumpLatest(false);
+  }, []);
+
+  // The composer grew (the first letter turns a phone's one row into a box, a second line, a
+  // file): it takes that room from the messages. Whoever was reading the latest one keeps it
+  // in view; whoever scrolled up stays where they are.
+  const handleComposerResize = useCallback(() => {
+    const el = scrollRef.current;
+    if (!el) return;
+    const before = scrollerHeightRef.current;
+    scrollerHeightRef.current = el.clientHeight;
+    if (before === null) return;
+    const taken = before - el.clientHeight;
+    if (taken <= 0) return;
+    const wasFromLatest = el.scrollHeight - el.scrollTop - el.clientHeight - taken;
+    if (wasFromLatest <= NEAR_LATEST_PX) el.scrollTop += taken;
   }, []);
 
   const blocks = useMemo(
@@ -3004,6 +3022,7 @@ export function PrecisionChatPane({
     const el = scrollRef.current;
     if (!el) return;
     const distFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+    scrollerHeightRef.current = el.clientHeight;
     setShowJumpLatest(distFromBottom > NEAR_LATEST_PX);
     if (
       el.scrollTop < AUTO_LOAD_EARLIER_SCROLL_TOP_PX &&
@@ -3930,6 +3949,7 @@ export function PrecisionChatPane({
       />
 
       <PrecisionChatComposer
+        onResize={handleComposerResize}
         threadKey={threadKey}
         machineId={machineId}
         displayRef={displayRef}
