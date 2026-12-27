@@ -5,6 +5,7 @@ import type { LocalAgentTaskRecord } from "@offdesk/shared";
 import {
   Button,
   ComposerChoice,
+  ComposerFootChoice,
   ComposerChoiceMore,
   ComposerChoices,
   ComposerStart,
@@ -373,19 +374,16 @@ function PlaceMenu({
     <Menu>
       <MenuTrigger
         render={
-          <Button
-            variant="ghost"
-            size="sm"
+          <ComposerFootChoice
             data-testid="new-chat-place"
             aria-label={isZh ? `在哪做：${cwd}` : `Where: ${cwd}`}
             title={cwd}
-            className="min-w-0 max-w-[140px] shrink"
+            className="max-w-[160px]"
           />
         }
       >
         <Icon aria-hidden="true" />
-        <span className="min-w-0 truncate">{folderName(cwd, isZh)}</span>
-        <ChevronDown aria-hidden="true" className="size-3 opacity-60" />
+        <span className="min-w-0 truncate font-medium text-foreground">{folderName(cwd, isZh)}</span>
       </MenuTrigger>
       <MenuPopup align="start" className="max-h-[min(440px,60dvh)] w-[280px] max-w-[calc(100vw-1rem)]">
         <MenuGroup>

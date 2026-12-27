@@ -27,6 +27,7 @@ describe("PrecisionComposerControls direct attachment button", () => {
     setViewport(true);
     const html = renderToStaticMarkup(
       createElement(PrecisionComposerControls, {
+        part: "tools",
         spec: claudeSpec,
         isZh: true,
         compact: true,
@@ -39,16 +40,37 @@ describe("PrecisionComposerControls direct attachment button", () => {
 
     expect(html).toContain('data-testid="coss-composer-attach-btn"');
     expect(html).toContain('aria-label="添加图片或文件"');
-    // Compact one-row mode keeps commands and model hidden so only attach sits on the left.
+    // Compact one-row mode keeps the commands hidden so only attach sits on the left.
     expect(html).toContain('data-testid="coss-composer-commands-btn"');
     expect(html).toMatch(/hidden=""[^>]*data-testid="coss-composer-commands-btn"|data-testid="coss-composer-commands-btn"[^>]*hidden=""/);
-    expect(html).toMatch(/hidden=""[^>]*data-testid="composer-model-trigger"|data-testid="composer-model-trigger"[^>]*hidden=""/);
+    // The model is not among the tools: it is the card's foot
+    expect(html).not.toContain('data-testid="composer-model-trigger"');
+  });
+
+  it("draws the model and how hard it thinks as its own part, for the card's foot", () => {
+    for (const mobile of [true, false]) {
+      setViewport(mobile);
+      const html = renderToStaticMarkup(
+        createElement(PrecisionComposerControls, {
+          part: "model",
+          spec: claudeSpec,
+          isZh: true,
+          onSelectModel: () => {},
+          onSelectEffort: () => {},
+          onRunSlashCommand: () => {},
+        }),
+      );
+      expect(html).toContain('data-testid="composer-model-trigger"');
+      expect(html).not.toContain('data-testid="coss-composer-attach-btn"');
+      expect(html).not.toContain('data-testid="coss-composer-commands-btn"');
+    }
   });
 
   it("exposes both direct attachment and quick commands buttons when expanded on mobile", () => {
     setViewport(true);
     const html = renderToStaticMarkup(
       createElement(PrecisionComposerControls, {
+        part: "tools",
         spec: claudeSpec,
         isZh: true,
         compact: false,
@@ -68,6 +90,7 @@ describe("PrecisionComposerControls direct attachment button", () => {
     setViewport(false);
     const html = renderToStaticMarkup(
       createElement(PrecisionComposerControls, {
+        part: "tools",
         spec: claudeSpec,
         isZh: false,
         onAttachClick: () => {},
@@ -87,6 +110,7 @@ describe("PrecisionComposerControls direct attachment button", () => {
     setViewport(true);
     const html = renderToStaticMarkup(
       createElement(PrecisionComposerControls, {
+        part: "tools",
         spec: claudeSpec,
         isZh: true,
         onSelectModel: () => {},

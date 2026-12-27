@@ -282,25 +282,34 @@ export interface ComposerCardProps extends React.HTMLAttributes<HTMLDivElement> 
   compact?: boolean;
   /** On the tray, over the box: a `ComposerSeat`. */
   seat?: React.ReactNode;
+  /**
+   * On the tray, under the box: what holds for the whole chat and not for this message, as
+   * `ComposerFootChoice`s (where it runs, which model), and at its end how full the chat is.
+   */
+  foot?: React.ReactNode;
 }
 
 /**
  * The message box: a tray, and on it the panel that is written in. What the Agent is doing
- * (`seat`) stands on the tray; what it asks, files and the text are `children`, in the panel.
+ * (`seat`) stands on the tray over the panel and what holds for the whole chat (`foot`) under
+ * it; what it asks, files, the text and the buttons that act on it are `children`, in the panel.
  */
 export function ComposerCard({
   dragging = false,
   compact = false,
   seat,
+  foot,
   className,
   children,
   ...props
 }: ComposerCardProps): React.ReactElement {
   return (
+    // A container: what stands in the panel's last row and at the foot gives way by the card's
+    // own width, not the screen's
     <CardFrame
       data-slot="composer-card"
       data-compact={compact ? "" : undefined}
-      className={cn("min-w-0 gap-1", className)}
+      className={cn("@container/composer min-w-0 gap-1", className)}
       {...props}
     >
       {seat}
@@ -313,8 +322,44 @@ export function ComposerCard({
       >
         {children}
       </CardPanel>
+      {foot ? (
+        <div data-slot="composer-foot" className="flex min-w-0 items-center gap-0.5">
+          {foot}
+        </div>
+      ) : null}
     </CardFrame>
   );
+}
+
+/**
+ * At the `ComposerCard`'s `foot`: one thing chosen for the whole chat, which opens a menu, a
+ * popover or a sheet (pass it as their trigger's `render`). Its words shorten before it grows.
+ */
+export function ComposerFootChoice({
+  className,
+  children,
+  ...props
+}: Omit<ButtonProps, "variant" | "size">): React.ReactElement {
+  return (
+    <Button
+      type="button"
+      variant="ghost"
+      size="sm"
+      className={cn(
+        "h-8 min-w-0 shrink gap-1 overflow-hidden px-2 font-normal hover:bg-foreground/6 data-popup-open:bg-foreground/6",
+        className,
+      )}
+      {...props}
+    >
+      {children}
+      <ChevronDown aria-hidden="true" className="size-3 shrink-0 opacity-60" />
+    </Button>
+  );
+}
+
+/** At the end of the `ComposerCard`'s `foot`. */
+export function ComposerFootEnd({ children }: { children: React.ReactNode }): React.ReactElement {
+  return <span className="ml-auto inline-flex shrink-0 items-center">{children}</span>;
 }
 
 /** The text and its buttons, last in the `ComposerCard`; in one row when `compact`. */
@@ -326,10 +371,9 @@ export function ComposerField({
   children: React.ReactNode;
 }): React.ReactElement {
   return (
-    // A container: what stands at its foot gives way by the box's own width, not the screen's
     <div
       data-slot="composer-field"
-      className="@container/composer relative min-w-0"
+      className="relative min-w-0"
       data-compact={compact ? "" : undefined}
     >
       {children}

@@ -107,6 +107,7 @@ import {
   ComposerDock,
   ComposerKeyHint,
   ComposerExtra,
+  ComposerFootEnd,
   ComposerSendButton,
   ComposerSteerButton,
   ComposerTool,
@@ -1581,7 +1582,6 @@ export function PrecisionChatComposer({
   // One row until it is used, also under who is at it and what they ask
   const compact =
     isPhone &&
-    !newThread &&
     !inUse &&
     !isDragging &&
     composerValue.length === 0 &&
@@ -1796,6 +1796,46 @@ export function PrecisionChatComposer({
             ref={cardRef}
             compact={compact}
             seat={seat}
+            foot={
+              // A chat's one row on a phone stays one row; a new chat always says where and how
+              (place || engineSpec) && (!compact || newThread) ? (
+                <>
+                  {place}
+                  {engineSpec ? (
+                    <PrecisionComposerControls
+                      part="model"
+                      spec={engineSpec}
+                      isZh={isZh}
+                      selectedModel={enginePrefs.model}
+                      selectedEffort={enginePrefs.effort}
+                      pendingModel={pendingModel}
+                      pendingEffort={pendingEffort}
+                      queuedNextTurn={Boolean(queuedSwitch.model || queuedSwitch.effort)}
+                      sessionUsage={sessionUsage}
+                      busy={agentActivity?.busy}
+                      onSelectModel={handleSelectModel}
+                      onSelectEffort={handleSelectEffort}
+                      onRunSlashCommand={handleSlashCommand}
+                      tools={tools}
+                    />
+                  ) : null}
+                  {engineSpec && !compact && !newThread ? (
+                    <ComposerFootEnd>
+                      <ComposerExtra>
+                        <PrecisionComposerUsageTrigger
+                          spec={engineSpec}
+                          isZh={isZh}
+                          selectedModel={enginePrefs.model}
+                          pendingModel={pendingModel}
+                          sessionUsage={sessionUsage}
+                          onRunSlashCommand={handleSlashCommand}
+                        />
+                      </ComposerExtra>
+                    </ComposerFootEnd>
+                  ) : null}
+                </>
+              ) : undefined
+            }
             dragging={isDragging}
             onDragOver={(e) => {
               e.preventDefault();
@@ -2188,6 +2228,7 @@ export function PrecisionChatComposer({
                 <div className="inline-flex min-w-0 flex-1 items-center gap-0.5">
                   {engineSpec ? (
                     <PrecisionComposerControls
+                      part="tools"
                       spec={engineSpec}
                       isZh={isZh}
                       selectedModel={enginePrefs.model}
@@ -2225,7 +2266,6 @@ export function PrecisionChatComposer({
                       <Lock size={15} strokeWidth={1.8} />
                     </ComposerTool>
                   ) : null}
-                  {place}
                   {agents.length > 0 && !compact ? (
                     <ComposerTool
                       extra
@@ -2239,18 +2279,6 @@ export function PrecisionChatComposer({
                 </div>
 
                 <div className="inline-flex shrink-0 items-center gap-1">
-                  {engineSpec && !compact && !newThread ? (
-                    <ComposerExtra>
-                      <PrecisionComposerUsageTrigger
-                        spec={engineSpec}
-                        isZh={isZh}
-                        selectedModel={enginePrefs.model}
-                        pendingModel={pendingModel}
-                        sessionUsage={sessionUsage}
-                        onRunSlashCommand={handleSlashCommand}
-                      />
-                    </ComposerExtra>
-                  ) : null}
                   {/* While it works, sending waits for the next turn; one more button puts the
                       text into this one */}
                   {steerOffered ? (

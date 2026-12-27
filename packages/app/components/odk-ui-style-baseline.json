@@ -165,7 +165,7 @@
     "font-size": 2
   },
   "components/PrecisionComposerControls.web.tsx": {
-    "font-size": 29
+    "font-size": 27
   },
   "components/PrecisionConnectionDialog.web.tsx": {
     "font-size": 4

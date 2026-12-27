@@ -1593,14 +1593,23 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
       // Writing while it works: what is at the box's foot stands side by side inside the box,
       // nothing over anything else, and the model's name is whole
       const box = page.getByTestId("precision-chat-composer");
+      // A chat's one row on a phone has no foot until it is used
+      const foot = card.locator('[data-slot="composer-foot"]');
+      await expect(foot).toHaveCount(screen.name === "phone" ? 0 : 1);
       await box.fill("顺便把搜索页也走一遍");
       // On a phone the one row becomes a box: it takes its room without covering the latest message
       await page.waitForTimeout(200);
       expect(await distanceFromBottom(page)).toBeLessThanOrEqual(1);
       const field = card.locator('[data-slot="composer-field"]');
       const fieldBox = (await field.boundingBox())!;
+      // The model is at the card's foot, under the panel, and whole
+      const model = foot.getByTestId("composer-model-trigger");
+      await expect(model).toBeVisible();
+      expect((await foot.boundingBox())!.y).toBeGreaterThanOrEqual(fieldBox.y + fieldBox.height);
+      expect(await model.evaluate((el) => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
+      await expect(field.getByTestId("composer-model-trigger")).toHaveCount(0);
       const controls: { x: number; right: number; y: number; bottom: number; name: string }[] = [];
-      for (const button of await field.getByRole("button").all()) {
+      for (const button of await card.getByRole("button").all()) {
         const b = await button.boundingBox();
         if (!b || b.width === 0) continue;
         controls.push({
@@ -1608,19 +1617,16 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
           name: (await button.getAttribute("data-testid")) ?? (await button.getAttribute("aria-label")) ?? "?",
         });
       }
-      expect(controls.length).toBeGreaterThanOrEqual(3);
+      expect(controls.length).toBeGreaterThanOrEqual(4);
+      const cardBox = (await card.boundingBox())!;
       for (const a of controls) {
-        expect(a.x, a.name).toBeGreaterThanOrEqual(fieldBox.x);
-        expect(a.right, a.name).toBeLessThanOrEqual(fieldBox.x + fieldBox.width);
+        expect(a.x, a.name).toBeGreaterThanOrEqual(cardBox.x);
+        expect(a.right, a.name).toBeLessThanOrEqual(cardBox.x + cardBox.width);
         for (const b of controls) {
           if (a === b) continue;
           const apart = a.right <= b.x + 0.5 || b.right <= a.x + 0.5 || a.bottom <= b.y + 0.5 || b.bottom <= a.y + 0.5;
           expect(apart, `${a.name} over ${b.name}`).toBe(true);
         }
-      }
-      const model = field.getByTestId("composer-model-trigger");
-      if (await model.isVisible()) {
-        expect(await model.evaluate((el) => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
       }
       // In a narrow box the ones that can be done another way give way
       const narrow = fieldBox.width < 480;
@@ -1722,9 +1728,30 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
       await open();
       await expect(newChat.getByTestId("new-chat-to-direct")).toHaveAttribute("aria-checked", "true");
       await expect(box).toBeInViewport();
+      // The card: the panel that is written in, and under it on the tray where it runs and
+      // with which model. Neither stands in the panel
+      {
+        const card = newChat.locator('[data-slot="composer-card"]');
+        const panel = card.locator('[data-slot="composer-panel"]');
+        const foot = card.locator('[data-slot="composer-foot"]');
+        await expect(foot.getByTestId("new-chat-place")).toBeVisible();
+        await expect(foot.getByTestId("composer-model-trigger")).toBeVisible();
+        await expect(panel.getByTestId("composer-model-trigger")).toHaveCount(0);
+        const [cardBox, panelBox, footBox, placeBox, modelBox] = await Promise.all(
+          [card, panel, foot, foot.getByTestId("new-chat-place"), foot.getByTestId("composer-model-trigger")].map(
+            async (l) => (await l.boundingBox())!,
+          ),
+        );
+        expect(footBox.y).toBeGreaterThanOrEqual(panelBox.y + panelBox.height);
+        expect(footBox.y + footBox.height).toBeLessThanOrEqual(cardBox.y + cardBox.height);
+        expect(placeBox.x + placeBox.width).toBeLessThanOrEqual(modelBox.x + 0.5);
+        expect(modelBox.x + modelBox.width).toBeLessThanOrEqual(cardBox.x + cardBox.width);
+        // An empty box on a phone is one row: to attach, the words, to send
+        if (screen.name === "phone") expect(panelBox.height).toBeLessThanOrEqual(56);
+      }
       await audit("direct");
 
-      // Where and with what, from the box
+      // Where and with what, from the card's foot
       await page.getByTestId("new-chat-place").click();
       await audit("place");
       await page.getByTestId("new-chat-worktree").click();

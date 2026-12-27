@@ -2,7 +2,6 @@ import React, { useEffect, useState } from "react";
 import {
   AlertTriangle,
   Check,
-  ChevronDown,
   Gauge,
   Minimize2,
   Paperclip,
@@ -40,6 +39,7 @@ import {
   SheetPopup,
   SheetTitle,
   UnstyledAction,
+  ComposerFootChoice,
 } from "@/components/odk-ui";
 
 /** Which tool a conversation that hasn't started will run in. */
@@ -61,8 +61,13 @@ export interface PrecisionComposerControlsProps {
   sessionUsage?: SessionUsageSummary | null;
   busy?: boolean;
   disabled?: boolean;
-  /** Only the + button: the model is hidden while an empty box takes one row on a phone. */
+  /** Only the + button, while an empty box takes one row on a phone. */
   compact?: boolean;
+  /**
+   * `tools`: attaching and the commands, in the box's last row. `model`: the model and how
+   * hard it thinks, a `ComposerFootChoice` at the card's foot.
+   */
+  part: "tools" | "model";
   onAttachClick?: () => void;
   onSelectModel: (modelId: string) => void;
   onSelectEffort: (effortId: string) => void;
@@ -464,6 +469,7 @@ export function PrecisionComposerControls({
   onSelectEffort,
   onRunSlashCommand,
   tools,
+  part,
 }: PrecisionComposerControlsProps) {
   const isMobile = useIsMobileViewport();
   const [configOpen, setConfigOpen] = useState(false);
@@ -710,6 +716,86 @@ export function PrecisionComposerControls({
     </div>
   );
 
+  const modelTitle = isZh
+    ? `配置 ${spec.engineLabel} 模型与思考强度`
+    : `Configure ${spec.engineLabel} model & effort`;
+  const modelWords = (
+    <>
+      {queuedNextTurn ? <span className="size-1.5 shrink-0 rounded-full bg-warning" /> : null}
+      <span className="truncate font-medium text-foreground">{triggerLabel}</span>
+      {showEffort ? (
+        <span className="shrink-0 text-foreground-muted">{resolved.effortDisplay}</span>
+      ) : null}
+      {queuedNextTurn ? (
+        <span data-testid="composer-queued-chip" className="shrink-0 text-warning">
+          {isZh ? "下轮生效" : "next turn"}
+        </span>
+      ) : null}
+    </>
+  );
+  if (part === "model") {
+    return isMobile ? (
+      <>
+        <ComposerFootChoice
+          disabled={disabled}
+          data-testid="composer-model-trigger"
+          onClick={() => setConfigOpen(true)}
+          title={modelTitle}
+        >
+          {modelWords}
+        </ComposerFootChoice>
+        <Sheet open={configOpen} onOpenChange={setConfigOpen}>
+          <SheetPopup
+            side="bottom"
+            showCloseButton={false}
+            initialFocus={false}
+            className="rounded-t-2xl bg-background-secondary p-0"
+          >
+            <div className="mx-auto mt-2 h-1 w-9 shrink-0 rounded-full bg-border-outline/90" />
+            <div className="flex h-11 shrink-0 items-center justify-between gap-2 px-4">
+              <SheetTitle className="font-sans text-[14px] font-semibold text-foreground">
+                {isZh ? "模型与思考强度" : "Model & Reasoning"}
+              </SheetTitle>
+              <IconButton
+                variant="ghost"
+                size="icon-xs"
+                onClick={() => setConfigOpen(false)}
+                aria-label={isZh ? "关闭" : "Close"}
+              >
+                <X size={15} strokeWidth={1.8} />
+              </IconButton>
+            </div>
+            <SheetPanel className="rounded-t-xl border-t border-border-outline bg-surface px-4 pt-3.5 pb-[max(1.25rem,env(safe-area-inset-bottom))]">
+              {configContent}
+            </SheetPanel>
+          </SheetPopup>
+        </Sheet>
+      </>
+    ) : (
+      <Popover open={configOpen} onOpenChange={setConfigOpen}>
+        <PopoverTrigger
+          render={
+            <ComposerFootChoice
+              disabled={disabled}
+              data-testid="composer-model-trigger"
+              title={modelTitle}
+            />
+          }
+        >
+          {modelWords}
+        </PopoverTrigger>
+        <PopoverPopup
+          side="top"
+          align="start"
+          sideOffset={8}
+          className="w-[292px] p-0 [&_[data-slot=popover-viewport]]:p-3.5 [&_[data-slot=popover-viewport]]:[--viewport-inline-padding:0.875rem]"
+        >
+          {configContent}
+        </PopoverPopup>
+      </Popover>
+    );
+  }
+
   return (
     <div className="inline-flex min-w-0 items-center gap-0.5 sm:gap-1">
       {/* Direct 1-tap attachment button (always visible, including compact mobile pill) */}
@@ -896,137 +982,6 @@ export function PrecisionComposerControls({
           </Menu>
         )
       ) : null}
-
-      {/* Unified Model · Effort selector (clean text pill -> Desktop Popover / Mobile Sheet) */}
-      {isMobile ? (
-        <>
-          <Button
-            type="button"
-            variant="ghost"
-            size="sm"
-            disabled={disabled}
-            data-testid="composer-model-trigger"
-            hidden={compact}
-            className="h-9 min-w-0 shrink max-w-[240px] gap-1 overflow-hidden rounded-full px-2.5 text-[12.5px] hover:bg-surface-hover/70"
-            onClick={() => setConfigOpen(true)}
-            title={
-              isZh
-                ? `配置 ${spec.engineLabel} 模型与思考强度`
-                : `Configure ${spec.engineLabel} model & effort`
-            }
-          >
-            {queuedNextTurn ? (
-              <span className="size-1.5 shrink-0 rounded-full bg-warning" />
-            ) : null}
-            <span className="truncate font-medium text-foreground">
-              {triggerLabel}
-            </span>
-            {showEffort ? (
-              <>
-                <span className="text-foreground-muted/60">·</span>
-                <span className="shrink-0 font-normal text-foreground-muted">
-                  {resolved.effortDisplay}
-                </span>
-              </>
-            ) : null}
-            {queuedNextTurn ? (
-              <span
-                data-testid="composer-queued-chip"
-                className="shrink-0 font-normal text-warning"
-              >
-                {isZh ? "下轮生效" : "next turn"}
-              </span>
-            ) : null}
-            <ChevronDown
-              size={12}
-              strokeWidth={1.9}
-              className="shrink-0 text-foreground-muted/75"
-            />
-          </Button>
-          <Sheet open={configOpen} onOpenChange={setConfigOpen}>
-            <SheetPopup
-              side="bottom"
-              showCloseButton={false}
-              initialFocus={false}
-              className="rounded-t-2xl bg-background-secondary p-0"
-            >
-              <div className="mx-auto mt-2 h-1 w-9 shrink-0 rounded-full bg-border-outline/90" />
-              <div className="flex h-11 shrink-0 items-center justify-between gap-2 px-4">
-                <SheetTitle className="font-sans text-[14px] font-semibold text-foreground">
-                  {isZh ? "模型与思考强度" : "Model & Reasoning"}
-                </SheetTitle>
-                <IconButton
-                  variant="ghost"
-                  size="icon-xs"
-                  onClick={() => setConfigOpen(false)}
-                  aria-label={isZh ? "关闭" : "Close"}
-                >
-                  <X size={15} strokeWidth={1.8} />
-                </IconButton>
-              </div>
-              <SheetPanel className="rounded-t-xl border-t border-border-outline bg-surface px-4 pt-3.5 pb-[max(1.25rem,env(safe-area-inset-bottom))]">
-                {configContent}
-              </SheetPanel>
-            </SheetPopup>
-          </Sheet>
-        </>
-      ) : (
-        <Popover open={configOpen} onOpenChange={setConfigOpen}>
-          <PopoverTrigger
-            render={
-              <Button
-                type="button"
-                variant="ghost"
-                size="sm"
-                disabled={disabled}
-                data-testid="composer-model-trigger"
-                className="h-8 min-w-0 shrink max-w-[280px] gap-1 overflow-hidden rounded-lg px-2 text-xs sm:text-[length:var(--odk-text-sub)] hover:bg-surface-hover/70"
-                title={
-                  isZh
-                    ? `配置 ${spec.engineLabel} 模型与思考强度`
-                    : `Configure ${spec.engineLabel} model & effort`
-                }
-              />
-            }
-          >
-            {queuedNextTurn ? (
-              <span className="size-1.5 shrink-0 rounded-full bg-warning" />
-            ) : null}
-            <span className="truncate font-medium text-foreground">
-              {triggerLabel}
-            </span>
-            {showEffort ? (
-              <>
-                <span className="text-foreground-muted/60">·</span>
-                <span className="shrink-0 font-normal text-foreground-muted">
-                  {resolved.effortDisplay}
-                </span>
-              </>
-            ) : null}
-            {queuedNextTurn ? (
-              <span
-                data-testid="composer-queued-chip"
-                className="shrink-0 font-normal text-warning"
-              >
-                {isZh ? "下轮生效" : "next turn"}
-              </span>
-            ) : null}
-            <ChevronDown
-              size={11}
-              strokeWidth={1.9}
-              className="shrink-0 text-foreground-muted/75"
-            />
-          </PopoverTrigger>
-          <PopoverPopup
-            side="top"
-            align="start"
-            sideOffset={8}
-            className="w-[292px] p-0 [&_[data-slot=popover-viewport]]:p-3.5 [&_[data-slot=popover-viewport]]:[--viewport-inline-padding:0.875rem]"
-          >
-            {configContent}
-          </PopoverPopup>
-        </Popover>
-      )}
     </div>
   );
 }
