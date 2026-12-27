@@ -8,8 +8,8 @@ use std::time::Duration;
 
 use offdesk_protocol::{
     AgentEvent, AgentKind, AgentMessage, AgentMessageRole, AgentPermissionMode, AgentRunStatus,
-    AgentSessionStatus, BotSleepState, BrowserEvent, HubToMachine, RunAgent,
-    TERMINAL_HIBERNATE_CAPABILITY,
+    AgentSessionStatus, BotSleepState, BrowserEvent, HubToMachine, PlanStatus, PlanStep, RunAgent,
+    TranscriptQuestion, TranscriptQuestionOption, TERMINAL_HIBERNATE_CAPABILITY,
 };
 use rusqlite::Connection;
 
@@ -361,39 +361,256 @@ pub(crate) fn build_structured_session_system_prompt(
     prompt
 }
 
-/// Reconstruct recent user/assistant conversation turns from `agent_session_events`
-/// so cross-engine structured switches can hand off context via `format_runtime_handoff_context`.
-pub(crate) fn extract_structured_session_messages(
+/// Default character budget for one-time lost-session recovery replay context.
+pub(crate) const LOST_SESSION_REPLAY_MAX_CHARS: usize = 16_384;
+
+/// Maximum number of tail events scanned per structured transcript request.
+const STRUCTURED_TAIL_EVENTS_LIMIT: i64 = 4000;
+/// Maximum character length for a single projected ThoughtChunk or ToolCallUpdate snippet.
+const STRUCTURED_PROJECTION_SNIPPET_CHARS: usize = 400;
+
+/// Paginated structured transcript projection backed directly by Hub SQLite `agent_session_events`.
+#[derive(Debug, Clone)]
+pub(crate) struct StructuredTranscriptPage {
+    pub found: bool,
+    pub messages: Vec<AgentMessage>,
+    pub has_earlier: bool,
+    pub reset: bool,
+}
+
+/// When a structured session is starting fresh (`resume_acp_session_id` is empty/None)
+/// despite having prior durable history (`last_event_seq > 0`), build a bounded one-time
+/// recovery replay context from Hub SQLite, prepend it ahead of `base_system_prompt`, and
+/// return `(combined_system_prompt, Some(sent_up_to_seq))` so the caller can persist the
+/// pre-call watermark before dispatch.
+pub(crate) fn prepend_lost_session_replay_if_needed(
+    conn: &Connection,
+    row: &AgentSessionRow,
+    resume_acp_session_id: Option<&str>,
+    base_system_prompt: Option<String>,
+) -> (Option<String>, Option<u64>) {
+    let has_provider_session = resume_acp_session_id
+        .map(str::trim)
+        .is_some_and(|s| !s.is_empty());
+    if has_provider_session || row.last_event_seq <= 0 {
+        return (base_system_prompt, None);
+    }
+    match agent_sessions::build_lost_session_replay_context(
+        conn,
+        &row.id,
+        LOST_SESSION_REPLAY_MAX_CHARS,
+    ) {
+        Ok(Some((replay_ctx, sent_up_to_seq))) if !replay_ctx.trim().is_empty() => {
+            let combined = match base_system_prompt {
+                Some(existing) if !existing.trim().is_empty() => {
+                    format!("{replay_ctx}\n\n{existing}")
+                }
+                _ => replay_ctx,
+            };
+            (Some(combined), Some(sent_up_to_seq))
+        }
+        _ => (base_system_prompt, None),
+    }
+}
+
+fn parse_structured_cursor_seq(cursor: &str) -> Option<u64> {
+    let trimmed = cursor.trim();
+    for prefix in ["seq-", "hub-error-", "tool-", "question-", "plan-"] {
+        if let Some(rest) = trimmed.strip_prefix(prefix) {
+            if let Ok(seq) = rest.parse::<u64>() {
+                return Some(seq);
+            }
+        }
+    }
+    None
+}
+
+fn truncate_projection_snippet(raw: &str, max_chars: usize) -> String {
+    let normalized = raw
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    if normalized.chars().count() <= max_chars {
+        normalized
+    } else if max_chars > 1 {
+        let mut out: String = normalized.chars().take(max_chars - 1).collect();
+        out.push('…');
+        out
+    } else {
+        normalized.chars().take(max_chars).collect()
+    }
+}
+
+fn parse_plan_steps(entries_json: &str) -> Vec<PlanStep> {
+    let Ok(serde_json::Value::Array(items)) = serde_json::from_str::<serde_json::Value>(entries_json)
+    else {
+        return Vec::new();
+    };
+    items
+        .into_iter()
+        .filter_map(|item| {
+            let obj = item.as_object()?;
+            let title = obj
+                .get("content")
+                .or_else(|| obj.get("title"))
+                .or_else(|| obj.get("step"))
+                .or_else(|| obj.get("text"))
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())?
+                .to_string();
+            let status_raw = obj
+                .get("status")
+                .and_then(|v| v.as_str())
+                .unwrap_or("pending")
+                .trim()
+                .to_ascii_lowercase();
+            let status = match status_raw.as_str() {
+                "completed" | "done" => PlanStatus::Completed,
+                "in_progress" | "inprogress" | "active" | "running" => PlanStatus::InProgress,
+                _ => PlanStatus::Pending,
+            };
+            Some(PlanStep { title, status })
+        })
+        .collect()
+}
+
+fn query_tail_events_with_timestamps(
     conn: &Connection,
     session_id: &str,
-) -> Vec<AgentMessage> {
-    let events = match agent_sessions::events_page_with_timestamps(conn, session_id, 0, 2000) {
-        Ok(rows) => rows,
-        Err(_) => return Vec::new(),
+    before_seq: Option<u64>,
+    max_rows: i64,
+) -> (Vec<(u64, String, i64)>, bool) {
+    let fetch_limit = max_rows.saturating_add(1);
+    let mut rows: Vec<(u64, String, i64)> = match before_seq {
+        Some(before) => {
+            let Ok(mut stmt) = conn.prepare(
+                "SELECT seq, event_json, created_at
+                 FROM agent_session_events
+                 WHERE session_id = ?1 AND seq < ?2
+                 ORDER BY seq DESC
+                 LIMIT ?3",
+            ) else {
+                return (Vec::new(), false);
+            };
+            let mapped = stmt.query_map(
+                rusqlite::params![session_id, before as i64, fetch_limit],
+                |row| {
+                    Ok((
+                        row.get::<_, i64>(0)?.max(0) as u64,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, i64>(2)?,
+                    ))
+                },
+            );
+            match mapped {
+                Ok(iter) => iter.filter_map(Result::ok).collect(),
+                Err(_) => return (Vec::new(), false),
+            }
+        }
+        None => {
+            let Ok(mut stmt) = conn.prepare(
+                "SELECT seq, event_json, created_at
+                 FROM agent_session_events
+                 WHERE session_id = ?1
+                 ORDER BY seq DESC
+                 LIMIT ?2",
+            ) else {
+                return (Vec::new(), false);
+            };
+            let mapped = stmt.query_map(rusqlite::params![session_id, fetch_limit], |row| {
+                Ok((
+                    row.get::<_, i64>(0)?.max(0) as u64,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, i64>(2)?,
+                ))
+            });
+            match mapped {
+                Ok(iter) => iter.filter_map(Result::ok).collect(),
+                Err(_) => return (Vec::new(), false),
+            }
+        }
     };
-    let mut messages: Vec<AgentMessage> = Vec::new();
+
+    let had_older_raw_events = (rows.len() as i64) > max_rows;
+    if had_older_raw_events {
+        rows.truncate(max_rows as usize);
+    }
+    rows.reverse();
+    (rows, had_older_raw_events)
+}
+
+fn project_structured_events(events: Vec<(u64, String, i64)>) -> Vec<(u64, u64, AgentMessage)> {
+    let mut messages: Vec<(u64, u64, AgentMessage)> = Vec::new();
     let mut assistant_buf = String::new();
     let mut assistant_start_seq: Option<u64> = None;
+    let mut assistant_last_seq: Option<u64> = None;
     let mut assistant_at_ms: Option<i64> = None;
 
-    let flush_assistant = |buf: &mut String,
-                           start_seq: &mut Option<u64>,
-                           at_ms: &mut Option<i64>,
-                           out: &mut Vec<AgentMessage>| {
+    let mut thought_buf = String::new();
+    let mut thought_start_seq: Option<u64> = None;
+    let mut thought_last_seq: Option<u64> = None;
+    let mut thought_at_ms: Option<i64> = None;
+
+    let mut tool_index_by_id: HashMap<String, usize> = HashMap::new();
+    let mut tool_base_text_by_id: HashMap<String, String> = HashMap::new();
+    let mut question_index_by_id: HashMap<String, usize> = HashMap::new();
+
+    let flush_thought = |buf: &mut String,
+                         start_seq: &mut Option<u64>,
+                         last_seq: &mut Option<u64>,
+                         at_ms: &mut Option<i64>,
+                         out: &mut Vec<(u64, u64, AgentMessage)>| {
         let trimmed = buf.trim();
         if !trimmed.is_empty() {
-            out.push(AgentMessage {
-                id: format!("seq-{}", start_seq.unwrap_or(0)),
-                role: AgentMessageRole::Agent,
-                text: trimmed.to_string(),
-                at_ms: at_ms.filter(|&t| t > 0),
-                tool_name: None,
-                questions: None,
-                plan: None,
-            });
+            let sseq = start_seq.unwrap_or(0);
+            let lseq = last_seq.unwrap_or(sseq);
+            out.push((
+                sseq,
+                lseq,
+                AgentMessage {
+                    id: format!("seq-{sseq}"),
+                    role: AgentMessageRole::Tool,
+                    text: truncate_projection_snippet(trimmed, STRUCTURED_PROJECTION_SNIPPET_CHARS),
+                    at_ms: at_ms.filter(|&t| t > 0),
+                    tool_name: Some("Thought".to_string()),
+                    questions: None,
+                    plan: None,
+                },
+            ));
         }
         buf.clear();
         *start_seq = None;
+        *last_seq = None;
+        *at_ms = None;
+    };
+
+    let flush_assistant = |buf: &mut String,
+                           start_seq: &mut Option<u64>,
+                           last_seq: &mut Option<u64>,
+                           at_ms: &mut Option<i64>,
+                           out: &mut Vec<(u64, u64, AgentMessage)>| {
+        let trimmed = buf.trim();
+        if !trimmed.is_empty() {
+            let sseq = start_seq.unwrap_or(0);
+            let lseq = last_seq.unwrap_or(sseq);
+            out.push((
+                sseq,
+                lseq,
+                AgentMessage {
+                    id: format!("seq-{sseq}"),
+                    role: AgentMessageRole::Agent,
+                    text: trimmed.to_string(),
+                    at_ms: at_ms.filter(|&t| t > 0),
+                    tool_name: None,
+                    questions: None,
+                    plan: None,
+                },
+            ));
+        }
+        buf.clear();
+        *start_seq = None;
+        *last_seq = None;
         *at_ms = None;
     };
 
@@ -401,80 +618,608 @@ pub(crate) fn extract_structured_session_messages(
         let Ok(ev) = serde_json::from_str::<AgentEvent>(&raw_json) else {
             continue;
         };
+        let at_ms = (created_at_ms > 0).then_some(created_at_ms);
         match ev {
             AgentEvent::UserMessage { text } => {
+                flush_thought(
+                    &mut thought_buf,
+                    &mut thought_start_seq,
+                    &mut thought_last_seq,
+                    &mut thought_at_ms,
+                    &mut messages,
+                );
                 flush_assistant(
                     &mut assistant_buf,
                     &mut assistant_start_seq,
+                    &mut assistant_last_seq,
                     &mut assistant_at_ms,
                     &mut messages,
                 );
                 let trimmed = text.trim();
                 if !trimmed.is_empty() {
-                    messages.push(AgentMessage {
-                        id: format!("seq-{seq}"),
-                        role: AgentMessageRole::User,
-                        text: trimmed.to_string(),
-                        at_ms: (created_at_ms > 0).then_some(created_at_ms),
-                        tool_name: None,
-                        questions: None,
-                        plan: None,
-                    });
+                    messages.push((
+                        seq,
+                        seq,
+                        AgentMessage {
+                            id: format!("seq-{seq}"),
+                            role: AgentMessageRole::User,
+                            text: trimmed.to_string(),
+                            at_ms,
+                            tool_name: None,
+                            questions: None,
+                            plan: None,
+                        },
+                    ));
                 }
             }
+            AgentEvent::ThoughtChunk { text } => {
+                flush_assistant(
+                    &mut assistant_buf,
+                    &mut assistant_start_seq,
+                    &mut assistant_last_seq,
+                    &mut assistant_at_ms,
+                    &mut messages,
+                );
+                if thought_start_seq.is_none() {
+                    thought_start_seq = Some(seq);
+                }
+                thought_last_seq = Some(seq);
+                if created_at_ms > 0 {
+                    thought_at_ms = Some(created_at_ms);
+                }
+                thought_buf.push_str(&text);
+            }
             AgentEvent::AgentMessageChunk { text } => {
+                flush_thought(
+                    &mut thought_buf,
+                    &mut thought_start_seq,
+                    &mut thought_last_seq,
+                    &mut thought_at_ms,
+                    &mut messages,
+                );
                 if assistant_start_seq.is_none() {
                     assistant_start_seq = Some(seq);
                 }
+                assistant_last_seq = Some(seq);
                 if created_at_ms > 0 {
                     assistant_at_ms = Some(created_at_ms);
                 }
                 assistant_buf.push_str(&text);
             }
+            AgentEvent::ToolCall {
+                tool_call_id,
+                title,
+                kind,
+                status,
+            } => {
+                flush_thought(
+                    &mut thought_buf,
+                    &mut thought_start_seq,
+                    &mut thought_last_seq,
+                    &mut thought_at_ms,
+                    &mut messages,
+                );
+                flush_assistant(
+                    &mut assistant_buf,
+                    &mut assistant_start_seq,
+                    &mut assistant_last_seq,
+                    &mut assistant_at_ms,
+                    &mut messages,
+                );
+                let clean_title = title.trim();
+                let tool_name = kind
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+                    .or_else(|| {
+                        (!clean_title.is_empty()).then(|| {
+                            clean_title
+                                .split(':')
+                                .next()
+                                .unwrap_or(clean_title)
+                                .trim()
+                                .to_string()
+                        })
+                    })
+                    .unwrap_or_else(|| "Tool".to_string());
+                let base_text = if clean_title.is_empty() {
+                    tool_name.clone()
+                } else {
+                    clean_title.to_string()
+                };
+                let status_clean = status.trim();
+                let display_text = if status_clean.is_empty()
+                    || status_clean.eq_ignore_ascii_case("completed")
+                    || status_clean.eq_ignore_ascii_case("pending")
+                    || status_clean.eq_ignore_ascii_case("in_progress")
+                {
+                    base_text.clone()
+                } else {
+                    format!("{base_text} [{status_clean}]")
+                };
+                if let Some(&idx) = (!tool_call_id.is_empty())
+                    .then(|| tool_index_by_id.get(&tool_call_id))
+                    .flatten()
+                {
+                    messages[idx].1 = messages[idx].1.max(seq);
+                    messages[idx].2.text = display_text;
+                    messages[idx].2.tool_name = Some(tool_name);
+                    if at_ms.is_some() {
+                        messages[idx].2.at_ms = at_ms;
+                    }
+                    tool_base_text_by_id.insert(tool_call_id, base_text);
+                } else {
+                    let idx = messages.len();
+                    messages.push((
+                        seq,
+                        seq,
+                        AgentMessage {
+                            id: format!("seq-{seq}"),
+                            role: AgentMessageRole::Tool,
+                            text: display_text,
+                            at_ms,
+                            tool_name: Some(tool_name),
+                            questions: None,
+                            plan: None,
+                        },
+                    ));
+                    if !tool_call_id.is_empty() {
+                        tool_index_by_id.insert(tool_call_id.clone(), idx);
+                        tool_base_text_by_id.insert(tool_call_id, base_text);
+                    }
+                }
+            }
+            AgentEvent::ToolCallUpdate {
+                tool_call_id,
+                status,
+                content,
+            } => {
+                let status_clean = status.as_deref().map(str::trim).filter(|s| !s.is_empty());
+                let content_snippet = content
+                    .as_deref()
+                    .map(|c| truncate_projection_snippet(c, STRUCTURED_PROJECTION_SNIPPET_CHARS))
+                    .filter(|s| !s.is_empty());
+                if let Some(&idx) = (!tool_call_id.is_empty())
+                    .then(|| tool_index_by_id.get(&tool_call_id))
+                    .flatten()
+                {
+                    let base = tool_base_text_by_id
+                        .get(&tool_call_id)
+                        .cloned()
+                        .unwrap_or_else(|| messages[idx].2.text.clone());
+                    let mut next = base;
+                    if let Some(st) = status_clean {
+                        if !st.eq_ignore_ascii_case("in_progress")
+                            && !st.eq_ignore_ascii_case("pending")
+                        {
+                            next.push_str(&format!(" [{st}]"));
+                        }
+                    }
+                    if let Some(snippet) = content_snippet {
+                        next.push_str(&format!(" — {snippet}"));
+                    }
+                    messages[idx].1 = messages[idx].1.max(seq);
+                    messages[idx].2.text = next;
+                    if at_ms.is_some() {
+                        messages[idx].2.at_ms = at_ms;
+                    }
+                } else if status_clean.is_some() || content_snippet.is_some() {
+                    flush_thought(
+                        &mut thought_buf,
+                        &mut thought_start_seq,
+                        &mut thought_last_seq,
+                        &mut thought_at_ms,
+                        &mut messages,
+                    );
+                    flush_assistant(
+                        &mut assistant_buf,
+                        &mut assistant_start_seq,
+                        &mut assistant_last_seq,
+                        &mut assistant_at_ms,
+                        &mut messages,
+                    );
+                    let label = if !tool_call_id.is_empty() {
+                        tool_call_id.clone()
+                    } else {
+                        "Tool".to_string()
+                    };
+                    let mut text = label.clone();
+                    if let Some(st) = status_clean {
+                        text.push_str(&format!(" [{st}]"));
+                    }
+                    if let Some(snippet) = content_snippet {
+                        text.push_str(&format!(" — {snippet}"));
+                    }
+                    let idx = messages.len();
+                    messages.push((
+                        seq,
+                        seq,
+                        AgentMessage {
+                            id: format!("seq-{seq}"),
+                            role: AgentMessageRole::Tool,
+                            text,
+                            at_ms,
+                            tool_name: Some(label),
+                            questions: None,
+                            plan: None,
+                        },
+                    ));
+                    if !tool_call_id.is_empty() {
+                        tool_index_by_id.insert(tool_call_id.clone(), idx);
+                        tool_base_text_by_id.insert(tool_call_id, messages[idx].2.text.clone());
+                    }
+                }
+            }
+            AgentEvent::Question {
+                request_id,
+                prompt,
+                options,
+            } => {
+                flush_thought(
+                    &mut thought_buf,
+                    &mut thought_start_seq,
+                    &mut thought_last_seq,
+                    &mut thought_at_ms,
+                    &mut messages,
+                );
+                flush_assistant(
+                    &mut assistant_buf,
+                    &mut assistant_start_seq,
+                    &mut assistant_last_seq,
+                    &mut assistant_at_ms,
+                    &mut messages,
+                );
+                let clean_prompt = prompt.trim().to_string();
+                let mapped_options: Vec<TranscriptQuestionOption> = options
+                    .into_iter()
+                    .map(|opt| TranscriptQuestionOption {
+                        label: opt.label,
+                        description: opt.detail,
+                    })
+                    .collect();
+                let idx = messages.len();
+                messages.push((
+                    seq,
+                    seq,
+                    AgentMessage {
+                        id: format!("seq-{seq}"),
+                        role: AgentMessageRole::Tool,
+                        text: if clean_prompt.is_empty() {
+                            "AskUserQuestion".to_string()
+                        } else {
+                            clean_prompt.clone()
+                        },
+                        at_ms,
+                        tool_name: Some("AskUserQuestion".to_string()),
+                        questions: Some(vec![TranscriptQuestion {
+                            question: clean_prompt,
+                            header: None,
+                            multi_select: false,
+                            options: mapped_options,
+                        }]),
+                        plan: None,
+                    },
+                ));
+                if !request_id.is_empty() {
+                    question_index_by_id.insert(request_id, idx);
+                }
+            }
+            AgentEvent::QuestionResolved { request_id } => {
+                if let Some(&idx) = question_index_by_id.get(&request_id) {
+                    messages[idx].1 = messages[idx].1.max(seq);
+                    messages[idx].2.questions = None;
+                    if !messages[idx].2.text.ends_with(" (resolved)") {
+                        messages[idx].2.text.push_str(" (resolved)");
+                    }
+                }
+            }
+            AgentEvent::Plan { entries_json } => {
+                flush_thought(
+                    &mut thought_buf,
+                    &mut thought_start_seq,
+                    &mut thought_last_seq,
+                    &mut thought_at_ms,
+                    &mut messages,
+                );
+                flush_assistant(
+                    &mut assistant_buf,
+                    &mut assistant_start_seq,
+                    &mut assistant_last_seq,
+                    &mut assistant_at_ms,
+                    &mut messages,
+                );
+                let steps = parse_plan_steps(&entries_json);
+                let completed = steps
+                    .iter()
+                    .filter(|s| s.status == PlanStatus::Completed)
+                    .count();
+                let summary = if steps.is_empty() {
+                    let fallback = truncate_projection_snippet(
+                        &entries_json,
+                        STRUCTURED_PROJECTION_SNIPPET_CHARS,
+                    );
+                    if fallback.is_empty() || fallback == "[]" {
+                        "Plan".to_string()
+                    } else {
+                        format!("Plan: {fallback}")
+                    }
+                } else {
+                    format!("Plan ({completed}/{} completed)", steps.len())
+                };
+                messages.push((
+                    seq,
+                    seq,
+                    AgentMessage {
+                        id: format!("seq-{seq}"),
+                        role: AgentMessageRole::Tool,
+                        text: summary,
+                        at_ms,
+                        tool_name: Some("Plan".to_string()),
+                        questions: None,
+                        plan: (!steps.is_empty()).then_some(steps),
+                    },
+                ));
+            }
             AgentEvent::TurnEnded { .. } => {
+                flush_thought(
+                    &mut thought_buf,
+                    &mut thought_start_seq,
+                    &mut thought_last_seq,
+                    &mut thought_at_ms,
+                    &mut messages,
+                );
                 if created_at_ms > 0 && assistant_at_ms.is_none() {
                     assistant_at_ms = Some(created_at_ms);
                 }
                 flush_assistant(
                     &mut assistant_buf,
                     &mut assistant_start_seq,
+                    &mut assistant_last_seq,
                     &mut assistant_at_ms,
                     &mut messages,
                 );
             }
             AgentEvent::Error { message } => {
+                flush_thought(
+                    &mut thought_buf,
+                    &mut thought_start_seq,
+                    &mut thought_last_seq,
+                    &mut thought_at_ms,
+                    &mut messages,
+                );
                 flush_assistant(
                     &mut assistant_buf,
                     &mut assistant_start_seq,
+                    &mut assistant_last_seq,
                     &mut assistant_at_ms,
                     &mut messages,
                 );
                 let trimmed = message.trim();
                 if !trimmed.is_empty() {
-                    messages.push(AgentMessage {
-                        id: format!("hub-error-{seq}"),
-                        role: AgentMessageRole::Agent,
-                        text: format!("⚠️ {trimmed}"),
-                        at_ms: (created_at_ms > 0).then_some(created_at_ms),
-                        tool_name: None,
-                        questions: None,
-                        plan: None,
-                    });
+                    messages.push((
+                        seq,
+                        seq,
+                        AgentMessage {
+                            id: format!("hub-error-{seq}"),
+                            role: AgentMessageRole::Agent,
+                            text: format!("⚠️ {trimmed}"),
+                            at_ms,
+                            tool_name: None,
+                            questions: None,
+                            plan: None,
+                        },
+                    ));
                 }
             }
-            _ => {}
         }
     }
+    flush_thought(
+        &mut thought_buf,
+        &mut thought_start_seq,
+        &mut thought_last_seq,
+        &mut thought_at_ms,
+        &mut messages,
+    );
     flush_assistant(
         &mut assistant_buf,
         &mut assistant_start_seq,
+        &mut assistant_last_seq,
         &mut assistant_at_ms,
         &mut messages,
     );
     messages
 }
 
+fn session_has_any_events(conn: &Connection, session_id: &str) -> bool {
+    conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM agent_session_events WHERE session_id = ?1)",
+        rusqlite::params![session_id],
+        |row| row.get::<_, i64>(0),
+    )
+    .unwrap_or(0)
+        != 0
+}
+
+fn session_has_events_before(conn: &Connection, session_id: &str, before_seq: u64) -> bool {
+    conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM agent_session_events WHERE session_id = ?1 AND seq < ?2)",
+        rusqlite::params![session_id, before_seq as i64],
+        |row| row.get::<_, i64>(0),
+    )
+    .unwrap_or(0)
+        != 0
+}
+
+/// Paginated projection of a structured session's SQLite `agent_session_events` log,
+/// querying the **tail window** (`ORDER BY seq DESC LIMIT N`, reversed to chronological
+/// order) and honoring `after`, `before`, and `limit` with accurate `has_earlier`.
+pub(crate) fn extract_structured_session_messages_page(
+    conn: &Connection,
+    session_id: &str,
+    after: Option<&str>,
+    before: Option<&str>,
+    limit: usize,
+) -> StructuredTranscriptPage {
+    let effective_limit = limit.clamp(1, 200);
+    let has_any = session_has_any_events(conn, session_id);
+    if !has_any {
+        return StructuredTranscriptPage {
+            found: false,
+            messages: Vec::new(),
+            has_earlier: false,
+            reset: false,
+        };
+    }
+
+    if let Some(before_cursor) = before.map(str::trim).filter(|s| !s.is_empty()) {
+        let Some(before_seq) = parse_structured_cursor_seq(before_cursor) else {
+            return StructuredTranscriptPage {
+                found: true,
+                messages: Vec::new(),
+                has_earlier: false,
+                reset: false,
+            };
+        };
+        let (events, had_older_raw) = query_tail_events_with_timestamps(
+            conn,
+            session_id,
+            Some(before_seq),
+            STRUCTURED_TAIL_EVENTS_LIMIT,
+        );
+        let mut projected: Vec<(u64, u64, AgentMessage)> = project_structured_events(events)
+            .into_iter()
+            .filter(|(start_seq, _, _)| *start_seq < before_seq)
+            .collect();
+        let trimmed = projected.len() > effective_limit;
+        if trimmed {
+            let split = projected.len() - effective_limit;
+            projected = projected.split_off(split);
+        }
+        let has_earlier = trimmed
+            || had_older_raw
+            || projected.first().is_some_and(|(first_start_seq, _, _)| {
+                session_has_events_before(conn, session_id, *first_start_seq)
+            });
+        return StructuredTranscriptPage {
+            found: true,
+            messages: projected.into_iter().map(|(_, _, m)| m).collect(),
+            has_earlier,
+            reset: false,
+        };
+    }
+
+    let (events, had_older_raw) =
+        query_tail_events_with_timestamps(conn, session_id, None, STRUCTURED_TAIL_EVENTS_LIMIT);
+    let earliest_fetched_seq = events.first().map(|(seq, _, _)| *seq).unwrap_or(0);
+    let mut projected = project_structured_events(events);
+
+    if let Some(after_cursor) = after.map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(after_seq) = parse_structured_cursor_seq(after_cursor) {
+            let cursor_fell_off_window = had_older_raw && earliest_fetched_seq > after_seq + 1;
+            if cursor_fell_off_window {
+                let truncated = projected.len() > effective_limit;
+                if truncated {
+                    let split = projected.len() - effective_limit;
+                    projected = projected.split_off(split);
+                }
+                return StructuredTranscriptPage {
+                    found: true,
+                    messages: projected.into_iter().map(|(_, _, m)| m).collect(),
+                    has_earlier: true,
+                    reset: true,
+                };
+            }
+            // Filter on `last_seq > after_seq` so in-place updates (appended streaming
+            // chunks, `ToolCallUpdate`, `QuestionResolved`) are always returned with their
+            // stable `seq-{start_seq}` ID for frontend upsert-by-id.
+            let mut newer: Vec<(u64, u64, AgentMessage)> = projected
+                .into_iter()
+                .filter(|(_, last_seq, _)| *last_seq > after_seq)
+                .collect();
+            let overflowed = newer.len() > effective_limit;
+            if overflowed {
+                let split = newer.len() - effective_limit;
+                newer = newer.split_off(split);
+                return StructuredTranscriptPage {
+                    found: true,
+                    messages: newer.into_iter().map(|(_, _, m)| m).collect(),
+                    has_earlier: true,
+                    reset: true,
+                };
+            }
+            let has_earlier = newer.first().is_some_and(|(first_start_seq, _, _)| {
+                session_has_events_before(conn, session_id, *first_start_seq)
+            }) || session_has_events_before(conn, session_id, after_seq.saturating_add(1));
+            return StructuredTranscriptPage {
+                found: true,
+                messages: newer.into_iter().map(|(_, _, m)| m).collect(),
+                has_earlier,
+                reset: false,
+            };
+        }
+        // Unrecognized cursor (e.g. disk byte-offset `"20:0"` after machine went offline):
+        // return a fresh tail window with `reset: true` so the client cleanly resyncs.
+        let truncated = projected.len() > effective_limit;
+        if truncated {
+            let split = projected.len() - effective_limit;
+            projected = projected.split_off(split);
+        }
+        let has_earlier = truncated || had_older_raw;
+        return StructuredTranscriptPage {
+            found: true,
+            messages: projected.into_iter().map(|(_, _, m)| m).collect(),
+            has_earlier,
+            reset: true,
+        };
+    }
+
+    let truncated = projected.len() > effective_limit;
+    if truncated {
+        let split = projected.len() - effective_limit;
+        projected = projected.split_off(split);
+    }
+    let has_earlier = truncated
+        || had_older_raw
+        || projected.first().is_some_and(|(first_start_seq, _, _)| {
+            session_has_events_before(conn, session_id, *first_start_seq)
+        });
+    StructuredTranscriptPage {
+        found: true,
+        messages: projected.into_iter().map(|(_, _, m)| m).collect(),
+        has_earlier,
+        reset: false,
+    }
+}
+
+/// Reconstruct recent conversation messages from the tail window of `agent_session_events`
+/// (including user prompts, assistant replies, thoughts, tool calls/updates, questions, plans,
+/// and errors) so offline reads and cross-engine structured switches stay accurate even after
+/// thousands of streaming events.
+pub(crate) fn extract_structured_session_messages(
+    conn: &Connection,
+    session_id: &str,
+) -> Vec<AgentMessage> {
+    let (events, _) =
+        query_tail_events_with_timestamps(conn, session_id, None, STRUCTURED_TAIL_EVENTS_LIMIT);
+    project_structured_events(events)
+        .into_iter()
+        .map(|(_, _, m)| m)
+        .collect()
+}
+
 impl MachineManager {
+    /// Wrapper exposing `prepend_lost_session_replay_if_needed` to Hub routes
+    /// without widening `machine_manager::structured_bots` visibility.
+    pub(crate) fn prepend_lost_session_replay_if_needed(
+        conn: &Connection,
+        row: &AgentSessionRow,
+        resume_acp_session_id: Option<&str>,
+        base_system_prompt: Option<String>,
+    ) -> (Option<String>, Option<u64>) {
+        prepend_lost_session_replay_if_needed(conn, row, resume_acp_session_id, base_system_prompt)
+    }
+
     /// Store the Hub's derived Vault key once at startup so background/manager-driven
     /// structured session resumes can resolve project Vault secrets alongside `OFFDESK_TERMINAL_ID`.
     pub fn set_vault_key(&self, key: [u8; 32]) {
@@ -485,12 +1230,14 @@ impl MachineManager {
         override_key.or_else(|| self.vault_key.get().copied())
     }
 
-    /// Persist an `AgentEvent::UserMessage` on `session_id` (advancing `last_event_seq` by 1)
-    /// and broadcast it to live browser & SSE subscribers.
-    /// Seeds `last_machine_agent_seq` at the pre-injection watermark and records the
-    /// prompt text in `hub_persisted_user_messages` so overlapping prompts never cause
-    /// machine replies to collide with Hub-allocated sequence numbers or duplicate
-    /// user bubbles.
+    /// Persist an `AgentEvent::UserMessage` on `session_id` atomically via
+    /// `append_event_tx` (advancing Hub-authoritative `last_event_seq` without
+    /// touching `last_machine_seq`), record it in `hub_persisted_user_messages` so
+    /// the echoed machine frame is deduplicated, and broadcast it to live browser
+    /// & SSE subscribers.
+    ///
+    /// Callers MUST invoke this only AFTER `send_to_machine(AgentSessionPrompt)`
+    /// succeeds so offline failures never poison `hub_persisted_user_messages`.
     pub(crate) fn persist_and_broadcast_user_message(&self, user_id: &str, session_id: &str, text: &str) {
         let event = AgentEvent::UserMessage {
             text: text.to_string(),
@@ -500,30 +1247,19 @@ impl MachineManager {
         };
         let seq = {
             let Ok(conn) = self.db.get() else { return };
-            let last_seq = agent_sessions::last_event_seq(&conn, session_id)
-                .ok()
-                .flatten()
-                .unwrap_or(0);
-            self.last_machine_agent_seq
-                .lock()
-                .unwrap()
-                .entry(session_id.to_string())
-                .or_insert(last_seq);
-            let next_seq = last_seq + 1;
-            if agent_sessions::insert_event(&conn, session_id, next_seq, &event_json).is_err() {
-                return;
+            match agent_sessions::append_event_tx(
+                &conn,
+                session_id,
+                None,
+                "user_message",
+                &event_json,
+                None,
+            ) {
+                Ok(Some(seq)) => seq,
+                _ => return,
             }
-            let _ = agent_sessions::bump_last_event_seq(&conn, session_id, next_seq);
-            next_seq
         };
-        {
-            let mut pending = self.hub_persisted_user_messages.lock().unwrap();
-            let queue = pending.entry(session_id.to_string()).or_default();
-            if queue.len() >= 64 {
-                queue.pop_front();
-            }
-            queue.push_back(text.to_string());
-        }
+        self.record_hub_persisted_user_message(session_id, text);
         if let Ok(event_value) = serde_json::to_value(&event) {
             let _ = self.agent_session_event_tx.send(AgentSessionLiveEvent::Event {
                 session_id: session_id.to_string(),
@@ -541,18 +1277,35 @@ impl MachineManager {
         );
     }
 
-    /// Ensure a structured `agent_sessions` row is live on its machine.
-    /// If its status is dormant (`disconnected` / `error` / `exited`), dispatches
-    /// `HubToMachine::AgentSessionStart` with `resume_acp_session_id` and `env_vars`
-    /// (always injecting `OFFDESK_TERMINAL_ID` when linked to a `terminal_bots` row).
+    /// Ensure a structured `agent_sessions` row is live on its machine under a
+    /// per-session single-flight lock (never holding SQLite locks across `.await`).
+    ///
+    /// If its status is dormant (`disconnected` / `error` / `exited`), transitions
+    /// DB status to `starting` and resets `last_machine_seq` BEFORE dispatching
+    /// `HubToMachine::AgentSessionStart` (rolling back status on send failure).
+    /// When starting fresh (`acp_session_id == None`) with prior durable history,
+    /// prepends a bounded one-time recovery replay context and records its pre-call
+    /// watermark in `provider_session_cursor_seq`.
     pub(crate) async fn ensure_structured_session_running(
         &self,
         user_id: &str,
         session_id: &str,
         vault_key_override: Option<[u8; 32]>,
     ) -> Result<AgentSessionRow, StructuredModeError> {
+        let lock = self.structured_session_lock(session_id);
+        let _guard = lock.lock().await;
+
         let vault_key = self.effective_vault_key(vault_key_override);
-        let (row, needs_resume, env_vars, system_prompt_extra) = {
+        let (
+            row,
+            needs_resume,
+            prev_status,
+            prev_cursor_seq,
+            replay_watermark,
+            env_vars,
+            system_prompt_extra,
+            starting_row,
+        ) = {
             let conn = self
                 .db
                 .get()
@@ -565,13 +1318,24 @@ impl MachineManager {
                 })?;
             let inactive = is_structured_session_inactive(&row.status);
             if !inactive {
-                (row, false, HashMap::new(), None)
+                (
+                    row.clone(),
+                    false,
+                    agent_sessions::status_from_name(&row.status),
+                    row.provider_session_cursor_seq.max(0) as u64,
+                    None,
+                    HashMap::new(),
+                    None,
+                    row,
+                )
             } else {
                 if row.cwd.trim().is_empty() {
                     return Err(StructuredModeError::Conflict(
                         "Agent session has no working directory to resume in".into(),
                     ));
                 }
+                let prev_status = agent_sessions::status_from_name(&row.status);
+                let prev_cursor_seq = row.provider_session_cursor_seq.max(0) as u64;
                 let env_vars = build_structured_session_env_vars(
                     &conn,
                     user_id,
@@ -580,9 +1344,43 @@ impl MachineManager {
                     vault_key,
                     None,
                 );
-                let system_prompt_extra =
+                let base_prompt =
                     build_structured_session_system_prompt(&conn, user_id, &row, None);
-                (row, true, env_vars, system_prompt_extra)
+                let (system_prompt_extra, replay_watermark) =
+                    prepend_lost_session_replay_if_needed(
+                        &conn,
+                        &row,
+                        row.acp_session_id.as_deref(),
+                        base_prompt,
+                    );
+                // DB-before-send: mark Starting and reset incarnation machine seq
+                // before sending `AgentSessionStart` so early inbound frames never
+                // race with DB state or get dropped by a stale `last_machine_seq`.
+                agent_sessions::set_status(&conn, &row.id, AgentSessionStatus::Starting)
+                    .map_err(|e| StructuredModeError::Internal(e.to_string()))?;
+                agent_sessions::reset_machine_seq(&conn, &row.id)
+                    .map_err(|e| StructuredModeError::Internal(e.to_string()))?;
+                if let Some(sent_up_to_seq) = replay_watermark {
+                    let _ = agent_sessions::update_provider_session_cursor(
+                        &conn,
+                        &row.id,
+                        None,
+                        sent_up_to_seq,
+                    );
+                }
+                let starting_row = agent_sessions::find_session(&conn, &row.id)
+                    .map_err(|e| StructuredModeError::Internal(e.to_string()))?
+                    .unwrap_or_else(|| row.clone());
+                (
+                    row,
+                    true,
+                    prev_status,
+                    prev_cursor_seq,
+                    replay_watermark,
+                    env_vars,
+                    system_prompt_extra,
+                    starting_row,
+                )
             }
         };
 
@@ -601,43 +1399,48 @@ impl MachineManager {
             .clone()
             .or_else(|| row.requested_model_id.clone());
 
-        self.send_to_machine(
-            &row.machine_id,
-            HubToMachine::AgentSessionStart {
-                session_id: row.id.clone(),
-                agent_kind: agent_sessions::kind_from_name(&row.agent_kind),
-                cwd: row.cwd.clone(),
-                auto_run: row.auto_run,
-                resume_acp_session_id: row.acp_session_id.clone(),
-                model_id: resume_model_id,
-                initial_seq: Some(row.last_event_seq.max(0) as u64),
-                env_vars,
-                system_prompt_extra,
-                sandbox: None,
-            },
-        )
-        .await
-        .map_err(StructuredModeError::Conflict)?;
+        if let Err(err) = self
+            .send_to_machine(
+                &row.machine_id,
+                HubToMachine::AgentSessionStart {
+                    session_id: row.id.clone(),
+                    agent_kind: agent_sessions::kind_from_name(&row.agent_kind),
+                    cwd: row.cwd.clone(),
+                    auto_run: row.auto_run,
+                    resume_acp_session_id: row.acp_session_id.clone(),
+                    model_id: resume_model_id,
+                    initial_seq: Some(row.last_event_seq.max(0) as u64),
+                    env_vars,
+                    system_prompt_extra,
+                    sandbox: None,
+                },
+            )
+            .await
+        {
+            if let Ok(conn) = self.db.get() {
+                let _ = agent_sessions::set_status(&conn, &row.id, prev_status);
+                if replay_watermark.is_some() {
+                    let _ = agent_sessions::update_provider_session_cursor(
+                        &conn,
+                        &row.id,
+                        row.acp_session_id.as_deref(),
+                        prev_cursor_seq,
+                    );
+                }
+            }
+            return Err(StructuredModeError::Conflict(err));
+        }
 
-        let updated = {
-            let conn = self
-                .db
-                .get()
-                .map_err(|e| StructuredModeError::Internal(e.to_string()))?;
-            agent_sessions::set_status(&conn, &row.id, AgentSessionStatus::Starting)
-                .map_err(|e| StructuredModeError::Internal(e.to_string()))?;
-            agent_sessions::find_session(&conn, &row.id)
-                .map_err(|e| StructuredModeError::Internal(e.to_string()))?
-                .unwrap_or(row)
-        };
-        self.publish_agent_session_updated(user_id, row_to_info(&updated));
-        Ok(updated)
+        self.publish_agent_session_updated(user_id, row_to_info(&starting_row));
+        Ok(starting_row)
     }
 
     /// Deliver a message/prompt to a Bot's structured session:
     /// 1. Auto-resumes the structured session (with `OFFDESK_TERMINAL_ID`) if dormant.
-    /// 2. Persists & broadcasts `AgentEvent::UserMessage`.
-    /// 3. Dispatches `HubToMachine::AgentSessionPrompt`.
+    /// 2. Dispatches `HubToMachine::AgentSessionPrompt`.
+    /// 3. Persists & broadcasts `AgentEvent::UserMessage` (and records in
+    ///    `hub_persisted_user_messages`) ONLY AFTER `send_to_machine` succeeds so
+    ///    offline send failures never poison the echo deduplication queue.
     pub(crate) async fn deliver_to_structured_session(
         &self,
         user_id: &str,
@@ -648,17 +1451,17 @@ impl MachineManager {
         let row = self
             .ensure_structured_session_running(user_id, session_id, vault_key_override)
             .await?;
-        self.persist_and_broadcast_user_message(user_id, &row.id, &text);
         self.send_to_machine(
             &row.machine_id,
             HubToMachine::AgentSessionPrompt {
-                session_id: row.id,
-                text,
+                session_id: row.id.clone(),
+                text: text.clone(),
                 system_prompt_delta: None,
             },
         )
         .await
         .map_err(StructuredModeError::Conflict)?;
+        self.persist_and_broadcast_user_message(user_id, &row.id, &text);
         Ok(())
     }
 
@@ -862,6 +1665,7 @@ impl MachineManager {
         let (
             session_id,
             reused_existing,
+            prev_reused_status,
             cwd,
             model_id,
             resumed_session_ref,
@@ -936,12 +1740,17 @@ impl MachineManager {
                 AgentSessionStatus::Disconnected
             };
 
-            let (sid, reused, initial_seq, effective_model) = match reusable {
+            let (sid, reused, prev_status, initial_seq, effective_model) = match reusable {
                 Some(existing) => {
+                    let prev_status = agent_sessions::status_from_name(&existing.status);
                     let eff_model = model_id
                         .clone()
                         .or(existing.current_model_id.clone())
                         .or(existing.requested_model_id.clone());
+                    if !carry_context {
+                        agent_sessions::clear_acp_session_id(&conn, &existing.id)
+                            .map_err(|e| StructuredModeError::Internal(e.to_string()))?;
+                    }
                     agent_sessions::apply_update(
                         &conn,
                         &existing.id,
@@ -952,11 +1761,15 @@ impl MachineManager {
                         eff_model.as_deref(),
                     )
                     .map_err(|e| StructuredModeError::Internal(e.to_string()))?;
+                    if should_wake {
+                        agent_sessions::reset_machine_seq(&conn, &existing.id)
+                            .map_err(|e| StructuredModeError::Internal(e.to_string()))?;
+                    }
                     if let Some(ref m) = eff_model {
                         let _ = agent_sessions::set_model(&conn, &existing.id, m);
                     }
                     let seq = existing.last_event_seq.max(0) as u64;
-                    (existing.id, true, Some(seq), eff_model)
+                    (existing.id, true, Some(prev_status), Some(seq), eff_model)
                 }
                 None => {
                     let new_sid = uuid::Uuid::new_v4().to_string();
@@ -996,7 +1809,7 @@ impl MachineManager {
                             persistent: Some(true),
                         },
                     );
-                    (new_sid, false, None, model_id)
+                    (new_sid, false, None, None, model_id)
                 }
             };
 
@@ -1013,16 +1826,36 @@ impl MachineManager {
                 .ok_or_else(|| {
                     StructuredModeError::Internal("newly created agent_session missing".into())
                 })?;
-            let system_prompt_extra = build_structured_session_system_prompt(
+            let base_prompt = build_structured_session_system_prompt(
                 &conn,
                 user_id,
                 &session_row,
                 Some(&fresh_bot),
             );
+            let system_prompt_extra = if carry_context {
+                let (combined, wm) = prepend_lost_session_replay_if_needed(
+                    &conn,
+                    &session_row,
+                    resumed_ref.as_deref(),
+                    base_prompt,
+                );
+                if let Some(sent_up_to_seq) = wm {
+                    let _ = agent_sessions::update_provider_session_cursor(
+                        &conn,
+                        &sid,
+                        None,
+                        sent_up_to_seq,
+                    );
+                }
+                combined
+            } else {
+                base_prompt
+            };
 
             (
                 sid,
                 reused,
+                prev_status,
                 cwd,
                 effective_model,
                 resumed_ref,
@@ -1034,8 +1867,10 @@ impl MachineManager {
 
         // Dispatch `HubToMachine::AgentSessionStart` with `OFFDESK_TERMINAL_ID` when waking immediately.
         // When `should_wake == false` (e.g. hibernated Bot lazy migration), leave the bound
-        // `agent_sessions` row in `Exited` state so the first prompt/message auto-resumes it on demand.
+        // `agent_sessions` row in `Disconnected` state so the first prompt/message auto-resumes it on demand.
         if should_wake {
+            let lock = self.structured_session_lock(&session_id);
+            let _guard = lock.lock().await;
             if let Err(err) = self
                 .send_to_machine(
                     &bot.machine_id,
@@ -1054,8 +1889,12 @@ impl MachineManager {
                 )
                 .await
             {
-                if !reused_existing {
-                    if let Ok(conn) = self.db.get() {
+                if let Ok(conn) = self.db.get() {
+                    if reused_existing {
+                        if let Some(prev) = prev_reused_status {
+                            let _ = agent_sessions::set_status(&conn, &session_id, prev);
+                        }
+                    } else {
                         let _ = agent_sessions::delete_session(&conn, &session_id);
                     }
                 }
@@ -1064,14 +1903,27 @@ impl MachineManager {
         }
 
         // Update `terminal_bots`: `runtime_mode = "structured"`, `structured_session_id = Some(sid)`,
-        // `sleep_state = Active`.
+        // `sleep_state = Active`. Explicitly clear `agent_session_ref` when `carry_context == false`
+        // so old PTY history cannot leak into the fresh structured session.
         let session_info = {
             let conn = self
                 .db
                 .get()
                 .map_err(|e| StructuredModeError::Internal(e.to_string()))?;
-            terminal_bots::set_structured_runtime(&conn, &bot.id, &engine_str, &session_id, false)
-                .map_err(|e| StructuredModeError::Internal(e.to_string()))?;
+            terminal_bots::set_structured_runtime(
+                &conn,
+                &bot.id,
+                &engine_str,
+                &session_id,
+                !carry_context,
+            )
+            .map_err(|e| StructuredModeError::Internal(e.to_string()))?;
+            if !carry_context && !bot.terminal_id.trim().is_empty() {
+                let _ = conn.execute(
+                    "UPDATE terminal_sessions SET agent_session_ref = NULL WHERE id = ?1",
+                    rusqlite::params![bot.terminal_id],
+                );
+            }
             let _ = bot_dossier::close_notices_for_bot(&conn, &bot.id);
             agent_sessions::find_session(&conn, &session_id)
                 .ok()
@@ -1884,11 +2736,27 @@ impl MachineManager {
                 .ok_or_else(|| {
                     SwitchRuntimeError::Internal("newly created agent_session missing".into())
                 })?;
-            let sys = build_structured_session_system_prompt(&conn, user_id, &row, linked_bot);
+            let base_sys = build_structured_session_system_prompt(&conn, user_id, &row, linked_bot);
+            // Cross-engine switch starts a brand new session (`new_sid`, seq=0): carry
+            // bounded recovery context from `old`, but never write `old`'s seq watermark
+            // into `new_sid.provider_session_cursor_seq` (session-scoped cursor invariant).
+            let sys = if carry_context {
+                if let Some(ref old) = old_session {
+                    let (combined, _old_wm) =
+                        prepend_lost_session_replay_if_needed(&conn, old, None, base_sys);
+                    combined
+                } else {
+                    base_sys
+                }
+            } else {
+                base_sys
+            };
             (env_vars, sys)
         };
 
         if should_wake {
+            let lock = self.structured_session_lock(&new_sid);
+            let _guard = lock.lock().await;
             if let Err(err) = self
                 .send_to_machine(
                     machine_id,
@@ -1959,18 +2827,23 @@ impl MachineManager {
 
         let carried_messages = if let Some((handoff_text, count)) = handoff {
             if should_wake {
-                self.persist_and_broadcast_user_message(user_id, &new_sid, &handoff_text);
-                let _ = self
+                if self
                     .send_to_machine(
                         machine_id,
                         HubToMachine::AgentSessionPrompt {
                             session_id: new_sid.clone(),
-                            text: handoff_text,
+                            text: handoff_text.clone(),
                             system_prompt_delta: None,
                         },
                     )
-                    .await;
-                count
+                    .await
+                    .is_ok()
+                {
+                    self.persist_and_broadcast_user_message(user_id, &new_sid, &handoff_text);
+                    count
+                } else {
+                    0
+                }
             } else {
                 0
             }
@@ -1996,6 +2869,9 @@ impl MachineManager {
         session_id: &str,
         fresh: bool,
     ) -> Result<(), HibernateError> {
+        let lock = self.structured_session_lock(session_id);
+        let _guard = lock.lock().await;
+
         let online = self.machines.lock().await.contains_key(&bot.machine_id);
         if !online {
             return Err(HibernateError::Conflict("Bot's machine is offline".into()));
@@ -2026,7 +2902,15 @@ impl MachineManager {
             .await;
 
         let vault_key = self.effective_vault_key(None);
-        let (session, env_vars, system_prompt_extra) = {
+        let (
+            session,
+            prev_status,
+            prev_cursor_seq,
+            replay_watermark,
+            env_vars,
+            system_prompt_extra,
+            starting_info,
+        ) = {
             let conn = self
                 .db
                 .get()
@@ -2044,6 +2928,8 @@ impl MachineManager {
                 .ok_or_else(|| {
                     HibernateError::NotFound("Structured agent session not found".into())
                 })?;
+            let prev_status = agent_sessions::status_from_name(&session.status);
+            let prev_cursor_seq = session.provider_session_cursor_seq.max(0) as u64;
             let env_vars = build_structured_session_env_vars(
                 &conn,
                 user_id,
@@ -2052,8 +2938,44 @@ impl MachineManager {
                 vault_key,
                 Some(&bot.terminal_id),
             );
-            let sys = build_structured_session_system_prompt(&conn, user_id, &session, Some(bot));
-            (session, env_vars, sys)
+            let base_sys =
+                build_structured_session_system_prompt(&conn, user_id, &session, Some(bot));
+            let (sys, replay_watermark) = if fresh {
+                (base_sys, None)
+            } else {
+                prepend_lost_session_replay_if_needed(
+                    &conn,
+                    &session,
+                    session.acp_session_id.as_deref(),
+                    base_sys,
+                )
+            };
+            // DB-before-send: transition to Starting and reset machine seq before sending Start.
+            agent_sessions::set_status(&conn, &session.id, AgentSessionStatus::Starting)
+                .map_err(|e| HibernateError::Internal(e.to_string()))?;
+            agent_sessions::reset_machine_seq(&conn, &session.id)
+                .map_err(|e| HibernateError::Internal(e.to_string()))?;
+            if let Some(sent_up_to_seq) = replay_watermark {
+                let _ = agent_sessions::update_provider_session_cursor(
+                    &conn,
+                    &session.id,
+                    None,
+                    sent_up_to_seq,
+                );
+            }
+            let starting_info = agent_sessions::find_session(&conn, &session.id)
+                .ok()
+                .flatten()
+                .map(|r| row_to_info(&r));
+            (
+                session,
+                prev_status,
+                prev_cursor_seq,
+                replay_watermark,
+                env_vars,
+                sys,
+                starting_info,
+            )
         };
 
         let resume_acp = if fresh {
@@ -2066,39 +2988,709 @@ impl MachineManager {
             .clone()
             .or_else(|| session.requested_model_id.clone());
 
-        self.send_to_machine(
-            &bot.machine_id,
-            HubToMachine::AgentSessionStart {
-                session_id: session.id.clone(),
-                agent_kind: agent_sessions::kind_from_name(&session.agent_kind),
-                cwd: session.cwd.clone(),
-                auto_run: session.auto_run,
-                resume_acp_session_id: resume_acp,
-                model_id,
-                initial_seq: Some(session.last_event_seq.max(0) as u64),
-                env_vars,
-                system_prompt_extra,
-                sandbox: None,
-            },
-        )
-        .await
-        .map_err(HibernateError::Conflict)?;
+        if let Err(err) = self
+            .send_to_machine(
+                &bot.machine_id,
+                HubToMachine::AgentSessionStart {
+                    session_id: session.id.clone(),
+                    agent_kind: agent_sessions::kind_from_name(&session.agent_kind),
+                    cwd: session.cwd.clone(),
+                    auto_run: session.auto_run,
+                    resume_acp_session_id: resume_acp,
+                    model_id,
+                    initial_seq: Some(session.last_event_seq.max(0) as u64),
+                    env_vars,
+                    system_prompt_extra,
+                    sandbox: None,
+                },
+            )
+            .await
+        {
+            if let Ok(conn) = self.db.get() {
+                let _ = agent_sessions::set_status(&conn, &session.id, prev_status);
+                if replay_watermark.is_some() {
+                    let _ = agent_sessions::update_provider_session_cursor(
+                        &conn,
+                        &session.id,
+                        session.acp_session_id.as_deref(),
+                        prev_cursor_seq,
+                    );
+                }
+            }
+            return Err(HibernateError::Conflict(err));
+        }
 
-        let updated_info = {
-            let conn = self
-                .db
-                .get()
-                .map_err(|e| HibernateError::Internal(e.to_string()))?;
-            agent_sessions::set_status(&conn, &session.id, AgentSessionStatus::Starting)
-                .map_err(|e| HibernateError::Internal(e.to_string()))?;
-            agent_sessions::find_session(&conn, &session.id)
-                .ok()
-                .flatten()
-                .map(|r| row_to_info(&r))
-        };
-        if let Some(info) = updated_info {
+        if let Some(info) = starting_info {
             self.publish_agent_session_updated(user_id, info);
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use offdesk_protocol::{AgentQuestionOption, MachineInfo};
+    use r2d2::Pool;
+    use r2d2_sqlite::SqliteConnectionManager;
+    use std::sync::Arc;
+
+    fn test_pool() -> Pool<SqliteConnectionManager> {
+        let pool = Pool::builder()
+            .max_size(1)
+            .build(SqliteConnectionManager::memory())
+            .unwrap();
+        let conn = pool.get().unwrap();
+        crate::db::init_db(&conn).unwrap();
+        crate::db::users::create_user(&conn, "user-1", "test", "alice", "Alice", None, "admin")
+            .unwrap();
+        crate::db::machines::ensure_machine_for_user(
+            &conn,
+            "machine-1",
+            "user-1",
+            "devbox",
+            Some("linux"),
+            Some("/home/alice"),
+        )
+        .unwrap();
+        pool
+    }
+
+    fn push_event(conn: &Connection, session_id: &str, event: &AgentEvent) -> u64 {
+        let payload = serde_json::to_string(event).unwrap();
+        let event_type = serde_json::to_value(event)
+            .unwrap()
+            .get("type")
+            .and_then(|v| v.as_str())
+            .unwrap_or("unknown")
+            .to_string();
+        agent_sessions::append_event_tx(conn, session_id, None, &event_type, &payload, None)
+            .unwrap()
+            .unwrap()
+    }
+
+    #[test]
+    fn extract_structured_session_messages_queries_tail_and_projects_all_event_types() {
+        let pool = test_pool();
+        let conn = pool.get().unwrap();
+        agent_sessions::insert_session(
+            &conn,
+            "sess-tail",
+            "user-1",
+            "machine-1",
+            AgentKind::Claude,
+            "/work/repo",
+            "Tail Test",
+            AgentSessionStatus::Idle,
+            true,
+            None,
+            None,
+        )
+        .unwrap();
+
+        // Seed > 2,050 older events so an old ASC LIMIT 2000 query would miss the newest turns.
+        for i in 1..=2_050u64 {
+            let ev = AgentEvent::UserMessage {
+                text: format!("old-msg-{i}"),
+            };
+            let raw = serde_json::to_string(&ev).unwrap();
+            conn.execute(
+                "INSERT INTO agent_session_events (session_id, seq, event_json, created_at)
+                 VALUES (?1, ?2, ?3, ?4)",
+                rusqlite::params!["sess-tail", i as i64, raw, 1_700_000_000_000i64 + i as i64],
+            )
+            .unwrap();
+        }
+        agent_sessions::bump_last_event_seq(&conn, "sess-tail", 2_050).unwrap();
+
+        // Append rich recent events at the tail.
+        push_event(
+            &conn,
+            "sess-tail",
+            &AgentEvent::UserMessage {
+                text: "recent prompt".into(),
+            },
+        );
+        push_event(
+            &conn,
+            "sess-tail",
+            &AgentEvent::ThoughtChunk {
+                text: "checking repository state".into(),
+            },
+        );
+        push_event(
+            &conn,
+            "sess-tail",
+            &AgentEvent::ToolCall {
+                tool_call_id: "tc-1".into(),
+                title: "Bash: cargo test".into(),
+                kind: Some("Bash".into()),
+                status: "in_progress".into(),
+            },
+        );
+        push_event(
+            &conn,
+            "sess-tail",
+            &AgentEvent::ToolCallUpdate {
+                tool_call_id: "tc-1".into(),
+                status: Some("completed".into()),
+                content: Some("all tests passed".into()),
+            },
+        );
+        push_event(
+            &conn,
+            "sess-tail",
+            &AgentEvent::Plan {
+                entries_json: r#"[{"content":"Step 1","status":"completed"},{"content":"Step 2","status":"in_progress"}]"#.into(),
+            },
+        );
+        push_event(
+            &conn,
+            "sess-tail",
+            &AgentEvent::Question {
+                request_id: "q-resolved".into(),
+                prompt: "Proceed with staging?".into(),
+                options: vec![AgentQuestionOption {
+                    id: "yes".into(),
+                    label: "Yes".into(),
+                    detail: Some("Deploy now".into()),
+                }],
+            },
+        );
+        push_event(
+            &conn,
+            "sess-tail",
+            &AgentEvent::QuestionResolved {
+                request_id: "q-resolved".into(),
+            },
+        );
+        push_event(
+            &conn,
+            "sess-tail",
+            &AgentEvent::Question {
+                request_id: "q-open".into(),
+                prompt: "Approve production release?".into(),
+                options: vec![AgentQuestionOption {
+                    id: "approve".into(),
+                    label: "Approve".into(),
+                    detail: None,
+                }],
+            },
+        );
+        push_event(
+            &conn,
+            "sess-tail",
+            &AgentEvent::AgentMessageChunk {
+                text: "Final answer ready.".into(),
+            },
+        );
+        push_event(
+            &conn,
+            "sess-tail",
+            &AgentEvent::TurnEnded {
+                stop_reason: "end_turn".into(),
+            },
+        );
+        push_event(
+            &conn,
+            "sess-tail",
+            &AgentEvent::Error {
+                message: "transient network hiccup".into(),
+            },
+        );
+
+        let msgs = extract_structured_session_messages(&conn, "sess-tail");
+        assert!(
+            msgs.iter().any(|m| m.text == "recent prompt"),
+            "tail query must include events beyond seq 2000"
+        );
+        assert!(msgs
+            .iter()
+            .any(|m| m.role == AgentMessageRole::Tool && m.tool_name.as_deref() == Some("Thought")));
+        let tool = msgs
+            .iter()
+            .find(|m| m.role == AgentMessageRole::Tool && m.tool_name.as_deref() == Some("Bash"))
+            .expect("ToolCall projected");
+        assert!(tool.text.contains("Bash: cargo test"));
+        assert!(tool.text.contains("completed"));
+        assert!(tool.text.contains("all tests passed"));
+
+        let plan = msgs
+            .iter()
+            .find(|m| m.tool_name.as_deref() == Some("Plan"))
+            .expect("Plan projected");
+        let steps = plan.plan.as_ref().expect("plan steps parsed");
+        assert_eq!(steps.len(), 2);
+        assert_eq!(steps[0].status, PlanStatus::Completed);
+        assert_eq!(steps[1].status, PlanStatus::InProgress);
+
+        let resolved_q = msgs
+            .iter()
+            .find(|m| m.text.contains("Proceed with staging?"))
+            .expect("resolved Question projected");
+        assert!(
+            resolved_q.questions.is_none(),
+            "QuestionResolved must clear interactive questions payload"
+        );
+
+        let open_q = msgs
+            .iter()
+            .find(|m| m.text.contains("Approve production release?"))
+            .expect("open Question projected");
+        assert_eq!(open_q.questions.as_ref().unwrap().len(), 1);
+        assert_eq!(
+            open_q.questions.as_ref().unwrap()[0].options[0].label,
+            "Approve"
+        );
+
+        assert!(msgs
+            .iter()
+            .any(|m| m.role == AgentMessageRole::Agent && m.text == "Final answer ready."));
+        assert!(msgs
+            .iter()
+            .any(|m| m.id.starts_with("hub-error-") && m.text.contains("transient network hiccup")));
+    }
+
+    #[test]
+    fn extract_structured_session_messages_page_honors_before_after_limit_and_has_earlier() {
+        let pool = test_pool();
+        let conn = pool.get().unwrap();
+        agent_sessions::insert_session(
+            &conn,
+            "sess-page",
+            "user-1",
+            "machine-1",
+            AgentKind::Codex,
+            "/work/repo",
+            "Page Test",
+            AgentSessionStatus::Idle,
+            true,
+            None,
+            None,
+        )
+        .unwrap();
+
+        for i in 1..=5 {
+            push_event(
+                &conn,
+                "sess-page",
+                &AgentEvent::UserMessage {
+                    text: format!("msg-{i}"),
+                },
+            );
+        }
+
+        // Initial tail page with limit=2 -> returns msg-4, msg-5 with has_earlier=true.
+        let p1 = extract_structured_session_messages_page(&conn, "sess-page", None, None, 2);
+        assert!(p1.found);
+        assert!(!p1.reset);
+        assert!(p1.has_earlier);
+        let p1_texts: Vec<&str> = p1.messages.iter().map(|m| m.text.as_str()).collect();
+        assert_eq!(p1_texts, vec!["msg-4", "msg-5"]);
+
+        // Page backwards with `before` -> returns msg-2, msg-3 with has_earlier=true.
+        let p2 = extract_structured_session_messages_page(
+            &conn,
+            "sess-page",
+            None,
+            Some(&p1.messages[0].id),
+            2,
+        );
+        assert!(p2.has_earlier);
+        let p2_texts: Vec<&str> = p2.messages.iter().map(|m| m.text.as_str()).collect();
+        assert_eq!(p2_texts, vec!["msg-2", "msg-3"]);
+
+        // Final backwards page -> returns msg-1 with has_earlier=false.
+        let p3 = extract_structured_session_messages_page(
+            &conn,
+            "sess-page",
+            None,
+            Some(&p2.messages[0].id),
+            2,
+        );
+        assert!(!p3.has_earlier);
+        let p3_texts: Vec<&str> = p3.messages.iter().map(|m| m.text.as_str()).collect();
+        assert_eq!(p3_texts, vec!["msg-1"]);
+
+        // Incremental `after` when up-to-date -> empty, reset=false.
+        let last_id = p1.messages.last().unwrap().id.clone();
+        let after_none =
+            extract_structured_session_messages_page(&conn, "sess-page", Some(&last_id), None, 10);
+        assert!(after_none.found);
+        assert!(!after_none.reset);
+        assert!(after_none.messages.is_empty());
+
+        // Append msg-6 -> `after` returns only msg-6.
+        push_event(
+            &conn,
+            "sess-page",
+            &AgentEvent::UserMessage {
+                text: "msg-6".into(),
+            },
+        );
+        let after_one =
+            extract_structured_session_messages_page(&conn, "sess-page", Some(&last_id), None, 10);
+        assert!(!after_one.reset);
+        assert_eq!(after_one.messages.len(), 1);
+        assert_eq!(after_one.messages[0].text, "msg-6");
+
+        // Unrecognized disk cursor triggers clean reset to tail.
+        let stale =
+            extract_structured_session_messages_page(&conn, "sess-page", Some("20:0"), None, 2);
+        assert!(stale.reset);
+        assert_eq!(stale.messages.len(), 2);
+        assert_eq!(stale.messages[1].text, "msg-6");
+    }
+
+    #[test]
+    fn extract_structured_session_messages_after_returns_inplace_chunk_tool_and_question_updates() {
+        let pool = test_pool();
+        let conn = pool.get().unwrap();
+        agent_sessions::insert_session(
+            &conn,
+            "sess-after-inplace",
+            "user-1",
+            "machine-1",
+            AgentKind::Claude,
+            "/work/repo",
+            "Inplace After",
+            AgentSessionStatus::Working,
+            true,
+            None,
+            None,
+        )
+        .unwrap();
+
+        // 1. Streaming AgentMessageChunk updates an existing message in place.
+        let chunk1_seq = push_event(
+            &conn,
+            "sess-after-inplace",
+            &AgentEvent::AgentMessageChunk {
+                text: "Hello ".into(),
+            },
+        );
+        let chunk_cursor = format!("seq-{chunk1_seq}");
+        let p0 = extract_structured_session_messages_page(
+            &conn,
+            "sess-after-inplace",
+            Some(&chunk_cursor),
+            None,
+            20,
+        );
+        assert!(p0.messages.is_empty());
+
+        push_event(
+            &conn,
+            "sess-after-inplace",
+            &AgentEvent::AgentMessageChunk {
+                text: "world!".into(),
+            },
+        );
+        let p1 = extract_structured_session_messages_page(
+            &conn,
+            "sess-after-inplace",
+            Some(&chunk_cursor),
+            None,
+            20,
+        );
+        assert!(!p1.reset);
+        assert_eq!(p1.messages.len(), 1);
+        assert_eq!(p1.messages[0].id, chunk_cursor);
+        assert_eq!(p1.messages[0].text, "Hello world!");
+
+        // 2. ToolCallUpdate updates an existing ToolCall in place and is returned by `?after=seq-<tool_seq>`.
+        let tool_seq = push_event(
+            &conn,
+            "sess-after-inplace",
+            &AgentEvent::ToolCall {
+                tool_call_id: "tc-inplace".into(),
+                title: "Bash: cargo check".into(),
+                kind: Some("Bash".into()),
+                status: "in_progress".into(),
+            },
+        );
+        let tool_cursor = format!("seq-{tool_seq}");
+        push_event(
+            &conn,
+            "sess-after-inplace",
+            &AgentEvent::ToolCallUpdate {
+                tool_call_id: "tc-inplace".into(),
+                status: Some("completed".into()),
+                content: Some("0 errors".into()),
+            },
+        );
+        let p2 = extract_structured_session_messages_page(
+            &conn,
+            "sess-after-inplace",
+            Some(&tool_cursor),
+            None,
+            20,
+        );
+        assert_eq!(p2.messages.len(), 1);
+        assert_eq!(p2.messages[0].id, tool_cursor);
+        assert!(p2.messages[0].text.contains("completed"));
+        assert!(p2.messages[0].text.contains("0 errors"));
+
+        // 3. QuestionResolved updates an existing Question in place and is returned by `?after=seq-<q_seq>`.
+        let q_seq = push_event(
+            &conn,
+            "sess-after-inplace",
+            &AgentEvent::Question {
+                request_id: "req-inplace".into(),
+                prompt: "Deploy now?".into(),
+                options: vec![AgentQuestionOption {
+                    id: "yes".into(),
+                    label: "Yes".into(),
+                    detail: None,
+                }],
+            },
+        );
+        let q_cursor = format!("seq-{q_seq}");
+        push_event(
+            &conn,
+            "sess-after-inplace",
+            &AgentEvent::QuestionResolved {
+                request_id: "req-inplace".into(),
+            },
+        );
+        let p3 = extract_structured_session_messages_page(
+            &conn,
+            "sess-after-inplace",
+            Some(&q_cursor),
+            None,
+            20,
+        );
+        assert_eq!(p3.messages.len(), 1);
+        assert_eq!(p3.messages[0].id, q_cursor);
+        assert!(p3.messages[0].questions.is_none());
+        assert!(p3.messages[0].text.contains("(resolved)"));
+    }
+
+    #[tokio::test]
+    async fn ensure_structured_session_running_is_single_flight_replays_lost_session_and_rolls_back_offline() {
+        let pool = test_pool();
+        let manager = Arc::new(MachineManager::new(pool.clone()));
+
+        {
+            let conn = pool.get().unwrap();
+            agent_sessions::insert_session(
+                &conn,
+                "sess-sf",
+                "user-1",
+                "machine-1",
+                AgentKind::Claude,
+                "/work/repo",
+                "SF Bot",
+                AgentSessionStatus::Disconnected,
+                true,
+                None,
+                Some("claude-sonnet-4-5"),
+            )
+            .unwrap();
+            bot_items::set_bot_soul(&conn, "user-1", "sess-sf", "Always verify invariants.").unwrap();
+            // Seed durable history + stale last_machine_seq while acp_session_id is None (lost session).
+            let ev1 = serde_json::to_string(&AgentEvent::UserMessage {
+                text: "Remember decision alpha".into(),
+            })
+            .unwrap();
+            agent_sessions::append_event_tx(&conn, "sess-sf", Some(42), "user_message", &ev1, None)
+                .unwrap();
+            let ev2 = serde_json::to_string(&AgentEvent::AgentMessageChunk {
+                text: "Confirmed decision alpha.".into(),
+            })
+            .unwrap();
+            agent_sessions::append_event_tx(
+                &conn,
+                "sess-sf",
+                Some(43),
+                "agent_message_chunk",
+                &ev2,
+                None,
+            )
+            .unwrap();
+        }
+
+        // 1. Offline attempt fails and rolls DB status back to Disconnected (never left stuck Starting).
+        let offline_err = manager
+            .ensure_structured_session_running("user-1", "sess-sf", None)
+            .await;
+        assert!(offline_err.is_err());
+        {
+            let conn = pool.get().unwrap();
+            let row = agent_sessions::find_session(&conn, "sess-sf")
+                .unwrap()
+                .unwrap();
+            assert_eq!(row.status, "disconnected");
+            assert_eq!(row.provider_session_cursor_seq, 0);
+        }
+
+        // 2. Register machine online and fire two concurrent auto-resumes: must send ONLY ONE Start.
+        let (_conn_id, mut rx) = manager
+            .register_machine(
+                MachineInfo {
+                    id: "machine-1".into(),
+                    name: "devbox".into(),
+                    os: "linux".into(),
+                    home_dir: "/home/alice".into(),
+                    production: false,
+                },
+                Some("user-1".into()),
+            )
+            .await;
+
+        let (r1, r2) = tokio::join!(
+            manager.ensure_structured_session_running("user-1", "sess-sf", None),
+            manager.ensure_structured_session_running("user-1", "sess-sf", None),
+        );
+        r1.expect("first resume succeeds");
+        r2.expect("second concurrent resume succeeds without double start");
+
+        match rx.recv().await {
+            Some(HubToMachine::AgentSessionStart {
+                session_id,
+                resume_acp_session_id,
+                system_prompt_extra,
+                model_id,
+                auto_run,
+                ..
+            }) => {
+                assert_eq!(session_id, "sess-sf");
+                assert_eq!(resume_acp_session_id, None);
+                assert_eq!(model_id.as_deref(), Some("claude-sonnet-4-5"));
+                assert!(auto_run);
+                let prompt = system_prompt_extra.expect("replay + policy system prompt");
+                assert!(
+                    prompt.contains("Remember decision alpha"),
+                    "lost-session replay missing prior history: {prompt}"
+                );
+                assert!(
+                    prompt.contains("Always verify invariants."),
+                    "policy soul_md must be re-applied: {prompt}"
+                );
+            }
+            other => panic!("expected single AgentSessionStart, got {other:?}"),
+        }
+        assert!(
+            rx.try_recv().is_err(),
+            "single-flight lock must prevent a duplicate AgentSessionStart"
+        );
+
+        let conn = pool.get().unwrap();
+        let row = agent_sessions::find_session(&conn, "sess-sf")
+            .unwrap()
+            .unwrap();
+        assert_eq!(row.status, "starting");
+        assert_eq!(row.last_machine_seq, 0, "machine seq must reset on start");
+        assert_eq!(
+            row.provider_session_cursor_seq, 2,
+            "pre-call replay watermark must be recorded"
+        );
+    }
+
+    #[tokio::test]
+    async fn switch_bot_to_structured_without_carry_context_clears_agent_session_ref() {
+        let pool = test_pool();
+        let manager = Arc::new(MachineManager::new(pool.clone()));
+        let (_conn_id, mut rx) = manager
+            .register_machine(
+                MachineInfo {
+                    id: "machine-1".into(),
+                    name: "devbox".into(),
+                    os: "linux".into(),
+                    home_dir: "/home/alice".into(),
+                    production: false,
+                },
+                Some("user-1".into()),
+            )
+            .await;
+
+        let bot_id = {
+            let conn = pool.get().unwrap();
+            terminal_sessions::insert(&conn, "term-old", "machine-1", "Old", "/work/repo", 120, 36)
+                .unwrap();
+            let bot = terminal_bots::adopt_terminal(
+                &conn,
+                "user-1",
+                &terminal_bots::AdoptRequest {
+                    terminal_id: "term-old",
+                    name: "Worker",
+                    role: None,
+                    handle: Some("worker"),
+                    space_id: None,
+                    is_manager: false,
+                },
+            )
+            .unwrap();
+            terminal_sessions::mark_hibernated(
+                &conn,
+                "term-old",
+                now_ms(),
+                "/work/repo",
+                120,
+                36,
+            )
+            .unwrap();
+            conn.execute(
+                "UPDATE terminal_sessions SET agent_session_ref = 'old-pty-conv' WHERE id = 'term-old'",
+                [],
+            )
+            .unwrap();
+            terminal_bots::mark_hibernated(
+                &conn,
+                &bot.id,
+                now_ms(),
+                r#"{"agent":"claude","argv":["claude","--resume","old-pty-conv"],"cwd":"/work/repo","cols":120,"rows":36,"bot":true,"manager":false}"#,
+                Some("old-pty-conv"),
+                Some("claude"),
+            )
+            .unwrap();
+            bot.id
+        };
+
+        let outcome = manager
+            .switch_bot_runtime_mode(
+                "user-1",
+                &bot_id,
+                SwitchRuntimeModeRequest {
+                    mode: "structured".into(),
+                    carry_context: false,
+                    force: false,
+                    wake: Some(true),
+                },
+                None,
+            )
+            .await
+            .expect("switch to structured succeeds");
+        assert_eq!(outcome.resumed_session_ref, None);
+
+        match rx.recv().await {
+            Some(HubToMachine::AgentSessionStart {
+                resume_acp_session_id,
+                ..
+            }) => {
+                assert_eq!(
+                    resume_acp_session_id, None,
+                    "carry_context=false must start fresh without old session ref"
+                );
+            }
+            other => panic!("expected AgentSessionStart, got {other:?}"),
+        }
+
+        let conn = pool.get().unwrap();
+        let bot = terminal_bots::find_bot_by_id(&conn, &bot_id)
+            .unwrap()
+            .unwrap();
+        assert_eq!(bot.runtime_mode, "structured");
+        assert_eq!(
+            bot.agent_session_ref, None,
+            "terminal_bots.agent_session_ref must be cleared when carry_context=false"
+        );
+        let ts = terminal_sessions::find_by_id(&conn, "term-old")
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            ts.agent_session_ref, None,
+            "terminal_sessions.agent_session_ref must be cleared when carry_context=false"
+        );
     }
 }

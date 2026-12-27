@@ -39,6 +39,8 @@ pub struct AgentSessionRow {
     /// Model requested at create time, applied by the machine after ready.
     pub requested_model_id: Option<String>,
     pub last_event_seq: i64,
+    pub last_machine_seq: i64,
+    pub provider_session_cursor_seq: i64,
     pub created_at: i64,
     pub updated_at: i64,
     pub space_id: Option<String>,

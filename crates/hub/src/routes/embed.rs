@@ -2630,6 +2630,11 @@ async fn dispatch_embed_turn(
 ) -> Result<EmbedTurnResponse, DispatchTurnError> {
     let readonly_dirs = embed_readonly_dirs();
 
+    // Single-flight per-session lock so concurrent embed turns never race on
+    // cold start / auto-resume (SQLite connection is always dropped before `.await`).
+    let session_lock = state.manager.structured_session_lock(session_id);
+    let _session_guard = session_lock.lock().await;
+
     let (
         embed_row,
         agent_row,
@@ -2638,6 +2643,11 @@ async fn dispatch_embed_turn(
         full_prompt,
         context_hash,
         colleague_context,
+        needs_start,
+        prev_status,
+        prev_cursor_seq,
+        start_system_prompt,
+        replay_watermark,
     ) = {
         let conn = state
             .db
@@ -2828,6 +2838,39 @@ async fn dispatch_embed_turn(
             (prompt, hash)
         };
 
+        let needs_start = embed_row.last_dossier_version < 0
+            || !matches!(
+                agent_row.status.as_str(),
+                "starting" | "working" | "asked" | "idle"
+            );
+        let prev_status = agent_sessions::status_from_name(&agent_row.status);
+        let prev_cursor_seq = agent_row.provider_session_cursor_seq.max(0) as u64;
+        let (start_system_prompt, replay_watermark) = if needs_start {
+            let (combined, wm) =
+                crate::machine_manager::MachineManager::prepend_lost_session_replay_if_needed(
+                    &conn,
+                    &agent_row,
+                    agent_row.acp_session_id.as_deref(),
+                    Some(full_prompt.clone()),
+                );
+            // DB-before-send: transition to Starting and reset machine seq before dispatching Start.
+            agent_sessions::set_status(&conn, session_id, AgentSessionStatus::Starting)
+                .map_err(|e| err_json(StatusCode::INTERNAL_SERVER_ERROR, format!("DB error: {e}")))?;
+            agent_sessions::reset_machine_seq(&conn, session_id)
+                .map_err(|e| err_json(StatusCode::INTERNAL_SERVER_ERROR, format!("DB error: {e}")))?;
+            if let Some(sent_up_to_seq) = wm {
+                let _ = agent_sessions::update_provider_session_cursor(
+                    &conn,
+                    session_id,
+                    None,
+                    sent_up_to_seq,
+                );
+            }
+            (combined, wm)
+        } else {
+            (None, None)
+        };
+
         (
             embed_row,
             agent_row,
@@ -2836,6 +2879,11 @@ async fn dispatch_embed_turn(
             full_prompt,
             context_hash,
             colleague_context,
+            needs_start,
+            prev_status,
+            prev_cursor_seq,
+            start_system_prompt,
+            replay_watermark,
         )
     };
 
@@ -2845,12 +2893,6 @@ async fn dispatch_embed_turn(
     } else {
         CAPABILITY_PROFILE_ENTITY_DEFAULT
     };
-
-    let needs_start = embed_row.last_dossier_version < 0
-        || !matches!(
-            agent_row.status.as_str(),
-            "starting" | "working" | "asked" | "idle"
-        );
 
     if needs_start {
         let kitik_config_dir = format!("{}/.kitik", embed_row.member_root);
@@ -2920,7 +2962,12 @@ async fn dispatch_embed_turn(
             env_vars.insert("JIASHUN_SHARED_DIR".to_string(), first_ro.clone());
         }
 
-        state
+        let resume_model_id = agent_row
+            .current_model_id
+            .clone()
+            .or_else(|| agent_row.requested_model_id.clone());
+
+        if let Err(err) = state
             .manager
             .send_to_machine(
                 &embed_row.machine_id,
@@ -2930,10 +2977,10 @@ async fn dispatch_embed_turn(
                     cwd: embed_row.member_root.clone(),
                     auto_run: true,
                     resume_acp_session_id: agent_row.acp_session_id.clone(),
-                    model_id: agent_row.requested_model_id.clone(),
+                    model_id: resume_model_id,
                     initial_seq: Some(agent_row.last_event_seq.max(0) as u64),
                     env_vars,
-                    system_prompt_extra: Some(full_prompt.clone()),
+                    system_prompt_extra: start_system_prompt.or_else(|| Some(full_prompt.clone())),
                     sandbox: Some(HeadlessSandboxConfig {
                         member_root: embed_row.member_root.clone(),
                         readonly_dirs,
@@ -2944,11 +2991,21 @@ async fn dispatch_embed_turn(
                 },
             )
             .await
-            .map_err(DispatchTurnError::Machine)?;
-
-        if let Ok(conn) = state.db.get() {
-            let _ = agent_sessions::set_status(&conn, session_id, AgentSessionStatus::Starting);
+        {
+            if let Ok(conn) = state.db.get() {
+                let _ = agent_sessions::set_status(&conn, session_id, prev_status);
+                if replay_watermark.is_some() {
+                    let _ = agent_sessions::update_provider_session_cursor(
+                        &conn,
+                        session_id,
+                        agent_row.acp_session_id.as_deref(),
+                        prev_cursor_seq,
+                    );
+                }
+            }
+            return Err(DispatchTurnError::Machine(err));
         }
+
         state
             .manager
             .publish_agent_session_live_status(session_id, AgentSessionStatus::Starting);
@@ -7182,6 +7239,7 @@ mod tests {
                 &json!({ "type": "turn_ended", "stop_reason": "end_turn" }).to_string(),
             )
             .unwrap();
+            agent_sessions::bump_last_event_seq(&conn, &mary_sid, 4).unwrap();
         }
 
         let mia_tok =

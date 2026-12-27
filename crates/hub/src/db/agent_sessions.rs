@@ -5,9 +5,19 @@ use offdesk_protocol::{AgentKind, AgentModelInfo, AgentSessionInfo, AgentSession
 
 use super::now_ms;
 use super::types::AgentSessionRow;
+use super::write_tx::WriteTx;
 
-/// Events kept per session; older rows are trimmed on insert.
+/// High-water mark of event rows per session before non-destructive chunk
+/// coalescing/pruning runs. Durable semantic events are never deleted.
 const EVENT_HISTORY_PER_SESSION: i64 = 5000;
+/// Low-water mark targeted when pruning old streaming chunk rows so trimming
+/// does not rescan on every subsequent insert.
+const EVENT_HISTORY_LOW_WATER: i64 = 4500;
+/// Most recent completed turns whose streaming chunks stay untouched.
+const PROTECTED_RECENT_TURNS: usize = 10;
+/// Fallback tail rows kept untouched when fewer than `PROTECTED_RECENT_TURNS`
+/// completed turns exist.
+const PROTECTED_TAIL_ROWS: usize = 200;
 
 pub fn kind_name(kind: AgentKind) -> &'static str {
     match kind {
@@ -101,13 +111,16 @@ fn map_row(row: &rusqlite::Row) -> rusqlite::Result<AgentSessionRow> {
         memory_md: row.get(19)?,
         persistent: row.get::<_, i64>(20).unwrap_or(0) != 0,
         is_coordinator: row.get::<_, i64>(21).unwrap_or(0) != 0,
+        last_machine_seq: row.get::<_, i64>(22).unwrap_or(0),
+        provider_session_cursor_seq: row.get::<_, i64>(23).unwrap_or(0),
     })
 }
 
 const COLUMNS: &str = "id, user_id, machine_id, agent_kind, cwd, title, status, auto_run, \
      acp_session_id, workspace_group_id, available_models, current_model_id, \
      requested_model_id, last_event_seq, created_at, updated_at, \
-     space_id, handle, soul_md, memory_md, persistent, is_coordinator";
+     space_id, handle, soul_md, memory_md, persistent, is_coordinator, \
+     last_machine_seq, provider_session_cursor_seq";
 
 #[allow(clippy::too_many_arguments)]
 pub fn insert_session(
@@ -308,15 +321,182 @@ pub fn set_title(conn: &Connection, id: &str, title: &str) -> rusqlite::Result<(
 
 /// Clear the stored native/ACP conversation session reference so the next start
 /// begins a clean conversation (used by `restart` with `fresh: true`).
+/// Also resets `provider_session_cursor_seq` because a cursor is bound to a
+/// specific provider session incarnation.
 pub fn clear_acp_session_id(conn: &Connection, id: &str) -> rusqlite::Result<()> {
     let now = now_ms();
     conn.execute(
         "UPDATE agent_sessions
-         SET acp_session_id = NULL, updated_at = ?1
+         SET acp_session_id = NULL, provider_session_cursor_seq = 0, updated_at = ?1
          WHERE id = ?2",
         params![now, id],
     )?;
     Ok(())
+}
+
+/// Reset the incarnation-scoped machine sequence watermark for `session_id` to 0.
+/// Call on a new session incarnation (`AgentSessionStart` / `AgentSessionUpdate(Starting)`)
+/// so a fresh provider/node process starting at seq 1 is never dropped by a stale
+/// `last_machine_seq` from an earlier incarnation.
+pub fn reset_machine_seq(conn: &Connection, session_id: &str) -> rusqlite::Result<()> {
+    let now = now_ms();
+    conn.execute(
+        "UPDATE agent_sessions SET last_machine_seq = 0, updated_at = ?1 WHERE id = ?2",
+        params![now, session_id],
+    )?;
+    Ok(())
+}
+
+/// Atomically advance `last_machine_seq` when `machine_seq` is strictly newer
+/// than the persisted watermark (used when Hub suppresses an echoed `UserMessage`
+/// without inserting a duplicate event row). Returns `true` if `machine_seq` was
+/// newer, `false` if it was a duplicate/replay (`machine_seq <= last_machine_seq`)
+/// or the session does not exist.
+pub fn advance_machine_seq_if_newer(
+    conn: &Connection,
+    session_id: &str,
+    machine_seq: u64,
+) -> rusqlite::Result<bool> {
+    if machine_seq == 0 {
+        return Ok(true);
+    }
+    let tx = WriteTx::begin(conn)?;
+    let existing: Option<i64> = tx
+        .query_row(
+            "SELECT last_machine_seq FROM agent_sessions WHERE id = ?1",
+            params![session_id],
+            |row| row.get(0),
+        )
+        .optional()?;
+    let Some(last_mseq) = existing else {
+        return Ok(false);
+    };
+    if machine_seq <= last_mseq.max(0) as u64 {
+        return Ok(false);
+    }
+    tx.execute(
+        "UPDATE agent_sessions SET last_machine_seq = ?1, updated_at = ?2 WHERE id = ?3",
+        params![machine_seq as i64, now_ms(), session_id],
+    )?;
+    tx.commit()?;
+    Ok(true)
+}
+
+/// Atomically persist the provider session cursor (`provider_session_cursor_seq`)
+/// and optionally bind it to a new `acp_session_id`.
+pub fn update_provider_session_cursor(
+    conn: &Connection,
+    session_id: &str,
+    acp_session_id: Option<&str>,
+    cursor_seq: u64,
+) -> rusqlite::Result<()> {
+    let tx = WriteTx::begin(conn)?;
+    let now = now_ms();
+    if let Some(acp_id) = acp_session_id {
+        tx.execute(
+            "UPDATE agent_sessions
+             SET acp_session_id = ?1, provider_session_cursor_seq = ?2, updated_at = ?3
+             WHERE id = ?4",
+            params![acp_id, cursor_seq as i64, now, session_id],
+        )?;
+    } else {
+        tx.execute(
+            "UPDATE agent_sessions
+             SET provider_session_cursor_seq = ?1, updated_at = ?2
+             WHERE id = ?3",
+            params![cursor_seq as i64, now, session_id],
+        )?;
+    }
+    tx.commit()?;
+    Ok(())
+}
+
+/// Atomically append an event to `agent_session_events`, advance Hub's
+/// authoritative monotonic `last_event_seq`, update incarnation-scoped
+/// `last_machine_seq` (when `machine_seq` is `Some`), and optionally update
+/// `status` — all in ONE `IMMEDIATE` transaction.
+///
+/// - When `machine_seq` is `Some(mseq)` and `mseq > 0`: if `mseq <= last_machine_seq`,
+///   returns `Ok(None)` without mutating state (idempotent dedup of replayed frames).
+/// - Allocates Hub-authoritative monotonic `seq = last_event_seq + 1` independently
+///   of machine seq resets so frontend cursors remain strictly monotonic.
+/// - Never uses `INSERT OR IGNORE` so new events can never collide or be silently dropped.
+pub fn append_event_tx(
+    conn: &Connection,
+    session_id: &str,
+    machine_seq: Option<u64>,
+    _event_type: &str,
+    payload_json: &str,
+    new_status: Option<&str>,
+) -> rusqlite::Result<Option<u64>> {
+    let tx = WriteTx::begin(conn)?;
+    let watermarks: Option<(i64, i64)> = tx
+        .query_row(
+            "SELECT last_event_seq, last_machine_seq FROM agent_sessions WHERE id = ?1",
+            params![session_id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()?;
+    let Some((last_event_seq, last_machine_seq)) = watermarks else {
+        return Ok(None);
+    };
+
+    if let Some(mseq) = machine_seq {
+        if mseq > 0 && mseq <= last_machine_seq.max(0) as u64 {
+            return Ok(None);
+        }
+    }
+
+    let max_existing_seq: i64 = tx.query_row(
+        "SELECT COALESCE(MAX(seq), 0) FROM agent_session_events WHERE session_id = ?1",
+        params![session_id],
+        |row| row.get(0),
+    )?;
+    let next_seq = last_event_seq.max(max_existing_seq).max(0) as u64 + 1;
+    let now = now_ms();
+    tx.execute(
+        "INSERT INTO agent_session_events (session_id, seq, event_json, created_at)
+         VALUES (?1, ?2, ?3, ?4)",
+        params![session_id, next_seq as i64, payload_json, now],
+    )?;
+
+    let next_machine_seq = match machine_seq {
+        Some(mseq) if mseq > 0 => mseq as i64,
+        _ => last_machine_seq,
+    };
+
+    if let Some(status) = new_status {
+        tx.execute(
+            "UPDATE agent_sessions
+             SET last_event_seq = ?1, last_machine_seq = ?2, status = ?3, updated_at = ?4
+             WHERE id = ?5",
+            params![next_seq as i64, next_machine_seq, status, now, session_id],
+        )?;
+    } else {
+        tx.execute(
+            "UPDATE agent_sessions
+             SET last_event_seq = ?1, last_machine_seq = ?2, updated_at = ?3
+             WHERE id = ?4",
+            params![next_seq as i64, next_machine_seq, now, session_id],
+        )?;
+    }
+
+    trim_session_events_non_destructive(&tx, session_id)?;
+    tx.commit()?;
+    Ok(Some(next_seq))
+}
+
+/// Find all distinct `machine_id`s that currently own at least one live
+/// structured session (`starting`, `working`, `asked`, `idle`). Used at Hub
+/// startup to arm disconnect grace timers for offline machines.
+pub fn distinct_machine_ids_with_live_sessions(conn: &Connection) -> rusqlite::Result<Vec<String>> {
+    let mut stmt = conn.prepare(
+        "SELECT DISTINCT machine_id FROM agent_sessions
+         WHERE status IN ('starting', 'working', 'asked', 'idle')
+         ORDER BY machine_id ASC",
+    )?;
+    let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
+    rows.collect()
 }
 
 /// A machine-assigned event seq is only ever interesting if it advances the
@@ -411,7 +591,6 @@ pub fn record_interrupted_turn_if_needed(
     ) {
         return Ok(None);
     }
-    let next_seq = row.last_event_seq.max(0) as u64 + 1;
     let message = match custom_reason.map(str::trim).filter(|s| !s.is_empty()) {
         Some(reason) => format!("{INTERRUPTED_TURN_ERROR_MESSAGE}（{reason}）"),
         None => INTERRUPTED_TURN_ERROR_MESSAGE.to_string(),
@@ -429,8 +608,9 @@ pub fn record_interrupted_turn_if_needed(
             "message": INTERRUPTED_TURN_ERROR_MESSAGE,
         })
     });
-    insert_event(conn, &row.id, next_seq, &event_json)?;
-    bump_last_event_seq(conn, &row.id, next_seq)?;
+    let Some(next_seq) = append_event_tx(conn, &row.id, None, "error", &event_json, None)? else {
+        return Ok(None);
+    };
     Ok(Some((next_seq, event_value)))
 }
 
@@ -481,6 +661,21 @@ pub fn reconcile_machine_live_sessions(
     conn: &Connection,
     machine_id: &str,
     live: &[offdesk_protocol::LiveAgentSessionSummary],
+) -> rusqlite::Result<ReconcileMachineSessionsOutcome> {
+    reconcile_machine_live_sessions_fenced(conn, machine_id, live, None, None)
+}
+
+/// Fenced variant of [`reconcile_machine_live_sessions`]:
+/// - Never marks a session `disconnected` if it was created or updated strictly
+///   after `connected_at_ms` OR is in `started_on_conn` (started over the current
+///   connection). This prevents a delayed `ExistingAgentSessions` snapshot from
+///   clobbering a concurrent `AgentSessionStart`.
+pub fn reconcile_machine_live_sessions_fenced(
+    conn: &Connection,
+    machine_id: &str,
+    live: &[offdesk_protocol::LiveAgentSessionSummary],
+    connected_at_ms: Option<i64>,
+    started_on_conn: Option<&std::collections::HashSet<String>>,
 ) -> rusqlite::Result<ReconcileMachineSessionsOutcome> {
     let live_by_id: HashMap<&str, &offdesk_protocol::LiveAgentSessionSummary> =
         live.iter().map(|s| (s.session_id.as_str(), s)).collect();
@@ -536,6 +731,14 @@ pub fn reconcile_machine_live_sessions(
         if live_by_id.contains_key(row.id.as_str()) {
             continue;
         }
+        if started_on_conn.is_some_and(|set| set.contains(&row.id)) {
+            continue;
+        }
+        if let Some(conn_ts) = connected_at_ms {
+            if row.updated_at > conn_ts || row.created_at > conn_ts {
+                continue;
+            }
+        }
         let interrupted_event = record_interrupted_turn_if_needed(conn, &row, None)?;
         let bumped_seq = interrupted_event
             .as_ref()
@@ -581,15 +784,473 @@ pub fn insert_event(
          VALUES (?1, ?2, ?3, ?4)",
         params![session_id, seq as i64, event_json, now_ms()],
     )?;
-    // Trim to the newest EVENT_HISTORY_PER_SESSION rows for this session.
-    conn.execute(
-        "DELETE FROM agent_session_events
-         WHERE session_id = ?1 AND seq <= (
-             SELECT MAX(seq) FROM agent_session_events WHERE session_id = ?1
-         ) - ?2",
-        params![session_id, EVENT_HISTORY_PER_SESSION],
-    )?;
+    trim_session_events_non_destructive(conn, session_id)?;
     Ok(())
+}
+
+/// Non-destructive history trimming:
+/// - NEVER deletes durable semantic events (`user_message`, `tool_call`,
+///   `tool_call_update`, `question`, `question_resolved`, `plan`, `error`,
+///   `turn_ended`, or any non-chunk event).
+/// - NEVER renumbers `seq`.
+/// - When row count exceeds `EVENT_HISTORY_PER_SESSION`, first deletes old
+///   `thought_chunk` rows and coalesces consecutive `agent_message_chunk` runs
+///   (in-place at the run's first `seq`) in turns older than the most recent
+///   `PROTECTED_RECENT_TURNS` completed turns.
+/// - If still over cap (e.g. a single massive streaming turn), applies the same
+///   compaction to chunks older than the newest `PROTECTED_TAIL_ROWS` rows, and
+///   finally prunes only oldest `agent_message_chunk` rows in the trim zone down
+///   to `EVENT_HISTORY_LOW_WATER`.
+pub fn trim_session_events_non_destructive(
+    conn: &Connection,
+    session_id: &str,
+) -> rusqlite::Result<()> {
+    trim_session_events_with_limits(
+        conn,
+        session_id,
+        EVENT_HISTORY_PER_SESSION,
+        EVENT_HISTORY_LOW_WATER,
+        PROTECTED_RECENT_TURNS,
+        PROTECTED_TAIL_ROWS,
+    )
+}
+
+fn trim_session_events_with_limits(
+    conn: &Connection,
+    session_id: &str,
+    cap: i64,
+    low_water: i64,
+    protected_turns: usize,
+    protected_tail: usize,
+) -> rusqlite::Result<()> {
+    let total: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM agent_session_events WHERE session_id = ?1",
+        params![session_id],
+        |row| row.get(0),
+    )?;
+    if total <= cap {
+        return Ok(());
+    }
+
+    let chunk_rows: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM agent_session_events
+         WHERE session_id = ?1
+           AND (event_json LIKE '%\"agent_message_chunk\"%' OR event_json LIKE '%\"thought_chunk\"%')",
+        params![session_id],
+        |row| row.get(0),
+    )?;
+    if chunk_rows == 0 {
+        return Ok(());
+    }
+
+    let rows: Vec<(u64, String)> = {
+        let mut stmt = conn.prepare(
+            "SELECT seq, event_json FROM agent_session_events
+             WHERE session_id = ?1 ORDER BY seq ASC",
+        )?;
+        let mapped = stmt.query_map(params![session_id], |row| {
+            Ok((row.get::<_, i64>(0)?.max(0) as u64, row.get::<_, String>(1)?))
+        })?;
+        mapped.collect::<rusqlite::Result<Vec<_>>>()?
+    };
+
+    let mut turn_ended_seqs: Vec<u64> = Vec::new();
+    for (seq, raw) in &rows {
+        if let Ok(v) = serde_json::from_str::<serde_json::Value>(raw) {
+            if v.get("type").and_then(|t| t.as_str()) == Some("turn_ended") {
+                turn_ended_seqs.push(*seq);
+            }
+        }
+    }
+
+    let turn_cutoff_seq = if turn_ended_seqs.len() > protected_turns {
+        Some(turn_ended_seqs[turn_ended_seqs.len() - protected_turns - 1])
+    } else {
+        None
+    };
+    let tail_cutoff_seq = if rows.len() > protected_tail {
+        Some(rows[rows.len() - protected_tail - 1].0)
+    } else {
+        None
+    };
+
+    let mut remaining = total;
+    let mut surviving_chunk_seqs: Vec<u64> = Vec::new();
+
+    if let Some(tc) = turn_cutoff_seq {
+        let (deleted, kept_chunks) = compact_chunk_zone(conn, session_id, &rows, None, tc)?;
+        remaining -= deleted as i64;
+        surviving_chunk_seqs.extend(kept_chunks);
+    }
+
+    if remaining > cap {
+        if let Some(tail_c) = tail_cutoff_seq {
+            if turn_cutoff_seq.map_or(true, |tc| tail_c > tc) {
+                let (deleted, kept_chunks) =
+                    compact_chunk_zone(conn, session_id, &rows, turn_cutoff_seq, tail_c)?;
+                remaining -= deleted as i64;
+                surviving_chunk_seqs.extend(kept_chunks);
+            }
+        }
+    }
+
+    if remaining > cap && !surviving_chunk_seqs.is_empty() {
+        let target = low_water.min(cap);
+        for chunk_seq in surviving_chunk_seqs {
+            if remaining <= target {
+                break;
+            }
+            let affected = conn.execute(
+                "DELETE FROM agent_session_events WHERE session_id = ?1 AND seq = ?2",
+                params![session_id, chunk_seq as i64],
+            )?;
+            remaining -= affected as i64;
+        }
+    }
+
+    Ok(())
+}
+
+/// Compact streaming chunks with `min_seq_exclusive < seq <= max_seq_inclusive`:
+/// - Deletes `thought_chunk` rows.
+/// - Coalesces consecutive `agent_message_chunk` runs (len >= 2) into the run's
+///   first `seq` (preserving original `seq` and combined text) and deletes the
+///   redundant subsequent chunk rows.
+/// - Leaves all durable semantic events completely untouched.
+/// Returns `(deleted_count, surviving_agent_message_chunk_seqs)`.
+fn compact_chunk_zone(
+    conn: &Connection,
+    session_id: &str,
+    rows: &[(u64, String)],
+    min_seq_exclusive: Option<u64>,
+    max_seq_inclusive: u64,
+) -> rusqlite::Result<(usize, Vec<u64>)> {
+    let mut to_delete: Vec<u64> = Vec::new();
+    let mut to_update: Vec<(u64, String)> = Vec::new();
+    let mut surviving_chunks: Vec<u64> = Vec::new();
+
+    let mut run_first_seq: Option<u64> = None;
+    let mut run_count: usize = 0;
+    let mut run_text = String::new();
+
+    let flush_run = |run_first_seq: &mut Option<u64>,
+                     run_count: &mut usize,
+                     run_text: &mut String,
+                     to_update: &mut Vec<(u64, String)>,
+                     surviving_chunks: &mut Vec<u64>| {
+        if let Some(first_seq) = run_first_seq.take() {
+            if *run_count >= 2 {
+                let coalesced = offdesk_protocol::AgentEvent::AgentMessageChunk {
+                    text: std::mem::take(run_text),
+                };
+                if let Ok(json) = serde_json::to_string(&coalesced) {
+                    to_update.push((first_seq, json));
+                }
+            } else {
+                run_text.clear();
+            }
+            surviving_chunks.push(first_seq);
+            *run_count = 0;
+        }
+    };
+
+    for (seq, raw) in rows {
+        if let Some(min_seq) = min_seq_exclusive {
+            if *seq <= min_seq {
+                continue;
+            }
+        }
+        if *seq > max_seq_inclusive {
+            break;
+        }
+        let parsed = serde_json::from_str::<offdesk_protocol::AgentEvent>(raw).ok();
+        match parsed {
+            Some(offdesk_protocol::AgentEvent::ThoughtChunk { .. }) => {
+                to_delete.push(*seq);
+            }
+            Some(offdesk_protocol::AgentEvent::AgentMessageChunk { text }) => {
+                if run_first_seq.is_none() {
+                    run_first_seq = Some(*seq);
+                    run_count = 1;
+                    run_text.push_str(&text);
+                } else {
+                    run_count += 1;
+                    run_text.push_str(&text);
+                    to_delete.push(*seq);
+                }
+            }
+            _ => {
+                flush_run(
+                    &mut run_first_seq,
+                    &mut run_count,
+                    &mut run_text,
+                    &mut to_update,
+                    &mut surviving_chunks,
+                );
+            }
+        }
+    }
+    flush_run(
+        &mut run_first_seq,
+        &mut run_count,
+        &mut run_text,
+        &mut to_update,
+        &mut surviving_chunks,
+    );
+
+    for (seq, json) in to_update {
+        conn.execute(
+            "UPDATE agent_session_events SET event_json = ?1 WHERE session_id = ?2 AND seq = ?3",
+            params![json, session_id, seq as i64],
+        )?;
+    }
+    let mut deleted = 0usize;
+    for seq in to_delete {
+        deleted += conn.execute(
+            "DELETE FROM agent_session_events WHERE session_id = ?1 AND seq = ?2",
+            params![session_id, seq as i64],
+        )?;
+    }
+
+    Ok((deleted, surviving_chunks))
+}
+
+fn truncate_chars(text: &str, max_chars: usize) -> String {
+    if max_chars == 0 {
+        return String::new();
+    }
+    let count = text.chars().count();
+    if count <= max_chars {
+        return text.to_string();
+    }
+    if max_chars <= 3 {
+        return text.chars().take(max_chars).collect();
+    }
+    let mut out: String = text.chars().take(max_chars - 3).collect();
+    out.push_str("...");
+    out
+}
+
+/// Reconstruct a bounded one-time recovery summary of recent user prompts,
+/// assistant replies, tool outcomes, questions/decisions, plans, and errors
+/// from durable `agent_session_events`, along with the `max_seq` watermark
+/// (`sent_up_to_seq`, captured BEFORE dispatch).
+///
+/// Returns `Ok(None)` when `max_chars == 0` or the session has no meaningful
+/// durable history to replay.
+pub fn build_lost_session_replay_context(
+    conn: &Connection,
+    session_id: &str,
+    max_chars: usize,
+) -> rusqlite::Result<Option<(String, u64)>> {
+    if max_chars == 0 {
+        return Ok(None);
+    }
+
+    const REPLAY_SCAN_LIMIT: i64 = 2000;
+    let mut rows: Vec<(u64, String)> = {
+        let mut stmt = conn.prepare(
+            "SELECT seq, event_json FROM agent_session_events
+             WHERE session_id = ?1
+             ORDER BY seq DESC
+             LIMIT ?2",
+        )?;
+        let mapped = stmt.query_map(params![session_id, REPLAY_SCAN_LIMIT], |row| {
+            Ok((row.get::<_, i64>(0)?.max(0) as u64, row.get::<_, String>(1)?))
+        })?;
+        mapped.collect::<rusqlite::Result<Vec<_>>>()?
+    };
+    if rows.is_empty() {
+        return Ok(None);
+    }
+
+    let max_seq = rows[0].0;
+    rows.reverse();
+
+    struct ToolEntryMeta {
+        entry_idx: usize,
+        title: String,
+        status: String,
+    }
+
+    let mut entries: Vec<String> = Vec::new();
+    let mut assistant_buf = String::new();
+    let mut tool_meta: HashMap<String, ToolEntryMeta> = HashMap::new();
+    let mut question_idx: HashMap<String, usize> = HashMap::new();
+
+    let flush_assistant = |buf: &mut String, entries: &mut Vec<String>| {
+        let trimmed = buf.trim();
+        if !trimmed.is_empty() {
+            entries.push(format!("[Assistant]: {}", truncate_chars(trimmed, 1600)));
+        }
+        buf.clear();
+    };
+
+    for (_, raw) in &rows {
+        let Ok(event) = serde_json::from_str::<offdesk_protocol::AgentEvent>(raw) else {
+            continue;
+        };
+        match event {
+            offdesk_protocol::AgentEvent::UserMessage { text } => {
+                flush_assistant(&mut assistant_buf, &mut entries);
+                let trimmed = text.trim();
+                if !trimmed.is_empty() {
+                    entries.push(format!("[User]: {}", truncate_chars(trimmed, 1200)));
+                }
+            }
+            offdesk_protocol::AgentEvent::AgentMessageChunk { text } => {
+                assistant_buf.push_str(&text);
+            }
+            offdesk_protocol::AgentEvent::ThoughtChunk { .. } => {}
+            offdesk_protocol::AgentEvent::ToolCall {
+                tool_call_id,
+                title,
+                kind,
+                status,
+            } => {
+                flush_assistant(&mut assistant_buf, &mut entries);
+                let label = match kind.as_deref().filter(|k| !k.is_empty()) {
+                    Some(k) => format!("{title} [{k}]"),
+                    None => title.clone(),
+                };
+                let idx = entries.len();
+                entries.push(format!("[Tool]: {label} ({status})"));
+                tool_meta.insert(
+                    tool_call_id,
+                    ToolEntryMeta {
+                        entry_idx: idx,
+                        title: label,
+                        status,
+                    },
+                );
+            }
+            offdesk_protocol::AgentEvent::ToolCallUpdate {
+                tool_call_id,
+                status,
+                content,
+            } => {
+                let content_snippet = content
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(|s| truncate_chars(s, 240));
+                if let Some(meta) = tool_meta.get_mut(&tool_call_id) {
+                    if let Some(st) = status {
+                        meta.status = st;
+                    }
+                    let line = match content_snippet {
+                        Some(snippet) => {
+                            format!("[Tool]: {} ({}) — {}", meta.title, meta.status, snippet)
+                        }
+                        None => format!("[Tool]: {} ({})", meta.title, meta.status),
+                    };
+                    entries[meta.entry_idx] = line;
+                } else {
+                    flush_assistant(&mut assistant_buf, &mut entries);
+                    let st = status.unwrap_or_else(|| "updated".to_string());
+                    let line = match content_snippet {
+                        Some(snippet) => format!("[Tool {tool_call_id}]: ({st}) — {snippet}"),
+                        None => format!("[Tool {tool_call_id}]: ({st})"),
+                    };
+                    let idx = entries.len();
+                    entries.push(line);
+                    tool_meta.insert(
+                        tool_call_id.clone(),
+                        ToolEntryMeta {
+                            entry_idx: idx,
+                            title: tool_call_id,
+                            status: st,
+                        },
+                    );
+                }
+            }
+            offdesk_protocol::AgentEvent::Question {
+                request_id,
+                prompt,
+                options,
+            } => {
+                flush_assistant(&mut assistant_buf, &mut entries);
+                let opts = if options.is_empty() {
+                    String::new()
+                } else {
+                    let labels: Vec<&str> = options.iter().map(|o| o.label.as_str()).collect();
+                    format!(" [options: {}]", truncate_chars(&labels.join(", "), 200))
+                };
+                let idx = entries.len();
+                entries.push(format!(
+                    "[Question]: {}{}",
+                    truncate_chars(prompt.trim(), 400),
+                    opts
+                ));
+                question_idx.insert(request_id, idx);
+            }
+            offdesk_protocol::AgentEvent::QuestionResolved { request_id } => {
+                if let Some(&idx) = question_idx.get(&request_id) {
+                    entries[idx].push_str(" (resolved)");
+                } else {
+                    flush_assistant(&mut assistant_buf, &mut entries);
+                    entries.push(format!("[Decision]: Question {request_id} resolved"));
+                }
+            }
+            offdesk_protocol::AgentEvent::Plan { entries_json } => {
+                flush_assistant(&mut assistant_buf, &mut entries);
+                let trimmed = entries_json.trim();
+                if !trimmed.is_empty() {
+                    entries.push(format!("[Plan]: {}", truncate_chars(trimmed, 400)));
+                }
+            }
+            offdesk_protocol::AgentEvent::Error { message } => {
+                flush_assistant(&mut assistant_buf, &mut entries);
+                let trimmed = message.trim();
+                if !trimmed.is_empty() {
+                    entries.push(format!("[Error]: {}", truncate_chars(trimmed, 600)));
+                }
+            }
+            offdesk_protocol::AgentEvent::TurnEnded { .. } => {
+                flush_assistant(&mut assistant_buf, &mut entries);
+            }
+        }
+    }
+    flush_assistant(&mut assistant_buf, &mut entries);
+
+    if entries.is_empty() {
+        return Ok(None);
+    }
+
+    let header = format!(
+        "[Recovered Session Context — One-Time Replay up to event #{max_seq}]\n\
+         A fresh provider session was started after the previous session could not be resumed. \
+         Use this durable history to continue without repeating completed work:\n\n"
+    );
+    let header_chars = header.chars().count();
+    if header_chars >= max_chars {
+        return Ok(Some((truncate_chars(&header, max_chars), max_seq)));
+    }
+
+    let budget = max_chars - header_chars;
+    let mut picked: Vec<String> = Vec::new();
+    let mut used = 0usize;
+    for entry in entries.iter().rev() {
+        let entry_chars = entry.chars().count();
+        let extra = if picked.is_empty() {
+            entry_chars
+        } else {
+            entry_chars + 1
+        };
+        if used + extra > budget {
+            if picked.is_empty() {
+                picked.push(truncate_chars(entry, budget));
+            }
+            break;
+        }
+        used += extra;
+        picked.push(entry.clone());
+    }
+    picked.reverse();
+
+    let mut out = header;
+    out.push_str(&picked.join("\n"));
+    Ok(Some((out, max_seq)))
 }
 
 /// One page of the session's event log: (seq, event_json) pairs with
@@ -859,22 +1520,503 @@ mod tests {
     }
 
     #[test]
-    fn events_trim_to_the_newest_5000() {
+    fn events_trim_non_destructively_preserves_durable_events_and_coalesces_old_chunks() {
         let conn = test_db();
         insert_test_session(&conn, "s-1");
-        for seq in 1..=5001 {
-            insert_event(&conn, "s-1", seq, "{}").unwrap();
+
+        // 15 turns * (~360 events/turn) > 5000 rows so non-destructive trimming triggers.
+        let mut expected_durable_seqs: Vec<u64> = Vec::new();
+        for turn in 0..15u64 {
+            let user_seq = append_event_tx(
+                &conn,
+                "s-1",
+                None,
+                "user_message",
+                &serde_json::to_string(&offdesk_protocol::AgentEvent::UserMessage {
+                    text: format!("prompt-{turn}"),
+                })
+                .unwrap(),
+                None,
+            )
+            .unwrap()
+            .unwrap();
+            expected_durable_seqs.push(user_seq);
+
+            for t in 0..5u64 {
+                append_event_tx(
+                    &conn,
+                    "s-1",
+                    None,
+                    "thought_chunk",
+                    &serde_json::to_string(&offdesk_protocol::AgentEvent::ThoughtChunk {
+                        text: format!("think-{turn}-{t}"),
+                    })
+                    .unwrap(),
+                    None,
+                )
+                .unwrap()
+                .unwrap();
+            }
+
+            let tool_seq = append_event_tx(
+                &conn,
+                "s-1",
+                None,
+                "tool_call",
+                &serde_json::to_string(&offdesk_protocol::AgentEvent::ToolCall {
+                    tool_call_id: format!("tc-{turn}"),
+                    title: format!("Run step {turn}"),
+                    kind: Some("bash".to_string()),
+                    status: "running".to_string(),
+                })
+                .unwrap(),
+                None,
+            )
+            .unwrap()
+            .unwrap();
+            expected_durable_seqs.push(tool_seq);
+
+            let tool_upd_seq = append_event_tx(
+                &conn,
+                "s-1",
+                None,
+                "tool_call_update",
+                &serde_json::to_string(&offdesk_protocol::AgentEvent::ToolCallUpdate {
+                    tool_call_id: format!("tc-{turn}"),
+                    status: Some("completed".to_string()),
+                    content: Some("ok".to_string()),
+                })
+                .unwrap(),
+                None,
+            )
+            .unwrap()
+            .unwrap();
+            expected_durable_seqs.push(tool_upd_seq);
+
+            if turn == 0 {
+                for (ty, ev) in [
+                    (
+                        "question",
+                        offdesk_protocol::AgentEvent::Question {
+                            request_id: "q-0".to_string(),
+                            prompt: "Proceed?".to_string(),
+                            options: vec![],
+                        },
+                    ),
+                    (
+                        "question_resolved",
+                        offdesk_protocol::AgentEvent::QuestionResolved {
+                            request_id: "q-0".to_string(),
+                        },
+                    ),
+                    (
+                        "plan",
+                        offdesk_protocol::AgentEvent::Plan {
+                            entries_json: r#"[{"step":"verify"}]"#.to_string(),
+                        },
+                    ),
+                    (
+                        "error",
+                        offdesk_protocol::AgentEvent::Error {
+                            message: "transient warning".to_string(),
+                        },
+                    ),
+                ] {
+                    let s = append_event_tx(
+                        &conn,
+                        "s-1",
+                        None,
+                        ty,
+                        &serde_json::to_string(&ev).unwrap(),
+                        None,
+                    )
+                    .unwrap()
+                    .unwrap();
+                    expected_durable_seqs.push(s);
+                }
+            }
+
+            for c in 0..350u64 {
+                append_event_tx(
+                    &conn,
+                    "s-1",
+                    None,
+                    "agent_message_chunk",
+                    &serde_json::to_string(&offdesk_protocol::AgentEvent::AgentMessageChunk {
+                        text: if c == 0 {
+                            format!("reply-{turn}:")
+                        } else {
+                            "x".to_string()
+                        },
+                    })
+                    .unwrap(),
+                    None,
+                )
+                .unwrap()
+                .unwrap();
+            }
+
+            let end_seq = append_event_tx(
+                &conn,
+                "s-1",
+                None,
+                "turn_ended",
+                &serde_json::to_string(&offdesk_protocol::AgentEvent::TurnEnded {
+                    stop_reason: "end_turn".to_string(),
+                })
+                .unwrap(),
+                None,
+            )
+            .unwrap()
+            .unwrap();
+            expected_durable_seqs.push(end_seq);
         }
-        let count: i64 = conn
-            .query_row(
-                "SELECT COUNT(*) FROM agent_session_events WHERE session_id = 's-1'",
-                [],
-                |row| row.get(0),
+
+        let remaining = events_page(&conn, "s-1", 0, 10_000).unwrap();
+        assert!(
+            (remaining.len() as i64) <= EVENT_HISTORY_PER_SESSION,
+            "old streaming chunks should compact below cap, got {}",
+            remaining.len()
+        );
+
+        let remaining_by_seq: HashMap<u64, String> = remaining.into_iter().collect();
+        for durable_seq in &expected_durable_seqs {
+            assert!(
+                remaining_by_seq.contains_key(durable_seq),
+                "durable semantic event at seq {durable_seq} must never be deleted or renumbered"
+            );
+        }
+
+        // Turn 0's assistant reply chunks must be coalesced with full text intact.
+        let has_coalesced_turn0 = remaining_by_seq.values().any(|raw| {
+            matches!(
+                serde_json::from_str::<offdesk_protocol::AgentEvent>(raw),
+                Ok(offdesk_protocol::AgentEvent::AgentMessageChunk { ref text })
+                    if text.starts_with("reply-0:") && text.len() == "reply-0:".len() + 349
+            )
+        });
+        assert!(
+            has_coalesced_turn0,
+            "old completed turn's streaming chunks must coalesce without losing assistant text"
+        );
+    }
+
+    #[test]
+    fn durable_only_events_are_never_deleted_past_cap() {
+        let conn = test_db();
+        insert_test_session(&conn, "s-durable");
+        for i in 1..=25u64 {
+            insert_event(
+                &conn,
+                "s-durable",
+                i,
+                &serde_json::to_string(&offdesk_protocol::AgentEvent::UserMessage {
+                    text: format!("msg-{i}"),
+                })
+                .unwrap(),
             )
             .unwrap();
-        assert_eq!(count, 5000);
-        let page = events_page(&conn, "s-1", 0, 1).unwrap();
-        assert_eq!(page[0].0, 2, "the oldest row was trimmed");
+        }
+        // Directly invoke trimming with a low cap (10) — zero durable rows may be deleted.
+        trim_session_events_with_limits(&conn, "s-durable", 10, 8, 2, 4).unwrap();
+        let all = events_page(&conn, "s-durable", 0, 100).unwrap();
+        assert_eq!(all.len(), 25);
+        assert_eq!(all[0].0, 1);
+        assert_eq!(all[24].0, 25);
+    }
+
+    #[test]
+    fn append_event_tx_dedups_machine_seq_and_keeps_hub_seq_monotonic_across_incarnations() {
+        let conn = test_db();
+        insert_test_session(&conn, "s-inc");
+
+        // Machine incarnation 1 sends seq 1, 2, 3.
+        assert_eq!(
+            append_event_tx(
+                &conn,
+                "s-inc",
+                Some(1),
+                "agent_message_chunk",
+                r#"{"type":"agent_message_chunk","text":"a"}"#,
+                Some("working"),
+            )
+            .unwrap(),
+            Some(1)
+        );
+        assert_eq!(
+            append_event_tx(
+                &conn,
+                "s-inc",
+                Some(2),
+                "agent_message_chunk",
+                r#"{"type":"agent_message_chunk","text":"b"}"#,
+                None,
+            )
+            .unwrap(),
+            Some(2)
+        );
+        assert_eq!(
+            append_event_tx(
+                &conn,
+                "s-inc",
+                Some(3),
+                "turn_ended",
+                r#"{"type":"turn_ended","stop_reason":"end_turn"}"#,
+                Some("idle"),
+            )
+            .unwrap(),
+            Some(3)
+        );
+
+        // Replayed frames (machine_seq <= 3) return Ok(None) and do not mutate events.
+        assert_eq!(
+            append_event_tx(
+                &conn,
+                "s-inc",
+                Some(2),
+                "agent_message_chunk",
+                r#"{"type":"agent_message_chunk","text":"dup"}"#,
+                None,
+            )
+            .unwrap(),
+            None
+        );
+        assert_eq!(
+            append_event_tx(
+                &conn,
+                "s-inc",
+                Some(3),
+                "turn_ended",
+                r#"{"type":"turn_ended","stop_reason":"end_turn"}"#,
+                None,
+            )
+            .unwrap(),
+            None
+        );
+
+        // Hub-synthesized event (machine_seq = None) advances Hub seq without touching last_machine_seq.
+        assert_eq!(
+            append_event_tx(
+                &conn,
+                "s-inc",
+                None,
+                "user_message",
+                r#"{"type":"user_message","text":"next"}"#,
+                Some("working"),
+            )
+            .unwrap(),
+            Some(4)
+        );
+        let row = find_session(&conn, "s-inc").unwrap().unwrap();
+        assert_eq!(row.last_event_seq, 4);
+        assert_eq!(row.last_machine_seq, 3);
+        assert_eq!(row.status, "working");
+
+        // Fresh incarnation resets last_machine_seq to 0 while Hub last_event_seq stays 4.
+        reset_machine_seq(&conn, "s-inc").unwrap();
+        let row = find_session(&conn, "s-inc").unwrap().unwrap();
+        assert_eq!(row.last_machine_seq, 0);
+        assert_eq!(row.last_event_seq, 4);
+
+        // New incarnation starts at machine_seq = 1 -> accepted at Hub seq = 5!
+        assert_eq!(
+            append_event_tx(
+                &conn,
+                "s-inc",
+                Some(1),
+                "agent_message_chunk",
+                r#"{"type":"agent_message_chunk","text":"fresh-incarnation"}"#,
+                None,
+            )
+            .unwrap(),
+            Some(5)
+        );
+        let row = find_session(&conn, "s-inc").unwrap().unwrap();
+        assert_eq!(row.last_event_seq, 5);
+        assert_eq!(row.last_machine_seq, 1);
+    }
+
+    #[test]
+    fn append_event_tx_concurrent_writers_allocate_unique_monotonic_seqs() {
+        let dir = std::env::temp_dir().join(format!(
+            "offdesk-append-tx-test-{}",
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db_path = dir.join("hub.db");
+        let pool = crate::db::create_pool(db_path.to_str().unwrap()).unwrap();
+        {
+            let conn = pool.get().unwrap();
+            crate::db::init_db(&conn).unwrap();
+            crate::db::users::create_user(&conn, "user-a", "test", "user-a", "User A", None, "admin")
+                .unwrap();
+            crate::db::machines::ensure_machine_for_user(
+                &conn,
+                "machine-a",
+                "user-a",
+                "Machine A",
+                Some("linux"),
+                Some("/tmp"),
+            )
+            .unwrap();
+            insert_test_session(&conn, "s-conc");
+        }
+
+        let seqs = std::sync::Mutex::new(Vec::<u64>::new());
+        std::thread::scope(|scope| {
+            for worker in 0..4usize {
+                let pool = pool.clone();
+                let seqs = &seqs;
+                scope.spawn(move || {
+                    for i in 0..25usize {
+                        let conn = pool.get().unwrap();
+                        let payload = format!(
+                            r#"{{"type":"user_message","text":"w{worker}-{i}"}}"#
+                        );
+                        let seq = append_event_tx(
+                            &conn,
+                            "s-conc",
+                            None,
+                            "user_message",
+                            &payload,
+                            None,
+                        )
+                        .unwrap()
+                        .expect("event persisted");
+                        seqs.lock().unwrap().push(seq);
+                    }
+                });
+            }
+        });
+
+        let mut collected = seqs.into_inner().unwrap();
+        collected.sort_unstable();
+        assert_eq!(collected, (1..=100u64).collect::<Vec<_>>());
+
+        let conn = pool.get().unwrap();
+        let row = find_session(&conn, "s-conc").unwrap().unwrap();
+        assert_eq!(row.last_event_seq, 100);
+        let evs = events_page(&conn, "s-conc", 0, 200).unwrap();
+        assert_eq!(evs.len(), 100);
+        drop(conn);
+        drop(pool);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn provider_session_cursor_updates_and_clears_atomically() {
+        let conn = test_db();
+        insert_test_session(&conn, "s-cur");
+
+        let row = find_session(&conn, "s-cur").unwrap().unwrap();
+        assert_eq!(row.last_machine_seq, 0);
+        assert_eq!(row.provider_session_cursor_seq, 0);
+
+        update_provider_session_cursor(&conn, "s-cur", Some("acp-1"), 42).unwrap();
+        let row = find_session(&conn, "s-cur").unwrap().unwrap();
+        assert_eq!(row.acp_session_id.as_deref(), Some("acp-1"));
+        assert_eq!(row.provider_session_cursor_seq, 42);
+
+        update_provider_session_cursor(&conn, "s-cur", None, 55).unwrap();
+        let row = find_session(&conn, "s-cur").unwrap().unwrap();
+        assert_eq!(row.acp_session_id.as_deref(), Some("acp-1"));
+        assert_eq!(row.provider_session_cursor_seq, 55);
+
+        clear_acp_session_id(&conn, "s-cur").unwrap();
+        let row = find_session(&conn, "s-cur").unwrap().unwrap();
+        assert_eq!(row.acp_session_id, None);
+        assert_eq!(row.provider_session_cursor_seq, 0);
+    }
+
+    #[test]
+    fn build_lost_session_replay_context_summarizes_durable_history_and_bounds_chars() {
+        let conn = test_db();
+        insert_test_session(&conn, "s-replay");
+
+        // Empty session returns None.
+        assert_eq!(
+            build_lost_session_replay_context(&conn, "s-replay", 4096).unwrap(),
+            None
+        );
+
+        let events = [
+            offdesk_protocol::AgentEvent::UserMessage {
+                text: "Check deployment health".to_string(),
+            },
+            offdesk_protocol::AgentEvent::ThoughtChunk {
+                text: "internal chain of thought should not leak".to_string(),
+            },
+            offdesk_protocol::AgentEvent::ToolCall {
+                tool_call_id: "tc-1".to_string(),
+                title: "cargo test".to_string(),
+                kind: Some("bash".to_string()),
+                status: "running".to_string(),
+            },
+            offdesk_protocol::AgentEvent::ToolCallUpdate {
+                tool_call_id: "tc-1".to_string(),
+                status: Some("completed".to_string()),
+                content: Some("42 passed, 0 failed".to_string()),
+            },
+            offdesk_protocol::AgentEvent::AgentMessageChunk {
+                text: "All 42 tests ".to_string(),
+            },
+            offdesk_protocol::AgentEvent::AgentMessageChunk {
+                text: "passed cleanly.".to_string(),
+            },
+            offdesk_protocol::AgentEvent::Question {
+                request_id: "q-1".to_string(),
+                prompt: "Deploy to staging?".to_string(),
+                options: vec![offdesk_protocol::AgentQuestionOption {
+                    id: "yes".to_string(),
+                    label: "Yes".to_string(),
+                    detail: None,
+                }],
+            },
+            offdesk_protocol::AgentEvent::QuestionResolved {
+                request_id: "q-1".to_string(),
+            },
+            offdesk_protocol::AgentEvent::Error {
+                message: "Previous provider session expired".to_string(),
+            },
+            offdesk_protocol::AgentEvent::TurnEnded {
+                stop_reason: "end_turn".to_string(),
+            },
+        ];
+        for ev in &events {
+            append_event_tx(
+                &conn,
+                "s-replay",
+                None,
+                "event",
+                &serde_json::to_string(ev).unwrap(),
+                None,
+            )
+            .unwrap();
+        }
+
+        let (ctx, watermark) = build_lost_session_replay_context(&conn, "s-replay", 4096)
+            .unwrap()
+            .expect("replay context built");
+        assert_eq!(watermark, events.len() as u64);
+        assert!(ctx.contains("Check deployment health"));
+        assert!(ctx.contains("cargo test"));
+        assert!(ctx.contains("42 passed, 0 failed"));
+        assert!(ctx.contains("All 42 tests passed cleanly."));
+        assert!(ctx.contains("Deploy to staging?"));
+        assert!(ctx.contains("(resolved)"));
+        assert!(ctx.contains("Previous provider session expired"));
+        assert!(!ctx.contains("internal chain of thought"));
+
+        // Tight max_chars must be strictly respected without panicking on UTF-8 boundaries.
+        let (bounded, wm2) = build_lost_session_replay_context(&conn, "s-replay", 260)
+            .unwrap()
+            .expect("bounded context");
+        assert_eq!(wm2, events.len() as u64);
+        assert!(
+            bounded.chars().count() <= 260,
+            "bounded len {} exceeded 260",
+            bounded.chars().count()
+        );
     }
 
     #[test]

@@ -70,19 +70,36 @@ pub mod workspace_layouts;
 
 pub type DbPool = Pool<SqliteConnectionManager>;
 
+fn sqlite_synchronous_pragma(raw: Option<&str>) -> &'static str {
+    match raw.map(str::trim) {
+        Some(v) if v.eq_ignore_ascii_case("FULL") => "FULL",
+        _ => "NORMAL",
+    }
+}
+
 pub fn create_pool(path: &str) -> Result<DbPool, Box<dyn std::error::Error>> {
+    let sync_env = std::env::var("OFFDESK_SQLITE_SYNC").ok();
+    create_pool_with_sync(path, sqlite_synchronous_pragma(sync_env.as_deref()))
+}
+
+fn create_pool_with_sync(
+    path: &str,
+    synchronous: &str,
+) -> Result<DbPool, Box<dyn std::error::Error>> {
+    let sync_pragma = sqlite_synchronous_pragma(Some(synchronous));
+    let init_sql = format!(
+        "PRAGMA busy_timeout = 5000;
+         PRAGMA synchronous = {sync_pragma};
+         PRAGMA foreign_keys = ON;
+         PRAGMA temp_store = MEMORY;
+         PRAGMA cache_size = -64000;
+         PRAGMA mmap_size = 268435456;"
+    );
     // busy_timeout, synchronous, foreign_keys, temp_store, cache_size, and
     // mmap_size are per-connection, so configure them on every pooled
     // connection via with_init.
-    let manager = SqliteConnectionManager::file(path).with_init(|c| {
-        c.execute_batch(
-            "PRAGMA busy_timeout = 5000;
-             PRAGMA synchronous = NORMAL;
-             PRAGMA foreign_keys = ON;
-             PRAGMA temp_store = MEMORY;
-             PRAGMA cache_size = -64000;
-             PRAGMA mmap_size = 268435456;",
-        )
+    let manager = SqliteConnectionManager::file(path).with_init(move |c| {
+        c.execute_batch(&init_sql)
     });
     let pool = Pool::builder().max_size(16).build(manager)?;
     let conn = pool.get()?;
@@ -725,6 +742,20 @@ pub fn init_db(conn: &Connection) -> rusqlite::Result<()> {
     if !column_exists(conn, "agent_sessions", "requested_model_id")? {
         conn.execute(
             "ALTER TABLE agent_sessions ADD COLUMN requested_model_id TEXT",
+            [],
+        )?;
+    }
+
+    if !column_exists(conn, "agent_sessions", "last_machine_seq")? {
+        conn.execute(
+            "ALTER TABLE agent_sessions ADD COLUMN last_machine_seq INTEGER NOT NULL DEFAULT 0",
+            [],
+        )?;
+    }
+
+    if !column_exists(conn, "agent_sessions", "provider_session_cursor_seq")? {
+        conn.execute(
+            "ALTER TABLE agent_sessions ADD COLUMN provider_session_cursor_seq INTEGER NOT NULL DEFAULT 0",
             [],
         )?;
     }
@@ -1505,6 +1536,42 @@ mod tests {
 
         drop(conn);
         drop(pool);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn sqlite_sync_pragma_defaults_to_normal_and_supports_full() {
+        assert_eq!(sqlite_synchronous_pragma(None), "NORMAL");
+        assert_eq!(sqlite_synchronous_pragma(Some("")), "NORMAL");
+        assert_eq!(sqlite_synchronous_pragma(Some("NORMAL")), "NORMAL");
+        assert_eq!(sqlite_synchronous_pragma(Some("OFF")), "NORMAL");
+        assert_eq!(sqlite_synchronous_pragma(Some("FULL")), "FULL");
+        assert_eq!(sqlite_synchronous_pragma(Some(" full ")), "FULL");
+
+        let dir =
+            std::env::temp_dir().join(format!("offdesk-hub-sync-test-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db_path = dir.join("hub.db");
+
+        // SQLite PRAGMA synchronous integer values: 1 = NORMAL, 2 = FULL.
+        let pool_normal = create_pool_with_sync(db_path.to_str().unwrap(), "NORMAL").unwrap();
+        let sync_normal: i64 = pool_normal
+            .get()
+            .unwrap()
+            .query_row("PRAGMA synchronous;", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(sync_normal, 1);
+        drop(pool_normal);
+
+        let pool_full = create_pool_with_sync(db_path.to_str().unwrap(), "FULL").unwrap();
+        let sync_full: i64 = pool_full
+            .get()
+            .unwrap()
+            .query_row("PRAGMA synchronous;", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(sync_full, 2);
+        drop(pool_full);
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
