@@ -45,7 +45,8 @@ fn row_to_info(row: &rusqlite::Row<'_>) -> rusqlite::Result<SideChatInfo> {
 }
 
 const COLUMNS: &str = "s.terminal_id, s.parent_terminal_id, s.state, s.summary, s.created_at, s.updated_at, \
-     COALESCE(NULLIF(TRIM(t.custom_title), ''), NULLIF(TRIM(t.title), '')), t.machine_id";
+     COALESCE(NULLIF(TRIM(t.custom_title), ''), NULLIF(TRIM(t.title), ''), NULLIF(TRIM(a.title), '')), \
+     COALESCE(t.machine_id, a.machine_id)";
 
 /// Record a side chat (again: a second register of the same terminal keeps its state).
 pub fn register(
@@ -73,6 +74,7 @@ pub fn find(
         &format!(
             "SELECT {COLUMNS} FROM side_chats s
              LEFT JOIN terminal_sessions t ON t.id = s.terminal_id
+             LEFT JOIN agent_sessions a ON a.id = s.terminal_id
              WHERE s.user_id = ?1 AND s.terminal_id = ?2"
         ),
         params![user_id, terminal_id],
@@ -81,20 +83,21 @@ pub fn find(
     .optional()
 }
 
-/// The user's side chats whose terminal still exists.
+/// The user's side chats / clones whose backing terminal or structured session still exists.
 pub fn list_for_user(conn: &Connection, user_id: &str) -> rusqlite::Result<Vec<SideChatInfo>> {
     let mut stmt = conn.prepare(&format!(
         "SELECT {COLUMNS} FROM side_chats s
-         INNER JOIN terminal_sessions t ON t.id = s.terminal_id
+         LEFT JOIN terminal_sessions t ON t.id = s.terminal_id
+         LEFT JOIN agent_sessions a ON a.id = s.terminal_id
          WHERE s.user_id = ?1
-           AND t.destroyed_at IS NULL
+           AND ((t.id IS NOT NULL AND t.destroyed_at IS NULL) OR a.id IS NOT NULL)
          ORDER BY s.created_at"
     ))?;
     let rows = stmt.query_map(params![user_id], row_to_info)?;
     rows.collect()
 }
 
-/// Side chats of one conversation that are not done yet.
+/// Side chats / clones of one conversation that are not done yet.
 pub fn open_count(
     conn: &Connection,
     user_id: &str,
@@ -103,8 +106,12 @@ pub fn open_count(
     conn.query_row(
         "SELECT COUNT(*) FROM side_chats s
          WHERE s.user_id = ?1 AND s.parent_terminal_id = ?2 AND s.state != 'done'
-           AND EXISTS (SELECT 1 FROM terminal_sessions t
-                       WHERE t.id = s.terminal_id AND t.destroyed_at IS NULL)",
+           AND (
+             EXISTS (SELECT 1 FROM terminal_sessions t
+                     WHERE t.id = s.terminal_id AND t.destroyed_at IS NULL)
+             OR EXISTS (SELECT 1 FROM agent_sessions a
+                        WHERE a.id = s.terminal_id)
+           )",
         params![user_id, parent_terminal_id],
         |r| r.get::<_, i64>(0),
     )
@@ -204,6 +211,11 @@ mod tests {
                  title TEXT NOT NULL DEFAULT '',
                  custom_title TEXT,
                  destroyed_at INTEGER
+             );
+             CREATE TABLE agent_sessions (
+                 id TEXT PRIMARY KEY,
+                 machine_id TEXT NOT NULL DEFAULT 'm1',
+                 title TEXT NOT NULL DEFAULT ''
              );
              INSERT INTO terminal_sessions (id, title) VALUES ('main', 'Main'), ('side', 'Side'), ('side2', 'Side 2');",
         )

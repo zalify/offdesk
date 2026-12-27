@@ -43,6 +43,7 @@ import {
   assignLocalTaskRef,
   createBotSession,
   createTerminal,
+  deleteBotSession,
   destroyTerminal,
   getBootstrap,
   getDeviceId,
@@ -53,6 +54,7 @@ import {
   listTodos,
   promoteLocalTaskRefApi,
   promptBotSession,
+  renameBotSession,
   renameTerminal,
   requestControl,
   type DraftInfo,
@@ -2023,14 +2025,26 @@ export function usePrecisionHubState({
           : prev,
       );
       const targetMachineId = record.machineId || fallbackMachineId;
+      const isStructuredSession = Boolean(
+        hubSnapshot?.agent_sessions?.some((s) => s.id === record.id),
+      );
       if (targetMachineId) {
-        await renameTerminal(targetMachineId, record.id, trimmed).catch(
-          () => {},
-        );
+        if (isStructuredSession) {
+          await renameBotSession(
+            targetMachineId,
+            record.id,
+            trimmed,
+            getDeviceId(),
+          ).catch(() => {});
+        } else {
+          await renameTerminal(targetMachineId, record.id, trimmed).catch(
+            () => {},
+          );
+        }
       }
       await assignLocalTaskRef(record.id, trimmed).catch(() => {});
     },
-    [taskRefStore],
+    [hubSnapshot?.agent_sessions, taskRefStore],
   );
 
   const deleteThread = useCallback(
@@ -2062,7 +2076,11 @@ export function usePrecisionHubState({
         (b) =>
           !b.archived_at &&
           (b.terminal_id === record.id ||
+            b.structured_session_id === record.id ||
             Boolean(b.sessions?.some((s) => s.terminal_id === record.id))),
+      );
+      const isStructuredSession = Boolean(
+        hubSnapshot?.agent_sessions?.some((s) => s.id === record.id),
       );
       const isLiveTerminal =
         record.agentKind === "terminal" ||
@@ -2070,12 +2088,46 @@ export function usePrecisionHubState({
       if (matchingBot) {
         setHubBots((prev) => pruneSessionFromBots(prev, record.id));
       }
-      if (isLiveTerminal || matchingBot) {
+      if (isStructuredSession) {
+        setHubSnapshot((prev) =>
+          prev
+            ? {
+                ...prev,
+                agent_sessions: (prev.agent_sessions ?? []).filter(
+                  (s) => s.id !== record.id,
+                ),
+                side_chats: (prev.side_chats ?? []).filter(
+                  (sc) => sc.terminal_id !== record.id,
+                ),
+              }
+            : prev,
+        );
+        const targetMachineId =
+          record.machineId ||
+          matchingBot?.machine_id ||
+          options.fallbackMachineId;
+        if (targetMachineId) {
+          const deviceId = getDeviceId();
+          void (async () => {
+            try {
+              await requestControl(targetMachineId, deviceId);
+            } catch {
+              // Best-effort control acquisition before delete
+            }
+            await deleteBotSession(targetMachineId, record.id, deviceId).catch(
+              () => {},
+            );
+          })();
+        }
+      } else if (isLiveTerminal || matchingBot) {
         setHubSnapshot((prev) =>
           prev
             ? {
                 ...prev,
                 terminals: prev.terminals.filter((t) => t.id !== record.id),
+                side_chats: (prev.side_chats ?? []).filter(
+                  (sc) => sc.terminal_id !== record.id,
+                ),
               }
             : prev,
         );
@@ -2722,9 +2774,6 @@ export function usePrecisionHubState({
           ? `${options.taskRef} · ${agent.name}`
           : `${agent.name} · ${isZh ? "新对话" : "New chat"}`);
       const label = sanitizeAgentStartLabel(rawLabel) ?? agent.name;
-      const externalRef = sanitizeAgentStartLabel(
-        options?.externalRef ?? options?.taskRef,
-      );
 
       let initialPrompt: string | undefined;
       const userPrompt = options?.initialPrompt?.trim() ?? "";
@@ -2748,27 +2797,26 @@ export function usePrecisionHubState({
         });
       }
 
-      const started = await startAgentRun({
-        machine_id: targetMachineId,
-        agent: engine,
+      const structuredModelId = resolveStructuredLaunchModelId(
+        engine,
+        options?.model,
+        options?.effort,
+      );
+      const session = await createBotSession(targetMachineId, {
+        agent_kind: engine,
         cwd,
-        label,
-        prompt: initialPrompt,
-        external_ref: externalRef,
+        title: label,
+        auto_run: true,
+        model_id: structuredModelId,
         device_id: deviceId,
-        bot: true,
-        permission_mode: "auto",
-        model: options?.model,
-        effort: options?.effort,
+        space_id: agent.spaceId ?? undefined,
       });
 
-      const term = started.terminal;
-      const run = started.run;
-
       const link = {
-        terminal_id: term.id,
+        terminal_id: session.id,
         task_ref: options?.taskRef ?? null,
         created_at: Date.now(),
+        title: label,
       };
       setHubBots((prev) =>
         prev.map((b) =>
@@ -2777,7 +2825,9 @@ export function usePrecisionHubState({
                 ...b,
                 sessions: [
                   link,
-                  ...(b.sessions ?? []).filter((s) => s.terminal_id !== term.id),
+                  ...(b.sessions ?? []).filter(
+                    (s) => s.terminal_id !== session.id,
+                  ),
                 ],
               }
             : b,
@@ -2785,7 +2835,7 @@ export function usePrecisionHubState({
       );
       try {
         const updated = await attachBotSession(agent.id, {
-          terminal_id: term.id,
+          terminal_id: session.id,
           task_ref: options?.taskRef ?? null,
         });
         setHubBots((prev) =>
@@ -2797,20 +2847,20 @@ export function usePrecisionHubState({
       }
 
       const record =
-        taskRefStore.getBySessionId(term.id) ??
+        taskRefStore.getBySessionId(session.id) ??
         taskRefStore.allocate({
-          sessionId: term.id,
-          title: label,
-          cwd: term.cwd || cwd,
-          machineId: term.machine_id || targetMachineId,
-          agentKind: engine,
+          sessionId: session.id,
+          title: session.title || label,
+          cwd: session.cwd || cwd,
+          machineId: session.machine_id || targetMachineId,
+          agentKind: session.agent_kind || engine,
           status: "in-progress",
         });
 
       // A run given a reference of its own isn't on a Cloud task
       const taskCloudBinding = parseCloudTaskRefBinding(
         options?.externalRef === undefined ? options?.taskRef : undefined,
-        term.id,
+        session.id,
       );
       if (taskCloudBinding) {
         taskRefStore.promoteToCloud(record.ref, taskCloudBinding);
@@ -2830,19 +2880,28 @@ export function usePrecisionHubState({
         prev
           ? {
               ...prev,
-              terminals: [
-                term,
-                ...(prev.terminals ?? []).filter((t) => t.id !== term.id),
-              ],
-              agent_runs: [
-                run,
-                ...(prev.agent_runs ?? []).filter((r) => r.id !== run.id),
+              agent_sessions: [
+                {
+                  ...session,
+                  current_model_id:
+                    session.current_model_id ?? structuredModelId ?? null,
+                },
+                ...(prev.agent_sessions ?? []).filter(
+                  (s) => s.id !== session.id,
+                ),
               ],
             }
           : prev,
       );
 
-      if (!options?.background) setActiveThreadId(term.id);
+      if (initialPrompt?.trim()) {
+        void promptBotSession(targetMachineId, session.id, {
+          text: initialPrompt.trim(),
+          device_id: deviceId,
+        }).catch(() => {});
+      }
+
+      if (!options?.background) setActiveThreadId(session.id);
       return record;
     },
     [isZh, setActiveThreadId, taskRefStore],

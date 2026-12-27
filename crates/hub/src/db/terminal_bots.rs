@@ -1511,7 +1511,12 @@ pub fn attach_session(
            task_ref = COALESCE(excluded.task_ref, terminal_bot_sessions.task_ref)",
         params![bot.id, tid, clean_task_ref, now],
     )?;
-    if bot.terminal_id.trim().is_empty() {
+    let has_structured_primary = bot.runtime_mode.eq_ignore_ascii_case("structured")
+        && bot
+            .structured_session_id
+            .as_deref()
+            .is_some_and(|s| !s.trim().is_empty());
+    if bot.terminal_id.trim().is_empty() && !has_structured_primary {
         let hibernated_at: Option<i64> = conn
             .query_row(
                 "SELECT hibernated_at FROM terminal_sessions WHERE id = ?1",
@@ -1647,14 +1652,19 @@ pub(crate) fn list_sessions_by_bot(
                 COALESCE((SELECT c.task_ref FROM bot_item_cloud c WHERE c.task_id = s.task_id AND c.gone = 0 AND c.task_ref IS NOT NULL LIMIT 1), s.task_ref),
                 s.created_at,
                 ts.hibernated_at,
-                COALESCE(NULLIF(TRIM(ts.custom_title), ''), NULLIF(TRIM(ts.title), '')),
-                ts.last_message_at,
+                COALESCE(
+                    NULLIF(TRIM(ts.custom_title), ''),
+                    NULLIF(TRIM(ts.title), ''),
+                    NULLIF(TRIM(ags.title), '')
+                ),
+                COALESCE(ts.last_message_at, ags.updated_at),
                 s.scope_key,
                 ms.label,
                 s.task_id
          FROM terminal_bot_sessions s
          INNER JOIN terminal_bots b ON b.id = s.bot_id
          LEFT JOIN terminal_sessions ts ON ts.id = s.terminal_id
+         LEFT JOIN agent_sessions ags ON ags.id = s.terminal_id
          LEFT JOIN bot_memory_scopes ms ON ms.bot_id = s.bot_id AND ms.scope_key = s.scope_key
          WHERE b.user_id = ?1
            AND b.archived_at IS NULL
@@ -2193,17 +2203,27 @@ pub fn fork_bot_from_session(
     if term_session.as_ref().is_some_and(|ts| ts.destroyed_at.is_some()) {
         return Err(BotError::Invalid("terminal is destroyed".into()));
     }
+    let structured_session = super::agent_sessions::find_session(&tx, terminal_id)?
+        .filter(|s| s.user_id == user_id);
 
     let machine_id = if let Some(ref src) = source_bot {
         term_session
             .as_ref()
             .map(|ts| ts.machine_id.clone())
             .filter(|m| !m.trim().is_empty())
+            .or_else(|| {
+                structured_session
+                    .as_ref()
+                    .map(|s| s.machine_id.clone())
+                    .filter(|m| !m.trim().is_empty())
+            })
             .or_else(|| req.live_machine_id.map(str::to_string).filter(|m| !m.trim().is_empty()))
             .unwrap_or_else(|| src.machine_id.clone())
     } else {
-        // Standalone session: must belong to the user (via terminal_sessions/machines or live terminal).
-        let owned_machine = terminal_for_user(&tx, user_id, terminal_id)?.map(|(m, _, _)| m);
+        // Standalone session: must belong to the user (via terminal_sessions, agent_sessions, or live terminal).
+        let owned_machine = terminal_for_user(&tx, user_id, terminal_id)?
+            .map(|(m, _, _)| m)
+            .or_else(|| structured_session.as_ref().map(|s| s.machine_id.clone()));
         match owned_machine.or_else(|| req.live_machine_id.map(str::to_string).filter(|m| !m.trim().is_empty())) {
             Some(mid) => mid,
             None => return Err(BotError::NotFound("terminal not found".into())),
@@ -2239,6 +2259,7 @@ pub fn fork_bot_from_session(
 
     let engine = agent_runs::latest_for_terminal(&tx, terminal_id)?
         .map(|r| r.agent.as_str().to_string())
+        .or_else(|| structured_session.as_ref().map(|s| s.agent_kind.clone()))
         .or_else(|| source_bot.as_ref().and_then(|s| s.engine.clone()));
 
     let source_was_primary = source_bot
@@ -2248,6 +2269,7 @@ pub fn fork_bot_from_session(
     let agent_session_ref = term_session
         .as_ref()
         .and_then(|ts| ts.agent_session_ref.clone())
+        .or_else(|| structured_session.as_ref().and_then(|s| s.acp_session_id.clone()))
         .or_else(|| {
             if source_was_primary {
                 source_bot.as_ref().and_then(|s| s.agent_session_ref.clone())
@@ -2294,13 +2316,19 @@ pub fn fork_bot_from_session(
     let new_id = uuid::Uuid::new_v4().to_string();
     let now = now_ms();
     let dossier_notices = !agent_runs::latest_is_hooked_claude_bot(&tx, terminal_id)?;
+    let (runtime_mode, structured_session_id) = match structured_session.as_ref() {
+        Some(s) => ("structured", Some(s.id.as_str())),
+        None => ("pty", None),
+    };
+    let _ = super::side_chats::remove(&tx, user_id, terminal_id);
 
     tx.execute(
         "INSERT INTO terminal_bots
             (id, user_id, space_id, terminal_id, machine_id, name, handle, role, engine,
              agent_session_ref, created_at, updated_at, is_manager, dossier_notices,
-             sleep_state, hibernated_at, resume_json, group_name)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?11, 0, ?12, ?13, ?14, ?15, ?16)",
+             sleep_state, hibernated_at, resume_json, group_name,
+             runtime_mode, structured_session_id)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?11, 0, ?12, ?13, ?14, ?15, ?16, ?17, ?18)",
         params![
             new_id,
             user_id,
@@ -2318,6 +2346,8 @@ pub fn fork_bot_from_session(
             hibernated_at,
             resume_json,
             group_name,
+            runtime_mode,
+            structured_session_id,
         ],
     )
     .map_err(|e| match e {

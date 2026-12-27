@@ -689,7 +689,7 @@ describe("chatName", () => {
   });
   it("falls back for a chat that has no name of its own", () => {
     expect(name("t2", "claude --resume abc").title).toBe("OFF-241");
-    expect(name("t4", "claude --resume abc").title).toBe("支线会话");
+    expect(name("t4", "claude --resume abc").title).toBe("分身对话");
     expect(name("t5", "zsh", false, null)).toEqual({ title: "", isTask: false });
     expect(name("t5", "升级依赖", false, null).title).toBe("升级依赖");
   });
@@ -801,7 +801,7 @@ describe("IM data hygiene (raw CLI/path titles & real latest message previews)",
     expect(subRefRow.author).toBe("webmux 开发");
 
     const subNoRefRow = rows.find((r) => r.id === "t-sub-noref")!;
-    expect(subNoRefRow.title).toBe("支线会话");
+    expect(subNoRefRow.title).toBe("分身对话");
 
     const realRow = rows.find((r) => r.id === "t-real")!;
     expect(realRow.title).toBe("外贸助理");

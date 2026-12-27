@@ -2,7 +2,7 @@ use axum::{
     extract::{Path, Query, State},
     http::StatusCode,
     response::Json,
-    routing::{delete, get, patch, post, put},
+    routing::{get, patch, post, put},
     Router,
 };
 use serde::{Deserialize, Serialize};
@@ -95,6 +95,13 @@ pub struct SetModelRequest {
     pub model_id: String,
     #[serde(default)]
     pub effort: Option<String>,
+    #[serde(default)]
+    pub device_id: Option<String>,
+}
+
+#[derive(Deserialize)]
+pub struct PatchAgentSessionRequest {
+    pub title: String,
     #[serde(default)]
     pub device_id: Option<String>,
 }
@@ -849,6 +856,58 @@ async fn resume_agent_session(
     Ok(Json(info))
 }
 
+async fn dispatch_patch_agent_session(
+    state: &AppState,
+    auth_user: &AuthUser,
+    row: AgentSessionRow,
+    req: PatchAgentSessionRequest,
+) -> Result<Json<AgentSessionInfo>, (StatusCode, String)> {
+    ensure_control(
+        state,
+        &auth_user.user_id,
+        &row.machine_id,
+        req.device_id.as_deref(),
+    )?;
+    let trimmed = req.title.trim();
+    if trimmed.is_empty() {
+        return Err((StatusCode::BAD_REQUEST, "title is required".to_string()));
+    }
+    let sid = row.id.clone();
+    let title = trimmed.to_string();
+    let info = db_blocking(state, move |conn| {
+        agent_sessions::set_title(conn, &sid, &title).map_err(db_error)?;
+        let updated = agent_sessions::find_session(conn, &sid)
+            .map_err(db_error)?
+            .ok_or_else(|| (StatusCode::NOT_FOUND, "Agent session not found".to_string()))?;
+        Ok(row_to_info(&updated))
+    })
+    .await?;
+    state
+        .manager
+        .publish_agent_session_updated(&auth_user.user_id, info.clone());
+    Ok(Json(info))
+}
+
+async fn patch_agent_session(
+    State(state): State<AppState>,
+    auth_user: AuthUser,
+    Path((machine_id, session_id)): Path<(String, String)>,
+    Json(req): Json<PatchAgentSessionRequest>,
+) -> Result<Json<AgentSessionInfo>, (StatusCode, String)> {
+    let row = load_owned_session(&state, &auth_user.user_id, &machine_id, &session_id).await?;
+    dispatch_patch_agent_session(&state, &auth_user, row, req).await
+}
+
+async fn patch_agent_session_by_id(
+    State(state): State<AppState>,
+    auth_user: AuthUser,
+    Path(session_id): Path<String>,
+    Json(req): Json<PatchAgentSessionRequest>,
+) -> Result<Json<AgentSessionInfo>, (StatusCode, String)> {
+    let row = load_owned_session_by_id(&state, &auth_user.user_id, &session_id).await?;
+    dispatch_patch_agent_session(&state, &auth_user, row, req).await
+}
+
 async fn delete_agent_session(
     State(state): State<AppState>,
     auth_user: AuthUser,
@@ -875,10 +934,35 @@ async fn delete_agent_session(
         .await;
 
     let sid = session_id.clone();
-    db_blocking(&state, move |conn| {
-        agent_sessions::delete_session(conn, &sid).map_err(db_error)
+    let uid = auth_user.user_id.clone();
+    let (detached_bot_id, side_chat_removed) = db_blocking(&state, move |conn| {
+        let detached_bot_id =
+            crate::db::terminal_bots::detach_session(conn, &sid).map_err(db_error)?;
+        let side_chat_removed =
+            crate::db::side_chats::remove(conn, &uid, &sid).map_err(db_error)?;
+        agent_sessions::delete_session(conn, &sid).map_err(db_error)?;
+        Ok((detached_bot_id, side_chat_removed))
     })
     .await?;
+    if let Some(bot_id) = detached_bot_id {
+        crate::db::hot_cache::invalidate_terminal_bots(&state, &auth_user.user_id);
+        state.manager.send_event(
+            Some(auth_user.user_id.clone()),
+            offdesk_protocol::BrowserEvent::TerminalBotsChanged {
+                bot_id,
+                action: "session_detached".to_string(),
+            },
+        );
+    }
+    if side_chat_removed {
+        state.manager.send_event(
+            Some(auth_user.user_id.clone()),
+            offdesk_protocol::BrowserEvent::SideChatUpdated {
+                terminal_id: session_id.clone(),
+                side_chat: None,
+            },
+        );
+    }
     state
         .manager
         .publish_agent_session_destroyed(&auth_user.user_id, &session_id);
@@ -1022,6 +1106,10 @@ pub fn router() -> Router<AppState> {
     Router::new()
         .route("/api/agent-sessions", get(list_agent_sessions))
         .route(
+            "/api/agent-sessions/{session_id}",
+            patch(patch_agent_session_by_id),
+        )
+        .route(
             "/api/agent-sessions/{session_id}/prompt",
             post(prompt_agent_session_by_id),
         )
@@ -1063,7 +1151,7 @@ pub fn router() -> Router<AppState> {
         )
         .route(
             "/api/machines/{machine_id}/agent-sessions/{session_id}",
-            delete(delete_agent_session),
+            patch(patch_agent_session).delete(delete_agent_session),
         )
         .route(
             "/api/machines/{machine_id}/agent-sessions/{session_id}/events",
@@ -2161,5 +2249,130 @@ mod tests {
             cmd_rx.recv().await.unwrap(),
             HubToMachine::AgentSessionPrompt { text, .. } if text == "check status"
         ));
+    }
+
+    #[tokio::test]
+    async fn patch_renames_and_delete_detaches_bot_clone_and_side_chat() {
+        let (state, mut cmd_rx) = state_with_machine().await;
+        let (status, created) = request(
+            &state,
+            Method::POST,
+            "/api/machines/machine-a/agent-sessions",
+            Some(json!({
+                "agent_kind": "antigravity",
+                "cwd": "/work",
+                "title": "Bot Clone",
+                "device_id": "device-a"
+            })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{created}");
+        let clone_id = created["id"].as_str().unwrap().to_string();
+        let _ = cmd_rx.recv().await.unwrap();
+
+        // Attach to a structured Bot AND register as a side_chat
+        let bot_id = {
+            let conn = state.db.get().unwrap();
+            crate::db::terminal_sessions::insert(
+                &conn,
+                "term-primary",
+                "machine-a",
+                "primary",
+                "/work",
+                120,
+                36,
+            )
+            .unwrap();
+            let bot = crate::db::terminal_bots::adopt_terminal(
+                &conn,
+                "user-a",
+                &crate::db::terminal_bots::AdoptRequest {
+                    terminal_id: "term-primary",
+                    name: "CloneOwner",
+                    role: None,
+                    handle: Some("clone-owner"),
+                    space_id: None,
+                    is_manager: false,
+                },
+            )
+            .unwrap();
+            crate::db::terminal_bots::update_bot_runtime_mode(
+                &conn,
+                &bot.id,
+                "structured",
+                Some("sess-primary"),
+            )
+            .unwrap();
+            crate::db::terminal_bots::attach_session(
+                &conn,
+                "user-a",
+                &bot.id,
+                &clone_id,
+                Some("ODK-99"),
+            )
+            .unwrap();
+            crate::db::side_chats::register(&conn, "user-a", &clone_id, "sess-primary").unwrap();
+            bot.id
+        };
+
+        // PATCH renames the structured session
+        let (status, renamed) = request(
+            &state,
+            Method::PATCH,
+            &format!("/api/machines/machine-a/agent-sessions/{clone_id}"),
+            Some(json!({
+                "title": "Renamed Clone",
+                "device_id": "device-a"
+            })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{renamed}");
+        assert_eq!(renamed["title"].as_str(), Some("Renamed Clone"));
+
+        // Verify list_sessions_by_bot picks up the structured session title
+        {
+            let conn = state.db.get().unwrap();
+            let sessions_map =
+                crate::db::terminal_bots::list_sessions_by_bot(&conn, "user-a").unwrap();
+            let bot_sessions = sessions_map.get(&bot_id).unwrap();
+            let link = bot_sessions
+                .iter()
+                .find(|s| s.terminal_id == clone_id)
+                .unwrap();
+            assert_eq!(link.title.as_deref(), Some("Renamed Clone"));
+        }
+
+        // DELETE cleans up both terminal_bot_sessions and side_chats without archiving the Bot
+        let (status, body) = request(
+            &state,
+            Method::DELETE,
+            &format!("/api/machines/machine-a/agent-sessions/{clone_id}?device_id=device-a"),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+
+        {
+            let conn = state.db.get().unwrap();
+            let sessions_map =
+                crate::db::terminal_bots::list_sessions_by_bot(&conn, "user-a").unwrap();
+            assert!(
+                !sessions_map
+                    .get(&bot_id)
+                    .is_some_and(|list| list.iter().any(|s| s.terminal_id == clone_id)),
+                "deleted structured clone must be detached from terminal_bot_sessions"
+            );
+            assert!(
+                crate::db::side_chats::find(&conn, "user-a", &clone_id)
+                    .unwrap()
+                    .is_none(),
+                "deleted structured clone must be removed from side_chats"
+            );
+            let bot = crate::db::terminal_bots::get_bot(&conn, "user-a", &bot_id)
+                .unwrap()
+                .unwrap();
+            assert!(bot.archived_at.is_none(), "Bot must stay active");
+            assert_eq!(bot.structured_session_id.as_deref(), Some("sess-primary"));
+        }
     }
 }

@@ -234,6 +234,16 @@ pub fn set_model(conn: &Connection, id: &str, model_id: &str) -> rusqlite::Resul
     Ok(())
 }
 
+/// Update the display title of a structured session (user rename or `offdesk chat title`).
+pub fn set_title(conn: &Connection, id: &str, title: &str) -> rusqlite::Result<()> {
+    let now = now_ms();
+    conn.execute(
+        "UPDATE agent_sessions SET title = ?1, updated_at = ?2 WHERE id = ?3",
+        params![title, now, id],
+    )?;
+    Ok(())
+}
+
 /// Clear the stored native/ACP conversation session reference so the next start
 /// begins a clean conversation (used by `restart` with `fresh: true`).
 pub fn clear_acp_session_id(conn: &Connection, id: &str) -> rusqlite::Result<()> {

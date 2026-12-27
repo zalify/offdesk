@@ -1854,6 +1854,21 @@ export const deleteBotSession = (
     `/api/machines/${encodeURIComponent(machineId)}/agent-sessions/${encodeURIComponent(sessionId)}${deviceId ? `?device_id=${encodeURIComponent(deviceId)}` : ""}`,
   );
 
+export const renameBotSession = (
+  machineId: string,
+  sessionId: string,
+  title: string,
+  deviceId?: string,
+) =>
+  request<BotSessionInfo>(
+    "PATCH",
+    `/api/machines/${encodeURIComponent(machineId)}/agent-sessions/${encodeURIComponent(sessionId)}`,
+    {
+      title,
+      ...(deviceId ? { device_id: deviceId } : {}),
+    },
+  );
+
 export const getBotSessionEvents = (
   machineId: string,
   sessionId: string,
