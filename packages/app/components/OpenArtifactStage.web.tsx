@@ -169,6 +169,7 @@ export function OpenArtifactStage({
       frameToken: session.token,
       encryptedOnly: shellOrigin !== null,
       onSendToAgent: onSendToAgentRef.current,
+      onNotify: (msg) => showNotice(msg),
       onChromeReport: (report) => setChrome(report),
       onTitleChange: (nextTitle) => {
         setSession((prev) =>

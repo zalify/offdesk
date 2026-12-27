@@ -113,6 +113,7 @@ const TRANSCRIPT_RELEVANT_PREFIXES = [
 const HUB_ONLY_PREFIXES = [
   "todo_",
   "draft_",
+  "open_artifact_",
   "space_",
   "machine_",
   "workspace_",

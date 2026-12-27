@@ -852,6 +852,12 @@ export function PrecisionLiveBridge({
         return;
       }
       if (routed.kind === "state-sync") {
+        if (routed.eventType === "open_artifact_changed") {
+          void odkQueryClient.invalidateQueries({
+            queryKey: ["odk", "hub", "open-artifacts"],
+          });
+          return;
+        }
         if (routed.eventType === "terminal_bots_changed") {
           void odkQueryClient.invalidateQueries({
             queryKey: odkQueryKeys.hubAgentAvatars(),

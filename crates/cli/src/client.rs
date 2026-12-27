@@ -591,6 +591,31 @@ impl HubClient {
         .await
     }
 
+    pub async fn oa_guides_list(&self) -> Result<serde_json::Value, CliError> {
+        self.db_json(reqwest::Method::GET, "/open-artifacts/guides", &[], None)
+            .await
+    }
+
+    pub async fn oa_guide(
+        &self,
+        artifact_type: &str,
+        reference: Option<&str>,
+    ) -> Result<serde_json::Value, CliError> {
+        let query: Vec<(&str, &str)> = reference
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|r| ("ref", r))
+            .into_iter()
+            .collect();
+        self.db_json(
+            reqwest::Method::GET,
+            &format!("/open-artifacts/guides/{artifact_type}"),
+            &query,
+            None,
+        )
+        .await
+    }
+
     pub async fn db_list(&self, project: Option<&str>) -> Result<serde_json::Value, CliError> {
         let query: Vec<(&str, &str)> = project.map(|p| ("project", p)).into_iter().collect();
         self.db_json(reqwest::Method::GET, "/draft-databases", &query, None)

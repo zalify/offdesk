@@ -52,6 +52,8 @@ export interface AttachOpenArtifactBrokerOptions {
   encryptedOnly?: boolean;
   /** Optional callback to send comments/Ask directly into the active Offdesk chat. */
   onSendToAgent?: (text: string) => Promise<void> | void;
+  /** Optional callback for `window.offdesk.notify(...)` messages from private OA `page` frames. */
+  onNotify?: (text: string) => void;
   /** Optional callback when the editor reports chrome state (save indicator, comments, etc.). */
   onChromeReport?: (report: OpenArtifactChromeReport) => void;
   /** Optional callback when the editor requests a title change. */
@@ -708,6 +710,25 @@ export function attachOpenArtifactBroker(
     if (targetOrigin !== "*" && event.origin !== targetOrigin) return;
     const msg = event.data as Record<string, unknown> | null;
     if (!msg || typeof msg !== "object") return;
+
+    // Private-frame `window.offdesk.{sendPrompt, notify}` bridge for authenticated OA `page` frames.
+    if (msg.__offdesk_oa_page_bridge === true && artifact.artifact_type === "page") {
+      const action = typeof msg.action === "string" ? msg.action : "";
+      const text = typeof msg.text === "string" ? msg.text.trim() : "";
+      if (!text) return;
+      if (action === "sendPrompt") {
+        const attributed = `[Artifact: ${currentTitle} (page) odk://open-artifact/${artifact.id}] ${text}`;
+        if (opts.onSendToAgent) {
+          void opts.onSendToAgent(attributed);
+        } else {
+          void sendOpenArtifactToAgent(artifact.id, text, artifact.terminal_id);
+        }
+      } else if (action === "notify") {
+        opts.onNotify?.(text);
+      }
+      return;
+    }
+
     const kind = readOpenArtifactsMessageKind(msg);
     if (!kind) return;
 

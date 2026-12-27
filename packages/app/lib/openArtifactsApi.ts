@@ -115,6 +115,11 @@ export interface OpenArtifactInfo {
   bot_id?: string | null;
   artifact_type: OpenArtifactType;
   title: string;
+  tags?: string[];
+  project_group?: string;
+  pinned?: boolean;
+  excerpt?: string;
+  search_text?: string;
   created_at: number;
   updated_at: number;
   archived_at?: number | null;
@@ -202,6 +207,9 @@ export async function createOpenArtifact(input: {
   space_id?: string | null;
   terminal_id?: string | null;
   bot_id?: string | null;
+  tags?: string[];
+  project_group?: string;
+  pinned?: boolean;
   files?: Record<string, string>;
 }): Promise<OpenArtifactInfo> {
   const resp = await oaJson<{ artifact: OpenArtifactInfo }>(
@@ -225,7 +233,11 @@ export async function updateOpenArtifact(
     title?: string;
     space_id?: string | null;
     terminal_id?: string | null;
+    bot_id?: string | null;
     archived?: boolean;
+    tags?: string[];
+    project_group?: string;
+    pinned?: boolean;
   },
 ): Promise<OpenArtifactInfo> {
   const resp = await oaJson<{ artifact: OpenArtifactInfo }>(

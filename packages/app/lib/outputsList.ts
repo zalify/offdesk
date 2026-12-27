@@ -131,7 +131,17 @@ export function buildOutputs({
           terminalId: artifact.terminal_id ?? null,
           botId: artifact.bot_id ?? null,
           cloudOnly: false,
-          searchText: `${artifact.title}\n${meta.labelZh}\n${meta.labelEn}`.toLowerCase(),
+          excerpt: artifact.excerpt?.trim() || undefined,
+          searchText: [
+            artifact.title,
+            meta.labelZh,
+            meta.labelEn,
+            artifact.project_group ?? "",
+            ...(artifact.tags ?? []),
+            artifact.search_text ?? "",
+          ]
+            .join("\n")
+            .toLowerCase(),
         };
       }),
   ].sort((a, b) => b.updatedAt - a.updatedAt);

@@ -4475,6 +4475,13 @@ pub enum BrowserEvent {
     },
     #[serde(rename = "draft_deleted")]
     DraftDeleted { draft_id: String },
+    #[serde(rename = "open_artifact_changed")]
+    OpenArtifactChanged {
+        artifact_id: String,
+        action: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        space_id: Option<String>,
+    },
     #[serde(rename = "todo_created")]
     TodoCreated { todo: TodoInfo },
     #[serde(rename = "todo_updated")]

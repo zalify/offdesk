@@ -92,6 +92,36 @@ pub fn init(conn: &Connection) -> rusqlite::Result<()> {
             [],
         )?;
     }
+    if !column_exists(conn, "open_artifacts", "tags_json")? {
+        conn.execute(
+            "ALTER TABLE open_artifacts ADD COLUMN tags_json TEXT NOT NULL DEFAULT '[]'",
+            [],
+        )?;
+    }
+    if !column_exists(conn, "open_artifacts", "project_group")? {
+        conn.execute(
+            "ALTER TABLE open_artifacts ADD COLUMN project_group TEXT NOT NULL DEFAULT ''",
+            [],
+        )?;
+    }
+    if !column_exists(conn, "open_artifacts", "pinned")? {
+        conn.execute(
+            "ALTER TABLE open_artifacts ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0",
+            [],
+        )?;
+    }
+    if !column_exists(conn, "open_artifacts", "excerpt")? {
+        conn.execute(
+            "ALTER TABLE open_artifacts ADD COLUMN excerpt TEXT NOT NULL DEFAULT ''",
+            [],
+        )?;
+    }
+    if !column_exists(conn, "open_artifacts", "search_text")? {
+        conn.execute(
+            "ALTER TABLE open_artifacts ADD COLUMN search_text TEXT NOT NULL DEFAULT ''",
+            [],
+        )?;
+    }
 
     Ok(())
 }
@@ -116,9 +146,274 @@ pub struct OpenArtifactRow {
     pub bot_id: Option<String>,
     pub artifact_type: String,
     pub title: String,
+    #[serde(default)]
+    pub tags: Vec<String>,
+    #[serde(default)]
+    pub project_group: String,
+    #[serde(default)]
+    pub pinned: bool,
+    #[serde(default)]
+    pub excerpt: String,
+    #[serde(default)]
+    pub search_text: String,
     pub created_at: i64,
     pub updated_at: i64,
     pub archived_at: Option<i64>,
+}
+
+pub fn normalize_tags(raw: &[String]) -> Vec<String> {
+    let mut out = Vec::new();
+    for tag in raw {
+        let clean = tag.trim().trim_start_matches('#').trim();
+        if clean.is_empty() {
+            continue;
+        }
+        let lowered = clean.to_lowercase();
+        if !out.iter().any(|existing: &String| existing.to_lowercase() == lowered) {
+            out.push(clean.chars().take(64).collect());
+        }
+        if out.len() >= 20 {
+            break;
+        }
+    }
+    out
+}
+
+fn parse_tags_json(raw: Option<String>) -> Vec<String> {
+    raw.and_then(|s| serde_json::from_str::<Vec<String>>(&s).ok())
+        .unwrap_or_default()
+}
+
+fn strip_html_tags(html: &str) -> String {
+    let mut out = String::with_capacity(html.len().min(8192));
+    let mut in_tag = false;
+    let mut in_script_or_style = false;
+    let lower = html.to_ascii_lowercase();
+    let bytes = html.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() && out.len() < 8192 {
+        if !in_tag && bytes[i] == b'<' {
+            let rest = &lower[i..];
+            if rest.starts_with("<script") || rest.starts_with("<style") {
+                in_script_or_style = true;
+            } else if rest.starts_with("</script") || rest.starts_with("</style") {
+                in_script_or_style = false;
+            }
+            in_tag = true;
+            out.push(' ');
+            i += 1;
+            continue;
+        }
+        if in_tag {
+            if bytes[i] == b'>' {
+                in_tag = false;
+            }
+            i += 1;
+            continue;
+        }
+        if in_script_or_style {
+            i += 1;
+            continue;
+        }
+        if let Some(ch) = html[i..].chars().next() {
+            out.push(ch);
+            i += ch.len_utf8();
+        } else {
+            break;
+        }
+    }
+    out.replace("&nbsp;", " ")
+        .replace("&amp;", "&")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn extract_html_meta_description(html: &str) -> Option<String> {
+    let lower = html.to_ascii_lowercase();
+    let mut pos = 0;
+    while let Some(idx) = lower[pos..].find("<meta") {
+        let start = pos + idx;
+        let end = lower[start..].find('>')? + start + 1;
+        let tag = &html[start..end];
+        let tag_lower = &lower[start..end];
+        if tag_lower.contains("name=\"description\"") || tag_lower.contains("name='description'") {
+            if let Some(c_idx) = tag_lower.find("content=") {
+                let after = tag[c_idx + 8..].trim_start();
+                let quote = after.chars().next()?;
+                if quote == '"' || quote == '\'' {
+                    let inner = &after[1..];
+                    if let Some(close) = inner.find(quote) {
+                        let val = inner[..close].trim();
+                        if !val.is_empty() {
+                            return Some(val.to_string());
+                        }
+                    }
+                }
+            }
+        }
+        pos = end;
+    }
+    None
+}
+
+fn collect_json_text(val: &Value, out: &mut Vec<String>, budget: usize) {
+    if out.iter().map(|s| s.len()).sum::<usize>() >= budget {
+        return;
+    }
+    match val {
+        Value::String(s) => {
+            let t = s.trim();
+            if t.len() >= 2
+                && !t.starts_with('#')
+                && !t.starts_with("http://")
+                && !t.starts_with("https://")
+                && !t.starts_with("oa_")
+                && !t.contains("://")
+                && t.chars().any(|c| c.is_alphabetic() || ('\u{4e00}'..='\u{9fff}').contains(&c))
+            {
+                out.push(t.chars().take(160).collect());
+            }
+        }
+        Value::Array(arr) => {
+            for item in arr.iter().take(64) {
+                collect_json_text(item, out, budget);
+            }
+        }
+        Value::Object(map) => {
+            for (k, v) in map {
+                if matches!(
+                    k.as_str(),
+                    "id" | "rev" | "order" | "created" | "updated" | "at" | "engine" | "kind" | "color" | "sha256" | "hash"
+                ) {
+                    continue;
+                }
+                collect_json_text(v, out, budget);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn truncate_chars(s: &str, max_chars: usize) -> String {
+    let trimmed = s.trim();
+    if trimmed.chars().count() <= max_chars {
+        trimmed.to_string()
+    } else {
+        let mut out: String = trimmed.chars().take(max_chars.saturating_sub(1)).collect();
+        out.push('…');
+        out
+    }
+}
+
+/// Derive a concise cover excerpt (<= 240 chars) and searchable plain-text index (<= 4000 chars)
+/// from an artifact's files so Open Artifacts have cover previews and full-text search parity
+/// with Markdown Notes.
+pub fn extract_excerpt_and_search(
+    artifact_type: &str,
+    title: &str,
+    files: &[(String, Vec<u8>)],
+) -> (String, String) {
+    let mut parts: Vec<String> = Vec::new();
+    let mut explicit_excerpt: Option<String> = None;
+
+    match artifact_type {
+        "page" => {
+            if let Some((_, bytes)) = files.iter().find(|(p, _)| p == "project/index.html") {
+                if let Ok(html) = std::str::from_utf8(bytes) {
+                    explicit_excerpt = extract_html_meta_description(html);
+                    let plain = strip_html_tags(html);
+                    if !plain.is_empty() {
+                        parts.push(plain);
+                    }
+                }
+            }
+        }
+        "slides" => {
+            for (path, bytes) in files {
+                if path.starts_with("project/slides/") && path.ends_with(".html") {
+                    if let Ok(html) = std::str::from_utf8(bytes) {
+                        let plain = strip_html_tags(html);
+                        if !plain.is_empty() {
+                            parts.push(plain);
+                        }
+                    }
+                }
+            }
+        }
+        _ => {
+            for (path, bytes) in files {
+                if path.ends_with(".json") || path.ends_with(".md") || path.ends_with(".html") {
+                    if let Ok(text) = std::str::from_utf8(bytes) {
+                        if path.ends_with(".html") {
+                            let plain = strip_html_tags(text);
+                            if !plain.is_empty() {
+                                parts.push(plain);
+                            }
+                        } else if path.ends_with(".json") {
+                            if let Ok(val) = serde_json::from_str::<Value>(text) {
+                                collect_json_text(&val, &mut parts, 4096);
+                            }
+                        } else {
+                            let plain = text.split_whitespace().collect::<Vec<_>>().join(" ");
+                            if !plain.is_empty() {
+                                parts.push(plain);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let combined = parts.join(" · ");
+    let clean_excerpt = explicit_excerpt
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| truncate_chars(s, 240))
+        .unwrap_or_else(|| {
+            // Avoid repeating the title verbatim at the start of the cover excerpt.
+            let body = combined
+                .strip_prefix(title.trim())
+                .map(|rest| rest.trim_start_matches([' ', '·', '-', ':', '：']))
+                .unwrap_or(combined.as_str());
+            truncate_chars(body, 240)
+        });
+    let search_text = truncate_chars(
+        &format!("{} {}", title.trim(), combined),
+        4000,
+    );
+    (clean_excerpt, search_text)
+}
+
+pub fn refresh_indexed_text(conn: &Connection, artifact_id: &str) -> rusqlite::Result<()> {
+    let meta: Option<(String, String)> = conn
+        .query_row(
+            "SELECT artifact_type, title FROM open_artifacts WHERE id = ?1",
+            params![artifact_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    let Some((artifact_type, title)) = meta else {
+        return Ok(());
+    };
+    let files: Vec<(String, Vec<u8>)> = {
+        let mut stmt = conn.prepare(
+            "SELECT path, content FROM open_artifact_files WHERE artifact_id = ?1 ORDER BY path ASC",
+        )?;
+        let rows = stmt.query_map(params![artifact_id], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()?
+    };
+    let (excerpt, search_text) = extract_excerpt_and_search(&artifact_type, &title, &files);
+    conn.execute(
+        "UPDATE open_artifacts SET excerpt = ?1, search_text = ?2 WHERE id = ?3",
+        params![excerpt, search_text, artifact_id],
+    )?;
+    Ok(())
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -382,6 +677,9 @@ pub fn scaffold_files(artifact_type: &str, id: &str, title: &str) -> BTreeMap<St
     files
 }
 
+const OA_SELECT_COLS: &str =
+    "id, user_id, space_id, terminal_id, bot_id, artifact_type, title, tags_json, project_group, pinned, excerpt, search_text, created_at, updated_at, archived_at";
+
 fn map_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<OpenArtifactRow> {
     Ok(OpenArtifactRow {
         id: row.get(0)?,
@@ -391,9 +689,14 @@ fn map_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<OpenArtifactRow> {
         bot_id: row.get(4)?,
         artifact_type: row.get(5)?,
         title: row.get(6)?,
-        created_at: row.get(7)?,
-        updated_at: row.get(8)?,
-        archived_at: row.get(9)?,
+        tags: parse_tags_json(row.get(7)?),
+        project_group: row.get::<_, Option<String>>(8)?.unwrap_or_default(),
+        pinned: row.get::<_, i64>(9).unwrap_or(0) != 0,
+        excerpt: row.get::<_, Option<String>>(10)?.unwrap_or_default(),
+        search_text: row.get::<_, Option<String>>(11)?.unwrap_or_default(),
+        created_at: row.get(12)?,
+        updated_at: row.get(13)?,
+        archived_at: row.get(14)?,
     })
 }
 
@@ -407,6 +710,35 @@ pub fn create(
     bot_id: Option<&str>,
     initial_files: Option<&BTreeMap<String, Vec<u8>>>,
 ) -> rusqlite::Result<OpenArtifactRow> {
+    create_with_meta(
+        conn,
+        user_id,
+        artifact_type,
+        title,
+        space_id,
+        terminal_id,
+        bot_id,
+        &[],
+        "",
+        false,
+        initial_files,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn create_with_meta(
+    conn: &Connection,
+    user_id: &str,
+    artifact_type: &str,
+    title: &str,
+    space_id: Option<&str>,
+    terminal_id: Option<&str>,
+    bot_id: Option<&str>,
+    tags: &[String],
+    project_group: &str,
+    pinned: bool,
+    initial_files: Option<&BTreeMap<String, Vec<u8>>>,
+) -> rusqlite::Result<OpenArtifactRow> {
     let id = format!("oa_{}", uuid::Uuid::new_v4().simple());
     let now = now_ms();
     let clean_title = if title.trim().is_empty() {
@@ -414,21 +746,9 @@ pub fn create(
     } else {
         title.trim()
     };
-
-    conn.execute(
-        "INSERT INTO open_artifacts (id, user_id, space_id, terminal_id, bot_id, artifact_type, title, created_at, updated_at, archived_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?8, NULL)",
-        params![
-            id,
-            user_id,
-            space_id,
-            terminal_id,
-            bot_id,
-            artifact_type,
-            clean_title,
-            now
-        ],
-    )?;
+    let clean_tags = normalize_tags(tags);
+    let tags_json = serde_json::to_string(&clean_tags).unwrap_or_else(|_| "[]".to_string());
+    let clean_pg = project_group.trim().to_string();
 
     let mut files = scaffold_files(artifact_type, &id, clean_title);
     if let Some(extra) = initial_files {
@@ -438,6 +758,31 @@ pub fn create(
             }
         }
     }
+    let file_pairs: Vec<(String, Vec<u8>)> = files
+        .iter()
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect();
+    let (excerpt, search_text) = extract_excerpt_and_search(artifact_type, clean_title, &file_pairs);
+
+    conn.execute(
+        "INSERT INTO open_artifacts (id, user_id, space_id, terminal_id, bot_id, artifact_type, title, tags_json, project_group, pinned, excerpt, search_text, created_at, updated_at, archived_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?13, NULL)",
+        params![
+            id,
+            user_id,
+            space_id,
+            terminal_id,
+            bot_id,
+            artifact_type,
+            clean_title,
+            tags_json,
+            clean_pg,
+            pinned as i64,
+            excerpt,
+            search_text,
+            now
+        ],
+    )?;
 
     for (path, bytes) in &files {
         let hash = sha256_hex(bytes);
@@ -456,6 +801,11 @@ pub fn create(
         bot_id: bot_id.map(ToOwned::to_owned),
         artifact_type: artifact_type.to_string(),
         title: clean_title.to_string(),
+        tags: clean_tags,
+        project_group: clean_pg,
+        pinned,
+        excerpt,
+        search_text,
         created_at: now,
         updated_at: now,
         archived_at: None,
@@ -468,8 +818,7 @@ pub fn get_for_user(
     id: &str,
 ) -> rusqlite::Result<Option<OpenArtifactRow>> {
     conn.query_row(
-        "SELECT id, user_id, space_id, terminal_id, bot_id, artifact_type, title, created_at, updated_at, archived_at
-         FROM open_artifacts WHERE id = ?1 AND user_id = ?2",
+        &format!("SELECT {OA_SELECT_COLS} FROM open_artifacts WHERE id = ?1 AND user_id = ?2"),
         params![id, user_id],
         map_row,
     )
@@ -478,8 +827,7 @@ pub fn get_for_user(
 
 pub fn get_by_id(conn: &Connection, id: &str) -> rusqlite::Result<Option<OpenArtifactRow>> {
     conn.query_row(
-        "SELECT id, user_id, space_id, terminal_id, bot_id, artifact_type, title, created_at, updated_at, archived_at
-         FROM open_artifacts WHERE id = ?1",
+        &format!("SELECT {OA_SELECT_COLS} FROM open_artifacts WHERE id = ?1"),
         params![id],
         map_row,
     )
@@ -491,10 +839,7 @@ pub fn list(
     user_id: &str,
     filter: &ListFilter<'_>,
 ) -> rusqlite::Result<Vec<OpenArtifactRow>> {
-    let mut sql = String::from(
-        "SELECT id, user_id, space_id, terminal_id, bot_id, artifact_type, title, created_at, updated_at, archived_at
-         FROM open_artifacts WHERE user_id = ?1",
-    );
+    let mut sql = format!("SELECT {OA_SELECT_COLS} FROM open_artifacts WHERE user_id = ?1");
     let mut bind_vals: Vec<rusqlite::types::Value> = vec![user_id.to_string().into()];
     if !filter.include_archived {
         sql.push_str(" AND archived_at IS NULL");
@@ -515,13 +860,14 @@ pub fn list(
         bind_vals.push(bid.to_string().into());
         sql.push_str(&format!(" AND bot_id = ?{}", bind_vals.len()));
     }
-    sql.push_str(" ORDER BY updated_at DESC LIMIT 200");
+    sql.push_str(" ORDER BY pinned DESC, updated_at DESC LIMIT 200");
 
     let mut stmt = conn.prepare(&sql)?;
     let rows = stmt.query_map(rusqlite::params_from_iter(bind_vals), map_row)?;
     rows.collect()
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn update_meta(
     conn: &Connection,
     user_id: &str,
@@ -532,11 +878,44 @@ pub fn update_meta(
     bot_id: Option<Option<&str>>,
     archived: Option<bool>,
 ) -> rusqlite::Result<Option<OpenArtifactRow>> {
+    update_meta_full(
+        conn,
+        user_id,
+        id,
+        title,
+        space_id,
+        terminal_id,
+        bot_id,
+        archived,
+        None,
+        None,
+        None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn update_meta_full(
+    conn: &Connection,
+    user_id: &str,
+    id: &str,
+    title: Option<&str>,
+    space_id: Option<Option<&str>>,
+    terminal_id: Option<Option<&str>>,
+    bot_id: Option<Option<&str>>,
+    archived: Option<bool>,
+    tags: Option<&[String]>,
+    project_group: Option<&str>,
+    pinned: Option<bool>,
+) -> rusqlite::Result<Option<OpenArtifactRow>> {
     let Some(mut row) = get_for_user(conn, user_id, id)? else {
         return Ok(None);
     };
     let now = now_ms();
+    let mut title_changed = false;
     if let Some(t) = title.map(str::trim).filter(|t| !t.is_empty()) {
+        if row.title != t {
+            title_changed = true;
+        }
         row.title = t.to_string();
     }
     if let Some(s) = space_id {
@@ -551,21 +930,42 @@ pub fn update_meta(
     if let Some(arch) = archived {
         row.archived_at = if arch { Some(now) } else { None };
     }
+    if let Some(raw_tags) = tags {
+        row.tags = normalize_tags(raw_tags);
+    }
+    if let Some(pg) = project_group {
+        row.project_group = pg.trim().to_string();
+    }
+    if let Some(p) = pinned {
+        row.pinned = p;
+    }
+    let tags_json = serde_json::to_string(&row.tags).unwrap_or_else(|_| "[]".to_string());
     row.updated_at = now;
     conn.execute(
-        "UPDATE open_artifacts SET title = ?1, space_id = ?2, terminal_id = ?3, bot_id = ?4, archived_at = ?5, updated_at = ?6
-         WHERE id = ?7 AND user_id = ?8",
+        "UPDATE open_artifacts
+         SET title = ?1, space_id = ?2, terminal_id = ?3, bot_id = ?4, archived_at = ?5,
+             tags_json = ?6, project_group = ?7, pinned = ?8, updated_at = ?9
+         WHERE id = ?10 AND user_id = ?11",
         params![
             row.title,
             row.space_id,
             row.terminal_id,
             row.bot_id,
             row.archived_at,
+            tags_json,
+            row.project_group,
+            row.pinned as i64,
             row.updated_at,
             id,
             user_id
         ],
     )?;
+    if title_changed {
+        let _ = refresh_indexed_text(conn, id);
+        if let Some(reloaded) = get_for_user(conn, user_id, id)? {
+            return Ok(Some(reloaded));
+        }
+    }
     Ok(Some(row))
 }
 
@@ -633,6 +1033,7 @@ pub fn write_file(
         "UPDATE open_artifacts SET updated_at = ?1 WHERE id = ?2",
         params![now, artifact_id],
     )?;
+    let _ = refresh_indexed_text(conn, artifact_id);
     Ok(Some(hash))
 }
 
@@ -649,6 +1050,7 @@ pub fn delete_file(conn: &Connection, artifact_id: &str, path: &str) -> rusqlite
             "UPDATE open_artifacts SET updated_at = ?1 WHERE id = ?2",
             params![now_ms(), artifact_id],
         );
+        let _ = refresh_indexed_text(conn, artifact_id);
     }
     Ok(n > 0)
 }
@@ -692,6 +1094,7 @@ pub fn publish_batch(
         "UPDATE open_artifacts SET updated_at = ?1 WHERE id = ?2",
         params![now, artifact_id],
     )?;
+    let _ = refresh_indexed_text(conn, artifact_id);
 
     if record_history && (!writes.is_empty() || !deletes.is_empty()) {
         let _ = save_history_snapshot(conn, artifact_id, actor_name, note);
@@ -1421,5 +1824,69 @@ mod tests {
 
         drop(conn);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn metadata_tags_pinned_excerpt_and_search_text_update_on_writes() {
+        let conn = Connection::open_in_memory().unwrap();
+        crate::db::init_db(&conn).unwrap();
+        crate::db::users::create_user(&conn, "u1", "test", "u1", "Alice", None, "admin").unwrap();
+
+        let mut initial = BTreeMap::new();
+        initial.insert(
+            "project/index.html".to_string(),
+            br#"<!doctype html><html><head><title>Pricing</title><meta name="description" content="Interactive Q3 tier comparison board"></head><body><h1>Pricing</h1><p>Compare Pro vs Enterprise.</p></body></html>"#.to_vec(),
+        );
+        let created = create_with_meta(
+            &conn,
+            "u1",
+            "page",
+            "Pricing Board",
+            None,
+            None,
+            None,
+            &["#sales/q3".into(), "Pricing".into(), "pricing".into()],
+            "app-core",
+            true,
+            Some(&initial),
+        )
+        .unwrap();
+        assert_eq!(created.tags, vec!["sales/q3", "Pricing"]);
+        assert_eq!(created.project_group, "app-core");
+        assert!(created.pinned);
+        assert_eq!(created.excerpt, "Interactive Q3 tier comparison board");
+        assert!(created.search_text.contains("Compare Pro vs Enterprise"));
+
+        // Updating the file refreshes excerpt and search_text automatically.
+        write_file(
+            &conn,
+            &created.id,
+            "project/index.html",
+            br#"<!doctype html><html><head><title>Pricing</title></head><body><h1>Updated Matrix</h1><p>New annual discount calculator.</p></body></html>"#,
+        )
+        .unwrap();
+        let reloaded = get_for_user(&conn, "u1", &created.id).unwrap().unwrap();
+        assert!(reloaded.excerpt.contains("New annual discount calculator"), "{}", reloaded.excerpt);
+        assert!(reloaded.search_text.contains("Updated Matrix"), "{}", reloaded.search_text);
+
+        // Patching tags & pinned persists cleanly.
+        let patched = update_meta_full(
+            &conn,
+            "u1",
+            &created.id,
+            None,
+            None,
+            None,
+            None,
+            None,
+            Some(&["#revops".into()]),
+            Some("billing"),
+            Some(false),
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(patched.tags, vec!["revops"]);
+        assert_eq!(patched.project_group, "billing");
+        assert!(!patched.pinned);
     }
 }
