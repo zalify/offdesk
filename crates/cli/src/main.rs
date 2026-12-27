@@ -1532,6 +1532,36 @@ enum OpenArtifactAction {
         /// Artifact id (`oa_...` or unique prefix)
         id: String,
     },
+    /// Create a public read-only share link (`/s/<token>`) for an Open Artifact
+    Share {
+        /// Artifact id (`oa_...` or unique prefix)
+        id: String,
+        /// `snapshot` (frozen copy, default) or `live` (always reflects latest version)
+        #[arg(long, default_value = "snapshot")]
+        mode: String,
+        /// Expiry in days (e.g. `7d`, `30d`, `14`)
+        #[arg(long)]
+        expires: Option<String>,
+        /// Machine-readable JSON on stdout
+        #[arg(long)]
+        json: bool,
+    },
+    /// List active public share links for Open Artifacts
+    Shares {
+        /// Optional artifact id (`oa_...` or unique prefix) to filter by
+        id: Option<String>,
+        /// Machine-readable JSON on stdout
+        #[arg(long)]
+        json: bool,
+    },
+    /// Revoke a public share link (by share id/prefix or artifact id)
+    Unshare {
+        /// Share id/prefix, or artifact id to revoke all its active shares
+        query: String,
+        /// Machine-readable JSON on stdout
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 async fn run_open_artifact_action(
@@ -1643,6 +1673,20 @@ async fn run_open_artifact_action(
         }
         OpenArtifactAction::Comments { id, json } => {
             commands::open_artifact::comments(hub_client, &id, json).await
+        }
+        OpenArtifactAction::Share {
+            id,
+            mode,
+            expires,
+            json,
+        } => {
+            commands::open_artifact::share(hub_client, &id, &mode, expires.as_deref(), json).await
+        }
+        OpenArtifactAction::Shares { id, json } => {
+            commands::open_artifact::shares(hub_client, id.as_deref(), json).await
+        }
+        OpenArtifactAction::Unshare { query, json } => {
+            commands::open_artifact::unshare(hub_client, &query, json).await
         }
     }
 }

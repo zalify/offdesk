@@ -208,6 +208,12 @@ async fn data(State(state): State<AppState>, Path(token): Path<String>) -> Respo
                 "assets": assets,
             })));
         }
+        if share.kind == "open_artifact" {
+            let Some(oa) = shares::public_open_artifact(conn, &share)? else {
+                return Ok(None);
+            };
+            return Ok(Some(build_public_oa_data(&url_token, &share.mode, &oa)));
+        }
         let Some(ctx) = shares::load_db_context(conn, &share)? else {
             return Ok(None);
         };
@@ -334,6 +340,254 @@ async fn asset(
     }
 }
 
+fn rewrite_oa_blob_urls(html: &str, token: &str) -> String {
+    let prefix = format!("/s/{token}/oa-blob/");
+    html.replace("\"/_blob/", &format!("\"{prefix}"))
+        .replace("'/_blob/", &format!("'{prefix}"))
+        .replace("(/_blob/", &format!("({prefix}"))
+}
+
+fn extract_docs_plain_tabs(files: &std::collections::BTreeMap<String, String>) -> Vec<Value> {
+    let manifest = files
+        .get("doc/doc.json")
+        .and_then(|raw| serde_json::from_str::<Value>(raw).ok());
+    let tab_entries: Vec<(String, String)> = manifest
+        .as_ref()
+        .and_then(|v| v.get("files"))
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|t| {
+                    let id = t.get("id")?.as_str()?.to_string();
+                    let name = t
+                        .get("name")
+                        .and_then(Value::as_str)
+                        .unwrap_or("Document")
+                        .to_string();
+                    Some((id, name))
+                })
+                .collect()
+        })
+        .unwrap_or_else(|| vec![("t1".to_string(), "Document".to_string())]);
+
+    fn collect_block_lines(val: &Value, lines: &mut Vec<String>) {
+        match val {
+            Value::Object(map) => {
+                if let Some(Value::String(text)) = map.get("text") {
+                    let t = text.trim();
+                    if !t.is_empty() {
+                        lines.push(t.to_string());
+                    }
+                }
+                if let Some(Value::Array(children)) = map.get("blocks") {
+                    for c in children {
+                        collect_block_lines(c, lines);
+                    }
+                }
+                if let Some(Value::Array(children)) = map.get("children") {
+                    for c in children {
+                        collect_block_lines(c, lines);
+                    }
+                }
+                if let Some(Value::Array(runs)) = map.get("runs") {
+                    let mut buf = String::new();
+                    for r in runs {
+                        if let Some(s) = r.get("text").and_then(Value::as_str) {
+                            buf.push_str(s);
+                        }
+                    }
+                    let t = buf.trim();
+                    if !t.is_empty() {
+                        lines.push(t.to_string());
+                    }
+                }
+            }
+            Value::Array(arr) => {
+                for item in arr {
+                    collect_block_lines(item, lines);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    tab_entries
+        .into_iter()
+        .map(|(id, name)| {
+            let mut lines = Vec::new();
+            if let Some(raw) = files.get(&format!("doc/tabs/{id}.json")) {
+                if let Ok(val) = serde_json::from_str::<Value>(raw) {
+                    collect_block_lines(&val, &mut lines);
+                }
+            }
+            json!({
+                "id": id,
+                "name": name,
+                "text": lines.join("\n\n"),
+            })
+        })
+        .collect()
+}
+
+fn build_public_oa_data(token: &str, mode: &str, oa: &shares::PublicOpenArtifact) -> Value {
+    match oa.artifact_type.as_str() {
+        "page" => json!({
+            "kind": "open_artifact",
+            "mode": mode,
+            "artifact_type": "page",
+            "title": oa.title,
+            "updated_at": oa.updated_at,
+            "excerpt": oa.excerpt,
+            "page_url": format!("/s/{token}/oa-page"),
+        }),
+        "slides" => {
+            let order: Vec<String> = oa
+                .files
+                .get("project/deck.json")
+                .and_then(|raw| serde_json::from_str::<Value>(raw).ok())
+                .and_then(|v| v.get("order").and_then(Value::as_array).cloned())
+                .map(|arr| {
+                    arr.into_iter()
+                        .filter_map(|s| s.as_str().map(ToOwned::to_owned))
+                        .collect()
+                })
+                .unwrap_or_default();
+            let mut slides = Vec::new();
+            if !order.is_empty() {
+                for sid in order {
+                    let path = format!("project/slides/{sid}.html");
+                    if let Some(html) = oa.files.get(&path) {
+                        slides.push(json!({
+                            "id": sid,
+                            "html": rewrite_oa_blob_urls(html, token),
+                        }));
+                    }
+                }
+            } else {
+                for (path, html) in &oa.files {
+                    if let Some(rest) = path
+                        .strip_prefix("project/slides/")
+                        .and_then(|p| p.strip_suffix(".html"))
+                    {
+                        slides.push(json!({
+                            "id": rest,
+                            "html": rewrite_oa_blob_urls(html, token),
+                        }));
+                    }
+                }
+            }
+            let css = oa
+                .files
+                .get("project/deck.css")
+                .map(|c| rewrite_oa_blob_urls(c, token))
+                .unwrap_or_default();
+            json!({
+                "kind": "open_artifact",
+                "mode": mode,
+                "artifact_type": "slides",
+                "title": oa.title,
+                "updated_at": oa.updated_at,
+                "excerpt": oa.excerpt,
+                "css": css,
+                "slides": slides,
+            })
+        }
+        "docs" => json!({
+            "kind": "open_artifact",
+            "mode": mode,
+            "artifact_type": "docs",
+            "title": oa.title,
+            "updated_at": oa.updated_at,
+            "excerpt": oa.excerpt,
+            "tabs": extract_docs_plain_tabs(&oa.files),
+        }),
+        other => json!({
+            "kind": "open_artifact",
+            "mode": mode,
+            "artifact_type": other,
+            "title": oa.title,
+            "updated_at": oa.updated_at,
+            "excerpt": oa.excerpt,
+            "files": oa.files.keys().cloned().collect::<Vec<_>>(),
+        }),
+    }
+}
+
+/// Public read-only HTML for a shared Open Artifact `page`.
+/// Never injects `window.offdesk` bridge, never sets cookies, strictly sandboxed.
+async fn oa_page(State(state): State<AppState>, Path(token): Path<String>) -> Response {
+    let url_token = token.clone();
+    let out = with_share(&state, token, move |conn, share| {
+        if share.kind != "open_artifact" {
+            return Ok(None);
+        }
+        let Some(oa) = shares::public_open_artifact(conn, &share)? else {
+            return Ok(None);
+        };
+        if oa.artifact_type != "page" {
+            return Ok(None);
+        }
+        let Some(html) = oa.files.get("project/index.html") else {
+            return Ok(None);
+        };
+        Ok(Some(rewrite_oa_blob_urls(html, &url_token)))
+    })
+    .await;
+    match out {
+        Ok(Some(html)) => {
+            let mut res = (StatusCode::OK, html).into_response();
+            res.headers_mut().insert(
+                header::CONTENT_TYPE,
+                HeaderValue::from_static("text/html; charset=utf-8"),
+            );
+            res.headers_mut().insert(
+                header::CONTENT_SECURITY_POLICY,
+                HeaderValue::from_static("sandbox allow-scripts allow-forms"),
+            );
+            res
+        }
+        Ok(None) => not_found_page(),
+        Err(r) => r,
+    }
+}
+
+/// Public read-only blob read strictly scoped to the shared Open Artifact's `target_id`.
+async fn oa_blob(
+    State(state): State<AppState>,
+    Path((token, blob_id)): Path<(String, String)>,
+) -> Response {
+    let out = with_share(&state, token, move |conn, share| {
+        if share.kind != "open_artifact" {
+            return Ok(None);
+        }
+        Ok(crate::db::open_artifacts::get_blob(
+            conn,
+            &share.target_id,
+            &blob_id,
+        )?)
+    })
+    .await;
+    match out {
+        Ok(Some((mime, bytes))) => {
+            let mut res = (StatusCode::OK, bytes).into_response();
+            if let Ok(v) = HeaderValue::from_str(&mime) {
+                res.headers_mut().insert(header::CONTENT_TYPE, v);
+            }
+            if mime.eq_ignore_ascii_case("image/svg+xml") {
+                res.headers_mut().insert(
+                    header::CONTENT_SECURITY_POLICY,
+                    HeaderValue::from_static(
+                        "sandbox; default-src 'none'; style-src 'unsafe-inline'",
+                    ),
+                );
+            }
+            res
+        }
+        Ok(None) => not_found_json(),
+        Err(r) => r,
+    }
+}
+
 async fn not_found_fallback() -> Response {
     not_found_json()
 }
@@ -345,6 +599,8 @@ pub fn router(state: AppState) -> Router {
         .route("/s/_assets/{name}", get(static_asset))
         .route("/s/{token}", get(viewer_page))
         .route("/s/{token}/data", get(data))
+        .route("/s/{token}/oa-page", get(oa_page))
+        .route("/s/{token}/oa-blob/{blob_id}", get(oa_blob))
         .route("/s/{token}/query", post(query))
         .route("/s/{token}/rows/{row_id}", get(row))
         .route("/s/{token}/assets/{idx}", get(asset))
@@ -753,5 +1009,184 @@ mod tests {
         }
         assert_eq!(call(&state, "GET", &format!("/s/{token}/data"), "").await.status, StatusCode::NOT_FOUND);
         assert_eq!(call(&state, "POST", &format!("/s/{token}/query"), "{}").await.status, StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn open_artifact_page_share_is_sandboxed_has_no_bridge_and_respects_snapshot_and_revoke() {
+        let state = test_state();
+        let (oa_id, snap_id, snap_tok, live_tok, blob_id, other_blob_id) = {
+            let mut conn = state.db.get().unwrap();
+            let oa = crate::db::open_artifacts::create(
+                &conn,
+                "u1",
+                "page",
+                "Interactive Demo",
+                None,
+                None,
+                None,
+                None,
+            )
+            .unwrap();
+            let blob_id = crate::db::open_artifacts::put_blob(
+                &conn,
+                &oa.id,
+                "image/png",
+                &[0x89, b'P', b'N', b'G'],
+            )
+            .unwrap();
+            let other = crate::db::open_artifacts::create(
+                &conn,
+                "u1",
+                "page",
+                "Private Other",
+                None,
+                None,
+                None,
+                None,
+            )
+            .unwrap();
+            let other_blob_id = crate::db::open_artifacts::put_blob(
+                &conn,
+                &other.id,
+                "image/png",
+                b"secret-other",
+            )
+            .unwrap();
+            let html_v1 = format!(
+                "<!doctype html><html><body><h1>V1</h1><img src=\"/_blob/{}\"></body></html>",
+                blob_id
+            );
+            crate::db::open_artifacts::write_file(&conn, &oa.id, "project/index.html", html_v1.as_bytes()).unwrap();
+
+            let p_snap = prepare_share(&conn, "u1", "open_artifact", &oa.id, Some("snapshot"), None).unwrap();
+            let s_snap = create_share(&mut conn, "u1", &p_snap, None, &[]).unwrap();
+            let p_live = prepare_share(&conn, "u1", "open_artifact", &oa.id, Some("live"), None).unwrap();
+            let s_live = create_share(&mut conn, "u1", &p_live, None, &[]).unwrap();
+
+            // Mutate the artifact after creating both shares.
+            crate::db::open_artifacts::write_file(
+                &conn,
+                &oa.id,
+                "project/index.html",
+                b"<!doctype html><html><body><h1>V2</h1></body></html>",
+            )
+            .unwrap();
+
+            (oa.id, s_snap.row.id, s_snap.row.token, s_live.row.token, blob_id, other_blob_id)
+        };
+
+        // /data returns kind=open_artifact, artifact_type=page, page_url=/s/{tok}/oa-page
+        let snap_data = call(&state, "GET", &format!("/s/{snap_tok}/data"), "").await;
+        assert_eq!(snap_data.status, StatusCode::OK);
+        assert_security_headers(&snap_data);
+        let j = snap_data.json();
+        assert_eq!(j["kind"], "open_artifact");
+        assert_eq!(j["mode"], "snapshot");
+        assert_eq!(j["artifact_type"], "page");
+        assert_eq!(j["page_url"], format!("/s/{snap_tok}/oa-page"));
+
+        // /oa-page serves frozen V1 HTML with rewritten blob URL, strict sandbox CSP, and ZERO window.offdesk bridge!
+        let snap_page = call(&state, "GET", &format!("/s/{snap_tok}/oa-page"), "").await;
+        assert_eq!(snap_page.status, StatusCode::OK);
+        let snap_html = String::from_utf8_lossy(&snap_page.body);
+        assert!(snap_html.contains("<h1>V1</h1>"));
+        assert!(!snap_html.contains("<h1>V2</h1>"));
+        assert!(snap_html.contains(&format!("/s/{snap_tok}/oa-blob/{blob_id}")));
+        assert!(!snap_html.contains("__offdesk_oa_page_bridge"));
+        assert!(!snap_html.contains("window.offdesk"));
+        assert_eq!(
+            snap_page.headers["content-security-policy"],
+            "sandbox allow-scripts allow-forms"
+        );
+
+        // Live share serves V2 HTML.
+        let live_page = call(&state, "GET", &format!("/s/{live_tok}/oa-page"), "").await;
+        assert_eq!(live_page.status, StatusCode::OK);
+        let live_html = String::from_utf8_lossy(&live_page.body);
+        assert!(live_html.contains("<h1>V2</h1>"));
+        assert!(!live_html.contains("window.offdesk"));
+
+        // /oa-blob serves the shared artifact's blob, and rejects another artifact's blob with 404.
+        let own_blob = call(&state, "GET", &format!("/s/{snap_tok}/oa-blob/{blob_id}"), "").await;
+        assert_eq!(own_blob.status, StatusCode::OK);
+        assert_eq!(own_blob.headers["content-type"], "image/png");
+        assert_eq!(own_blob.body, vec![0x89, b'P', b'N', b'G']);
+
+        let foreign_blob = call(&state, "GET", &format!("/s/{snap_tok}/oa-blob/{other_blob_id}"), "").await;
+        assert_eq!(foreign_blob.status, StatusCode::NOT_FOUND);
+
+        // Revoking immediately makes /data, /oa-page, and /oa-blob 404.
+        {
+            let mut conn = state.db.get().unwrap();
+            assert!(revoke_share(&mut conn, "u1", &snap_id).unwrap());
+        }
+        assert_eq!(call(&state, "GET", &format!("/s/{snap_tok}/data"), "").await.status, StatusCode::NOT_FOUND);
+        assert_eq!(call(&state, "GET", &format!("/s/{snap_tok}/oa-page"), "").await.status, StatusCode::NOT_FOUND);
+        assert_eq!(call(&state, "GET", &format!("/s/{snap_tok}/oa-blob/{blob_id}"), "").await.status, StatusCode::NOT_FOUND);
+        // Deleting the artifact makes live share 404 too.
+        {
+            let conn = state.db.get().unwrap();
+            crate::db::open_artifacts::delete(&conn, "u1", &oa_id).unwrap();
+        }
+        assert_eq!(call(&state, "GET", &format!("/s/{live_tok}/data"), "").await.status, StatusCode::NOT_FOUND);
+        assert_eq!(call(&state, "GET", &format!("/s/{live_tok}/oa-page"), "").await.status, StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn open_artifact_slides_share_returns_ordered_slides_with_rewritten_blobs() {
+        let state = test_state();
+        let (tok, blob_id) = {
+            let mut conn = state.db.get().unwrap();
+            let oa = crate::db::open_artifacts::create(
+                &conn,
+                "u1",
+                "slides",
+                "Q3 Pitch",
+                None,
+                None,
+                None,
+                None,
+            )
+            .unwrap();
+            let blob_id = crate::db::open_artifacts::put_blob(&conn, &oa.id, "image/png", b"img").unwrap();
+            crate::db::open_artifacts::write_file(
+                &conn,
+                &oa.id,
+                "project/deck.json",
+                br#"{"slides":[{"id":"s1","file":"slides/s1.html"},{"id":"s2","file":"slides/s2.html"}]}"#,
+            )
+            .unwrap();
+            crate::db::open_artifacts::write_file(
+                &conn,
+                &oa.id,
+                "project/slides/s1.html",
+                format!("<section><h1>Slide 1</h1><img src=\"/_blob/{}\"></section>", blob_id).as_bytes(),
+            )
+            .unwrap();
+            crate::db::open_artifacts::write_file(
+                &conn,
+                &oa.id,
+                "project/slides/s2.html",
+                b"<section><h2>Slide 2</h2></section>",
+            )
+            .unwrap();
+            let p = prepare_share(&conn, "u1", "open_artifact", &oa.id, Some("snapshot"), None).unwrap();
+            let s = create_share(&mut conn, "u1", &p, None, &[]).unwrap();
+            (s.row.token, blob_id)
+        };
+
+        let res = call(&state, "GET", &format!("/s/{tok}/data"), "").await;
+        assert_eq!(res.status, StatusCode::OK);
+        let j = res.json();
+        assert_eq!(j["kind"], "open_artifact");
+        assert_eq!(j["artifact_type"], "slides");
+        let slides = j["slides"].as_array().unwrap();
+        assert_eq!(slides.len(), 2);
+        assert_eq!(slides[0]["id"], "s1");
+        assert!(slides[0]["html"].as_str().unwrap().contains(&format!("/s/{tok}/oa-blob/{blob_id}")));
+        assert_eq!(slides[1]["id"], "s2");
+        assert!(slides[1]["html"].as_str().unwrap().contains("Slide 2"));
+        // /oa-page only serves `page` artifacts.
+        assert_eq!(call(&state, "GET", &format!("/s/{tok}/oa-page"), "").await.status, StatusCode::NOT_FOUND);
     }
 }

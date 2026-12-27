@@ -54,6 +54,9 @@ offdesk oa pull <oa_id> ./my-deck                # inspect/edit files locally
 offdesk oa push <oa_id> ./my-deck                # live-reloads open editor in Offdesk
 offdesk oa write <oa_id> project/slides/s1.html --file ./s1.html
 offdesk oa comments <oa_id>                      # read user comments left on the artifact
+offdesk oa share <oa_id> [--mode snapshot|live] [--expires 7d]  # create a read-only public /s/... link (only when user asks)
+offdesk oa shares [<oa_id>]                      # list active public share links
+offdesk oa unshare <share_id|oa_id>              # revoke share link immediately
 ```
 - Always include the returned `odk://open-artifact/<oa_id>` link in your chat reply so Offdesk renders a clickable card that opens the full interactive editor side-by-side in chat.
 

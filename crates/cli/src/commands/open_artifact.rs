@@ -6,6 +6,7 @@ use serde_json::{json, Value};
 
 use crate::client::HubClient;
 use crate::commands::draft::resolve_space_id;
+use crate::commands::share as share_cmd;
 use crate::commands::terminal_bots::terminal_id_from_env;
 use crate::commands::{json_pretty, out_line};
 use crate::resolve::resolve_prefix;
@@ -656,4 +657,51 @@ pub async fn push_page(
         "Created Open Artifact (page): {resolved_title}\n  id:   {id}\n  link: odk://open-artifact/{id}"
     ));
     Ok(())
+}
+
+pub async fn share(
+    client: &HubClient,
+    id_query: &str,
+    mode: &str,
+    expires: Option<&str>,
+    json_out: bool,
+) -> Result<(), CliError> {
+    if mode != "snapshot" && mode != "live" {
+        return Err(CliError::Usage(format!(
+            "invalid --mode '{mode}' (expected 'snapshot' or 'live')"
+        )));
+    }
+    let expires_days = match expires {
+        Some(raw) => Some(share_cmd::parse_expires(raw)?),
+        None => None,
+    };
+    let id = resolve_oa_id(client, id_query).await?;
+    let body = share_cmd::build_create_body("open_artifact", &id, mode, None, expires_days);
+    share_cmd::create(client, &body, json_out).await
+}
+
+pub async fn shares(
+    client: &HubClient,
+    id_query: Option<&str>,
+    json_out: bool,
+) -> Result<(), CliError> {
+    let target_id = match id_query {
+        Some(q) => Some(resolve_oa_id(client, q).await?),
+        None => None,
+    };
+    share_cmd::list(client, "open_artifact", target_id.as_deref(), json_out).await
+}
+
+pub async fn unshare(client: &HubClient, query: &str, json_out: bool) -> Result<(), CliError> {
+    share_cmd::unshare(client, "open_artifact", query, json_out, || async {
+        let id = resolve_oa_id(client, query).await?;
+        let resp = client.oa_get(&id).await?;
+        let title = resp
+            .pointer("/artifact/title")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        Ok((id, title))
+    })
+    .await
 }

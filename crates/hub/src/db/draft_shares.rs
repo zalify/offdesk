@@ -318,7 +318,38 @@ pub fn prepare_share(
                 source_machine_id: None,
             })
         }
-        other => bad(format!("unknown kind '{other}' (expected draft or database)")),
+        "open_artifact" => {
+            let mode = match mode {
+                None => "snapshot",
+                Some(m @ ("snapshot" | "live")) => m,
+                Some(other) => {
+                    return bad(format!("unknown mode '{other}' (expected snapshot or live)"))
+                }
+            };
+            if view_id.is_some() {
+                return bad("view_id only applies to database shares");
+            }
+            let row = super::open_artifacts::get_for_user(conn, user_id, target_id)?
+                .filter(|r| r.archived_at.is_none())
+                .ok_or_else(|| DdError::NotFound("open artifact not found".into()))?;
+            let snapshot_json = if mode == "snapshot" {
+                Some(build_open_artifact_snapshot_json(conn, &row)?)
+            } else {
+                None
+            };
+            Ok(PreparedShare {
+                kind: "open_artifact".into(),
+                target_id: row.id,
+                mode: mode.into(),
+                view_id: None,
+                title: row.title,
+                content: snapshot_json,
+                source_machine_id: None,
+            })
+        }
+        other => bad(format!(
+            "unknown kind '{other}' (expected draft, database, or open_artifact)"
+        )),
     }
 }
 
@@ -351,6 +382,17 @@ pub fn create_share(
     let (snapshot_title, snapshot_content) = if prepared.kind == "draft" {
         if !draft_exists(&tx, user_id, &prepared.target_id)? {
             return Err(DdError::NotFound("draft not found".into()));
+        }
+        if prepared.mode == "snapshot" {
+            (Some(prepared.title.clone()), prepared.content.clone())
+        } else {
+            (None, None)
+        }
+    } else if prepared.kind == "open_artifact" {
+        let exists = super::open_artifacts::get_for_user(&tx, user_id, &prepared.target_id)?
+            .is_some_and(|r| r.archived_at.is_none());
+        if !exists {
+            return Err(DdError::NotFound("open artifact not found".into()));
         }
         if prepared.mode == "snapshot" {
             (Some(prepared.title.clone()), prepared.content.clone())
@@ -419,6 +461,13 @@ fn target_title(conn: &Connection, row: &ShareRow) -> rusqlite::Result<String> {
     let current: Option<String> = if row.kind == "database" {
         conn.query_row(
             "SELECT name FROM draft_databases WHERE id = ?1 AND user_id = ?2",
+            params![row.target_id, row.user_id],
+            |r| r.get(0),
+        )
+        .optional()?
+    } else if row.kind == "open_artifact" {
+        conn.query_row(
+            "SELECT title FROM open_artifacts WHERE id = ?1 AND user_id = ?2",
             params![row.target_id, row.user_id],
             |r| r.get(0),
         )
@@ -512,6 +561,91 @@ pub fn resolve_token(conn: &Connection, token: &str) -> rusqlite::Result<Option<
         map_share,
     )
     .optional()
+}
+
+/// Public read-only representation of a shared Open Artifact.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PublicOpenArtifact {
+    pub artifact_type: String,
+    pub title: String,
+    pub updated_at: i64,
+    pub excerpt: String,
+    pub files: std::collections::BTreeMap<String, String>,
+}
+
+fn load_open_artifact_text_files(
+    conn: &Connection,
+    artifact_id: &str,
+) -> rusqlite::Result<std::collections::BTreeMap<String, String>> {
+    let mut stmt = conn.prepare(
+        "SELECT path, content FROM open_artifact_files WHERE artifact_id = ?1 ORDER BY path ASC",
+    )?;
+    let rows = stmt.query_map(params![artifact_id], |r| {
+        Ok((r.get::<_, String>(0)?, r.get::<_, Vec<u8>>(1)?))
+    })?;
+    let mut out = std::collections::BTreeMap::new();
+    for item in rows {
+        let (path, bytes) = item?;
+        if let Ok(text) = String::from_utf8(bytes) {
+            out.insert(path, text);
+        }
+    }
+    Ok(out)
+}
+
+fn build_open_artifact_snapshot_json(
+    conn: &Connection,
+    row: &super::open_artifacts::OpenArtifactRow,
+) -> R<String> {
+    let files = load_open_artifact_text_files(conn, &row.id)?;
+    let snap = PublicOpenArtifact {
+        artifact_type: row.artifact_type.clone(),
+        title: row.title.clone(),
+        updated_at: row.updated_at,
+        excerpt: row.excerpt.clone(),
+        files,
+    };
+    serde_json::to_string(&snap).map_err(|e| DdError::Internal(format!("snapshot serialize: {e}")))
+}
+
+/// Resolve the public read-only payload for an `open_artifact` share (either frozen
+/// snapshot or live files strictly scoped to `share.target_id`).
+pub fn public_open_artifact(
+    conn: &Connection,
+    share: &ShareRow,
+) -> rusqlite::Result<Option<PublicOpenArtifact>> {
+    if share.kind != "open_artifact" {
+        return Ok(None);
+    }
+    if share.mode == "snapshot" {
+        let Some(raw) = share.snapshot_content.as_deref() else {
+            return Ok(None);
+        };
+        let Ok(mut snap) = serde_json::from_str::<PublicOpenArtifact>(raw) else {
+            return Ok(None);
+        };
+        if let Some(ref title) = share.snapshot_title {
+            if !title.trim().is_empty() {
+                snap.title = title.clone();
+            }
+        }
+        return Ok(Some(snap));
+    }
+    let Some(row) = super::open_artifacts::get_for_user(conn, &share.user_id, &share.target_id)?
+    else {
+        return Ok(None);
+    };
+    if row.archived_at.is_some() {
+        return Ok(None);
+    }
+    let files = load_open_artifact_text_files(conn, &row.id)?;
+    Ok(Some(PublicOpenArtifact {
+        artifact_type: row.artifact_type,
+        title: row.title,
+        updated_at: row.updated_at,
+        excerpt: row.excerpt,
+        files,
+    }))
 }
 
 /// What a draft share serves right now: (title, content, updated_at).
@@ -1100,5 +1234,43 @@ mod tests {
         assert!(expiry_from_days(Some(-1.0)).is_err());
         assert!(expiry_from_days(Some(f64::NAN)).is_err());
         assert!(expiry_from_days(Some(1e9)).is_err());
+    }
+
+    #[test]
+    fn open_artifact_share_snapshot_and_live_are_owner_scoped() {
+        let mut conn = test_conn();
+        let oa = crate::db::open_artifacts::create(
+            &conn,
+            "u1",
+            "page",
+            "My Page",
+            None,
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+        crate::db::open_artifacts::write_file(&conn, &oa.id, "project/index.html", b"<h1>v1</h1>").unwrap();
+
+        // Another user cannot share u1's open artifact.
+        assert!(matches!(
+            prepare_share(&conn, "u2", "open_artifact", &oa.id, None, None),
+            Err(DdError::NotFound(_))
+        ));
+
+        let p_snap = prepare_share(&conn, "u1", "open_artifact", &oa.id, None, None).unwrap();
+        assert_eq!(p_snap.mode, "snapshot");
+        let s_snap = create_share(&mut conn, "u1", &p_snap, None, &[]).unwrap();
+
+        let p_live = prepare_share(&conn, "u1", "open_artifact", &oa.id, Some("live"), None).unwrap();
+        let s_live = create_share(&mut conn, "u1", &p_live, None, &[]).unwrap();
+
+        crate::db::open_artifacts::write_file(&conn, &oa.id, "project/index.html", b"<h1>v2</h1>").unwrap();
+
+        let pub_snap = public_open_artifact(&conn, &s_snap.row).unwrap().unwrap();
+        assert_eq!(pub_snap.files.get("project/index.html").map(String::as_str), Some("<h1>v1</h1>"));
+
+        let pub_live = public_open_artifact(&conn, &s_live.row).unwrap().unwrap();
+        assert_eq!(pub_live.files.get("project/index.html").map(String::as_str), Some("<h1>v2</h1>"));
     }
 }

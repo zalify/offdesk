@@ -599,29 +599,31 @@ async fn create_share(
     };
     let (prepared, expires_at) = prepared;
 
-    // 2. Image snapshot: machine reads happen outside any DB transaction.
+    // 2. Image snapshot: machine reads happen outside any DB transaction (drafts only).
     let mut outcome = SnapshotOutcome::default();
-    if let Some(content) = prepared.content.as_deref() {
-        let refs = extract_image_refs(content);
-        if !refs.is_empty() {
-            let machines: Vec<(String, String)> = state
-                .manager
-                .list_known_machines_for_user(&user_id)
-                .await
-                .into_iter()
-                .map(|m| (m.id, m.name))
-                .collect();
-            let st = state.clone();
-            outcome = snapshot_images(
-                refs,
-                &machines,
-                prepared.source_machine_id.as_deref(),
-                |machine_id, path| {
-                    let st = st.clone();
-                    async move { read_from_machine(&st, &machine_id, &path).await }
-                },
-            )
-            .await;
+    if prepared.kind == "draft" {
+        if let Some(content) = prepared.content.as_deref() {
+            let refs = extract_image_refs(content);
+            if !refs.is_empty() {
+                let machines: Vec<(String, String)> = state
+                    .manager
+                    .list_known_machines_for_user(&user_id)
+                    .await
+                    .into_iter()
+                    .map(|m| (m.id, m.name))
+                    .collect();
+                let st = state.clone();
+                outcome = snapshot_images(
+                    refs,
+                    &machines,
+                    prepared.source_machine_id.as_deref(),
+                    |machine_id, path| {
+                        let st = st.clone();
+                        async move { read_from_machine(&st, &machine_id, &path).await }
+                    },
+                )
+                .await;
+            }
         }
     }
 

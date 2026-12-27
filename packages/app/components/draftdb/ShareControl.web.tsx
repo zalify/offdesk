@@ -110,7 +110,7 @@ export function ShareOverlay({
   onClose,
   onCreated,
 }: {
-  kind: "draft" | "database";
+  kind: "draft" | "database" | "open_artifact";
   targetId: string;
   viewId?: string;
   compact: boolean;
@@ -152,7 +152,7 @@ export function ShareControl({
   size,
   onCreated,
 }: {
-  kind: "draft" | "database";
+  kind: "draft" | "database" | "open_artifact";
   targetId: string;
   /** Database shares: the currently open view. */
   viewId?: string;
@@ -349,7 +349,7 @@ function SharePanel({
   onCreated,
   listOnly = false,
 }: {
-  kind: "draft" | "database";
+  kind: "draft" | "database" | "open_artifact";
   targetId: string;
   viewId?: string;
   compact: boolean;
@@ -381,7 +381,9 @@ function SharePanel({
       const share = await createDraftShare({
         kind,
         target_id: targetId,
-        ...(kind === "draft" ? { mode } : { mode: "live" as const, ...(viewId ? { view_id: viewId } : {}) }),
+        ...(kind === "database"
+          ? { mode: "live" as const, ...(viewId ? { view_id: viewId } : {}) }
+          : { mode }),
         ...(days !== null ? { expires_in_days: days } : {}),
       });
       setCreated(share);
@@ -543,7 +545,7 @@ function SharePanel({
       )}
 
       {listOnly ? null : <div style={{ display: "flex", flexDirection: "column", gap: 8, paddingTop: rows.length > 0 ? 8 : 0, borderTop: rows.length > 0 ? `1px solid ${colors.lineSoft}` : "none" }}>
-        {kind === "draft" ? (
+        {kind === "draft" || kind === "open_artifact" ? (
           <>
             <div style={{ display: "flex", gap: 6 }}>
               <Button
@@ -570,7 +572,7 @@ function SharePanel({
             <div style={muted}>
               {mode === "snapshot"
                 ? "Snapshot: a frozen copy of what is here now. Later edits do not show up."
-                : "Live: always shows the latest version of this draft."}
+                : "Live: always shows the latest version."}
             </div>
           </>
         ) : (

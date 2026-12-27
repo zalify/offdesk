@@ -88,9 +88,13 @@ pub fn format_share(share: &Value, now: i64) -> Vec<String> {
             lines.push(format!("skipped {source}: {reason}"));
         }
     }
+    let cmd = match kind {
+        "database" => "db",
+        "open_artifact" => "oa",
+        _ => "draft",
+    };
     lines.push(format!(
-        "Anyone with this link can view it; revoke with `offdesk {} unshare {}`.",
-        if kind == "database" { "db" } else { "draft" },
+        "Anyone with this link can view it; revoke with `offdesk {cmd} unshare {}`.",
         short_id(str_field(share, "id"))
     ));
     lines
@@ -314,6 +318,10 @@ mod tests {
         let lines = format_share(&db, 0);
         assert!(lines[1].contains("live, read-only") && lines[1].contains("never expires"));
         assert!(lines[2].contains("offdesk db unshare"));
+        let oa = json!({"id": "oa12345678", "url": "u", "kind": "open_artifact", "mode": "snapshot", "expires_at": null});
+        let lines = format_share(&oa, 0);
+        assert!(lines[1].contains("snapshot") && lines[1].contains("frozen copy"));
+        assert!(lines[2].contains("offdesk oa unshare"));
     }
 
     #[test]
