@@ -401,6 +401,8 @@ mod tests {
                  available_models TEXT NOT NULL DEFAULT '[]',
                  current_model_id TEXT, requested_model_id TEXT,
                  last_event_seq INTEGER NOT NULL DEFAULT 0,
+                 last_machine_seq INTEGER NOT NULL DEFAULT 0,
+                 provider_session_cursor_seq INTEGER NOT NULL DEFAULT 0,
                  created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
              );
              INSERT INTO users VALUES ('u1', 'github', 'gh1', 'Alice', 0);

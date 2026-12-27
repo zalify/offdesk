@@ -434,8 +434,72 @@ async fn create_agent_session(
         effective_handle.as_deref(),
     );
 
-    // The machine must be online to host the session; create nothing otherwise.
-    state
+    // DB-before-send: persist the session row in `Starting` state BEFORE sending
+    // `AgentSessionStart` so early inbound frames from the node never race with
+    // row creation; delete the row if `send_to_machine` fails (machine offline).
+    let uid = owner_user_id.clone();
+    let mid = machine_id.clone();
+    let sid = session_id.clone();
+    let cwd_for_db = req.cwd.clone();
+    let title_for_db = title.clone();
+    let wgid_for_db = req.workspace_group_id.clone();
+    let model_for_db = req.model_id.clone();
+    let handle_for_db = effective_handle.clone();
+    let space_for_db = req.space_id.clone();
+    let persistent_for_db = req.persistent;
+    let soul_for_db = req.soul_md.clone();
+    let memory_for_db = req.memory_md.clone();
+    let info = db_blocking(&state, move |conn| {
+        agent_sessions::insert_session(
+            conn,
+            &sid,
+            &uid,
+            &mid,
+            req.agent_kind,
+            &cwd_for_db,
+            &title_for_db,
+            AgentSessionStatus::Starting,
+            auto_run,
+            wgid_for_db.as_deref(),
+            model_for_db.as_deref(),
+        )
+        .map_err(db_error)?;
+        agent_sessions::reset_machine_seq(conn, &sid).map_err(db_error)?;
+
+        if handle_for_db.is_some()
+            || space_for_db.is_some()
+            || persistent_for_db.unwrap_or(false)
+        {
+            crate::db::bot_items::update_bot_profile(
+                conn,
+                &uid,
+                &sid,
+                crate::db::bot_items::BotProfilePatch {
+                    handle: handle_for_db.as_deref().map(Some),
+                    space_id: space_for_db.as_deref().map(Some),
+                    persistent: persistent_for_db,
+                },
+            )
+            .map_err(db_error)?;
+        }
+        if let Some(ref soul) = soul_for_db {
+            crate::db::bot_items::set_bot_soul(conn, &uid, &sid, soul).map_err(db_error)?;
+        }
+        if let Some(ref memory) = memory_for_db {
+            crate::db::bot_items::set_bot_memory(conn, &uid, &sid, memory).map_err(db_error)?;
+        }
+
+        let row = agent_sessions::find_session(conn, &sid)
+            .map_err(db_error)?
+            .expect("the session row was just inserted");
+        Ok(row_to_info(&row))
+    })
+    .await?;
+
+    // The machine must be online to host the session; roll back the newly inserted row otherwise.
+    let lock = state.manager.structured_session_lock(&session_id);
+    let _guard = lock.lock().await;
+    if let Err(e) = state
         .manager
         .send_to_machine(
             &machine_id,
@@ -453,102 +517,123 @@ async fn create_agent_session(
             },
         )
         .await
-        .map_err(|e| (StatusCode::CONFLICT, e))?;
+    {
+        let sid_rollback = session_id.clone();
+        let _ = db_blocking(&state, move |conn| {
+            let _ = agent_sessions::delete_session(conn, &sid_rollback);
+            Ok(())
+        })
+        .await;
+        return Err((StatusCode::CONFLICT, e));
+    }
 
-    let uid = owner_user_id.clone();
-    let mid = machine_id.clone();
-    let sid = session_id.clone();
-    let info = db_blocking(&state, move |conn| {
-        agent_sessions::insert_session(
-            conn,
-            &sid,
-            &uid,
-            &mid,
-            req.agent_kind,
-            &req.cwd,
-            &title,
-            AgentSessionStatus::Starting,
-            auto_run,
-            req.workspace_group_id.as_deref(),
-            req.model_id.as_deref(),
-        )
-        .map_err(db_error)?;
-
-        if effective_handle.is_some()
-            || req.space_id.is_some()
-            || req.persistent.unwrap_or(false)
-        {
-            crate::db::bot_items::update_bot_profile(
-                conn,
-                &uid,
-                &sid,
-                crate::db::bot_items::BotProfilePatch {
-                    handle: effective_handle.as_deref().map(Some),
-                    space_id: req.space_id.as_deref().map(Some),
-                    persistent: req.persistent,
-                },
-            )
-            .map_err(db_error)?;
-        }
-        if let Some(ref soul) = req.soul_md {
-            crate::db::bot_items::set_bot_soul(conn, &uid, &sid, soul).map_err(db_error)?;
-        }
-        if let Some(ref memory) = req.memory_md {
-            crate::db::bot_items::set_bot_memory(conn, &uid, &sid, memory).map_err(db_error)?;
-        }
-
-        let row = agent_sessions::find_session(conn, &sid)
-            .map_err(db_error)?
-            .expect("the session row was just inserted");
-        Ok(row_to_info(&row))
-    })
-    .await?;
     state
         .manager
         .publish_agent_session_created(&owner_user_id, info.clone());
     Ok(Json(info))
 }
 
+/// Single-flight structured session auto-resume / explicit resume:
+/// 1. Acquires `structured_session_lock(session_id)` (never holding SQLite locks across `.await`).
+/// 2. Re-reads the session row inside the lock so concurrent prompts never double-start.
+/// 3. Applies DB-before-send (`Starting` + `reset_machine_seq` + lost-session recovery replay
+///    watermark when `acp_session_id == None` with durable history) and rolls back status if
+///    `send_to_machine` fails.
 async fn dispatch_session_resume(
     state: &AppState,
     user_id: &str,
     machine_id: &str,
-    row: &AgentSessionRow,
-) -> Result<(), (StatusCode, String)> {
-    if row.cwd.trim().is_empty() {
-        return Err((
-            StatusCode::CONFLICT,
-            "Agent session has no working directory to resume in".to_string(),
-        ));
-    }
+    session_id: &str,
+    require_inactive: bool,
+) -> Result<Option<AgentSessionInfo>, (StatusCode, String)> {
+    let lock = state.manager.structured_session_lock(session_id);
+    let _guard = lock.lock().await;
+
     let vault_key = crate::db::vault::derive_vault_key(&state.jwt_secret);
     let uid = user_id.to_string();
-    let row_for_db = row.clone();
-    let (env_vars, system_prompt_extra) = db_blocking(state, move |conn| {
+    let mid = machine_id.to_string();
+    let sid = session_id.to_string();
+    let prepared = db_blocking(state, move |conn| {
+        let row = load_owned_session_conn(conn, &uid, &mid, &sid)?;
+        if !is_session_inactive(&row.status) {
+            if require_inactive {
+                return Err((
+                    StatusCode::CONFLICT,
+                    "Agent session is still running".to_string(),
+                ));
+            }
+            return Ok(None);
+        }
+        if row.cwd.trim().is_empty() {
+            return Err((
+                StatusCode::CONFLICT,
+                "Agent session has no working directory to resume in".to_string(),
+            ));
+        }
+        let prev_status = agent_sessions::status_from_name(&row.status);
+        let prev_cursor_seq = row.provider_session_cursor_seq.max(0) as u64;
         let env_vars = crate::machine_manager::build_structured_session_env_vars(
             conn,
             &uid,
-            &row_for_db.cwd,
-            &row_for_db.id,
+            &row.cwd,
+            &row.id,
             Some(vault_key),
             None,
         );
-        let system_prompt_extra = crate::machine_manager::build_structured_session_system_prompt(
-            conn,
-            &uid,
-            &row_for_db,
-            None,
-        );
-        Ok((env_vars, system_prompt_extra))
+        let base_prompt =
+            crate::machine_manager::build_structured_session_system_prompt(conn, &uid, &row, None);
+        let (system_prompt_extra, replay_watermark) =
+            crate::machine_manager::MachineManager::prepend_lost_session_replay_if_needed(
+                conn,
+                &row,
+                row.acp_session_id.as_deref(),
+                base_prompt,
+            );
+        agent_sessions::set_status(conn, &row.id, AgentSessionStatus::Starting)
+            .map_err(db_error)?;
+        agent_sessions::reset_machine_seq(conn, &row.id).map_err(db_error)?;
+        if let Some(sent_up_to_seq) = replay_watermark {
+            let _ = agent_sessions::update_provider_session_cursor(
+                conn,
+                &row.id,
+                None,
+                sent_up_to_seq,
+            );
+        }
+        let updated_info = agent_sessions::find_session(conn, &row.id)
+            .map_err(db_error)?
+            .map(|updated| row_to_info(&updated));
+        Ok(Some((
+            row,
+            prev_status,
+            prev_cursor_seq,
+            replay_watermark,
+            env_vars,
+            system_prompt_extra,
+            updated_info,
+        )))
     })
     .await?;
+
+    let Some((
+        row,
+        prev_status,
+        prev_cursor_seq,
+        replay_watermark,
+        env_vars,
+        system_prompt_extra,
+        updated_info,
+    )) = prepared
+    else {
+        return Ok(None);
+    };
 
     let resume_model_id = row
         .current_model_id
         .clone()
         .or_else(|| row.requested_model_id.clone());
 
-    state
+    if let Err(e) = state
         .manager
         .send_to_machine(
             machine_id,
@@ -566,22 +651,32 @@ async fn dispatch_session_resume(
             },
         )
         .await
-        .map_err(|e| (StatusCode::CONFLICT, e))?;
-
-    let row_id = row.id.clone();
-    let updated_info = db_blocking(state, move |conn| {
-        agent_sessions::set_status(conn, &row_id, AgentSessionStatus::Starting)
-            .map_err(db_error)?;
-        Ok(agent_sessions::find_session(conn, &row_id)
-            .ok()
-            .flatten()
-            .map(|updated| row_to_info(&updated)))
-    })
-    .await?;
-    if let Some(info) = updated_info {
-        state.manager.publish_agent_session_updated(user_id, info);
+    {
+        let row_id = row.id.clone();
+        let acp_id = row.acp_session_id.clone();
+        let restore_cursor = replay_watermark.is_some();
+        let _ = db_blocking(state, move |conn| {
+            let _ = agent_sessions::set_status(conn, &row_id, prev_status);
+            if restore_cursor {
+                let _ = agent_sessions::update_provider_session_cursor(
+                    conn,
+                    &row_id,
+                    acp_id.as_deref(),
+                    prev_cursor_seq,
+                );
+            }
+            Ok(())
+        })
+        .await;
+        return Err((StatusCode::CONFLICT, e));
     }
-    Ok(())
+
+    if let Some(ref info) = updated_info {
+        state
+            .manager
+            .publish_agent_session_updated(user_id, info.clone());
+    }
+    Ok(updated_info)
 }
 
 async fn dispatch_prompt_for_session(
@@ -620,7 +715,8 @@ async fn dispatch_prompt_for_session(
         req.text
     };
     if is_session_inactive(&row.status) {
-        dispatch_session_resume(state, &access.owner_user_id, &machine_id, &row).await?;
+        dispatch_session_resume(state, &access.owner_user_id, &machine_id, &session_id, false)
+            .await?;
     }
     state
         .manager
@@ -965,18 +1061,27 @@ async fn resume_agent_session(
         ));
     }
 
-    dispatch_session_resume(&state, &access.owner_user_id, &machine_id, &row).await?;
-
-    let info = db_blocking(&state, move |conn| {
-        let row = agent_sessions::find_session(conn, &session_id)
-            .map_err(db_error)?
-            .expect("the session row exists");
-        Ok(row_to_info(&row))
-    })
-    .await?;
-    state
-        .manager
-        .publish_agent_session_updated(&access.owner_user_id, info.clone());
+    let info = match dispatch_session_resume(
+        &state,
+        &access.owner_user_id,
+        &machine_id,
+        &session_id,
+        true,
+    )
+    .await?
+    {
+        Some(info) => info,
+        None => {
+            let sid = session_id.clone();
+            db_blocking(&state, move |conn| {
+                let row = agent_sessions::find_session(conn, &sid)
+                    .map_err(db_error)?
+                    .expect("the session row exists");
+                Ok(row_to_info(&row))
+            })
+            .await?
+        }
+    };
     Ok(Json(info))
 }
 
@@ -2063,7 +2168,8 @@ mod tests {
                 assert_eq!(cwd, "/work/repo");
                 assert_eq!(resume_acp_session_id.as_deref(), Some("claude-sess-77"));
                 assert_eq!(model_id.as_deref(), Some("claude-opus-5-5"));
-                assert_eq!(initial_seq, Some(12));
+                // Hub allocates monotonic seq=1 independently of machine seq=12.
+                assert_eq!(initial_seq, Some(1));
             }
             other => panic!("expected AgentSessionStart first, got {other:?}"),
         }
@@ -2980,5 +3086,108 @@ mod tests {
         )
         .await;
         assert_eq!(status, StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn concurrent_prompts_single_flight_auto_resume_and_create_rolls_back_offline() {
+        let (state, mut cmd_rx) = state_with_machine().await;
+
+        // 1. Create on offline machine rolls back inserted row cleanly.
+        {
+            let conn = state.db.get().unwrap();
+            crate::db::machines::ensure_machine_for_user(
+                &conn,
+                "machine-offline",
+                "user-a",
+                "Offline Box",
+                Some("linux"),
+                Some("/tmp"),
+            )
+            .unwrap();
+        }
+        state
+            .manager
+            .request_control("user-a", "machine-offline", "device-a");
+        let (status, _) = request(
+            &state,
+            Method::POST,
+            "/api/machines/machine-offline/agent-sessions",
+            Some(json!({
+                "agent_kind": "claude",
+                "cwd": "/work/repo",
+                "device_id": "device-a"
+            })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        {
+            let conn = state.db.get().unwrap();
+            let sessions = crate::db::agent_sessions::find_sessions_by_user(&conn, "user-a")
+                .unwrap();
+            assert!(
+                sessions.is_empty(),
+                "failed AgentSessionStart must roll back DB insert"
+            );
+        }
+
+        // 2. Concurrent prompts on a disconnected session only emit ONE AgentSessionStart.
+        let sid = "sess-concurrent-resume";
+        {
+            let conn = state.db.get().unwrap();
+            crate::db::agent_sessions::insert_session(
+                &conn,
+                sid,
+                "user-a",
+                "machine-a",
+                offdesk_protocol::AgentKind::Claude,
+                "/work/repo",
+                "Concurrent",
+                offdesk_protocol::AgentSessionStatus::Disconnected,
+                true,
+                None,
+                Some("claude-sonnet-4-5"),
+            )
+            .unwrap();
+        }
+
+        let uri = format!("/api/machines/machine-a/agent-sessions/{sid}/prompt");
+        let (r1, r2) = tokio::join!(
+            request(
+                &state,
+                Method::POST,
+                &uri,
+                Some(json!({ "text": "first prompt", "device_id": "device-a" }))
+            ),
+            request(
+                &state,
+                Method::POST,
+                &uri,
+                Some(json!({ "text": "second prompt", "device_id": "device-a" }))
+            ),
+        );
+        assert_eq!(r1.0, StatusCode::NO_CONTENT);
+        assert_eq!(r2.0, StatusCode::NO_CONTENT);
+
+        let mut start_count = 0usize;
+        let mut prompts = Vec::new();
+        while let Ok(cmd) = cmd_rx.try_recv() {
+            match cmd {
+                HubToMachine::AgentSessionStart { session_id, .. } => {
+                    assert_eq!(session_id, sid);
+                    start_count += 1;
+                }
+                HubToMachine::AgentSessionPrompt { session_id, text, .. } => {
+                    assert_eq!(session_id, sid);
+                    prompts.push(text);
+                }
+                other => panic!("unexpected command: {other:?}"),
+            }
+        }
+        assert_eq!(
+            start_count, 1,
+            "single-flight lock must send exactly one AgentSessionStart"
+        );
+        prompts.sort();
+        assert_eq!(prompts, vec!["first prompt", "second prompt"]);
     }
 }

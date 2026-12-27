@@ -314,6 +314,8 @@ mod tests {
             current_model_id: None,
             requested_model_id: None,
             last_event_seq: 0,
+            last_machine_seq: 0,
+            provider_session_cursor_seq: 0,
             created_at: 0,
             updated_at: 0,
             space_id: space_id.map(str::to_string),

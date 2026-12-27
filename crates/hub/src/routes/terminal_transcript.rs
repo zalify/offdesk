@@ -39,8 +39,11 @@ struct TranscriptQuery {
 }
 
 /// Resolve effective machine-owner `user_id` for transcript access.
-/// Returns `(owner_user_id, is_owner)`: either the caller owns the machine, or
-/// `terminal_id` belongs to an active Bot in a Space the caller is a member of.
+/// Returns `(owner_user_id, is_owner)`: either the caller owns the machine,
+/// `terminal_id` is a structured `agent_sessions` row accessible to the caller
+/// (allowed even when the machine is currently offline so SQLite history remains
+/// readable), or `terminal_id` belongs to an active Bot in a Space the caller is
+/// a member of.
 async fn resolve_transcript_access(
     state: &AppState,
     caller_user_id: &str,
@@ -58,16 +61,30 @@ async fn resolve_transcript_access(
     let uid = caller_user_id.to_string();
     let tid = terminal_id.to_string();
     let mid = machine_id.to_string();
-    let access = tokio::task::spawn_blocking(move || {
-        let conn = pool.get().ok()?;
-        crate::db::space_members::resolve_terminal_access(&conn, &uid, &tid)
+    let (structured_access, terminal_access) = tokio::task::spawn_blocking(move || {
+        let Ok(conn) = pool.get() else {
+            return (None, None);
+        };
+        let structured = crate::db::space_members::resolve_agent_session_access(&conn, &uid, &tid)
             .ok()
             .flatten()
+            .filter(|a| a.session.machine_id == mid)
+            .map(|a| (a.owner_user_id, a.is_owner));
+        if structured.is_some() {
+            return (structured, None);
+        }
+        let term = crate::db::space_members::resolve_terminal_access(&conn, &uid, &tid)
+            .ok()
+            .flatten();
+        (None, term)
     })
     .await
-    .ok()
-    .flatten()?;
-    if access.machine_id != mid && !access.machine_id.is_empty() {
+    .ok()?;
+    if let Some(access) = structured_access {
+        return Some(access);
+    }
+    let access = terminal_access?;
+    if access.machine_id != machine_id && !access.machine_id.is_empty() {
         return None;
     }
     if state
@@ -208,7 +225,7 @@ async fn get_terminal_session_view(
             &machine_id,
             &terminal_id,
             query.after,
-            None,
+            query.before,
             limit,
         )
         .await
@@ -1082,8 +1099,18 @@ mod tests {
         assert_eq!(view["messages"].as_array().unwrap().len(), 2);
         assert_eq!(view["messages"][0]["text"], "Summarize Wave 1-3");
 
-        // 2. `steer_terminal_prompt` routes directly to `HubToMachine::AgentSessionPrompt`
-        //    instead of failing with "terminal not found".
+        // 2. `steer_terminal_prompt` enforces the control lease, then routes directly to
+        //    `HubToMachine::AgentSessionPrompt` instead of failing with "terminal not found".
+        assert!(matches!(
+            state
+                .manager
+                .steer_terminal_prompt("user-1", sess_id, "Follow-up question", Some("dev-1"))
+                .await,
+            Err(AnswerError::Conflict(_))
+        ));
+        state
+            .manager
+            .request_control("user-1", "machine-1", "dev-1");
         let snap = state
             .manager
             .steer_terminal_prompt("user-1", sess_id, "Follow-up question", Some("dev-1"))
@@ -1225,5 +1252,125 @@ mod tests {
             "got {:?}",
             msgs[1]
         );
+    }
+
+    #[tokio::test]
+    async fn structured_session_transcript_and_session_view_work_offline_with_before_pagination() {
+        // Deliberately do NOT register `machine-1` online: machine WS is disconnected.
+        let (state, token) = test_state();
+        let sess_id = "sess-offline-read";
+        {
+            let conn = state.db.get().unwrap();
+            crate::db::agent_sessions::insert_session(
+                &conn,
+                sess_id,
+                "user-1",
+                "machine-1",
+                offdesk_protocol::AgentKind::Claude,
+                "/work/repo",
+                "Offline Bot",
+                offdesk_protocol::AgentSessionStatus::Disconnected,
+                true,
+                None,
+                Some("claude-sonnet-4-5"),
+            )
+            .unwrap();
+            for (ty, ev) in [
+                (
+                    "user_message",
+                    offdesk_protocol::AgentEvent::UserMessage {
+                        text: "Turn 1 user".into(),
+                    },
+                ),
+                (
+                    "tool_call",
+                    offdesk_protocol::AgentEvent::ToolCall {
+                        tool_call_id: "t1".into(),
+                        title: "Read: src/main.rs".into(),
+                        kind: Some("Read".into()),
+                        status: "completed".into(),
+                    },
+                ),
+                (
+                    "agent_message_chunk",
+                    offdesk_protocol::AgentEvent::AgentMessageChunk {
+                        text: "Turn 1 reply".into(),
+                    },
+                ),
+                (
+                    "turn_ended",
+                    offdesk_protocol::AgentEvent::TurnEnded {
+                        stop_reason: "end_turn".into(),
+                    },
+                ),
+                (
+                    "user_message",
+                    offdesk_protocol::AgentEvent::UserMessage {
+                        text: "Turn 2 user".into(),
+                    },
+                ),
+                (
+                    "error",
+                    offdesk_protocol::AgentEvent::Error {
+                        message: "Machine disconnected".into(),
+                    },
+                ),
+            ] {
+                let raw = serde_json::to_string(&ev).unwrap();
+                crate::db::agent_sessions::append_event_tx(&conn, sess_id, None, ty, &raw, None)
+                    .unwrap();
+            }
+        }
+
+        let app = router().with_state(state.clone());
+
+        // 1. Offline `/transcript?limit=2` returns newest 2 messages with `has_earlier: true`.
+        let resp1 = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(format!(
+                        "/api/machines/machine-1/terminals/{sess_id}/transcript?limit=2"
+                    ))
+                    .header("authorization", format!("Bearer {token}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp1.status(), StatusCode::OK);
+        let conv1: AgentConversation =
+            serde_json::from_slice(&resp1.into_body().collect().await.unwrap().to_bytes())
+                .unwrap();
+        assert!(conv1.found);
+        assert_eq!(conv1.has_earlier, Some(true));
+        assert_eq!(conv1.messages.len(), 2);
+        assert_eq!(conv1.messages[0].text, "Turn 2 user");
+        assert!(conv1.messages[1].text.contains("Machine disconnected"));
+
+        // 2. Offline `/session-view?before=<first_id>&limit=2` forwards `before` and returns earlier turns.
+        let before_cursor = &conv1.messages[0].id;
+        let resp2 = app
+            .oneshot(
+                Request::builder()
+                    .uri(format!(
+                        "/api/machines/machine-1/terminals/{sess_id}/session-view?before={before_cursor}&limit=2"
+                    ))
+                    .header("authorization", format!("Bearer {token}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp2.status(), StatusCode::OK);
+        let view2: serde_json::Value =
+            serde_json::from_slice(&resp2.into_body().collect().await.unwrap().to_bytes())
+                .unwrap();
+        assert_eq!(view2["found"], true);
+        assert_eq!(view2["has_earlier"], true);
+        let msgs2 = view2["messages"].as_array().unwrap();
+        assert_eq!(msgs2.len(), 2);
+        assert_eq!(msgs2[0]["tool_name"], "Read");
+        assert_eq!(msgs2[1]["text"], "Turn 1 reply");
     }
 }

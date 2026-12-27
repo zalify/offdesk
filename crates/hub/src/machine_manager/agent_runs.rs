@@ -706,14 +706,14 @@ impl MachineManager {
         before: Option<String>,
         limit: u32,
     ) -> Result<offdesk_protocol::AgentConversation, AnswerError> {
-        if !self.user_can_access_machine(user_id, machine_id).await {
-            return Err(AnswerError::Unavailable("The machine is offline"));
-        }
+        let machine_online = self.user_can_access_machine(user_id, machine_id).await;
 
         // If the terminal is hibernated (not live in `conn.terminals`) and we have a stored
         // `(agent, agent_session_ref)` on its Bot or hibernated `terminal_sessions` row,
         // serve its transcript directly from disk via `LocalSessionTranscript` without waking it.
-        let (is_live, machine_has_live_terminals) = {
+        // For structured `agent_sessions` rows, also allow reading Hub SQLite `agent_session_events`
+        // even when the machine WS is currently offline.
+        let (is_live, machine_has_live_terminals) = if machine_online {
             let machines = self.machines.lock().await;
             machines
                 .get(machine_id)
@@ -724,13 +724,15 @@ impl MachineManager {
                     )
                 })
                 .unwrap_or((false, false))
+        } else {
+            (false, false)
         };
         if !is_live {
             // Check whether `terminal_id` is a native structured `agent_sessions` row first.
             // Structured sessions read their full native transcript from disk via
-            // `LocalSessionTranscript` (preserving 100% of pre-switch PTY history + new
-            // structured turns, tool calls, usage, and Swarm members), falling back to
-            // `agent_session_events` before the first native transcript flush.
+            // `LocalSessionTranscript` when online (preserving 100% of pre-switch PTY history + new
+            // structured turns, tool calls, usage, and Swarm members), falling back to Hub SQLite
+            // `agent_session_events` when offline or before the first native transcript flush.
             let structured_ref = self.db.get().ok().and_then(|db| {
                 let sess = crate::db::agent_sessions::find_session(&db, terminal_id)
                     .ok()
@@ -758,99 +760,116 @@ impl MachineManager {
                 Some((sess.id, agent, native_ref))
             });
             if let Some((sess_id, agent, native_ref)) = structured_ref {
-                if let (Some(agent), Some(native_ref)) = (agent, native_ref) {
-                    if self
-                        .machine_supports(machine_id, LOCAL_SESSIONS_CAPABILITY)
-                        .await
-                    {
-                        if let Ok(mut conv) = self
-                            .local_session_conversation(
-                                user_id,
-                                machine_id,
-                                agent,
-                                &native_ref,
-                                after.clone(),
-                                before.clone(),
-                                limit,
-                            )
+                if machine_online {
+                    if let (Some(agent), Some(native_ref)) = (agent, native_ref) {
+                        if self
+                            .machine_supports(machine_id, LOCAL_SESSIONS_CAPABILITY)
                             .await
                         {
-                            // Preserve Hub-synthesized trailing interruption/error notices
-                            // (e.g. `本轮生成被中断（服务重启或连接断开）`) that do not exist in
-                            // the agent's local on-disk transcript file.
-                            if before.is_none() {
-                                if let Some(err_msg) = self.db.get().ok().and_then(|conn| {
-                                    let (seq, raw_json, created_at_ms) =
-                                        crate::db::agent_sessions::latest_event_with_timestamp(
-                                            &conn, &sess_id,
-                                        )
-                                        .ok()
-                                        .flatten()?;
-                                    let ev = serde_json::from_str::<offdesk_protocol::AgentEvent>(
-                                        &raw_json,
-                                    )
-                                    .ok()?;
-                                    let offdesk_protocol::AgentEvent::Error { message } = ev else {
-                                        return None;
-                                    };
-                                    let trimmed = message.trim();
-                                    if trimmed.is_empty() {
-                                        return None;
-                                    }
-                                    let err_id = format!("hub-error-{seq}");
-                                    if after.as_deref() == Some(err_id.as_str()) {
-                                        return None;
-                                    }
-                                    let last_disk_at = conv
-                                        .messages
-                                        .last()
-                                        .and_then(|m| m.at_ms)
-                                        .unwrap_or(0);
-                                    if created_at_ms > 0 && last_disk_at > created_at_ms + 2_000 {
-                                        return None;
-                                    }
-                                    Some(offdesk_protocol::AgentMessage {
-                                        id: err_id,
-                                        role: offdesk_protocol::AgentMessageRole::Agent,
-                                        text: format!("⚠️ {trimmed}"),
-                                        at_ms: (created_at_ms > 0).then_some(created_at_ms),
-                                        tool_name: None,
-                                        questions: None,
-                                        plan: None,
-                                    })
-                                }) {
-                                    if !conv.messages.iter().any(|m| m.id == err_msg.id) {
-                                        conv.messages.push(err_msg);
-                                        conv.found = true;
+                            if let Ok(mut conv) = self
+                                .local_session_conversation(
+                                    user_id,
+                                    machine_id,
+                                    agent,
+                                    &native_ref,
+                                    after.clone(),
+                                    before.clone(),
+                                    limit,
+                                )
+                                .await
+                            {
+                                // Preserve Hub-synthesized trailing interruption/error notices
+                                // (e.g. `本轮生成被中断（服务重启或连接断开）`) that do not exist in
+                                // the agent's local on-disk transcript file.
+                                if before.is_none() {
+                                    if let Some(err_msg) = self.db.get().ok().and_then(|conn| {
+                                        let (seq, raw_json, created_at_ms) =
+                                            crate::db::agent_sessions::latest_event_with_timestamp(
+                                                &conn, &sess_id,
+                                            )
+                                            .ok()
+                                            .flatten()?;
+                                        let ev =
+                                            serde_json::from_str::<offdesk_protocol::AgentEvent>(
+                                                &raw_json,
+                                            )
+                                            .ok()?;
+                                        let offdesk_protocol::AgentEvent::Error { message } = ev
+                                        else {
+                                            return None;
+                                        };
+                                        let trimmed = message.trim();
+                                        if trimmed.is_empty() {
+                                            return None;
+                                        }
+                                        let err_id = format!("hub-error-{seq}");
+                                        if after.as_deref() == Some(err_id.as_str()) {
+                                            return None;
+                                        }
+                                        let last_disk_at = conv
+                                            .messages
+                                            .last()
+                                            .and_then(|m| m.at_ms)
+                                            .unwrap_or(0);
+                                        if created_at_ms > 0 && last_disk_at > created_at_ms + 2_000
+                                        {
+                                            return None;
+                                        }
+                                        Some(offdesk_protocol::AgentMessage {
+                                            id: err_id,
+                                            role: offdesk_protocol::AgentMessageRole::Agent,
+                                            text: format!("⚠️ {trimmed}"),
+                                            at_ms: (created_at_ms > 0).then_some(created_at_ms),
+                                            tool_name: None,
+                                            questions: None,
+                                            plan: None,
+                                        })
+                                    }) {
+                                        if !conv.messages.iter().any(|m| m.id == err_msg.id) {
+                                            conv.messages.push(err_msg);
+                                            conv.found = true;
+                                        }
                                     }
                                 }
-                            }
-                            if conv.found && (!conv.messages.is_empty() || after.is_some()) {
-                                return Ok(conv);
+                                if conv.found && (!conv.messages.is_empty() || after.is_some()) {
+                                    return Ok(conv);
+                                }
                             }
                         }
                     }
                 }
-                if after.is_some() {
-                    return Ok(offdesk_protocol::AgentConversation::default());
-                }
-                let fallback_msgs = self
+                let page = self
                     .db
                     .get()
                     .ok()
                     .map(|conn| {
-                        super::structured_bots::extract_structured_session_messages(&conn, &sess_id)
+                        super::structured_bots::extract_structured_session_messages_page(
+                            &conn,
+                            &sess_id,
+                            after.as_deref(),
+                            before.as_deref(),
+                            limit as usize,
+                        )
                     })
-                    .unwrap_or_default();
+                    .unwrap_or(super::structured_bots::StructuredTranscriptPage {
+                        found: false,
+                        messages: Vec::new(),
+                        has_earlier: false,
+                        reset: false,
+                    });
                 return Ok(offdesk_protocol::AgentConversation {
-                    found: !fallback_msgs.is_empty(),
-                    messages: fallback_msgs,
+                    found: page.found,
+                    messages: page.messages,
                     usage: None,
-                    reset: false,
-                    has_earlier: Some(false),
+                    reset: page.reset,
+                    has_earlier: Some(page.has_earlier),
                     swarm_members: Vec::new(),
                     swarm_overview: None,
                 });
+            }
+
+            if !machine_online {
+                return Err(AnswerError::Unavailable("The machine is offline"));
             }
 
             let offline_ref = self.db.get().ok().and_then(|db| {
