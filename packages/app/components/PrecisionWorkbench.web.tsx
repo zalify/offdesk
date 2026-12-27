@@ -938,9 +938,7 @@ export function PrecisionWorkbench({
     renderCanvas: wrapLazySlot(({ activeThread }: { activeThread: LocalAgentTaskRecord | null }) => (
       <LiveCanvasStage
         taskRef={activeThread?.cloudBinding?.cloudRef ?? activeThread?.ref ?? "ODK"}
-        version=""
         artboards={[]}
-        syncState="idle"
         onSendInstruction={onSendCanvasInstruction}
       />
     )),

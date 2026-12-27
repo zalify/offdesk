@@ -118,7 +118,7 @@ export function UnifiedContentViewerBar({
       data-testid="unified-content-viewer-bar"
       role="tablist"
       aria-label={isZh ? "内容预览标签页" : "Content viewer tabs"}
-      className="flex h-9 shrink-0 items-center justify-between gap-1.5 border-b border-border-outline bg-background-secondary/90 px-2"
+      className="flex h-10 shrink-0 items-center justify-between gap-1.5 border-b border-border bg-surface px-2"
     >
       <div className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto overflow-y-hidden [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
         {leadingSlot}
@@ -131,10 +131,10 @@ export function UnifiedContentViewerBar({
               data-active={isActive ? "true" : undefined}
               data-tab-icon={iconKind}
               className={cn(
-                "group flex h-7 shrink-0 items-center gap-0.5 rounded-md border pl-2 pr-1 text-xs transition-colors",
+                "group flex h-7 shrink-0 items-center gap-0.5 rounded-md pl-2 pr-1 text-sub transition-colors",
                 isActive
-                  ? "border-border-outline bg-surface font-medium text-foreground shadow-2xs"
-                  : "border-transparent bg-transparent text-foreground-muted hover:bg-surface-hover/70 hover:text-foreground",
+                  ? "bg-accent font-medium text-foreground"
+                  : "text-muted-foreground hover:bg-accent/60 hover:text-foreground",
               )}
               onMouseDown={(e) => {
                 if (e.button === 1) {
@@ -189,7 +189,7 @@ export function UnifiedContentViewerBar({
       <div className="flex shrink-0 items-center gap-0.5 pl-1">
         <IconButton
           variant="ghost"
-          size="icon-xs"
+          size="icon-sm"
           data-testid="unified-viewer-expand-toggle"
           aria-label={
             expanded
@@ -212,20 +212,20 @@ export function UnifiedContentViewerBar({
           onClick={onToggleExpanded}
         >
           {expanded ? (
-            <Minimize2 size={13} strokeWidth={1.8} />
+            <Minimize2 size={16} strokeWidth={1.8} />
           ) : (
-            <Maximize2 size={13} strokeWidth={1.8} />
+            <Maximize2 size={16} strokeWidth={1.8} />
           )}
         </IconButton>
         <IconButton
           variant="ghost"
-          size="icon-xs"
+          size="icon-sm"
           data-testid="unified-viewer-close-all"
           aria-label={isZh ? "关闭全部预览" : "Close all previews"}
           title={isZh ? "关闭全部预览" : "Close all previews"}
           onClick={onCloseAll}
         >
-          <X size={14} strokeWidth={1.8} />
+          <X size={16} strokeWidth={1.8} />
         </IconButton>
       </div>
     </div>

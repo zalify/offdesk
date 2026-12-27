@@ -281,17 +281,16 @@ describe("OFF-167 stage & degraded view SSR smoke tests", () => {
   it("renders LiveCanvasStage (D1) and TaskDocStage (D2)", () => {
     const canvasHtml = wrapEn(
       createElement(LiveCanvasStage, {
-        version: "v9",
         srcDoc: "<html><body><h1>Preview</h1></body></html>",
       }),
     );
     expect(canvasHtml).toContain('data-testid="live-canvas-stage"');
-    expect(canvasHtml).toContain("v9");
     expect(canvasHtml).toContain("75%");
     expect(canvasHtml).toContain("100%");
     expect(canvasHtml).toContain("125%");
     expect(canvasHtml).toContain('sandbox="allow-scripts"');
-    expect(canvasHtml).toContain('data-testid="canvas-note-strip"');
+    // Nothing under the canvas: its controls float over it
+    expect(canvasHtml).not.toContain("<footer");
 
     const docHtml = wrapEn(createElement(TaskDocStage));
     expect(docHtml).toContain('data-testid="task-doc-stage"');

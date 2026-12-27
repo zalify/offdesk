@@ -2760,7 +2760,9 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
       await shot("artifact-doc");
 
       // 全屏 takes the app's top bar too, and gives it back
-      const topBar = page.locator('[data-testid="precision-live-chat"] [data-testid="detail-bar"]');
+      const topBar = page.locator(
+        '[data-testid="precision-live-chat"] [data-testid="detail-bar"]:not([data-testid="draft-artifact-stage"] *)',
+      );
       const more = page.locator('[data-testid="draft-artifact-stage-more"]');
       const expandItem = page.locator('[data-testid="draft-artifact-stage-expand-item"]');
       // The header keeps one row: the title, 预览 / 编辑 / 源码, ⋯ and close
@@ -2786,7 +2788,7 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
       await more.click();
       await expandItem.click();
       await expect(topBar).toBeVisible();
-      await page.locator('[data-testid="draft-artifact-stage-close"]').click();
+      await stage.getByTestId("detail-close").click();
       await expect(stage).toHaveCount(0);
       await expect(page.locator('[data-testid="precision-chat-composer"]').first()).toBeVisible();
 
@@ -2874,8 +2876,11 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
       const findings: LayoutFinding[] = [];
       findings.push(...(await auditLayout(page, `${name}/artifact-stage`)));
       await shot("stage");
-      const header = (await stage.locator('[data-testid="draft-artifact-stage-header"]').boundingBox())!;
-      expect(header.height).toBeLessThanOrEqual(50);
+      // One bar, the same as over any other detail: no row of tabs over a single output
+      await expect(page.getByTestId("unified-content-viewer-bar")).toHaveCount(0);
+      const header = (await stage.getByTestId("detail-bar").boundingBox())!;
+      expect(header.height).toBe(44);
+      expect(header.y).toBe((await page.getByTestId("chat-unified-content-viewer").boundingBox())!.y);
       const title = (await stage.locator('[data-testid="draft-artifact-stage-title"]').boundingBox())!;
       expect(title.width).toBeGreaterThan(100);
       for (const id of ["comments-btn", "more"]) {
@@ -2883,11 +2888,13 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
         expect(b.x + b.width).toBeLessThanOrEqual(width);
       }
 
-      // Widening and closing are in the row of tabs, and nowhere else
-      await expect(page.getByTestId("unified-viewer-expand-toggle")).toBeVisible();
-      await expect(page.getByTestId("unified-viewer-close-all")).toBeVisible();
-      await expect(stage.getByTestId("draft-artifact-stage-expand")).toHaveCount(0);
-      await expect(stage.getByTestId("draft-artifact-stage-close")).toHaveCount(0);
+      // Widening and closing are in that bar, after its own buttons
+      const close = (await stage.getByTestId("detail-close").boundingBox())!;
+      const expand = (await stage.getByTestId("detail-expand").boundingBox())!;
+      expect(expand.x).toBeLessThan(close.x);
+      expect(close.x + close.width).toBeLessThanOrEqual(width);
+      // Nothing under the canvas or the page: no strip of hints
+      await expect(stage.locator("footer")).toHaveCount(0);
 
       const more = stage.locator('[data-testid="draft-artifact-stage-more"]');
       await more.click();

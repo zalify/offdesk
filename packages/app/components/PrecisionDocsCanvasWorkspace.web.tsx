@@ -1837,9 +1837,7 @@ export function PrecisionDocsCanvasWorkspace({
         <div className="min-h-0 flex-1">
           <LiveCanvasStage
             taskRef={activeTaskRef}
-            version={selectedDoc.project_group || "Doc"}
             artboards={canvasArtboards}
-            syncState={isDirty ? "updating" : "synced"}
             onSendInstruction={onSendCanvasInstruction}
           />
         </div>
