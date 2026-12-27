@@ -43,7 +43,7 @@ pub(super) fn target(actor: &Actor, id: &str) -> Result<String, ApiErr> {
     Ok(id.to_string())
 }
 
-/// DB handle, actor and resolved Bot id in one step.
+/// DB handle, actor and resolved Bot id in one step (strictly owner or self Bot).
 pub(super) fn ctx(
     state: &AppState,
     auth_user: &AuthUser,
@@ -54,6 +54,34 @@ pub(super) fn ctx(
     let actor = actor_from_headers(&conn, &auth_user.user_id, headers)?;
     let bot_id = target(&actor, id)?;
     Ok((conn, actor, bot_id))
+}
+
+/// Read-only dossier context: allows Owner, self Bot, OR an invited Space Member of the Bot's
+/// Space (resolving the Bot owner's `user_id` so the Space Member can view the Bot's dossier).
+pub(super) fn read_ctx(
+    state: &AppState,
+    auth_user: &AuthUser,
+    headers: &HeaderMap,
+    id: &str,
+) -> Result<
+    (
+        r2d2::PooledConnection<r2d2_sqlite::SqliteConnectionManager>,
+        Actor,
+        String,
+        String,
+    ),
+    ApiErr,
+> {
+    let (conn, actor, bot_id) = ctx(state, auth_user, headers, id)?;
+    let effective_uid = if matches!(actor, Actor::Owner) {
+        crate::db::space_members::resolve_bot_space_owner(&conn, &auth_user.user_id, &bot_id)
+            .map_err(db_err)?
+            .map(|(owner_uid, _)| owner_uid)
+            .unwrap_or_else(|| auth_user.user_id.clone())
+    } else {
+        auth_user.user_id.clone()
+    };
+    Ok((conn, actor, bot_id, effective_uid))
 }
 
 #[derive(Deserialize)]
@@ -69,8 +97,8 @@ async fn get_soul(
     headers: HeaderMap,
     Path(id): Path<String>,
 ) -> Result<Json<SoulRow>, ApiErr> {
-    let (conn, actor, bot_id) = ctx(&state, &auth_user, &headers, &id)?;
-    Ok(Json(bot_dossier::get_soul(&conn, &auth_user.user_id, &actor, &bot_id).map_err(bot_err)?))
+    let (conn, actor, bot_id, uid) = read_ctx(&state, &auth_user, &headers, &id)?;
+    Ok(Json(bot_dossier::get_soul(&conn, &uid, &actor, &bot_id).map_err(bot_err)?))
 }
 
 async fn put_soul(
@@ -129,9 +157,9 @@ async fn list_rules(
     Path(id): Path<String>,
     Query(query): Query<RulesQuery>,
 ) -> Result<Json<Vec<RuleRow>>, ApiErr> {
-    let (conn, actor, bot_id) = ctx(&state, &auth_user, &headers, &id)?;
+    let (conn, actor, bot_id, uid) = read_ctx(&state, &auth_user, &headers, &id)?;
     let status = query.status.as_deref().map(str::trim).filter(|s| !s.is_empty());
-    Ok(Json(bot_dossier::list_rules(&conn, &auth_user.user_id, &actor, &bot_id, status).map_err(bot_err)?))
+    Ok(Json(bot_dossier::list_rules(&conn, &uid, &actor, &bot_id, status).map_err(bot_err)?))
 }
 
 async fn create_rule(
@@ -260,13 +288,15 @@ async fn get_space_team_rules(
 ) -> Result<Json<TeamRules>, ApiErr> {
     let conn = state.db.get().map_err(db_err)?;
     let sid = space_id.trim();
-    if sid.is_empty()
-        || !crate::db::spaces::space_belongs_to_user(&conn, &auth_user.user_id, sid).map_err(db_err)?
-    {
+    if sid.is_empty() {
         return Err(err_resp(StatusCode::NOT_FOUND, "space not found"));
     }
+    let access = crate::db::space_members::resolve_space_access(&conn, &auth_user.user_id, sid)
+        .map_err(db_err)?
+        .ok_or_else(|| err_resp(StatusCode::NOT_FOUND, "space not found"))?;
     Ok(Json(
-        bot_dossier::get_team_rules_for_space(&conn, &auth_user.user_id, Some(sid)).map_err(db_err)?,
+        bot_dossier::get_team_rules_for_space(&conn, &access.owner_user_id, Some(sid))
+            .map_err(db_err)?,
     ))
 }
 
@@ -374,13 +404,13 @@ async fn list_memories(
     Path(id): Path<String>,
     Query(query): Query<MemoriesQuery>,
 ) -> Result<Json<Vec<MemoryRow>>, ApiErr> {
-    let (conn, actor, bot_id) = ctx(&state, &auth_user, &headers, &id)?;
+    let (conn, actor, bot_id, uid) = read_ctx(&state, &auth_user, &headers, &id)?;
     let topic = query.topic.as_deref().map(str::trim).filter(|t| !t.is_empty());
     let scope = query.scope.as_deref().map(str::trim).filter(|s| !s.is_empty());
     Ok(Json(
         bot_dossier::list_memories_for_terminal(
             &conn,
-            &auth_user.user_id,
+            &uid,
             &actor,
             &bot_id,
             caller_terminal_id(&headers),
@@ -399,11 +429,11 @@ async fn search_memories(
     Path(id): Path<String>,
     Query(query): Query<SearchMemoriesQuery>,
 ) -> Result<Json<SearchMemoriesResponse>, ApiErr> {
-    let (conn, actor, bot_id) = ctx(&state, &auth_user, &headers, &id)?;
+    let (conn, actor, bot_id, uid) = read_ctx(&state, &auth_user, &headers, &id)?;
     let scope = query.scope.as_deref().map(str::trim).filter(|s| !s.is_empty());
     let memories = bot_dossier::search_memories_for_terminal(
         &conn,
-        &auth_user.user_id,
+        &uid,
         &actor,
         &bot_id,
         caller_terminal_id(&headers),
@@ -421,11 +451,11 @@ async fn get_memory(
     headers: HeaderMap,
     Path((id, memory_id)): Path<(String, String)>,
 ) -> Result<Json<MemoryRow>, ApiErr> {
-    let (conn, actor, bot_id) = ctx(&state, &auth_user, &headers, &id)?;
+    let (conn, actor, bot_id, uid) = read_ctx(&state, &auth_user, &headers, &id)?;
     Ok(Json(
         bot_dossier::get_memory(
             &conn,
-            &auth_user.user_id,
+            &uid,
             &actor,
             &bot_id,
             caller_terminal_id(&headers),
@@ -540,8 +570,8 @@ async fn list_scopes(
     headers: HeaderMap,
     Path(id): Path<String>,
 ) -> Result<Json<ScopesListResponse>, ApiErr> {
-    let (conn, actor, bot_id) = ctx(&state, &auth_user, &headers, &id)?;
-    let scopes = bot_dossier::list_scopes(&conn, &auth_user.user_id, &actor, &bot_id).map_err(bot_err)?;
+    let (conn, actor, bot_id, uid) = read_ctx(&state, &auth_user, &headers, &id)?;
+    let scopes = bot_dossier::list_scopes(&conn, &uid, &actor, &bot_id).map_err(bot_err)?;
     Ok(Json(ScopesListResponse { scopes }))
 }
 
@@ -603,9 +633,9 @@ async fn list_journal(
     Path(id): Path<String>,
     Query(query): Query<JournalQuery>,
 ) -> Result<Json<Vec<JournalRow>>, ApiErr> {
-    let (conn, actor, bot_id) = ctx(&state, &auth_user, &headers, &id)?;
+    let (conn, actor, bot_id, uid) = read_ctx(&state, &auth_user, &headers, &id)?;
     Ok(Json(
-        bot_dossier::list_journal(&conn, &auth_user.user_id, &actor, &bot_id, query.limit.unwrap_or(100))
+        bot_dossier::list_journal(&conn, &uid, &actor, &bot_id, query.limit.unwrap_or(100))
             .map_err(bot_err)?,
     ))
 }
@@ -617,11 +647,11 @@ async fn get_dossier(
     headers: HeaderMap,
     Path(id): Path<String>,
 ) -> Result<Json<Dossier>, ApiErr> {
-    let (conn, actor, bot_id) = ctx(&state, &auth_user, &headers, &id)?;
+    let (conn, actor, bot_id, uid) = read_ctx(&state, &auth_user, &headers, &id)?;
     Ok(Json(
         bot_dossier::dossier_for_terminal(
             &conn,
-            &auth_user.user_id,
+            &uid,
             &actor,
             &bot_id,
             caller_terminal_id(&headers),

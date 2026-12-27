@@ -132,6 +132,7 @@ pub(super) fn publish_browser_event(
 }
 
 fn broadcast_disconnected_agent_sessions_raw(
+    db: &crate::db::DbPool,
     agent_session_event_tx: &broadcast::Sender<AgentSessionLiveEvent>,
     event_tx: &broadcast::Sender<EventEnvelope>,
     event_history: &std::sync::Mutex<VecDeque<EventEnvelope>>,
@@ -139,8 +140,10 @@ fn broadcast_disconnected_agent_sessions_raw(
     outcomes: Vec<crate::db::agent_sessions::DisconnectedSessionOutcome>,
 ) {
     for outcome in outcomes {
-        let user_id = Some(outcome.row.user_id.clone());
+        let owner_uid = outcome.row.user_id.clone();
+        let user_id = Some(owner_uid.clone());
         let session_id = outcome.row.id.clone();
+        let session_info = crate::db::agent_sessions::row_to_info(&outcome.row);
         if let Some((seq, event_value)) = outcome.interrupted_event {
             let _ = agent_session_event_tx.send(AgentSessionLiveEvent::Event {
                 session_id: session_id.clone(),
@@ -150,32 +153,54 @@ fn broadcast_disconnected_agent_sessions_raw(
             if let Ok(agent_event) =
                 serde_json::from_value::<offdesk_protocol::AgentEvent>(event_value)
             {
+                let ev = BrowserEvent::AgentSessionEvent {
+                    session_id: session_id.clone(),
+                    seq,
+                    event: agent_event,
+                };
+                let fanout = MachineManager::shared_space_event_recipients(db, &owner_uid, &ev);
                 publish_browser_event(
                     event_tx,
                     event_history,
                     next_event_seq,
                     user_id.clone(),
-                    BrowserEvent::AgentSessionEvent {
-                        session_id: session_id.clone(),
-                        seq,
-                        event: agent_event,
-                    },
+                    ev.clone(),
                 );
+                for member_uid in fanout {
+                    publish_browser_event(
+                        event_tx,
+                        event_history,
+                        next_event_seq,
+                        Some(member_uid),
+                        ev.clone(),
+                    );
+                }
             }
         }
         let _ = agent_session_event_tx.send(AgentSessionLiveEvent::Status {
             session_id,
             status: offdesk_protocol::AgentSessionStatus::Disconnected,
         });
+        let updated_ev = BrowserEvent::AgentSessionUpdated {
+            session: session_info,
+        };
+        let fanout = MachineManager::shared_space_event_recipients(db, &owner_uid, &updated_ev);
         publish_browser_event(
             event_tx,
             event_history,
             next_event_seq,
             user_id,
-            BrowserEvent::AgentSessionUpdated {
-                session: crate::db::agent_sessions::row_to_info(&outcome.row),
-            },
+            updated_ev.clone(),
         );
+        for member_uid in fanout {
+            publish_browser_event(
+                event_tx,
+                event_history,
+                next_event_seq,
+                Some(member_uid),
+                updated_ev.clone(),
+            );
+        }
     }
 }
 
@@ -1539,6 +1564,7 @@ impl MachineManager {
                     ) {
                         Ok(outcomes) => {
                             broadcast_disconnected_agent_sessions_raw(
+                                &db,
                                 &agent_session_event_tx,
                                 &event_tx,
                                 &event_history,
@@ -5644,21 +5670,60 @@ impl MachineManager {
 
         // Agent sessions come straight from the DB: unlike terminals they
         // stay listed (Disconnected) while their machine is offline.
-        let (agent_sessions, agent_session_seen) = self
+        // Includes structured sessions belonging to active Bots in shared Spaces
+        // where `user_id` is an invited Space Member.
+        let (agent_sessions, agent_session_seen): (Vec<AgentSessionInfo>, _) = self
             .db
             .get()
             .ok()
             .map(|conn| {
-                let sessions = crate::db::agent_sessions::find_sessions_by_user(&conn, user_id)
-                    .unwrap_or_default()
-                    .iter()
-                    .map(crate::db::agent_sessions::row_to_info)
-                    .collect();
+                let sessions =
+                    crate::db::agent_sessions::find_sessions_visible_to_user(&conn, user_id)
+                        .unwrap_or_default()
+                        .iter()
+                        .map(crate::db::agent_sessions::row_to_info)
+                        .collect();
                 let seen =
                     crate::db::agent_sessions::seen_by_user(&conn, user_id).unwrap_or_default();
                 (sessions, seen)
             })
             .unwrap_or_default();
+
+        // Ensure every machine hosting a shared structured session (or shared Bot)
+        // is present in `all_machines`, even when the shared Bot has no PTY terminal.
+        if !agent_sessions.is_empty() || !shared_bot_terminals.is_empty() {
+            let mut existing_machine_ids: HashSet<String> =
+                all_machines.iter().map(|m| m.id.clone()).collect();
+            let mut extra_machine_ids: HashSet<String> = HashSet::new();
+            for s in &agent_sessions {
+                if !existing_machine_ids.contains(&s.machine_id) {
+                    extra_machine_ids.insert(s.machine_id.clone());
+                }
+            }
+            for (_, mid, _) in &shared_bot_terminals {
+                if !existing_machine_ids.contains(mid) {
+                    extra_machine_ids.insert(mid.clone());
+                }
+            }
+            for mid in extra_machine_ids {
+                if !existing_machine_ids.insert(mid.clone()) {
+                    continue;
+                }
+                if let Some(conn) = machines.get(&mid) {
+                    all_machines.push(conn.info.clone());
+                } else if let Ok(conn) = self.db.get() {
+                    if let Ok(Some(row)) = crate::db::machines::find_machine_by_id(&conn, &mid) {
+                        all_machines.push(MachineInfo {
+                            id: row.id,
+                            name: row.name,
+                            os: row.os.unwrap_or_default(),
+                            home_dir: row.home_dir.unwrap_or_default(),
+                            production: row.production,
+                        });
+                    }
+                }
+            }
+        }
         let mut agent_browsers: Vec<AgentBrowserInfo> = visible
             .iter()
             .flat_map(|conn| conn.agent_browsers.values().cloned())
@@ -5705,6 +5770,7 @@ impl MachineManager {
         outcomes: Vec<crate::db::agent_sessions::DisconnectedSessionOutcome>,
     ) {
         broadcast_disconnected_agent_sessions_raw(
+            &self.db,
             &self.agent_session_event_tx,
             &self.event_tx,
             &self.event_history,
@@ -5836,6 +5902,24 @@ impl MachineManager {
             BrowserEvent::SpaceDeleted { space_id } => {
                 crate::db::space_members::list_space_member_user_ids(&conn, space_id)
                     .unwrap_or_default()
+            }
+            BrowserEvent::AgentSessionCreated { session }
+            | BrowserEvent::AgentSessionUpdated { session } => {
+                crate::db::space_members::list_member_user_ids_for_agent_session(
+                    &conn,
+                    &session.id,
+                    session.space_id.as_deref(),
+                )
+                .unwrap_or_default()
+            }
+            BrowserEvent::AgentSessionEvent { session_id, .. }
+            | BrowserEvent::AgentSessionDestroyed { session_id } => {
+                crate::db::space_members::list_member_user_ids_for_agent_session(
+                    &conn,
+                    session_id,
+                    None,
+                )
+                .unwrap_or_default()
             }
             _ => Vec::new(),
         };

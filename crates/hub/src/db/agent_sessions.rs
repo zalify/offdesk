@@ -166,6 +166,68 @@ pub fn find_sessions_by_user(
     rows.collect()
 }
 
+/// All structured `agent_sessions` visible to `user_id`:
+/// - every session owned by `user_id`, PLUS
+/// - sessions in shared Spaces where `user_id` is an invited member (`space_members`),
+///   either bound to an active Bot in that Space (`terminal_bots.structured_session_id` or
+///   `terminal_bot_sessions`) or scoped to that Space (`agent_sessions.space_id`) and not
+///   belonging to an archived Bot.
+pub fn find_sessions_visible_to_user(
+    conn: &Connection,
+    user_id: &str,
+) -> rusqlite::Result<Vec<AgentSessionRow>> {
+    let mut stmt = conn.prepare(&format!(
+        "SELECT {COLUMNS}
+         FROM agent_sessions a
+         WHERE a.user_id = ?1
+            OR (
+                a.user_id != ?1
+                AND (
+                    EXISTS (
+                        SELECT 1
+                        FROM terminal_bots tb
+                        JOIN space_members sm ON sm.space_id = tb.space_id
+                        WHERE sm.user_id = ?1
+                          AND tb.archived_at IS NULL
+                          AND tb.user_id = a.user_id
+                          AND (
+                              tb.structured_session_id = a.id
+                              OR EXISTS (
+                                  SELECT 1
+                                  FROM terminal_bot_sessions tbs
+                                  WHERE tbs.bot_id = tb.id AND tbs.terminal_id = a.id
+                              )
+                          )
+                    )
+                    OR (
+                        a.space_id IS NOT NULL
+                        AND EXISTS (
+                            SELECT 1
+                            FROM space_members sm
+                            JOIN spaces s ON s.id = sm.space_id
+                            WHERE sm.user_id = ?1
+                              AND sm.space_id = a.space_id
+                              AND s.user_id = a.user_id
+                        )
+                        AND NOT EXISTS (
+                            SELECT 1
+                            FROM terminal_bots tb2
+                            WHERE tb2.archived_at IS NOT NULL
+                              AND tb2.user_id = a.user_id
+                              AND (
+                                  tb2.structured_session_id = a.id
+                                  OR tb2.terminal_id = a.id
+                              )
+                        )
+                    )
+                )
+            )
+         ORDER BY a.created_at ASC, a.id ASC"
+    ))?;
+    let rows = stmt.query_map(params![user_id], map_row)?;
+    rows.collect()
+}
+
 /// Apply a machine-reported update; fields left `None` are unchanged.
 #[allow(clippy::too_many_arguments)]
 pub fn apply_update(
