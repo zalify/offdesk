@@ -6,7 +6,13 @@ import {
   normalizeCompactAgentHandle,
   suggestCompactAgentHandle,
 } from "./agentHandle";
-import { buildThreadLiveActivityMap } from "./threadLiveActivity";
+import {
+  STALE_SWARM_MEMBER_MS,
+  buildThreadLiveActivityMap,
+  getActiveWorkingSwarmMembers,
+  getEarliestSwarmExpiryDeadlineMs,
+  resolveEffectiveStructuredStatus,
+} from "./threadLiveActivity";
 
 const TEST_NOW = 1_700_000_000_000;
 
@@ -1057,5 +1063,194 @@ describe("buildThreadLiveActivityMap", () => {
       summary: "Thinking & working…",
       isTooling: false,
     });
+  });
+
+  it("stops sidebar spinner immediately on disconnected and error structured sessions even with recent tool/user/question messages", () => {
+    const snapshot: BrowserStateSnapshot = {
+      snapshot_seq: 10,
+      machines: [],
+      terminals: [],
+      machine_stats: [],
+      control_leases: [],
+      agent_runs: [],
+      agent_sessions: [
+        {
+          id: "sess-disc",
+          machine_id: "mac-1",
+          agent_kind: "claude",
+          cwd: "/srv/app",
+          title: "Disconnected bot",
+          status: "disconnected",
+          auto_run: true,
+          last_event_seq: 5,
+          created_at_ms: now - 60_000,
+        },
+        {
+          id: "sess-err",
+          machine_id: "mac-1",
+          agent_kind: "claude",
+          cwd: "/srv/app",
+          title: "Errored bot",
+          status: "error",
+          auto_run: true,
+          last_event_seq: 6,
+          created_at_ms: now - 60_000,
+        },
+      ],
+    };
+
+    const map = buildThreadLiveActivityMap({
+      threads: [makeThread("sess-disc"), makeThread("sess-err")],
+      hubSnapshot: snapshot,
+      transcriptsByThread: {
+        "sess-disc": [
+          {
+            id: "t1",
+            role: "tool",
+            tool_name: "Bash",
+            text: "npm test",
+            at_ms: now - 2_000,
+          },
+        ],
+        "sess-err": [
+          {
+            id: "q1",
+            role: "tool",
+            tool_name: "AskUserQuestion",
+            text: "Pick one",
+            at_ms: now - 2_000,
+            questions: [{ question: "Pick one", options: [{ label: "A" }] }],
+          },
+        ],
+      },
+      pendingTurnSinceByThread: {
+        "sess-disc": now - 5_000,
+      },
+      isZh: false,
+      nowMs: now,
+    });
+
+    // Disconnected must NOT spin for 60-90s on a recent tool or pendingTurnSince
+    expect(map.has("sess-disc")).toBe(false);
+    // Error must surface `error` state rather than stale waiting/working spinner
+    expect(map.get("sess-err")).toMatchObject({
+      state: "error",
+      summary: "Session error",
+    });
+  });
+
+  it("fences structuredStatusByThread against hubSnapshotFetchedAtMs so stale local working never shadows a fresher snapshot", () => {
+    expect(
+      resolveEffectiveStructuredStatus({
+        liveEntry: { status: "working", updatedAtMs: now - 10_000 },
+        snapshotStatus: "idle",
+        hubSnapshotFetchedAtMs: now - 1_000,
+      }),
+    ).toBe("idle");
+
+    expect(
+      resolveEffectiveStructuredStatus({
+        liveEntry: { status: "working", updatedAtMs: now },
+        snapshotStatus: "idle",
+        hubSnapshotFetchedAtMs: now - 1_000,
+      }),
+    ).toBe("working");
+
+    const snapshot: BrowserStateSnapshot = {
+      snapshot_seq: 11,
+      machines: [],
+      terminals: [],
+      machine_stats: [],
+      control_leases: [],
+      agent_runs: [],
+      agent_sessions: [
+        {
+          id: "sess-fenced",
+          machine_id: "mac-1",
+          agent_kind: "claude",
+          cwd: "/srv/app",
+          title: "Fenced",
+          status: "idle",
+          auto_run: true,
+          last_event_seq: 8,
+          created_at_ms: now - 60_000,
+        },
+      ],
+    };
+
+    const staleLocal = buildThreadLiveActivityMap({
+      threads: [makeThread("sess-fenced")],
+      hubSnapshot: snapshot,
+      structuredStatusByThread: {
+        "sess-fenced": { status: "working", updatedAtMs: now - 5_000 },
+      },
+      hubSnapshotFetchedAtMs: now - 1_000,
+      isZh: false,
+      nowMs: now,
+    });
+    expect(staleLocal.has("sess-fenced")).toBe(false);
+
+    const freshLocal = buildThreadLiveActivityMap({
+      threads: [makeThread("sess-fenced")],
+      hubSnapshot: snapshot,
+      structuredStatusByThread: {
+        "sess-fenced": { status: "working", updatedAtMs: now },
+      },
+      hubSnapshotFetchedAtMs: now - 1_000,
+      isZh: false,
+      nowMs: now,
+    });
+    expect(freshLocal.get("sess-fenced")?.state).toBe("working");
+  });
+
+  it("integrates active working swarmMembers into sidebar activity and expires stale swarm members past deadline", () => {
+    const freshMembers = [
+      {
+        name: "builder",
+        conversation_id: "conv-1",
+        state: "working" as const,
+        activity: "Running tests",
+        activity_at_ms: now - 10_000,
+      },
+    ];
+    const staleMembers = [
+      {
+        name: "builder",
+        conversation_id: "conv-1",
+        state: "working" as const,
+        activity: "Running tests",
+        activity_at_ms: now - STALE_SWARM_MEMBER_MS - 1_000,
+      },
+    ];
+
+    expect(getActiveWorkingSwarmMembers(freshMembers, now)).toHaveLength(1);
+    expect(getActiveWorkingSwarmMembers(staleMembers, now)).toHaveLength(0);
+    expect(
+      getEarliestSwarmExpiryDeadlineMs({ "t-swarm": freshMembers }, {}, now),
+    ).toBe(now - 10_000 + STALE_SWARM_MEMBER_MS);
+    expect(
+      getEarliestSwarmExpiryDeadlineMs({ "t-swarm": staleMembers }, {}, now),
+    ).toBeNull();
+
+    const activeMap = buildThreadLiveActivityMap({
+      threads: [makeThread("t-swarm")],
+      hubSnapshot: null,
+      swarmMembersByThread: { "t-swarm": freshMembers },
+      isZh: false,
+      nowMs: now,
+    });
+    expect(activeMap.get("t-swarm")).toMatchObject({
+      state: "working",
+      summary: "builder: Running tests",
+    });
+
+    const expiredMap = buildThreadLiveActivityMap({
+      threads: [makeThread("t-swarm")],
+      hubSnapshot: null,
+      swarmMembersByThread: { "t-swarm": staleMembers },
+      isZh: false,
+      nowMs: now,
+    });
+    expect(expiredMap.has("t-swarm")).toBe(false);
   });
 });

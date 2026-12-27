@@ -12,6 +12,7 @@ import { odkQueryClient, odkQueryKeys } from "@/lib/queryClient";
 import {
   cancelBotSession,
   getBootstrap,
+  getBotSessionEvents,
   getDeviceId,
   requestControl,
   terminalWsUrl,
@@ -27,8 +28,10 @@ import {
   sendTerminalKeys,
   steerTerminalPrompt,
   type QueuedPromptInfo,
+  type TerminalQueueSnapshot,
 } from "@/lib/promptQueueApi";
 import {
+  answerBotSession,
   getTerminalSessionView,
   getTerminalTranscript,
   findLastConfirmedMessage,
@@ -47,6 +50,7 @@ import {
   shouldPruneOptimisticMessage,
   typedPromptShape,
   withoutEventLogCopies,
+  type SessionViewActivity,
   type SwarmMemberInfo,
   type SwarmOverview,
   type TerminalTranscriptMessage,
@@ -76,8 +80,23 @@ import {
   saveCachedTranscript,
 } from "@/lib/localFirstCache";
 import { transcriptActivityAt } from "@/lib/threadLastMessageBackfill";
-import { buildThreadLiveActivityMap } from "@/lib/threadLiveActivity";
+import {
+  buildThreadLiveActivityMap,
+  getActiveWorkingSwarmMembers,
+  getEarliestSwarmExpiryDeadlineMs,
+  resolveEffectiveStructuredStatus,
+  STALE_SWARM_MEMBER_MS,
+  type StructuredStatusEntry,
+} from "@/lib/threadLiveActivity";
 import type { ChatAgentActivity } from "@/components/PrecisionChatPane.web";
+
+export {
+  getActiveWorkingSwarmMembers,
+  getEarliestSwarmExpiryDeadlineMs,
+  resolveEffectiveStructuredStatus,
+  STALE_SWARM_MEMBER_MS,
+  type StructuredStatusEntry,
+};
 
 const OPTIMISTIC_TURNS_STORAGE_KEY = "odk:pending-optimistic-turns:v1";
 const OPTIMISTIC_TURN_TTL_MS = 90_000;
@@ -538,6 +557,8 @@ export interface ShouldAutoDrainInput {
   botSleepState?: BotSleepState | null;
   /** True when the head queue item was queued by Hub for wake-on-send (`TerminalPromptReady` owns flushing it). */
   headIsWakeQueued?: boolean;
+  /** True when this thread is a Hub-owned structured `agent_session` (Hub drains structured queues authoritatively). */
+  isStructuredSession?: boolean;
 }
 
 /**
@@ -585,8 +606,10 @@ export function shouldAutoDrainPromptQueue({
   paused,
   botSleepState,
   headIsWakeQueued,
+  isStructuredSession,
 }: ShouldAutoDrainInput): boolean {
   if (!hasActiveThread || busy || queuedCount <= 0 || paused) return false;
+  if (isStructuredSession) return false;
   if (headIsWakeQueued) return false;
   if (botSleepState && botSleepState !== "active") return false;
   return true;
@@ -709,6 +732,320 @@ export function removeOptimisticUserMessage(
   return [...existing.slice(0, idx), ...existing.slice(idx + 1)];
 }
 
+export interface PendingStructuredQuestionOption {
+  id: string;
+  label: string;
+  detail?: string;
+}
+
+export interface PendingStructuredQuestion {
+  requestId: string;
+  prompt: string;
+  options: PendingStructuredQuestionOption[];
+  receivedAtMs: number;
+}
+
+/**
+ * Removes orphaned `live-tool-*` placeholders whenever a structured session
+ * transitions to a terminal state (`idle`, `error`, `disconnected`).
+ */
+export function sweepOrphanedLiveTools(
+  messages: readonly TerminalTranscriptMessage[],
+): TerminalTranscriptMessage[] {
+  if (!messages.some((m) => m.id.startsWith("live-tool-"))) {
+    return messages as TerminalTranscriptMessage[];
+  }
+  return messages.filter((m) => !m.id.startsWith("live-tool-"));
+}
+
+export function mapSessionViewActivityToStructuredStatus(
+  activity: SessionViewActivity,
+): AgentSessionStatus {
+  switch (activity) {
+    case "thinking":
+    case "tooling":
+      return "working";
+    case "waiting_user":
+      return "asked";
+    case "idle":
+    default:
+      return "idle";
+  }
+}
+
+/**
+ * Reconciles `structuredStatusByThread` against a `GET /session-view` response
+ * guarded by `requestStartedAtMs` (captured BEFORE firing the HTTP request):
+ * - Never clobbers a live WS update with `updatedAtMs >= requestStartedAtMs`.
+ * - Never overwrites a terminal `disconnected`/`error` status with `idle`.
+ * - Reconciles all `sessionView.activity` values (`idle`, `thinking`, `tooling`, `waiting_user`).
+ */
+export function reconcileStructuredStatusFromSessionView(params: {
+  current?: StructuredStatusEntry | null;
+  snapshotStatus?: AgentSessionStatus | null;
+  activity: SessionViewActivity;
+  requestStartedAtMs: number;
+}): StructuredStatusEntry | null {
+  const { current, snapshotStatus, activity, requestStartedAtMs } = params;
+  if (current && current.updatedAtMs >= requestStartedAtMs) {
+    return current;
+  }
+  const mapped = mapSessionViewActivityToStructuredStatus(activity);
+  if (
+    mapped === "idle" &&
+    (current?.status === "disconnected" ||
+      current?.status === "error" ||
+      snapshotStatus === "disconnected" ||
+      snapshotStatus === "error")
+  ) {
+    return current ?? null;
+  }
+  if (
+    current &&
+    current.status === mapped &&
+    current.updatedAtMs === requestStartedAtMs
+  ) {
+    return current;
+  }
+  return { status: mapped, updatedAtMs: requestStartedAtMs };
+}
+
+function normalizeStructuredQuestionOptions(
+  raw: unknown,
+): PendingStructuredQuestionOption[] {
+  if (!Array.isArray(raw)) return [];
+  const out: PendingStructuredQuestionOption[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== "object") continue;
+    const obj = item as Record<string, unknown>;
+    const id = typeof obj.id === "string" ? obj.id.trim() : "";
+    const label = typeof obj.label === "string" ? obj.label.trim() : "";
+    if (!id || !label) continue;
+    const detail =
+      typeof obj.detail === "string" && obj.detail.trim()
+        ? obj.detail.trim()
+        : typeof obj.description === "string" && obj.description.trim()
+          ? obj.description.trim()
+          : undefined;
+    out.push(detail ? { id, label, detail } : { id, label });
+  }
+  return out;
+}
+
+/**
+ * Pure reducer for `pendingStructuredQuestionsByThread[tid]` driven by
+ * `AgentEvent` frames (`question`, `question_resolved`, `turn_ended`, `error`).
+ */
+export function reducePendingStructuredQuestions(
+  existing: readonly PendingStructuredQuestion[],
+  event: Record<string, unknown>,
+  nowMs = Date.now(),
+): PendingStructuredQuestion[] {
+  const evType = typeof event.type === "string" ? event.type : "";
+  if (evType === "question") {
+    const requestId =
+      typeof event.request_id === "string" ? event.request_id.trim() : "";
+    if (!requestId) return existing as PendingStructuredQuestion[];
+    const prompt =
+      typeof event.prompt === "string" ? event.prompt.trim() : "";
+    const options = normalizeStructuredQuestionOptions(event.options);
+    const nextItem: PendingStructuredQuestion = {
+      requestId,
+      prompt,
+      options,
+      receivedAtMs: nowMs,
+    };
+    const idx = existing.findIndex((q) => q.requestId === requestId);
+    if (idx >= 0) {
+      const prev = existing[idx];
+      if (
+        prev.prompt === nextItem.prompt &&
+        JSON.stringify(prev.options) === JSON.stringify(nextItem.options)
+      ) {
+        return existing as PendingStructuredQuestion[];
+      }
+      const next = existing.slice();
+      next[idx] = { ...nextItem, receivedAtMs: prev.receivedAtMs };
+      return next;
+    }
+    return [...existing, nextItem];
+  }
+  if (evType === "question_resolved") {
+    const requestId =
+      typeof event.request_id === "string" ? event.request_id.trim() : "";
+    if (!requestId) return existing as PendingStructuredQuestion[];
+    const filtered = existing.filter((q) => q.requestId !== requestId);
+    return filtered.length === existing.length
+      ? (existing as PendingStructuredQuestion[])
+      : filtered;
+  }
+  if (evType === "turn_ended" || evType === "error") {
+    return existing.length === 0 ? (existing as PendingStructuredQuestion[]) : [];
+  }
+  return existing as PendingStructuredQuestion[];
+}
+
+/**
+ * Clears pending structured questions when a session transitions to terminal
+ * `disconnected` or `error` states.
+ */
+export function reducePendingStructuredQuestionsForStatus(
+  existing: readonly PendingStructuredQuestion[],
+  status: AgentSessionStatus,
+): PendingStructuredQuestion[] {
+  if (status === "disconnected" || status === "error") {
+    return existing.length === 0 ? (existing as PendingStructuredQuestion[]) : [];
+  }
+  return existing as PendingStructuredQuestion[];
+}
+
+export function computeBotEventsTailFromSeq(
+  lastEventSeq: number | null | undefined,
+  windowSize = 200,
+): number {
+  if (
+    typeof lastEventSeq !== "number" ||
+    !Number.isFinite(lastEventSeq) ||
+    lastEventSeq <= windowSize
+  ) {
+    return 0;
+  }
+  return Math.max(0, Math.floor(lastEventSeq) - windowSize);
+}
+
+/**
+ * Fetches the tail window (last `windowSize` events) of a structured session's
+ * event log, doing a single catch-up tail fetch when `page.last_seq` reveals
+ * that the session has grown past the initial window.
+ */
+export async function fetchTailBotSessionEvents<
+  TEvent extends { seq: number; event: Record<string, unknown> },
+>(
+  fetchPage: (
+    fromSeq: number,
+    limit: number,
+  ) => Promise<{ events: TEvent[]; last_seq: number }>,
+  knownLastSeq?: number | null,
+  windowSize = 200,
+): Promise<TEvent[]> {
+  const initialFromSeq = computeBotEventsTailFromSeq(knownLastSeq, windowSize);
+  let page = await fetchPage(initialFromSeq, windowSize);
+  const returnedLastSeq = page?.events?.length
+    ? page.events[page.events.length - 1].seq
+    : 0;
+  if (
+    page &&
+    typeof page.last_seq === "number" &&
+    Number.isFinite(page.last_seq) &&
+    page.last_seq > returnedLastSeq
+  ) {
+    const tailFromSeq = computeBotEventsTailFromSeq(page.last_seq, windowSize);
+    if (tailFromSeq > initialFromSeq) {
+      page = await fetchPage(tailFromSeq, windowSize);
+    }
+  }
+  return page?.events ?? [];
+}
+
+/**
+ * Reconstructs unresolved pending structured questions by replaying ordered
+ * `agent_session_events` returned by Hub.
+ */
+export function extractPendingStructuredQuestionsFromEvents(
+  events: readonly { seq: number; event: Record<string, unknown> }[],
+  nowMs = Date.now(),
+): PendingStructuredQuestion[] {
+  let pending: PendingStructuredQuestion[] = [];
+  for (const entry of events) {
+    if (!entry?.event || typeof entry.event !== "object") continue;
+    pending = reducePendingStructuredQuestions(pending, entry.event, nowMs);
+  }
+  return pending;
+}
+
+/**
+ * Seeds unresolved structured questions from a fetched transcript when the
+ * backend projects structured `AgentEvent::Question` items into trailing tool
+ * messages with `request_id`.
+ */
+export function extractPendingStructuredQuestionsFromTranscript(
+  messages: readonly TerminalTranscriptMessage[],
+  nowMs = Date.now(),
+): PendingStructuredQuestion[] {
+  if (messages.length === 0) return [];
+  const last = messages[messages.length - 1];
+  if (last.role === "agent" || last.role === "user") return [];
+  const pending: PendingStructuredQuestion[] = [];
+  const seen = new Set<string>();
+  for (let i = messages.length - 1; i >= 0; i -= 1) {
+    const msg = messages[i];
+    if (msg.role === "user" || msg.role === "agent") break;
+    if (msg.role !== "tool" || !msg.questions?.length) continue;
+    for (let qIdx = 0; qIdx < msg.questions.length; qIdx += 1) {
+      const q = msg.questions[qIdx];
+      const requestId =
+        typeof q.request_id === "string" && q.request_id.trim()
+          ? q.request_id.trim()
+          : "";
+      if (!requestId || seen.has(requestId)) continue;
+      seen.add(requestId);
+      const options: PendingStructuredQuestionOption[] = (q.options ?? [])
+        .map((opt, oIdx) => {
+          const id =
+            typeof opt.id === "string" && opt.id.trim()
+              ? opt.id.trim()
+              : `opt-${oIdx}`;
+          const label = typeof opt.label === "string" ? opt.label.trim() : "";
+          if (!label) return null;
+          const detail =
+            typeof opt.description === "string" && opt.description.trim()
+              ? opt.description.trim()
+              : undefined;
+          return detail ? { id, label, detail } : { id, label };
+        })
+        .filter((o): o is PendingStructuredQuestionOption => o !== null);
+      pending.unshift({
+        requestId,
+        prompt: q.question?.trim() || msg.text?.trim() || "",
+        options,
+        receivedAtMs: typeof msg.at_ms === "number" ? msg.at_ms : nowMs,
+      });
+    }
+  }
+  return pending;
+}
+
+export interface WsReconnectResetState {
+  structuredStatusByThread: Record<string, StructuredStatusEntry>;
+  lastBotEventSeqByThread: Record<string, number>;
+  reconcilingThreadIds: string[];
+  shouldResyncHub: boolean;
+}
+
+/**
+ * Pure state-transition plan executed when `/ws/events` connects/reconnects
+ * (`wsOpenGen` increments):
+ * - Always clears `structuredStatusByThread` and `lastBotEventSeqByThread`.
+ * - On an actual reconnect (`prevWsOpenGen > 0`), marks visible threads as
+ *   reconciling and flags an immediate Hub resync.
+ */
+export function computeWsReconnectReset(params: {
+  prevWsOpenGen: number;
+  nextWsOpenGen: number;
+  visibleThreadIds: readonly string[];
+}): WsReconnectResetState | null {
+  if (params.nextWsOpenGen === params.prevWsOpenGen) return null;
+  const wasReconnect = params.prevWsOpenGen > 0;
+  return {
+    structuredStatusByThread: {},
+    lastBotEventSeqByThread: {},
+    reconcilingThreadIds: wasReconnect
+      ? params.visibleThreadIds.filter(Boolean)
+      : [],
+    shouldResyncHub: wasReconnect,
+  };
+}
+
 export interface ApplyStructuredSessionEventInput {
   existing: readonly TerminalTranscriptMessage[];
   seq: number;
@@ -728,6 +1065,8 @@ export interface ApplyStructuredSessionEventResult {
   errorMessage?: string;
   /** True when a matching `optimistic-*` user bubble was confirmed/pruned by `user_message`. */
   confirmedOptimistic?: boolean;
+  /** Non-empty when the event reports a fresh reconstructed/reset session context. */
+  contextResetNotice?: string;
 }
 
 /**
@@ -968,10 +1307,19 @@ export function applyStructuredSessionEvent({
     };
   }
 
-  if (evType === "turn_ended") {
+  if (evType === "question_resolved") {
     return {
       messages: base,
       changed: false,
+      shouldPollCanonical: false,
+    };
+  }
+
+  if (evType === "turn_ended") {
+    const swept = sweepOrphanedLiveTools(existing);
+    return {
+      messages: swept,
+      changed: swept !== existing,
       shouldPollCanonical: true,
       impliedStatus: "idle",
     };
@@ -980,12 +1328,32 @@ export function applyStructuredSessionEvent({
   if (evType === "error") {
     const errorMessage =
       typeof event.message === "string" ? event.message.trim() : "";
+    const swept = sweepOrphanedLiveTools(existing);
+    return {
+      messages: swept,
+      changed: swept !== existing,
+      shouldPollCanonical: true,
+      impliedStatus: "error",
+      ...(errorMessage ? { errorMessage } : null),
+    };
+  }
+
+  if (
+    evType === "context_reset" ||
+    evType === "session_reconstructed" ||
+    event.reconstructed === true
+  ) {
+    const reason =
+      typeof event.message === "string" && event.message.trim()
+        ? event.message.trim()
+        : typeof event.reason === "string" && event.reason.trim()
+          ? event.reason.trim()
+          : "reconstructed";
     return {
       messages: base,
       changed: false,
       shouldPollCanonical: true,
-      impliedStatus: "error",
-      ...(errorMessage ? { errorMessage } : null),
+      contextResetNotice: reason,
     };
   }
 
@@ -1006,8 +1374,16 @@ export interface ComputeThreadAgentActivityInput {
   hubSnapshot: BrowserStateSnapshot | null;
   botSleepState?: BotSleepState | null;
   /** Live status pushed via `agent_session_updated` / `agent_session_event` for structured sessions. */
-  structuredStatusByThread?: Readonly<
-    Record<string, { status: AgentSessionStatus; updatedAtMs: number }>
+  structuredStatusByThread?: Readonly<Record<string, StructuredStatusEntry>>;
+  /** Timestamp (epoch ms) when `hubSnapshot.agent_sessions` was last fetched. */
+  hubSnapshotFetchedAtMs?: number | null;
+  /** Active Swarm members per thread (non-stale working helpers keep thread busy). */
+  swarmMembersByThread?: Readonly<Record<string, readonly SwarmMemberInfo[]>>;
+  /** Timestamp (epoch ms) when each thread's Swarm member list was last refreshed. */
+  swarmUpdatedAtByThread?: Readonly<Record<string, number>>;
+  /** Unresolved structured `AgentEvent::Question` items per thread. */
+  pendingStructuredQuestionsByThread?: Readonly<
+    Record<string, readonly PendingStructuredQuestion[]>
   >;
   isZh: boolean;
   nowMs?: number;
@@ -1032,6 +1408,10 @@ export function computeThreadAgentActivity({
   hubSnapshot,
   botSleepState = null,
   structuredStatusByThread = {},
+  hubSnapshotFetchedAtMs = null,
+  swarmMembersByThread = {},
+  swarmUpdatedAtByThread = {},
+  pendingStructuredQuestionsByThread = {},
   isZh,
   nowMs = Date.now(),
 }: ComputeThreadAgentActivityInput): ChatAgentActivity {
@@ -1049,8 +1429,16 @@ export function computeThreadAgentActivity({
   const snapshotStructuredSession = hubSnapshot?.agent_sessions?.find(
     (s) => s.id === thread.id,
   );
-  const liveStructuredStatus: AgentSessionStatus | null =
-    liveStructuredEntry?.status ?? snapshotStructuredSession?.status ?? null;
+  const liveStructuredStatus = resolveEffectiveStructuredStatus({
+    liveEntry: liveStructuredEntry,
+    snapshotStatus: snapshotStructuredSession?.status ?? null,
+    hubSnapshotFetchedAtMs,
+  });
+  const workingSwarm = getActiveWorkingSwarmMembers(
+    swarmMembersByThread[thread.id],
+    nowMs,
+    { fallbackUpdatedAtMs: swarmUpdatedAtByThread[thread.id] },
+  );
 
   if (isSending) {
     // When our 0ms optimistic user bubble has already been appended to the
@@ -1141,9 +1529,13 @@ export function computeThreadAgentActivity({
       Boolean(answeredQuestions[`${lastMsg.id}:${idx}`]),
     );
 
+  const hasPendingStructuredQuestion =
+    (pendingStructuredQuestionsByThread[thread.id]?.length ?? 0) > 0;
+
   if (
     hasOpenWaitingRequest ||
     waitingOnUnansweredQuestion ||
+    hasPendingStructuredQuestion ||
     liveStructuredStatus === "asked"
   ) {
     return {
@@ -1213,6 +1605,10 @@ export function computeThreadAgentActivity({
       pendingTurnSinceByThread,
       sendingByThread,
       interruptedAtByThread,
+      structuredStatusByThread,
+      hubSnapshotFetchedAtMs,
+      swarmMembersByThread,
+      swarmUpdatedAtByThread,
       isZh,
       nowMs,
     });
@@ -1242,10 +1638,9 @@ export function computeThreadAgentActivity({
     };
   }
   if (
-    liveStructuredStatus === "idle" ||
     liveStructuredStatus === "disconnected" ||
     liveStructuredStatus === "error" ||
-    liveStructuredStatus === "exited"
+    (liveStructuredStatus === "idle" && workingSwarm.length === 0)
   ) {
     return {
       busy: false,
@@ -1266,6 +1661,10 @@ export function computeThreadAgentActivity({
     pendingTurnSinceByThread,
     sendingByThread,
     interruptedAtByThread,
+    structuredStatusByThread,
+    hubSnapshotFetchedAtMs,
+    swarmMembersByThread,
+    swarmUpdatedAtByThread,
     isZh,
     nowMs,
   });
@@ -1338,12 +1737,20 @@ export interface UsePrecisionTranscriptsOptions {
   /** Additional threads currently visible simultaneously (e.g. Multi-Pane Command Grid cells). */
   extraVisibleThreads?: readonly LocalAgentTaskRecord[];
   hubSnapshot: BrowserStateSnapshot | null;
+  /** Timestamp (epoch ms) when `hubSnapshot.agent_sessions` was last refreshed from Hub. */
+  hubSnapshotFetchedAtMs?: number;
   hubBots?: readonly TerminalBot[];
   isZh?: boolean;
-  onHubSnapshot: (snap: BrowserStateSnapshot) => void;
+  onHubSnapshot: (
+    updater:
+      | BrowserStateSnapshot
+      | ((prev: BrowserStateSnapshot | null) => BrowserStateSnapshot | null),
+  ) => void;
   onFallbackSend: (thread: LocalAgentTaskRecord, text: string) => void;
   /** Called when a send wakes a hibernated Bot so Hub bot state refreshes promptly. */
   onWakeTriggered?: () => void;
+  /** Called immediately when `/ws/events` reconnects so Hub snapshot resyncs without delay. */
+  onWsReconnect?: () => void;
   /** Sends a JSON frame over the active `/ws/events` socket (returns true if sent). */
   sendHubWsMessage?: (payload: Record<string, unknown>) => boolean;
   /** Incremented each time `/ws/events` opens/reconnects so we re-subscribe with latest cursor. */
@@ -1362,11 +1769,13 @@ export function usePrecisionTranscripts({
   activeThread,
   extraVisibleThreads = [],
   hubSnapshot,
+  hubSnapshotFetchedAtMs,
   hubBots = [],
   isZh = false,
   onHubSnapshot,
   onFallbackSend,
   onWakeTriggered,
+  onWsReconnect,
   sendHubWsMessage,
   wsOpenGen = 0,
 }: UsePrecisionTranscriptsOptions) {
@@ -1402,9 +1811,45 @@ export function usePrecisionTranscripts({
   const [swarmMembersByThread, setSwarmMembersByThread] = useState<
     Record<string, SwarmMemberInfo[]>
   >({});
+  const [swarmUpdatedAtByThread, setSwarmUpdatedAtByThread] = useState<
+    Record<string, number>
+  >({});
+  const swarmUpdatedAtByThreadRef = useRef(swarmUpdatedAtByThread);
+  swarmUpdatedAtByThreadRef.current = swarmUpdatedAtByThread;
+  const [swarmExpiryTick, setSwarmExpiryTick] = useState(0);
   const [swarmOverviewByThread, setSwarmOverviewByThread] = useState<
     Record<string, SwarmOverview>
   >({});
+  const [pendingStructuredQuestionsByThread, setPendingStructuredQuestionsByThread] =
+    useState<Record<string, PendingStructuredQuestion[]>>({});
+  const pendingStructuredQuestionsRef = useRef(pendingStructuredQuestionsByThread);
+  pendingStructuredQuestionsRef.current = pendingStructuredQuestionsByThread;
+  const [reconcilingByThread, setReconcilingByThread] = useState<
+    Record<string, boolean>
+  >({});
+  const [contextResetNoticeByThread, setContextResetNoticeByThread] = useState<
+    Record<string, string | null>
+  >({});
+  const lastAcpSessionIdByThreadRef = useRef<Record<string, string>>({});
+  const reconcilingTimersRef = useRef<Record<string, number>>({});
+  const prevAgentSessionsRef = useRef(hubSnapshot?.agent_sessions);
+  const internalHubSnapshotFetchedAtMsRef = useRef<number>(
+    hubSnapshot?.agent_sessions ? Date.now() : 0,
+  );
+  if (hubSnapshot?.agent_sessions !== prevAgentSessionsRef.current) {
+    prevAgentSessionsRef.current = hubSnapshot?.agent_sessions;
+    if (hubSnapshot?.agent_sessions) {
+      internalHubSnapshotFetchedAtMsRef.current = Date.now();
+    }
+  }
+  const effectiveHubSnapshotFetchedAtMs =
+    typeof hubSnapshotFetchedAtMs === "number" && hubSnapshotFetchedAtMs > 0
+      ? hubSnapshotFetchedAtMs
+      : internalHubSnapshotFetchedAtMsRef.current || null;
+  const effectiveHubSnapshotFetchedAtMsRef = useRef<number | null>(
+    effectiveHubSnapshotFetchedAtMs,
+  );
+  effectiveHubSnapshotFetchedAtMsRef.current = effectiveHubSnapshotFetchedAtMs;
   const [answeredQuestions, setAnsweredQuestions] = useState<
     Record<string, string>
   >({});
@@ -1520,7 +1965,183 @@ export function usePrecisionTranscripts({
   isZhRef.current = isZh;
   const onWakeTriggeredRef = useRef(onWakeTriggered);
   onWakeTriggeredRef.current = onWakeTriggered;
+  const onWsReconnectRef = useRef(onWsReconnect);
+  onWsReconnectRef.current = onWsReconnect;
   const unconfirmedTimersRef = useRef<Record<string, number>>({});
+  /**
+   * Synchronous mirror of the active optimistic user bubble per thread
+   * (stores the full `{ id, role, text, at_ms }` so pre-render confirmation
+   * always evaluates `shouldPruneOptimisticMessage` accurately without falling
+   * back to `incomingConfirmed.length > 0`).
+   */
+  const activeOptimisticByThreadRef = useRef<
+    Record<string, TerminalTranscriptMessage> | null
+  >(null);
+  if (activeOptimisticByThreadRef.current === null) {
+    const stored = readStoredOptimisticTurns();
+    const out: Record<string, TerminalTranscriptMessage> = {};
+    for (const [tid, item] of Object.entries(stored)) {
+      out[tid] = {
+        id: item.id,
+        role: "user",
+        text: item.text,
+        at_ms: item.at_ms,
+      };
+    }
+    activeOptimisticByThreadRef.current = out;
+  }
+  const getActiveOptimisticMap = () => activeOptimisticByThreadRef.current!;
+
+  const clearUnconfirmedWatchdog = useCallback((threadId: string) => {
+    const timer = unconfirmedTimersRef.current[threadId];
+    if (timer !== undefined) {
+      window.clearTimeout(timer);
+      delete unconfirmedTimersRef.current[threadId];
+    }
+  }, []);
+
+  const confirmOptimisticIfMatched = useCallback(
+    (
+      threadId: string,
+      incomingConfirmed: readonly TerminalTranscriptMessage[],
+    ): boolean => {
+      const optMap = getActiveOptimisticMap();
+      const activeOpt = optMap[threadId];
+      if (!activeOpt) return false;
+      if (!shouldPruneOptimisticMessage(activeOpt, incomingConfirmed)) {
+        return false;
+      }
+      delete optMap[threadId];
+      clearUnconfirmedWatchdog(threadId);
+      persistOptimisticTurn(threadId, null);
+      setSendErrorByThread((errPrev) =>
+        errPrev[threadId] ? { ...errPrev, [threadId]: null } : errPrev,
+      );
+      setUnconfirmedTextByThread((uPrev) => {
+        if (!(threadId in uPrev)) return uPrev;
+        const next = { ...uPrev };
+        delete next[threadId];
+        return next;
+      });
+      return true;
+    },
+    [clearUnconfirmedWatchdog],
+  );
+
+  const sweepLiveToolsForThread = useCallback((threadId: string) => {
+    setTranscriptsByThread((prev) => {
+      const cur = prev[threadId];
+      if (!cur) return prev;
+      const swept = sweepOrphanedLiveTools(cur);
+      return swept === cur ? prev : { ...prev, [threadId]: swept };
+    });
+    setBackgroundTailByThread((prev) => {
+      const cur = prev[threadId];
+      if (!cur) return prev;
+      const swept = sweepOrphanedLiveTools(cur);
+      return swept === cur ? prev : { ...prev, [threadId]: swept };
+    });
+  }, []);
+
+  const setThreadReconciling = useCallback(
+    (threadId: string, reconciling: boolean) => {
+      const prevTimer = reconcilingTimersRef.current[threadId];
+      if (prevTimer !== undefined) {
+        window.clearTimeout(prevTimer);
+        delete reconcilingTimersRef.current[threadId];
+      }
+      if (reconciling) {
+        setReconcilingByThread((prev) =>
+          prev[threadId] ? prev : { ...prev, [threadId]: true },
+        );
+        if (typeof window !== "undefined") {
+          reconcilingTimersRef.current[threadId] = window.setTimeout(() => {
+            delete reconcilingTimersRef.current[threadId];
+            setReconcilingByThread((prev) => {
+              if (!prev[threadId]) return prev;
+              const next = { ...prev };
+              delete next[threadId];
+              return next;
+            });
+          }, 8_000);
+        }
+      } else {
+        setReconcilingByThread((prev) => {
+          if (!prev[threadId]) return prev;
+          const next = { ...prev };
+          delete next[threadId];
+          return next;
+        });
+      }
+    },
+    [],
+  );
+
+  const formatContextResetNotice = useCallback((reason?: string | null): string => {
+    const clean = reason?.trim();
+    if (clean && clean !== "reconstructed") {
+      return clean;
+    }
+    return isZhRef.current
+      ? "会话上下文已在新会话中重新构建，此前未记录的临时状态可能未保留。"
+      : "Session context was reconstructed in a fresh provider session. Unlogged ephemeral state may not carry over.";
+  }, []);
+
+  const dismissContextResetNotice = useCallback((threadId: string) => {
+    setContextResetNoticeByThread((prev) => {
+      if (!prev[threadId]) return prev;
+      const next = { ...prev };
+      delete next[threadId];
+      return next;
+    });
+  }, []);
+
+  const seedPendingQuestionsInFlightRef = useRef<Set<string>>(new Set());
+  const seedPendingQuestionsFromEvents = useCallback(
+    (machineId: string, sessionId: string) => {
+      if (!machineId || !sessionId) return;
+      if (seedPendingQuestionsInFlightRef.current.has(sessionId)) return;
+      seedPendingQuestionsInFlightRef.current.add(sessionId);
+      const knownLastSeq =
+        hubSnapshotRef.current?.agent_sessions?.find((s) => s.id === sessionId)
+          ?.last_event_seq ?? 0;
+      void fetchTailBotSessionEvents(
+        (fromSeq, limit) =>
+          getBotSessionEvents(machineId, sessionId, fromSeq, limit),
+        knownLastSeq,
+        200,
+      )
+        .then((events) => {
+          if (!events.length) return;
+          const seeded = extractPendingStructuredQuestionsFromEvents(
+            events,
+            Date.now(),
+          );
+          if (seeded.length === 0) return;
+          setPendingStructuredQuestionsByThread((prev) => {
+            const cur = prev[sessionId] ?? [];
+            const byId = new Map(cur.map((q) => [q.requestId, q]));
+            let changed = false;
+            for (const item of seeded) {
+              if (!byId.has(item.requestId)) {
+                byId.set(item.requestId, item);
+                changed = true;
+              }
+            }
+            if (!changed) return prev;
+            return { ...prev, [sessionId]: Array.from(byId.values()) };
+          });
+        })
+        .catch(() => {
+          // Best-effort seed when session is in `asked` state
+        })
+        .finally(() => {
+          seedPendingQuestionsInFlightRef.current.delete(sessionId);
+        });
+    },
+    [],
+  );
+
   useEffect(() => {
     return () => {
       for (const id of Object.values(unconfirmedTimersRef.current)) {
@@ -1531,6 +2152,10 @@ export function usePrecisionTranscripts({
         window.clearTimeout(id);
       }
       turnEndedPollTimersRef.current = {};
+      for (const id of Object.values(reconcilingTimersRef.current)) {
+        window.clearTimeout(id);
+      }
+      reconcilingTimersRef.current = {};
     };
   }, []);
   const hubSnapshotRef = useRef<BrowserStateSnapshot | null>(hubSnapshot);
@@ -1634,9 +2259,14 @@ export function usePrecisionTranscripts({
       }
       if (event.swarm_members && event.swarm_members.length > 0) {
         const nextMembers = event.swarm_members;
+        const swarmNow = Date.now();
         setSwarmMembersByThread((prev) => ({
           ...prev,
           [terminalId]: nextMembers,
+        }));
+        setSwarmUpdatedAtByThread((prev) => ({
+          ...prev,
+          [terminalId]: swarmNow,
         }));
       }
       if (event.swarm_overview !== undefined) {
@@ -1657,6 +2287,16 @@ export function usePrecisionTranscripts({
       }
 
       if (event.messages.length === 0 && !event.reset) return;
+
+      // Synchronously confirm/clear the active optimistic watchdog BEFORE
+      // React 18 potentially defers the `setTranscriptsByThread` updater, and
+      // never wipe `sendErrorByThread` unconditionally on polls with no optimistic bubble.
+      const incomingConfirmed = event.messages.filter(
+        (m) => !isLocalPlaceholderMessageId(m.id),
+      );
+      if (incomingConfirmed.length > 0) {
+        confirmOptimisticIfMatched(terminalId, incomingConfirmed);
+      }
 
       const historyLoaded = fullHistoryFetchedRef.current.has(terminalId);
       transcriptLoadedRef.current.add(terminalId);
@@ -1696,23 +2336,6 @@ export function usePrecisionTranscripts({
         } else if (event.reset && merged.length === 0) {
           delete transcriptTailRef.current[terminalId];
         }
-        if (lastConfirmed && !hasOptimistic) {
-          persistOptimisticTurn(terminalId, null);
-          const timer = unconfirmedTimersRef.current[terminalId];
-          if (timer !== undefined) {
-            window.clearTimeout(timer);
-            delete unconfirmedTimersRef.current[terminalId];
-          }
-          setSendErrorByThread((errPrev) =>
-            errPrev[terminalId] ? { ...errPrev, [terminalId]: null } : errPrev,
-          );
-          setUnconfirmedTextByThread((uPrev) => {
-            if (!(terminalId in uPrev)) return uPrev;
-            const next = { ...uPrev };
-            delete next[terminalId];
-            return next;
-          });
-        }
         if (lastConfirmed && lastConfirmed.role === "agent" && !hasOptimistic) {
           setPendingTurnSinceByThread((p) => {
             if (!(terminalId in p)) return p;
@@ -1739,7 +2362,7 @@ export function usePrecisionTranscripts({
         return { ...prev, [terminalId]: merged };
       });
     },
-    [],
+    [confirmOptimisticIfMatched, roomFor],
   );
 
   useEffect(() => {
@@ -1829,8 +2452,6 @@ export function usePrecisionTranscripts({
       const now = Date.now();
       const loadedIds: string[] = [];
       const clearedLoadingIds = new Set<string>();
-      const clearedErrorIds: string[] = [];
-      const clearedUnconfirmedIds: string[] = [];
       const clearedPendingTurnIds: string[] = [];
 
       for (const [terminalId, incoming] of entries) {
@@ -1840,6 +2461,12 @@ export function usePrecisionTranscripts({
         transcriptLoadedRef.current.add(terminalId);
         loadedIds.push(terminalId);
         clearedLoadingIds.add(terminalId);
+        const incomingConfirmed = incoming.filter(
+          (m) => !isLocalPlaceholderMessageId(m.id),
+        );
+        if (incomingConfirmed.length > 0) {
+          confirmOptimisticIfMatched(terminalId, incomingConfirmed);
+        }
         recordLastTranscriptMessageAt(
           terminalId,
           transcriptActivityAt(incoming, historyLoaded),
@@ -1881,16 +2508,6 @@ export function usePrecisionTranscripts({
             }
             transcriptTailRef.current[terminalId] = lastConfirmed.id;
           }
-          if (lastConfirmed && !hasOptimistic) {
-            persistOptimisticTurn(terminalId, null);
-            const timer = unconfirmedTimersRef.current[terminalId];
-            if (timer !== undefined) {
-              window.clearTimeout(timer);
-              delete unconfirmedTimersRef.current[terminalId];
-            }
-            clearedErrorIds.push(terminalId);
-            clearedUnconfirmedIds.push(terminalId);
-          }
           if (lastConfirmed && lastConfirmed.role === "agent" && !hasOptimistic) {
             clearedPendingTurnIds.push(terminalId);
           }
@@ -1899,30 +2516,6 @@ export function usePrecisionTranscripts({
         return next;
       });
 
-      if (clearedErrorIds.length > 0) {
-        setSendErrorByThread((errPrev) => {
-          let next = errPrev;
-          for (const tid of clearedErrorIds) {
-            if (next[tid]) {
-              if (next === errPrev) next = { ...errPrev };
-              next[tid] = null;
-            }
-          }
-          return next;
-        });
-      }
-      if (clearedUnconfirmedIds.length > 0) {
-        setUnconfirmedTextByThread((uPrev) => {
-          let next = uPrev;
-          for (const tid of clearedUnconfirmedIds) {
-            if (tid in next) {
-              if (next === uPrev) next = { ...uPrev };
-              delete next[tid];
-            }
-          }
-          return next;
-        });
-      }
       if (clearedPendingTurnIds.length > 0) {
         setPendingTurnSinceByThread((pPrev) => {
           let next = pPrev;
@@ -1936,7 +2529,7 @@ export function usePrecisionTranscripts({
         });
       }
     },
-    [scheduleCachedTranscriptPersist],
+    [confirmOptimisticIfMatched, roomFor, scheduleCachedTranscriptPersist],
   );
 
   const ingestTranscriptDelta = useCallback(
@@ -2004,6 +2597,9 @@ export function usePrecisionTranscripts({
         setTranscriptLoadingId(thread.id);
       }
       try {
+        // Capture timestamp BEFORE firing `GET /session-view` so slow RTTs
+        // (>1.5s) can never overwrite fresher WS status updates with stale activity.
+        const requestStartedAtMs = Date.now();
         // Prefer Hub's unified single-call SessionView projection (messages +
         // active run / user questions + prompt queue + authoritative activity).
         // Transparently falls back to legacy `/transcript` + `/bootstrap` +
@@ -2024,6 +2620,7 @@ export function usePrecisionTranscripts({
             limit: fetchLimit,
             signal: opts?.signal,
           }));
+        setThreadReconciling(thread.id, false);
         if (needsFullHistory) {
           fullHistoryFetchedRef.current.add(thread.id);
         }
@@ -2045,12 +2642,23 @@ export function usePrecisionTranscripts({
         }
         if (res.swarm_members && res.swarm_members.length > 0) {
           const nextMembers = res.swarm_members;
+          const swarmNow = Date.now();
           setSwarmMembersByThread((prev) => ({
             ...prev,
             [thread.id]: nextMembers,
           }));
+          setSwarmUpdatedAtByThread((prev) => ({
+            ...prev,
+            [thread.id]: swarmNow,
+          }));
         } else if (!after && res.found) {
           setSwarmMembersByThread((prev) => {
+            if (!(thread.id in prev)) return prev;
+            const next = { ...prev };
+            delete next[thread.id];
+            return next;
+          });
+          setSwarmUpdatedAtByThread((prev) => {
             if (!(thread.id in prev)) return prev;
             const next = { ...prev };
             delete next[thread.id];
@@ -2090,6 +2698,44 @@ export function usePrecisionTranscripts({
         if (!longerReadFollows) {
           noteHistoryStart(thread.id, firstTranscriptId(res.messages), res.has_earlier);
         }
+        // Synchronously confirm active optimistic turn BEFORE React 18 deferred updater
+        // and without unconditionally wiping `sendErrorByThread` on polls with no optimistic bubble.
+        const incomingConfirmed = res.messages.filter(
+          (m) => !isLocalPlaceholderMessageId(m.id),
+        );
+        if (incomingConfirmed.length > 0) {
+          confirmOptimisticIfMatched(thread.id, incomingConfirmed);
+        }
+        if (
+          res.reset &&
+          !needsFullHistory &&
+          currentMsgs.some((m) => !isLocalPlaceholderMessageId(m.id))
+        ) {
+          setContextResetNoticeByThread((prev) =>
+            prev[thread.id]
+              ? prev
+              : { ...prev, [thread.id]: formatContextResetNotice() },
+          );
+        }
+        // Seed unresolved structured questions from fetched transcript if projected.
+        const transcriptQuestions = extractPendingStructuredQuestionsFromTranscript(
+          res.messages,
+          Date.now(),
+        );
+        if (transcriptQuestions.length > 0) {
+          setPendingStructuredQuestionsByThread((prev) => {
+            const cur = prev[thread.id] ?? [];
+            const byId = new Map(cur.map((q) => [q.requestId, q]));
+            let changed = false;
+            for (const q of transcriptQuestions) {
+              if (!byId.has(q.requestId)) {
+                byId.set(q.requestId, q);
+                changed = true;
+              }
+            }
+            return changed ? { ...prev, [thread.id]: Array.from(byId.values()) } : prev;
+          });
+        }
         if (res.messages.length > 0 || res.reset) {
           setTranscriptsByThread((prev) => {
             const existing = prev[thread.id] ?? [];
@@ -2126,23 +2772,6 @@ export function usePrecisionTranscripts({
                 lastTailChangeAtRef.current[thread.id] = Date.now();
               }
               transcriptTailRef.current[thread.id] = lastConfirmed.id;
-            }
-            if (lastConfirmed && !hasOptimistic) {
-              persistOptimisticTurn(thread.id, null);
-              const timer = unconfirmedTimersRef.current[thread.id];
-              if (timer !== undefined) {
-                window.clearTimeout(timer);
-                delete unconfirmedTimersRef.current[thread.id];
-              }
-              setSendErrorByThread((errPrev) =>
-                errPrev[thread.id] ? { ...errPrev, [thread.id]: null } : errPrev,
-              );
-              setUnconfirmedTextByThread((prev) => {
-                if (!(thread.id in prev)) return prev;
-                const next = { ...prev };
-                delete next[thread.id];
-                return next;
-              });
             }
             if (lastConfirmed && lastConfirmed.role === "agent" && !hasOptimistic) {
               setPendingTurnSinceByThread((p) => {
@@ -2211,6 +2840,16 @@ export function usePrecisionTranscripts({
           }
         }
 
+        const isStructured = isStructuredSessionThread({
+          threadId: thread.id,
+          agentSessions: hubSnapshotRef.current?.agent_sessions,
+          hubBots: hubBotsRef.current,
+        });
+        const snapshotStructuredStatus =
+          hubSnapshotRef.current?.agent_sessions?.find(
+            (s) => s.id === thread.id,
+          )?.status ?? null;
+
         if (sessionView) {
           const canRewind = Boolean(sessionView.can_rewind);
           setCanRewindByThread((prev) =>
@@ -2218,44 +2857,61 @@ export function usePrecisionTranscripts({
               ? prev
               : { ...prev, [thread.id]: canRewind },
           );
-          if (
-            isStructuredSessionThread({
-              threadId: thread.id,
-              agentSessions: hubSnapshotRef.current?.agent_sessions,
-              hubBots: hubBotsRef.current,
-            }) &&
-            sessionView.activity === "idle"
-          ) {
-            const now = Date.now();
+          if (isStructured) {
+            let reconciledStatus: AgentSessionStatus | null = null;
             setStructuredStatusByThread((prev) => {
-              const cur = prev[thread.id];
-              if (cur?.status === "idle") return prev;
-              // Don't clobber a brand-new WS working transition from the last 1.5s.
-              if (cur && now - cur.updatedAtMs < 1_500) return prev;
-              return { ...prev, [thread.id]: { status: "idle", updatedAtMs: now } };
+              const cur = prev[thread.id] ?? null;
+              const nextEntry = reconcileStructuredStatusFromSessionView({
+                current: cur,
+                snapshotStatus: snapshotStructuredStatus,
+                activity: sessionView.activity,
+                requestStartedAtMs,
+              });
+              reconciledStatus = nextEntry?.status ?? null;
+              if (!nextEntry || nextEntry === cur) return prev;
+              return { ...prev, [thread.id]: nextEntry };
             });
-            setPendingTurnSinceByThread((p) => {
-              const since = p[thread.id];
-              if (since === undefined || now - since < 3500) return p;
-              const next = { ...p };
-              delete next[thread.id];
-              return next;
-            });
+            const effectiveAfterView =
+              reconciledStatus ??
+              reconcileStructuredStatusFromSessionView({
+                current: structuredStatusByThreadRef.current[thread.id] ?? null,
+                snapshotStatus: snapshotStructuredStatus,
+                activity: sessionView.activity,
+                requestStartedAtMs,
+              })?.status ??
+              null;
+            if (effectiveAfterView === "idle") {
+              sweepLiveToolsForThread(thread.id);
+              setPendingTurnSinceByThread((p) => {
+                const since = p[thread.id];
+                if (since === undefined || since >= requestStartedAtMs) return p;
+                const next = { ...p };
+                delete next[thread.id];
+                return next;
+              });
+            } else if (
+              effectiveAfterView === "asked" &&
+              (pendingStructuredQuestionsRef.current[thread.id]?.length ?? 0) === 0
+            ) {
+              seedPendingQuestionsFromEvents(targetMachineId, thread.id);
+            }
           }
           const liveRun = sessionView.active_run ?? null;
-          const currentSnap = hubSnapshotRef.current;
-          if (currentSnap && liveRun) {
-            const prevRuns = currentSnap.agent_runs ?? [];
-            const idx = prevRuns.findIndex(
-              (r) => r.id === liveRun.id || r.terminal_id === thread.id,
-            );
-            const nextRuns =
-              idx >= 0
-                ? prevRuns.map((r, i) => (i === idx ? liveRun : r))
-                : [liveRun, ...prevRuns];
-            onHubSnapshot({
-              ...currentSnap,
-              agent_runs: nextRuns,
+          if (liveRun) {
+            onHubSnapshot((prev) => {
+              if (!prev) return prev;
+              const prevRuns = prev.agent_runs ?? [];
+              const idx = prevRuns.findIndex(
+                (r) => r.id === liveRun.id || r.terminal_id === thread.id,
+              );
+              const nextRuns =
+                idx >= 0
+                  ? prevRuns.map((r, i) => (i === idx ? liveRun : r))
+                  : [liveRun, ...prevRuns];
+              return {
+                ...prev,
+                agent_runs: nextRuns,
+              };
             });
           }
           if (
@@ -2265,7 +2921,7 @@ export function usePrecisionTranscripts({
           ) {
             setPendingTurnSinceByThread((p) => {
               const since = p[thread.id];
-              if (since === undefined || Date.now() - since < 3500) return p;
+              if (since === undefined || since >= requestStartedAtMs) return p;
               const next = { ...p };
               delete next[thread.id];
               return next;
@@ -2295,6 +2951,14 @@ export function usePrecisionTranscripts({
           return;
         }
 
+        if (
+          isStructured &&
+          snapshotStructuredStatus === "asked" &&
+          (pendingStructuredQuestionsRef.current[thread.id]?.length ?? 0) === 0
+        ) {
+          seedPendingQuestionsFromEvents(targetMachineId, thread.id);
+        }
+
         const [freshSnap, queueSnap] = await Promise.all([
           getBootstrap(getDeviceId()).catch(() => null),
           getTerminalPromptQueue(thread.id, opts?.signal).catch(() => null),
@@ -2312,7 +2976,7 @@ export function usePrecisionTranscripts({
           ) {
             setPendingTurnSinceByThread((p) => {
               const since = p[thread.id];
-              if (since === undefined || Date.now() - since < 3500) return p;
+              if (since === undefined || since >= requestStartedAtMs) return p;
               const next = { ...p };
               delete next[thread.id];
               return next;
@@ -2357,7 +3021,16 @@ export function usePrecisionTranscripts({
         }
       }
     },
-    [onHubSnapshot],
+    [
+      confirmOptimisticIfMatched,
+      formatContextResetNotice,
+      noteHistoryStart,
+      onHubSnapshot,
+      roomFor,
+      seedPendingQuestionsFromEvents,
+      setThreadReconciling,
+      sweepLiveToolsForThread,
+    ],
   );
 
   const hasHubSnapshot = Boolean(hubSnapshot);
@@ -2535,10 +3208,13 @@ export function usePrecisionTranscripts({
   const lastActiveMsg = activeThreadMsgs[activeThreadMsgs.length - 1];
 
   const activeStructuredStatus = activeThread?.id
-    ? (structuredStatusByThread[activeThread.id]?.status ??
-      hubSnapshot?.agent_sessions?.find((s) => s.id === activeThread.id)
-        ?.status ??
-      null)
+    ? resolveEffectiveStructuredStatus({
+        liveEntry: structuredStatusByThread[activeThread.id],
+        snapshotStatus:
+          hubSnapshot?.agent_sessions?.find((s) => s.id === activeThread.id)
+            ?.status ?? null,
+        hubSnapshotFetchedAtMs: effectiveHubSnapshotFetchedAtMs,
+      })
     : null;
 
   const isActiveTurnInFlight = Boolean(
@@ -2603,12 +3279,118 @@ export function usePrecisionTranscripts({
     odkQueryClient,
   );
 
-  // When WS reconnects (e.g. after OTA reload or sleep/wake), invalidate the active
-  // transcript query once so any missed messages are fetched cleanly.
+  // Swarm deadline expiry tick: schedule a single exact timeout for the earliest
+  // working Swarm member expiry so stale Swarm helpers stop spinning automatically.
+  useEffect(() => {
+    const earliest = getEarliestSwarmExpiryDeadlineMs(
+      swarmMembersByThread,
+      swarmUpdatedAtByThread,
+    );
+    if (earliest === null || typeof window === "undefined") return;
+    const delayMs = Math.max(100, earliest - Date.now() + 50);
+    const timer = window.setTimeout(() => {
+      setSwarmExpiryTick((t) => t + 1);
+    }, delayMs);
+    return () => window.clearTimeout(timer);
+  }, [swarmExpiryTick, swarmMembersByThread, swarmUpdatedAtByThread]);
+
+  // Monitor `hubSnapshot.agent_sessions` updates to:
+  // 1. Detect fresh reconstructed provider sessions (`acp_session_id` change).
+  // 2. Sweep orphaned `live-tool-*` placeholders & clear pending questions on terminal states.
+  // 3. Clear `reconcilingByThread` once a fresh snapshot arrives.
+  useEffect(() => {
+    const sessions = hubSnapshot?.agent_sessions;
+    if (!sessions) return;
+    for (const session of sessions) {
+      const sid = session.id;
+      if (!sid) continue;
+      setThreadReconciling(sid, false);
+      const nextAcp =
+        typeof session.acp_session_id === "string"
+          ? session.acp_session_id.trim()
+          : "";
+      if (nextAcp) {
+        const prevAcp = lastAcpSessionIdByThreadRef.current[sid];
+        if (prevAcp && prevAcp !== nextAcp) {
+          setContextResetNoticeByThread((prev) =>
+            prev[sid] ? prev : { ...prev, [sid]: formatContextResetNotice() },
+          );
+        }
+        lastAcpSessionIdByThreadRef.current[sid] = nextAcp;
+      }
+      if (
+        session.status === "idle" ||
+        session.status === "error" ||
+        session.status === "disconnected"
+      ) {
+        sweepLiveToolsForThread(sid);
+      }
+      if (session.status === "error" || session.status === "disconnected") {
+        setPendingStructuredQuestionsByThread((prev) => {
+          const cur = prev[sid];
+          if (!cur || cur.length === 0) return prev;
+          const next = { ...prev };
+          delete next[sid];
+          return next;
+        });
+      } else if (
+        session.status === "asked" &&
+        (pendingStructuredQuestionsRef.current[sid]?.length ?? 0) === 0 &&
+        session.machine_id
+      ) {
+        seedPendingQuestionsFromEvents(session.machine_id, sid);
+      }
+    }
+  }, [
+    formatContextResetNotice,
+    hubSnapshot?.agent_sessions,
+    seedPendingQuestionsFromEvents,
+    setThreadReconciling,
+    sweepLiveToolsForThread,
+  ]);
+
+  const markReconcilingForResync = useCallback(() => {
+    setStructuredStatusByThread({});
+    lastBotEventSeqByThreadRef.current = {};
+    const active = activeThreadRef.current;
+    if (active?.id) {
+      setThreadReconciling(active.id, true);
+    }
+    for (const entry of extraVisibleEntriesRef.current) {
+      if (entry.thread.id) {
+        setThreadReconciling(entry.thread.id, true);
+      }
+    }
+  }, [setThreadReconciling]);
+
+  // When WS connects/reconnects (e.g. after OTA reload or sleep/wake):
+  // - Clear stale `structuredStatusByThread` and `lastBotEventSeqByThreadRef`
+  // - Trigger immediate Hub resync + mark active threads reconciling
+  // - Invalidate active transcript query so any missed messages are fetched cleanly.
   const prevWsOpenGenRef = useRef(wsOpenGen);
   useEffect(() => {
-    if (wsOpenGen === prevWsOpenGenRef.current) return;
+    const visibleThreadIds: string[] = [];
+    if (activeThreadRef.current?.id) {
+      visibleThreadIds.push(activeThreadRef.current.id);
+    }
+    for (const entry of extraVisibleEntriesRef.current) {
+      if (entry.thread.id) visibleThreadIds.push(entry.thread.id);
+    }
+    const plan = computeWsReconnectReset({
+      prevWsOpenGen: prevWsOpenGenRef.current,
+      nextWsOpenGen: wsOpenGen,
+      visibleThreadIds,
+    });
+    if (!plan) return;
     prevWsOpenGenRef.current = wsOpenGen;
+    setStructuredStatusByThread(plan.structuredStatusByThread);
+    lastBotEventSeqByThreadRef.current = plan.lastBotEventSeqByThread;
+    for (const tid of plan.reconcilingThreadIds) {
+      setThreadReconciling(tid, true);
+    }
+    if (plan.shouldResyncHub) {
+      onWsReconnectRef.current?.();
+    }
     if (!activeThread?.id || !resolvedActiveMachineId) return;
     void odkQueryClient.invalidateQueries({
       queryKey: odkQueryKeys.transcript(
@@ -2616,7 +3398,7 @@ export function usePrecisionTranscripts({
         activeThread.id,
       ),
     });
-  }, [activeThread?.id, resolvedActiveMachineId, wsOpenGen]);
+  }, [activeThread?.id, resolvedActiveMachineId, setThreadReconciling, wsOpenGen]);
 
   // Lightweight background tail poller (limit=6) for actively working non-active
   // threads so sidebar rows show real live tool calls & progress instead of a generic fallback.
@@ -2740,23 +3522,32 @@ export function usePrecisionTranscripts({
         interruptedAtByThread,
         answeredQuestions,
         hubSnapshot,
+        hubSnapshotFetchedAtMs: effectiveHubSnapshotFetchedAtMs,
         botSleepState,
         structuredStatusByThread,
+        swarmMembersByThread,
+        swarmUpdatedAtByThread,
+        pendingStructuredQuestionsByThread,
         isZh,
       });
     },
     [
       answeredQuestions,
       backgroundTailByThread,
+      effectiveHubSnapshotFetchedAtMs,
       hubBots,
       hubSnapshot,
       interruptedAtByThread,
       isZh,
+      pendingStructuredQuestionsByThread,
       pendingTurnSinceByThread,
       sendErrorByThread,
       sendingByThread,
       stoppingByThread,
       structuredStatusByThread,
+      swarmExpiryTick,
+      swarmMembersByThread,
+      swarmUpdatedAtByThread,
       transcriptsByThread,
       unconfirmedTextByThread,
     ],
@@ -2780,6 +3571,22 @@ export function usePrecisionTranscripts({
         if (!session?.id) return;
         const sessionId = session.id;
         const nextStatus = session.status as AgentSessionStatus;
+        setThreadReconciling(sessionId, false);
+        const nextAcp =
+          typeof session.acp_session_id === "string"
+            ? session.acp_session_id.trim()
+            : "";
+        if (nextAcp) {
+          const prevAcp = lastAcpSessionIdByThreadRef.current[sessionId];
+          if (prevAcp && prevAcp !== nextAcp) {
+            setContextResetNoticeByThread((prev) =>
+              prev[sessionId]
+                ? prev
+                : { ...prev, [sessionId]: formatContextResetNotice() },
+            );
+          }
+          lastAcpSessionIdByThreadRef.current[sessionId] = nextAcp;
+        }
         setStructuredStatusByThread((prev) => {
           const cur = prev[sessionId];
           if (cur?.status === nextStatus && now - cur.updatedAtMs < 500) {
@@ -2803,6 +3610,34 @@ export function usePrecisionTranscripts({
         }
         if (
           nextStatus === "idle" ||
+          nextStatus === "error" ||
+          nextStatus === "disconnected"
+        ) {
+          sweepLiveToolsForThread(sessionId);
+        }
+        if (nextStatus === "error" || nextStatus === "disconnected") {
+          setPendingStructuredQuestionsByThread((prev) => {
+            const cur = prev[sessionId];
+            if (!cur || cur.length === 0) return prev;
+            const reduced = reducePendingStructuredQuestionsForStatus(
+              cur,
+              nextStatus,
+            );
+            if (reduced === cur) return prev;
+            const next = { ...prev };
+            if (reduced.length === 0) delete next[sessionId];
+            else next[sessionId] = reduced;
+            return next;
+          });
+        } else if (
+          nextStatus === "asked" &&
+          (pendingStructuredQuestionsRef.current[sessionId]?.length ?? 0) === 0 &&
+          session.machine_id
+        ) {
+          seedPendingQuestionsFromEvents(session.machine_id, sessionId);
+        }
+        if (
+          nextStatus === "idle" ||
           nextStatus === "asked" ||
           nextStatus === "error" ||
           nextStatus === "disconnected"
@@ -2813,25 +3648,10 @@ export function usePrecisionTranscripts({
             delete next[sessionId];
             return next;
           });
-          const timer = unconfirmedTimersRef.current[sessionId];
-          if (timer !== undefined) {
-            window.clearTimeout(timer);
-            delete unconfirmedTimersRef.current[sessionId];
-          }
+          clearUnconfirmedWatchdog(sessionId);
         }
-        const snap = hubSnapshotRef.current;
-        if (snap) {
-          const prevSessions = snap.agent_sessions ?? [];
-          const idx = prevSessions.findIndex((s) => s.id === sessionId);
-          const nextSession = session as unknown as AgentSessionInfo;
-          const nextSessions =
-            idx >= 0
-              ? prevSessions.map((s, i) =>
-                  i === idx ? { ...s, ...nextSession } : s,
-                )
-              : [...prevSessions, nextSession];
-          onHubSnapshot({ ...snap, agent_sessions: nextSessions });
-        }
+        // `PrecisionLiveBridge` owns merging `agent_session_created/updated` into
+        // `hubSnapshot.agent_sessions` via a functional updater — do not duplicate it here.
         return;
       }
 
@@ -2839,7 +3659,16 @@ export function usePrecisionTranscripts({
         const sessionId = ev.session_id;
         if (!sessionId) return;
         delete lastBotEventSeqByThreadRef.current[sessionId];
+        delete lastAcpSessionIdByThreadRef.current[sessionId];
+        setThreadReconciling(sessionId, false);
+        sweepLiveToolsForThread(sessionId);
         setStructuredStatusByThread((prev) => {
+          if (!(sessionId in prev)) return prev;
+          const next = { ...prev };
+          delete next[sessionId];
+          return next;
+        });
+        setPendingStructuredQuestionsByThread((prev) => {
           if (!(sessionId in prev)) return prev;
           const next = { ...prev };
           delete next[sessionId];
@@ -2862,6 +3691,20 @@ export function usePrecisionTranscripts({
         if (ev.seq <= prevSeq) return;
         lastBotEventSeqByThreadRef.current[sessionId] = ev.seq;
       }
+
+      setThreadReconciling(sessionId, false);
+
+      // Always maintain pending structured questions regardless of whether the
+      // thread is currently active in the main pane so switching threads shows them immediately.
+      setPendingStructuredQuestionsByThread((prev) => {
+        const cur = prev[sessionId] ?? [];
+        const reduced = reducePendingStructuredQuestions(cur, ev.event, now);
+        if (reduced === cur) return prev;
+        const next = { ...prev };
+        if (reduced.length === 0) delete next[sessionId];
+        else next[sessionId] = reduced;
+        return next;
+      });
 
       const active = activeThreadRef.current;
       const extraMatch = extraVisibleEntriesRef.current.find(
@@ -2887,6 +3730,12 @@ export function usePrecisionTranscripts({
               : { ...prev, [sessionId]: { status: implied, updatedAtMs: now } },
           );
         }
+        if (quick.contextResetNotice) {
+          setContextResetNoticeByThread((prev) => ({
+            ...prev,
+            [sessionId]: formatContextResetNotice(quick.contextResetNotice),
+          }));
+        }
         return;
       }
 
@@ -2903,6 +3752,7 @@ export function usePrecisionTranscripts({
       let impliedStatus: AgentSessionStatus | undefined;
       let confirmedOptimistic = false;
       let errorMessage: string | undefined;
+      let contextResetNotice: string | undefined;
 
       setTranscriptsByThread((prev) => {
         const existing = prev[sessionId] ?? [];
@@ -2917,6 +3767,7 @@ export function usePrecisionTranscripts({
         impliedStatus = reduced.impliedStatus;
         confirmedOptimistic = Boolean(reduced.confirmedOptimistic);
         errorMessage = reduced.errorMessage;
+        contextResetNotice = reduced.contextResetNotice;
         if (!reduced.changed) return prev;
         lastTailChangeAtRef.current[sessionId] = now;
         return { ...prev, [sessionId]: reduced.messages };
@@ -2949,14 +3800,12 @@ export function usePrecisionTranscripts({
       confirmedOptimistic =
         confirmedOptimistic || Boolean(directProbe.confirmedOptimistic);
       errorMessage = errorMessage ?? directProbe.errorMessage;
+      contextResetNotice = contextResetNotice ?? directProbe.contextResetNotice;
 
       if (confirmedOptimistic) {
+        delete getActiveOptimisticMap()[sessionId];
+        clearUnconfirmedWatchdog(sessionId);
         persistOptimisticTurn(sessionId, null);
-        const timer = unconfirmedTimersRef.current[sessionId];
-        if (timer !== undefined) {
-          window.clearTimeout(timer);
-          delete unconfirmedTimersRef.current[sessionId];
-        }
         setSendErrorByThread((errPrev) =>
           errPrev[sessionId] ? { ...errPrev, [sessionId]: null } : errPrev,
         );
@@ -2966,6 +3815,13 @@ export function usePrecisionTranscripts({
           delete next[sessionId];
           return next;
         });
+      }
+
+      if (contextResetNotice) {
+        setContextResetNoticeByThread((prev) => ({
+          ...prev,
+          [sessionId]: formatContextResetNotice(contextResetNotice),
+        }));
       }
 
       if (impliedStatus) {
@@ -3035,7 +3891,16 @@ export function usePrecisionTranscripts({
         }
       }
     },
-    [findBotMachineIdForThread, onHubSnapshot, pollActiveTranscript, roomFor],
+    [
+      clearUnconfirmedWatchdog,
+      findBotMachineIdForThread,
+      formatContextResetNotice,
+      pollActiveTranscript,
+      roomFor,
+      seedPendingQuestionsFromEvents,
+      setThreadReconciling,
+      sweepLiveToolsForThread,
+    ],
   );
 
   useEffect(() => {
@@ -3069,7 +3934,7 @@ export function usePrecisionTranscripts({
       const activity = resolveThreadAgentActivity(targetThread);
       const runsAtSend = hubSnapshotRef.current?.agent_runs;
       const hasAnyMessages =
-        (transcriptsByThread[targetThread.id]?.length ?? 0) > 0;
+        (transcriptsByThreadRef.current[targetThread.id]?.length ?? 0) > 0;
       const shouldQueue =
         activity.busy &&
         !activity.sending &&
@@ -3113,6 +3978,7 @@ export function usePrecisionTranscripts({
         const preview = appendOptimisticUserMessage(existingNow, optMsg);
         if (preview.appended) {
           appendedOptimistic = true;
+          getActiveOptimisticMap()[targetThread.id] = optMsg;
           persistOptimisticTurn(targetThread.id, {
             id: optimisticId,
             text: trimmedSent,
@@ -3136,6 +4002,10 @@ export function usePrecisionTranscripts({
       const rollbackOptimisticSend = () => {
         if (appendedOptimistic) {
           appendedOptimistic = false;
+          if (getActiveOptimisticMap()[targetThread.id]?.id === optimisticId) {
+            delete getActiveOptimisticMap()[targetThread.id];
+          }
+          clearUnconfirmedWatchdog(targetThread.id);
           setTranscriptsByThread((prev) => {
             const cur = prev[targetThread.id];
             if (!cur) return prev;
@@ -3280,14 +4150,24 @@ export function usePrecisionTranscripts({
         const optId = optimisticId;
         unconfirmedTimersRef.current[targetThread.id] = window.setTimeout(() => {
           delete unconfirmedTimersRef.current[targetThread.id];
+          // Synchronous guard: if the optimistic turn was already confirmed or
+          // cancelled via Stop before React flushed state, do NOT fire the watchdog.
+          if (getActiveOptimisticMap()[targetThread.id]?.id !== optId) {
+            return;
+          }
           const currentMsgs = transcriptsByThreadRef.current[targetThread.id] ?? [];
           const stillUnconfirmed = currentMsgs.some((m) => m.id === optId);
+          const effectiveStatus = resolveEffectiveStructuredStatus({
+            liveEntry: structuredStatusByThreadRef.current[targetThread.id],
+            snapshotStatus:
+              hubSnapshotRef.current?.agent_sessions?.find(
+                (s) => s.id === targetThread.id,
+              )?.status ?? null,
+            hubSnapshotFetchedAtMs: effectiveHubSnapshotFetchedAtMsRef.current,
+          });
           const structuredActive =
             isStructuredSession &&
-            (structuredStatusByThreadRef.current[targetThread.id]?.status ===
-              "working" ||
-              structuredStatusByThreadRef.current[targetThread.id]?.status ===
-                "starting");
+            (effectiveStatus === "working" || effectiveStatus === "starting");
           const received =
             structuredActive ||
             runVouchesForSentMessage({
@@ -3297,6 +4177,7 @@ export function usePrecisionTranscripts({
               runsNow: hubSnapshotRef.current?.agent_runs,
             });
           if (stillUnconfirmed && !received) {
+            delete getActiveOptimisticMap()[targetThread.id];
             setPendingTurnSinceByThread((prev) => {
               if (!(targetThread.id in prev)) return prev;
               const next = { ...prev };
@@ -3345,12 +4226,45 @@ export function usePrecisionTranscripts({
       }
     },
     [
+      clearUnconfirmedWatchdog,
       findBotMachineIdForThread,
       pendingTurnSinceByThread,
       pollActiveTranscript,
       resolveThreadAgentActivity,
-      transcriptsByThread,
     ],
+  );
+
+  const ingestTerminalQueueUpdate = useCallback(
+    (snapshot: Pick<TerminalQueueSnapshot, "terminal_id" | "paused" | "items">) => {
+      const tid = snapshot.terminal_id;
+      if (!tid) return;
+      const nextPaused = Boolean(snapshot.paused);
+      setQueuePausedByThread((prev) =>
+        Boolean(prev[tid]) === nextPaused ? prev : { ...prev, [tid]: nextPaused },
+      );
+      const pendingItems = (snapshot.items ?? []).filter(
+        (item) => item.status === "queued",
+      );
+      setQueuedByThread((prev) => {
+        const cur = prev[tid] ?? [];
+        if (
+          cur.length === pendingItems.length &&
+          cur.every(
+            (item, idx) =>
+              item.id === pendingItems[idx]?.id &&
+              item.body === pendingItems[idx]?.body &&
+              item.status === pendingItems[idx]?.status,
+          )
+        ) {
+          return prev;
+        }
+        return {
+          ...prev,
+          [tid]: pendingItems,
+        };
+      });
+    },
+    [],
   );
 
   // Auto-drain queued prompts for CLI agents without Hub agent_run completion hooks (e.g. agy)
@@ -3365,6 +4279,11 @@ export function usePrecisionTranscripts({
     hubBots,
     activeThread?.id,
   );
+  const activeIsStructuredSession = isStructuredSessionThread({
+    threadId: activeThread?.id,
+    agentSessions: hubSnapshot?.agent_sessions,
+    hubBots,
+  });
 
   useEffect(() => {
     const head = activeQueued[0];
@@ -3376,6 +4295,7 @@ export function usePrecisionTranscripts({
         paused: activeQueuePaused,
         botSleepState: activeBotSleepState,
         headIsWakeQueued: Boolean(head && wakeQueuedItemIdsRef.current.has(head.id)),
+        isStructuredSession: activeIsStructuredSession,
       }) ||
       !activeThread ||
       !head
@@ -3402,9 +4322,8 @@ export function usePrecisionTranscripts({
           return;
         }
       }
-      // Guard against stale queue entries whose exact text was already confirmed
-      // in the agent's transcript recently (never counting local optimistic bubbles).
-      const recentMsgs = transcriptsByThread[activeThread.id] ?? [];
+      // Read live ref (never stale React closure) after awaiting Hub removal.
+      const recentMsgs = transcriptsByThreadRef.current[activeThread.id] ?? [];
       if (hasConfirmedRecentUserPrompt(recentMsgs, head.body, Date.now())) {
         return;
       }
@@ -3413,13 +4332,14 @@ export function usePrecisionTranscripts({
         forceSteer: true,
       });
       if (!ok) {
+        // Pause queue locally on failure to stop infinite pop->fail->re-enqueue loops.
+        setQueuePausedByThread((prev) => ({
+          ...prev,
+          [activeThread.id]: true,
+        }));
         // Re-enqueue so a transient Hub/relay failure during auto-drain never silently drops the message.
         try {
           const snap = await enqueueTerminalPrompt(activeThread.id, head.body);
-          setQueuePausedByThread((prev) => ({
-            ...prev,
-            [activeThread.id]: Boolean(snap?.paused),
-          }));
           setQueuedByThread((prev) => ({
             ...prev,
             [activeThread.id]: (snap.items ?? []).filter(
@@ -3427,18 +4347,18 @@ export function usePrecisionTranscripts({
             ),
           }));
         } catch {
-          // Error is already surfaced via sendErrorByThread
+          // Error is already surfaced via sendErrorByThread; queue remains paused.
         }
       }
     })();
   }, [
     activeAgentActivity.busy,
     activeBotSleepState,
+    activeIsStructuredSession,
     activeQueuePaused,
     activeQueued,
     activeThread,
     sendPromptToLiveTerminal,
-    transcriptsByThread,
   ]);
 
   const steerQueuedItem = useCallback(
@@ -3476,6 +4396,11 @@ export function usePrecisionTranscripts({
 
   const interruptThread = useCallback(
     async (thread: LocalAgentTaskRecord) => {
+      // Clear any armed 15s optimistic watchdog immediately so Stop never
+      // triggers a stale "Message may not have reached the terminal" error later.
+      delete getActiveOptimisticMap()[thread.id];
+      clearUnconfirmedWatchdog(thread.id);
+      persistOptimisticTurn(thread.id, null);
       // Keep the Stop button + inline pill visibly in "Stopping…" state while
       // the Esc / cancel signal is actively delivered over WS.
       setStoppingByThread((prev) => ({ ...prev, [thread.id]: true }));
@@ -3487,18 +4412,27 @@ export function usePrecisionTranscripts({
       });
 
       const deviceId = getDeviceId();
-      const liveTerm = (hubSnapshot?.terminals ?? []).find(
-        (t) => t.id === thread.id,
+      const snap = hubSnapshotRef.current;
+      const liveTerm = (snap?.terminals ?? []).find((t) => t.id === thread.id);
+      const liveSession = (snap?.agent_sessions ?? []).find(
+        (s) => s.id === thread.id,
       );
-      const machineId = thread.machineId || liveTerm?.machine_id || "";
+      const machineId =
+        thread.machineId ||
+        liveTerm?.machine_id ||
+        liveSession?.machine_id ||
+        findBotMachineIdForThread(hubBotsRef.current, thread.id) ||
+        "";
 
       if (machineId) {
-        // 1. If this thread is a structured agent_session, acquire the control lease
-        //    and cancel directly via the structured cancel API — do NOT spend 4s opening
-        //    a PTY WebSocket that does not exist for structured sessions.
-        const isAgentSession = (hubSnapshot?.agent_sessions ?? []).some(
-          (s) => s.id === thread.id,
-        );
+        // 1. If this thread is a structured agent_session (or structured Bot session),
+        //    acquire the control lease and cancel directly via the structured cancel API —
+        //    do NOT spend 4s opening a PTY WebSocket that does not exist for structured sessions.
+        const isAgentSession = isStructuredSessionThread({
+          threadId: thread.id,
+          agentSessions: snap?.agent_sessions,
+          hubBots: hubBotsRef.current,
+        });
         if (isAgentSession) {
           try {
             await requestControl(machineId, deviceId).catch(() => {});
@@ -3586,7 +4520,88 @@ export function usePrecisionTranscripts({
         void pollActiveTranscript(thread, { initial: false });
       }, 1300);
     },
-    [hubSnapshot?.agent_sessions, pollActiveTranscript],
+    [
+      clearUnconfirmedWatchdog,
+      findBotMachineIdForThread,
+      pollActiveTranscript,
+    ],
+  );
+
+  const answerStructuredQuestion = useCallback(
+    async (
+      threadId: string,
+      requestId: string,
+      optionId?: string,
+      text?: string,
+    ): Promise<void> => {
+      const cleanThreadId = threadId.trim();
+      const cleanRequestId = requestId.trim();
+      if (!cleanThreadId || !cleanRequestId) return;
+      const snap = hubSnapshotRef.current;
+      const active = activeThreadRef.current;
+      const extraMatch = extraVisibleEntriesRef.current.find(
+        (e) => e.thread.id === cleanThreadId,
+      );
+      const machineId =
+        snap?.agent_sessions?.find((s) => s.id === cleanThreadId)?.machine_id ||
+        findBotMachineIdForThread(hubBotsRef.current, cleanThreadId) ||
+        (active?.id === cleanThreadId ? active.machineId : "") ||
+        extraMatch?.machineId ||
+        "";
+      if (!machineId) {
+        throw new Error(
+          isZhRef.current
+            ? "未找到该会话所属电脑，无法提交回复"
+            : "Could not resolve machine for this session",
+        );
+      }
+      const deviceId = getDeviceId() || undefined;
+      const payload = {
+        request_id: cleanRequestId,
+        ...(optionId !== undefined ? { option_id: optionId } : {}),
+        ...(text !== undefined ? { text } : {}),
+        ...(deviceId ? { device_id: deviceId } : {}),
+      };
+      if (deviceId) {
+        await requestControl(machineId, deviceId).catch(() => {});
+      }
+      try {
+        await answerBotSession(machineId, cleanThreadId, payload);
+      } catch (err) {
+        const kind = classifySteerError(err);
+        if (kind === "control_conflict" && deviceId) {
+          await requestControl(machineId, deviceId);
+          await answerBotSession(machineId, cleanThreadId, payload);
+        } else {
+          throw err;
+        }
+      }
+      setPendingStructuredQuestionsByThread((prev) => {
+        const cur = prev[cleanThreadId];
+        if (!cur || cur.length === 0) return prev;
+        const remaining = cur.filter((q) => q.requestId !== cleanRequestId);
+        if (remaining.length === cur.length) return prev;
+        const next = { ...prev };
+        if (remaining.length === 0) delete next[cleanThreadId];
+        else next[cleanThreadId] = remaining;
+        return next;
+      });
+      setStructuredStatusByThread((prev) => ({
+        ...prev,
+        [cleanThreadId]: { status: "working", updatedAtMs: Date.now() },
+      }));
+      const pollTarget =
+        active?.id === cleanThreadId ? active : extraMatch?.thread ?? null;
+      if (pollTarget) {
+        window.setTimeout(() => {
+          void pollActiveTranscript(pollTarget, {
+            initial: false,
+            machineIdOverride: machineId,
+          });
+        }, 450);
+      }
+    },
+    [findBotMachineIdForThread, pollActiveTranscript],
   );
 
   const sendRawTerminalKeystrokes = useCallback(
@@ -3862,6 +4877,7 @@ export function usePrecisionTranscripts({
         ) {
           return prev;
         }
+        getActiveOptimisticMap()[threadId] = optimisticMsg;
         persistOptimisticTurn(threadId, {
           id: optimisticMsg.id,
           text: trimmed,
@@ -3967,6 +4983,28 @@ export function usePrecisionTranscripts({
       delete next[threadId];
       return next;
     });
+    setSwarmUpdatedAtByThread((prev) => {
+      if (!(threadId in prev)) return prev;
+      const next = { ...prev };
+      delete next[threadId];
+      return next;
+    });
+    setPendingStructuredQuestionsByThread((prev) => {
+      if (!(threadId in prev)) return prev;
+      const next = { ...prev };
+      delete next[threadId];
+      return next;
+    });
+    setThreadReconciling(threadId, false);
+    setContextResetNoticeByThread((prev) => {
+      if (!(threadId in prev)) return prev;
+      const next = { ...prev };
+      delete next[threadId];
+      return next;
+    });
+    delete lastAcpSessionIdByThreadRef.current[threadId];
+    delete getActiveOptimisticMap()[threadId];
+    clearUnconfirmedWatchdog(threadId);
     setSwarmOverviewByThread((prev) => {
       if (!(threadId in prev)) return prev;
       const next = { ...prev };
@@ -4036,7 +5074,7 @@ export function usePrecisionTranscripts({
         q.queryKey[1] === "transcript" &&
         q.queryKey[3] === threadId,
     });
-  }, []);
+  }, [clearUnconfirmedWatchdog, setThreadReconciling]);
 
   // Automatically clear stale cached model/usage & pending-turn spinner when an
   // existing thread switches engines (e.g. Claude -> Codex via CLI or another tab).
@@ -4145,7 +5183,16 @@ export function usePrecisionTranscripts({
     interruptedAtByThread,
     usageByThread,
     swarmMembersByThread,
+    swarmUpdatedAtByThread,
+    swarmExpiryTick,
     swarmOverviewByThread,
+    structuredStatusByThread,
+    pendingStructuredQuestionsByThread,
+    answerStructuredQuestion,
+    reconcilingByThread,
+    contextResetNoticeByThread,
+    dismissContextResetNotice,
+    markReconcilingForResync,
     answeredQuestions,
     answeredQuestionAt,
     questionErrorByMsgId,
@@ -4167,5 +5214,6 @@ export function usePrecisionTranscripts({
     seedOptimisticTurn,
     clearThreadTranscript,
     ingestTranscriptDelta,
+    ingestTerminalQueueUpdate,
   };
 }

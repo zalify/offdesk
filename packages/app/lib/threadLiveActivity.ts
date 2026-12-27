@@ -1,12 +1,16 @@
 import type {
   AgentRunInfo,
+  AgentSessionStatus,
   BrowserStateSnapshot,
   LocalAgentTaskRecord,
   TerminalInfo,
 } from "@offdesk/shared";
 import { stripOaiMemCitations } from "./precisionChatMarkdown";
 import { extractLatestPlanSteps } from "./planSteps";
-import type { TerminalTranscriptMessage } from "./terminalTranscriptApi";
+import type {
+  SwarmMemberInfo,
+  TerminalTranscriptMessage,
+} from "./terminalTranscriptApi";
 
 export type ThreadLiveActivityState = "working" | "waiting" | "error";
 
@@ -28,8 +32,133 @@ export interface ThreadLiveActivity {
  * transcript turn) before we treat it as stale/idle rather than spinning forever.
  */
 const STALE_WORKING_RUN_MS = 3 * 60_000;
+/** Maximum age of a working Swarm helper before treating it as stale so spinners never get stuck. */
+export const STALE_SWARM_MEMBER_MS = 3 * 60_000;
 const RECENT_IN_TURN_TOOL_MAX_AGE_MS = 30 * 60_000;
 const OLD_TURN_AGENT_GUARD_MS = 5 * 60_000;
+
+export interface StructuredStatusEntry {
+  status: AgentSessionStatus;
+  updatedAtMs: number;
+}
+
+/**
+ * Resolves the effective status for a structured `agent_session`, comparing
+ * `liveEntry.updatedAtMs >= hubSnapshotFetchedAtMs` so stale local WS state
+ * never shadows a fresher `hubSnapshot` fetched after a disconnect/resync.
+ */
+export function resolveEffectiveStructuredStatus(params: {
+  liveEntry?: StructuredStatusEntry | null;
+  snapshotStatus?: AgentSessionStatus | null;
+  hubSnapshotFetchedAtMs?: number | null;
+}): AgentSessionStatus | null {
+  const { liveEntry, snapshotStatus, hubSnapshotFetchedAtMs } = params;
+  if (!liveEntry) return snapshotStatus ?? null;
+  if (
+    snapshotStatus &&
+    typeof hubSnapshotFetchedAtMs === "number" &&
+    Number.isFinite(hubSnapshotFetchedAtMs) &&
+    hubSnapshotFetchedAtMs > 0 &&
+    liveEntry.updatedAtMs < hubSnapshotFetchedAtMs
+  ) {
+    return snapshotStatus;
+  }
+  return liveEntry.status;
+}
+
+/**
+ * Returns Swarm members that are actively working and have not aged past
+ * `maxAgeMs` (default 3 minutes), preventing stale Swarm snapshots from
+ * spinning forever.
+ */
+export function getActiveWorkingSwarmMembers(
+  members: readonly SwarmMemberInfo[] | null | undefined,
+  nowMs: number,
+  opts?: { fallbackUpdatedAtMs?: number | null; maxAgeMs?: number },
+): SwarmMemberInfo[] {
+  if (!members || members.length === 0) return [];
+  const maxAgeMs = opts?.maxAgeMs ?? STALE_SWARM_MEMBER_MS;
+  const fallbackMs =
+    typeof opts?.fallbackUpdatedAtMs === "number" &&
+    Number.isFinite(opts.fallbackUpdatedAtMs) &&
+    opts.fallbackUpdatedAtMs > 0
+      ? opts.fallbackUpdatedAtMs
+      : null;
+  const active: SwarmMemberInfo[] = [];
+  for (const member of members) {
+    if (member.state !== "working") continue;
+    const refMs =
+      typeof member.activity_at_ms === "number" &&
+      Number.isFinite(member.activity_at_ms) &&
+      member.activity_at_ms > 0
+        ? member.activity_at_ms
+        : fallbackMs;
+    if (refMs !== null && nowMs - refMs >= maxAgeMs) {
+      continue;
+    }
+    active.push(member);
+  }
+  return active;
+}
+
+/**
+ * Computes the earliest epoch-ms deadline at which any currently active working
+ * Swarm member will expire, or `null` when no working member has a future
+ * deadline. Used to schedule a single precise timeout instead of polling.
+ */
+export function getEarliestSwarmExpiryDeadlineMs(
+  swarmMembersByThread: Readonly<
+    Record<string, readonly SwarmMemberInfo[] | undefined>
+  >,
+  swarmUpdatedAtByThread?: Readonly<Record<string, number>>,
+  nowMs = Date.now(),
+  maxAgeMs = STALE_SWARM_MEMBER_MS,
+): number | null {
+  let earliest: number | null = null;
+  for (const [tid, members] of Object.entries(swarmMembersByThread)) {
+    if (!members || members.length === 0) continue;
+    const fallbackMs = swarmUpdatedAtByThread?.[tid] ?? null;
+    for (const member of members) {
+      if (member.state !== "working") continue;
+      const refMs =
+        typeof member.activity_at_ms === "number" &&
+        Number.isFinite(member.activity_at_ms) &&
+        member.activity_at_ms > 0
+          ? member.activity_at_ms
+          : typeof fallbackMs === "number" &&
+              Number.isFinite(fallbackMs) &&
+              fallbackMs > 0
+            ? fallbackMs
+            : null;
+      if (refMs === null) continue;
+      const deadline = refMs + maxAgeMs;
+      if (deadline <= nowMs) continue;
+      if (earliest === null || deadline < earliest) {
+        earliest = deadline;
+      }
+    }
+  }
+  return earliest;
+}
+
+function summarizeWorkingSwarm(
+  workingSwarm: readonly SwarmMemberInfo[],
+  isZh: boolean,
+): string {
+  if (workingSwarm.length === 1) {
+    const member = workingSwarm[0];
+    const detail =
+      cleanSingleLine(member.activity) || cleanSingleLine(member.task);
+    if (detail) {
+      const compact = detail.length > 44 ? `${detail.slice(0, 44)}…` : detail;
+      return `${member.name}: ${compact}`;
+    }
+    return isZh ? `${member.name} 正在执行…` : `${member.name} working…`;
+  }
+  return isZh
+    ? `${workingSwarm.length} 个帮手工作中…`
+    : `${workingSwarm.length} helpers working…`;
+}
 
 const GENERIC_TITLES = new Set([
   "claude",
@@ -382,6 +511,14 @@ export interface BuildThreadLiveActivityOptions {
   pendingTurnSinceByThread?: Readonly<Record<string, number>>;
   sendingByThread?: Readonly<Record<string, boolean>>;
   interruptedAtByThread?: Readonly<Record<string, number>>;
+  /** Real-time WS status entries for structured `agent_sessions`, fenced against `hubSnapshotFetchedAtMs`. */
+  structuredStatusByThread?: Readonly<Record<string, StructuredStatusEntry>>;
+  /** Timestamp (epoch ms) when `hubSnapshot.agent_sessions` was last fetched. */
+  hubSnapshotFetchedAtMs?: number | null;
+  /** Observed Swarm workers per thread so active helpers keep sidebar/chat activity alive. */
+  swarmMembersByThread?: Readonly<Record<string, readonly SwarmMemberInfo[]>>;
+  /** Timestamp (epoch ms) when each thread's Swarm member list was last refreshed. */
+  swarmUpdatedAtByThread?: Readonly<Record<string, number>>;
   isZh: boolean;
   nowMs?: number;
 }
@@ -399,6 +536,10 @@ export function buildThreadLiveActivityMap({
   pendingTurnSinceByThread = {},
   sendingByThread = {},
   interruptedAtByThread = {},
+  structuredStatusByThread = {},
+  hubSnapshotFetchedAtMs = null,
+  swarmMembersByThread = {},
+  swarmUpdatedAtByThread = {},
   isZh,
   nowMs = Date.now(),
 }: BuildThreadLiveActivityOptions): Map<string, ThreadLiveActivity> {
@@ -424,6 +565,26 @@ export function buildThreadLiveActivityMap({
     const pendingSince = pendingTurnSinceByThread[id] ?? null;
     const isSending = Boolean(sendingByThread[id]);
     const interruptedAt = interruptedAtByThread[id] ?? null;
+    const effectiveStructuredStatus = resolveEffectiveStructuredStatus({
+      liveEntry: structuredStatusByThread[id],
+      snapshotStatus: agentSession?.status ?? null,
+      hubSnapshotFetchedAtMs,
+    });
+
+    // Terminal structured states (`disconnected`, `error`) take precedence over
+    // stale transcript messages so disconnected/errored sessions never keep a
+    // 60-90s Sidebar spinner or stale question badge alive.
+    if (effectiveStructuredStatus === "disconnected" && !isSending) {
+      continue;
+    }
+    if (effectiveStructuredStatus === "error" && !isSending) {
+      map.set(id, {
+        state: "error",
+        summary: isZh ? "执行异常" : "Session error",
+        startedAtMs: null,
+      });
+      continue;
+    }
 
     const lastMsgAt = typeof lastMsg?.at_ms === "number" ? lastMsg.at_ms : 0;
     const recentlyInterrupted =
@@ -446,7 +607,7 @@ export function buildThreadLiveActivityMap({
       openRequest ||
       termNeedsAttention ||
       run?.status === "waiting" ||
-      agentSession?.status === "asked" ||
+      effectiveStructuredStatus === "asked" ||
       waitingOnQuestionCard
     ) {
       const asks: ThreadLiveActivity["asks"] =
@@ -454,7 +615,7 @@ export function buildThreadLiveActivityMap({
           ? "approval"
           : openRequest?.kind === "question" ||
               waitingOnQuestionCard ||
-              agentSession?.status === "asked"
+              effectiveStructuredStatus === "asked"
             ? "question"
             : "other";
       const prompt = cleanSingleLine(
@@ -501,26 +662,27 @@ export function buildThreadLiveActivityMap({
       continue;
     }
 
-    if (agentSession?.status === "error") {
-      map.set(id, {
-        state: "error",
-        summary: isZh ? "执行异常" : "Session error",
-        startedAtMs: null,
-      });
-      continue;
-    }
-
     if (recentlyInterrupted && !isSending) {
       continue;
     }
 
+    const workingSwarm = getActiveWorkingSwarmMembers(
+      swarmMembersByThread[id],
+      nowMs,
+      { fallbackUpdatedAtMs: swarmUpdatedAtByThread[id] },
+    );
+
     // Structured `agent_sessions` report authoritative turn status directly from
     // Hub/ACP (`working` / `starting` / `idle`). When idle and there is no fresh
-    // optimistic local send pending, do not keep spinning on an older tail line.
+    // optimistic local send or active Swarm worker, do not keep spinning on an older tail line.
     const structuredWorking =
-      agentSession?.status === "working" || agentSession?.status === "starting";
+      effectiveStructuredStatus === "working" ||
+      effectiveStructuredStatus === "starting";
     const structuredAuthoritativeIdle =
-      agentSession?.status === "idle" && !isSending && pendingSince === null;
+      effectiveStructuredStatus === "idle" &&
+      !isSending &&
+      pendingSince === null &&
+      workingSwarm.length === 0;
     if (structuredAuthoritativeIdle) {
       continue;
     }
@@ -590,7 +752,8 @@ export function buildThreadLiveActivityMap({
       runGenuinelyWorking ||
       hasFreshPending ||
       hasRecentTool ||
-      hasRecentUserTurn
+      hasRecentUserTurn ||
+      workingSwarm.length > 0
     ) {
       let summary = "";
       let isTooling = false;
@@ -695,13 +858,18 @@ export function buildThreadLiveActivityMap({
         }
       }
 
+      // Signal 5c: active non-stale Swarm workers
+      if (!summary && workingSwarm.length > 0) {
+        summary = summarizeWorkingSwarm(workingSwarm, isZh);
+      }
+
       // Signal 6: explicit sending / starting / thinking fallback
       if (!summary) {
         if (isSending) {
           summary = isZh ? "正在发送消息…" : "Sending message…";
         } else if (
           run?.status === "starting" ||
-          agentSession?.status === "starting"
+          effectiveStructuredStatus === "starting"
         ) {
           summary = isZh ? "正在启动智能体…" : "Starting agent…";
         } else {
@@ -713,6 +881,16 @@ export function buildThreadLiveActivityMap({
         runUpdatedAtMs > 0 && nowMs - runUpdatedAtMs < 6 * 3600_000
           ? runUpdatedAtMs
           : null;
+      const swarmStartedAtMs = workingSwarm.reduce<number | null>((acc, m) => {
+        const at =
+          typeof m.activity_at_ms === "number" &&
+          Number.isFinite(m.activity_at_ms) &&
+          m.activity_at_ms > 0
+            ? m.activity_at_ms
+            : null;
+        if (at === null) return acc;
+        return acc === null ? at : Math.min(acc, at);
+      }, null);
       map.set(id, {
         state: "working",
         summary,
@@ -721,6 +899,7 @@ export function buildThreadLiveActivityMap({
           pendingSince ??
           (lastMsgAt > 0 && lastMsg?.role !== "agent" ? lastMsgAt : null) ??
           recentRunUpdatedAtMs ??
+          swarmStartedAtMs ??
           null,
       });
     }

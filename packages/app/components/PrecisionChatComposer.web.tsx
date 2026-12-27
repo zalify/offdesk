@@ -146,6 +146,87 @@ export interface ChatQueuedPrompt {
   status: string;
 }
 
+export interface QueuedEngineSwitch {
+  model?: { id: string; command: string };
+  effort?: { id: string; command: string };
+}
+
+/**
+ * Returns true when it is unsafe to flush a queued model/effort switch
+ * (agent is busy, sending, awaiting a question/approval, disconnected,
+ * errored, or displaying an active sendError).
+ */
+export function isQueuedSwitchBlocked(params: {
+  busy?: boolean;
+  sending?: boolean;
+  phase?: ChatAgentActivity["phase"];
+  sendError?: string | null;
+  structuredSessionStatus?: string | null;
+  hasAsk?: boolean;
+}): boolean {
+  if (params.busy || params.sending) return true;
+  if (params.sendError) return true;
+  if (params.hasAsk) return true;
+  if (params.phase === "waiting") return true;
+  if (
+    params.structuredSessionStatus === "asked" ||
+    params.structuredSessionStatus === "disconnected" ||
+    params.structuredSessionStatus === "error"
+  ) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Executes pending model and reasoning-effort switches strictly sequentially
+ * (`await onSwitchModel` BEFORE `await onSwitchEffort`) so parallel requests
+ * never race and overwrite each other.
+ */
+export async function executeSerializedSwitch(
+  pending: QueuedEngineSwitch,
+  handlers: {
+    onSwitchModel?: (
+      modelId: string,
+      command: string,
+    ) => Promise<boolean> | boolean | void;
+    onSwitchEffort?: (
+      effortId: string,
+      command: string,
+    ) => Promise<boolean> | boolean | void;
+    onSend: (finalText: string) => Promise<boolean> | boolean | void;
+  },
+): Promise<{
+  modelAttempted: boolean;
+  modelResult?: boolean | void;
+  effortAttempted: boolean;
+  effortResult?: boolean | void;
+}> {
+  let modelAttempted = false;
+  let modelResult: boolean | void = undefined;
+  let effortAttempted = false;
+  let effortResult: boolean | void = undefined;
+
+  if (pending.model) {
+    modelAttempted = true;
+    modelResult = await (handlers.onSwitchModel
+      ? handlers.onSwitchModel(pending.model.id, pending.model.command)
+      : handlers.onSend(pending.model.command));
+    if (modelResult === false) {
+      return { modelAttempted, modelResult, effortAttempted, effortResult };
+    }
+  }
+
+  if (pending.effort) {
+    effortAttempted = true;
+    effortResult = await (handlers.onSwitchEffort
+      ? handlers.onSwitchEffort(pending.effort.id, pending.effort.command)
+      : handlers.onSend(pending.effort.command));
+  }
+
+  return { modelAttempted, modelResult, effortAttempted, effortResult };
+}
+
 export interface PrecisionChatComposerProps {
   threadKey: string;
   machineId: string;
@@ -158,6 +239,8 @@ export interface PrecisionChatComposerProps {
   sessionModels?: readonly { model_id: string; name: string }[] | null;
   sessionUsage?: SessionUsageSummary | null;
   agentActivity?: ChatAgentActivity;
+  /** Current live status for a structured `agent_session` (e.g. `asked`, `disconnected`, `error`). */
+  structuredSessionStatus?: string | null;
   queuedPrompts: readonly ChatQueuedPrompt[];
   /** True when the prompt queue is paused (e.g. after the user clicked Stop). */
   queuePaused?: boolean;
@@ -294,6 +377,7 @@ export function PrecisionChatComposer({
   sessionModels = null,
   sessionUsage,
   agentActivity,
+  structuredSessionStatus = null,
   queuedPrompts,
   queuePaused = false,
   onSteerQueuedPrompt,
@@ -383,10 +467,20 @@ export function PrecisionChatComposer({
 
   const [pendingModel, setPendingModel] = useState<string | null>(null);
   const [pendingEffort, setPendingEffort] = useState<string | null>(null);
-  const [queuedSwitch, setQueuedSwitch] = useState<{
-    model?: { id: string; command: string };
-    effort?: { id: string; command: string };
-  }>({});
+  const [queuedSwitch, setQueuedSwitch] = useState<QueuedEngineSwitch>({});
+  const currentPrefsKeyRef = useRef(prefsKey);
+  currentPrefsKeyRef.current = prefsKey;
+  const currentThreadKeyRef = useRef(threadKey);
+  currentThreadKeyRef.current = threadKey;
+  const switchInFlightRef = useRef<{
+    active: boolean;
+    modelId?: string;
+    effortId?: string;
+  }>({ active: false });
+  const switchRunSeqRef = useRef(0);
+  const [switchTick, setSwitchTick] = useState(0);
+  const submitInFlightRef = useRef(false);
+  const submitRunSeqRef = useRef(0);
   const [slashIndex, setSlashIndex] = useState(0);
   const [slashDismissed, setSlashDismissed] = useState(false);
   const [cursorPos, setCursorPos] = useState<number>(composerValue.length);
@@ -412,6 +506,8 @@ export function PrecisionChatComposer({
     setPendingModel(null);
     setPendingEffort(null);
     setQueuedSwitch({});
+    switchRunSeqRef.current += 1;
+    switchInFlightRef.current = { active: false };
     setInlineConfirmCmd(null);
   }, [agentBrand, prefsKey]);
 
@@ -427,32 +523,82 @@ export function PrecisionChatComposer({
     }
   }, [pendingModel, sessionUsage?.model]);
 
-  // Auto-flush model/effort switches queued while the agent was busy
-  const wasBusyRef = useRef(Boolean(agentActivity?.busy));
+  const switchBlocked = isQueuedSwitchBlocked({
+    busy: agentActivity?.busy,
+    sending: agentActivity?.sending,
+    phase: agentActivity?.phase,
+    sendError: agentActivity?.sendError,
+    structuredSessionStatus,
+    hasAsk: Boolean(ask),
+  });
+
+  // Auto-flush queued model/effort switches sequentially only when safe
+  // (never while busy, asked, disconnected/error, or displaying a sendError).
   useEffect(() => {
-    const isBusyNow = Boolean(agentActivity?.busy);
-    if (wasBusyRef.current && !isBusyNow) {
-      const pending = queuedSwitch;
-      if (pending.model || pending.effort) {
-        setQueuedSwitch({});
-        if (pending.model) {
-          if (onSwitchModel) {
-            onSwitchModel(pending.model.id, pending.model.command);
-          } else {
-            onSend(pending.model.command);
-          }
+    if (switchBlocked) return;
+    if (switchInFlightRef.current.active) return;
+    if (!queuedSwitch.model && !queuedSwitch.effort) return;
+
+    const targetPrefsKey = prefsKey;
+    const runSeq = (switchRunSeqRef.current += 1);
+    const pending: QueuedEngineSwitch = {
+      model: queuedSwitch.model,
+      effort: queuedSwitch.effort,
+    };
+    switchInFlightRef.current = {
+      active: true,
+      modelId: pending.model?.id,
+      effortId: pending.effort?.id,
+    };
+    setQueuedSwitch({});
+
+    void executeSerializedSwitch(pending, {
+      onSwitchModel,
+      onSwitchEffort,
+      onSend,
+    })
+      .then((res) => {
+        if (
+          currentPrefsKeyRef.current !== targetPrefsKey ||
+          switchRunSeqRef.current !== runSeq
+        ) {
+          return;
         }
-        if (pending.effort) {
-          if (onSwitchEffort) {
-            onSwitchEffort(pending.effort.id, pending.effort.command);
-          } else {
-            onSend(pending.effort.command);
-          }
+        if (res.modelAttempted && res.modelResult === false) {
+          setPendingModel(null);
         }
-      }
-    }
-    wasBusyRef.current = isBusyNow;
-  }, [agentActivity?.busy, onSend, onSwitchEffort, onSwitchModel, queuedSwitch]);
+        if (
+          (res.effortAttempted && res.effortResult === false) ||
+          (pending.effort && !res.effortAttempted)
+        ) {
+          setPendingEffort(null);
+        }
+      })
+      .catch(() => {
+        if (
+          currentPrefsKeyRef.current !== targetPrefsKey ||
+          switchRunSeqRef.current !== runSeq
+        ) {
+          return;
+        }
+        if (pending.model) setPendingModel(null);
+        if (pending.effort) setPendingEffort(null);
+      })
+      .finally(() => {
+        if (switchRunSeqRef.current === runSeq) {
+          switchInFlightRef.current = { active: false };
+          setSwitchTick((n) => n + 1);
+        }
+      });
+  }, [
+    onSend,
+    onSwitchEffort,
+    onSwitchModel,
+    prefsKey,
+    queuedSwitch,
+    switchBlocked,
+    switchTick,
+  ]);
 
   const handleSelectModel = useCallback(
     (modelId: string) => {
@@ -469,7 +615,7 @@ export function PrecisionChatComposer({
         engineSpec.models.find((m) => m.id === modelId)?.shortLabel ||
         formatShortModelLabel(modelId) ||
         modelId;
-      if (agentActivity?.busy) {
+      if (switchBlocked) {
         const next = writeThreadComposerPrefs(prefsKey, { model: modelId });
         setEnginePrefs(next);
         setPendingModel(modelId);
@@ -482,33 +628,69 @@ export function PrecisionChatComposer({
         window.setTimeout(() => onAttachNoticeChange(null), 2600);
         return;
       }
-      setPendingModel(modelId);
-      onAttachNoticeChange(null);
-      void Promise.resolve(
-        onSwitchModel ? onSwitchModel(modelId, command) : onSend(command),
-      ).then((res) => {
-        if (res === false) {
-          setPendingModel(null);
-          onAttachNoticeChange(null);
-          return;
-        }
+      if (switchInFlightRef.current.active) {
+        if (switchInFlightRef.current.modelId === modelId) return;
         const next = writeThreadComposerPrefs(prefsKey, { model: modelId });
         setEnginePrefs(next);
-        onAttachNoticeChange(
-          isZh ? `已发送切换模型：${label}` : `Switching model: ${label}`,
-        );
-        window.setTimeout(() => onAttachNoticeChange(null), 2200);
-      });
+        setPendingModel(modelId);
+        setQueuedSwitch((prev) => ({ ...prev, model: { id: modelId, command } }));
+        return;
+      }
+      const targetPrefsKey = prefsKey;
+      const runSeq = (switchRunSeqRef.current += 1);
+      switchInFlightRef.current = { active: true, modelId };
+      setPendingModel(modelId);
+      onAttachNoticeChange(null);
+      void executeSerializedSwitch(
+        { model: { id: modelId, command } },
+        { onSwitchModel, onSwitchEffort, onSend },
+      )
+        .then((res) => {
+          if (
+            currentPrefsKeyRef.current !== targetPrefsKey ||
+            switchRunSeqRef.current !== runSeq
+          ) {
+            return;
+          }
+          if (res.modelResult === false) {
+            setPendingModel(null);
+            onAttachNoticeChange(null);
+            return;
+          }
+          const next = writeThreadComposerPrefs(targetPrefsKey, { model: modelId });
+          setEnginePrefs(next);
+          onAttachNoticeChange(
+            isZh ? `已发送切换模型：${label}` : `Switching model: ${label}`,
+          );
+          window.setTimeout(() => onAttachNoticeChange(null), 2200);
+        })
+        .catch(() => {
+          if (
+            currentPrefsKeyRef.current !== targetPrefsKey ||
+            switchRunSeqRef.current !== runSeq
+          ) {
+            return;
+          }
+          setPendingModel(null);
+          onAttachNoticeChange(null);
+        })
+        .finally(() => {
+          if (switchRunSeqRef.current === runSeq) {
+            switchInFlightRef.current = { active: false };
+            setSwitchTick((n) => n + 1);
+          }
+        });
     },
     [
-      agentActivity?.busy,
       engineSpec,
       isZh,
       newThread,
       onAttachNoticeChange,
       onSend,
+      onSwitchEffort,
       onSwitchModel,
       prefsKey,
+      switchBlocked,
     ],
   );
 
@@ -522,7 +704,7 @@ export function PrecisionChatComposer({
       const command = engineSpec.formatEffortCommand(effortId);
       const label =
         engineSpec.efforts.find((e) => e.id === effortId)?.label || effortId;
-      if (agentActivity?.busy) {
+      if (switchBlocked) {
         const next = writeThreadComposerPrefs(prefsKey, { effort: effortId });
         setEnginePrefs(next);
         setPendingEffort(effortId);
@@ -538,33 +720,72 @@ export function PrecisionChatComposer({
         window.setTimeout(() => onAttachNoticeChange(null), 2600);
         return;
       }
-      setPendingEffort(effortId);
-      onAttachNoticeChange(null);
-      void Promise.resolve(
-        onSwitchEffort ? onSwitchEffort(effortId, command) : onSend(command),
-      ).then((res) => {
-        if (res === false) {
-          setPendingEffort(null);
-          onAttachNoticeChange(null);
-          return;
-        }
+      if (switchInFlightRef.current.active) {
+        if (switchInFlightRef.current.effortId === effortId) return;
         const next = writeThreadComposerPrefs(prefsKey, { effort: effortId });
         setEnginePrefs(next);
-        onAttachNoticeChange(
-          isZh ? `已发送思考强度：${label}` : `Setting effort: ${label}`,
-        );
-        window.setTimeout(() => onAttachNoticeChange(null), 2200);
-      });
+        setPendingEffort(effortId);
+        setQueuedSwitch((prev) => ({
+          ...prev,
+          effort: { id: effortId, command },
+        }));
+        return;
+      }
+      const targetPrefsKey = prefsKey;
+      const runSeq = (switchRunSeqRef.current += 1);
+      switchInFlightRef.current = { active: true, effortId };
+      setPendingEffort(effortId);
+      onAttachNoticeChange(null);
+      void executeSerializedSwitch(
+        { effort: { id: effortId, command } },
+        { onSwitchModel, onSwitchEffort, onSend },
+      )
+        .then((res) => {
+          if (
+            currentPrefsKeyRef.current !== targetPrefsKey ||
+            switchRunSeqRef.current !== runSeq
+          ) {
+            return;
+          }
+          if (res.effortResult === false) {
+            setPendingEffort(null);
+            onAttachNoticeChange(null);
+            return;
+          }
+          const next = writeThreadComposerPrefs(targetPrefsKey, { effort: effortId });
+          setEnginePrefs(next);
+          onAttachNoticeChange(
+            isZh ? `已发送思考强度：${label}` : `Setting effort: ${label}`,
+          );
+          window.setTimeout(() => onAttachNoticeChange(null), 2200);
+        })
+        .catch(() => {
+          if (
+            currentPrefsKeyRef.current !== targetPrefsKey ||
+            switchRunSeqRef.current !== runSeq
+          ) {
+            return;
+          }
+          setPendingEffort(null);
+          onAttachNoticeChange(null);
+        })
+        .finally(() => {
+          if (switchRunSeqRef.current === runSeq) {
+            switchInFlightRef.current = { active: false };
+            setSwitchTick((n) => n + 1);
+          }
+        });
     },
     [
-      agentActivity?.busy,
       engineSpec,
       isZh,
       newThread,
       onAttachNoticeChange,
       onSend,
       onSwitchEffort,
+      onSwitchModel,
       prefsKey,
+      switchBlocked,
     ],
   );
 
@@ -1011,7 +1232,7 @@ export function PrecisionChatComposer({
   }, [composerValue, onComposerChange]);
 
   const handleSubmit = useCallback(() => {
-    if (!canSend) return;
+    if (!canSend || submitInFlightRef.current) return;
     if (leadingDispatch && onDispatchToAgent) {
       const dispatchBody = composeMessageWithAttachments(
         leadingDispatch.body,
@@ -1019,14 +1240,34 @@ export function PrecisionChatComposer({
         isZh,
       );
       if (!dispatchBody) return;
+      const targetThreadKey = threadKey;
+      const runSeq = (submitRunSeqRef.current += 1);
+      submitInFlightRef.current = true;
       for (const att of attachments) {
         if (att.previewUrl) URL.revokeObjectURL(att.previewUrl);
         uploadMapRef.current.delete(att.id);
       }
-      updateAttachmentsForThread(threadKey, []);
+      updateAttachmentsForThread(targetThreadKey, []);
       onAttachNoticeChange(null);
       onComposerChange("");
-      void onDispatchToAgent(leadingDispatch.agent, dispatchBody);
+      try {
+        void Promise.resolve(
+          onDispatchToAgent(leadingDispatch.agent, dispatchBody),
+        )
+          .catch(() => {})
+          .finally(() => {
+            if (
+              currentThreadKeyRef.current === targetThreadKey &&
+              submitRunSeqRef.current === runSeq
+            ) {
+              submitInFlightRef.current = false;
+            }
+          });
+      } catch {
+        if (submitRunSeqRef.current === runSeq) {
+          submitInFlightRef.current = false;
+        }
+      }
       return;
     }
     if (isTooLong(composerValue)) {
@@ -1042,25 +1283,46 @@ export function PrecisionChatComposer({
     );
     if (!finalText) return;
     setPasteGuard(null);
+    const targetThreadKey = threadKey;
+    const runSeq = (submitRunSeqRef.current += 1);
     const submittedAttachmentIds = new Set(attachments.map((att) => att.id));
     onAttachNoticeChange(null);
-    void Promise.resolve(onSend(finalText)).then((res) => {
-      if (res === false) return;
-      if (submittedAttachmentIds.size === 0) return;
-      updateAttachmentsForThread(threadKey, (prev) => {
-        const remaining: StagedChatAttachment[] = [];
-        for (const att of prev) {
-          if (submittedAttachmentIds.has(att.id)) {
-            if (att.previewUrl) URL.revokeObjectURL(att.previewUrl);
-            uploadMapRef.current.delete(att.id);
-          } else {
-            remaining.push(att);
+    submitInFlightRef.current = true;
+    try {
+      const sendResult = onSend(finalText);
+      void Promise.resolve(sendResult)
+        .then((res) => {
+          if (res === false) return;
+          if (submittedAttachmentIds.size === 0) return;
+          updateAttachmentsForThread(targetThreadKey, (prev) => {
+            const remaining: StagedChatAttachment[] = [];
+            for (const att of prev) {
+              if (submittedAttachmentIds.has(att.id)) {
+                if (att.previewUrl) URL.revokeObjectURL(att.previewUrl);
+                uploadMapRef.current.delete(att.id);
+              } else {
+                remaining.push(att);
+              }
+            }
+            return remaining;
+          });
+        })
+        .catch(() => {})
+        .finally(() => {
+          if (
+            currentThreadKeyRef.current === targetThreadKey &&
+            submitRunSeqRef.current === runSeq
+          ) {
+            submitInFlightRef.current = false;
           }
-        }
-        return remaining;
-      });
-    });
+        });
+    } catch {
+      if (submitRunSeqRef.current === runSeq) {
+        submitInFlightRef.current = false;
+      }
+    }
   }, [
+    attachLongText,
     attachments,
     canSend,
     composerValue,
@@ -1072,7 +1334,6 @@ export function PrecisionChatComposer({
     onComposerChange,
     onDispatchToAgent,
     onSend,
-    onRetrySend,
     threadKey,
     updateAttachmentsForThread,
   ]);
@@ -1081,6 +1342,8 @@ export function PrecisionChatComposer({
 
   useEffect(() => {
     isComposingRef.current = false;
+    submitRunSeqRef.current += 1;
+    submitInFlightRef.current = false;
     clearImeCompositionState();
     setPasteGuard(null);
     setVaultDialogPrefill(null);

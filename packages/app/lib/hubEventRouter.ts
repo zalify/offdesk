@@ -1,3 +1,4 @@
+import type { QueuedPromptInfo } from "./promptQueueApi";
 import type { TerminalTranscriptMessage } from "./terminalTranscriptApi";
 
 export type HubSyncDomain = "hub" | "transcript";
@@ -78,6 +79,14 @@ export type RoutedHubEvent =
       messages: TerminalTranscriptMessage[];
       /** True when the delta contains interactive questions/prompts that may also update Hub run state. */
       syncHubState: boolean;
+    }
+  | {
+      kind: "queue-updated";
+      seq: number | null;
+      terminalId: string;
+      paused: boolean;
+      pauseReason: string | null;
+      items: QueuedPromptInfo[];
     }
   | {
       kind: "state-sync";
@@ -193,6 +202,32 @@ export function routeHubWsEvent(raw: Record<string, unknown>): RoutedHubEvent {
     if (innerType !== "question" && innerType !== "question_resolved") {
       return { kind: "ignore", seq, eventType };
     }
+  }
+
+  if (
+    eventType === "terminal_queue_updated" &&
+    typeof payload.terminal_id === "string" &&
+    Array.isArray(payload.items)
+  ) {
+    return {
+      kind: "queue-updated",
+      seq,
+      terminalId: payload.terminal_id,
+      paused: Boolean(payload.paused),
+      pauseReason:
+        typeof payload.pause_reason === "string" ? payload.pause_reason : null,
+      items: payload.items as QueuedPromptInfo[],
+    };
+  }
+
+  if (eventType === "requires_resync") {
+    return {
+      kind: "state-sync",
+      seq,
+      eventType,
+      domains: ["hub", "transcript"],
+      terminalId: extractTerminalId(payload),
+    };
   }
 
   if (

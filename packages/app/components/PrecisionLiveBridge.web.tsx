@@ -292,7 +292,11 @@ import {
   resolveThreadSleepState,
   usePrecisionTranscripts,
 } from "@/lib/usePrecisionTranscripts";
-import { buildThreadLiveActivityMap } from "@/lib/threadLiveActivity";
+import {
+  buildThreadLiveActivityMap,
+  resolveEffectiveStructuredStatus,
+} from "@/lib/threadLiveActivity";
+import type { TerminalQueueSnapshot } from "@/lib/promptQueueApi";
 import {
   type AssignTaskToBotOptions,
   buildTaskHandoffPrompt,
@@ -430,6 +434,16 @@ const EMPTY_FALLBACK_MESSAGES: readonly never[] = [];
 const EMPTY_RUNS: readonly never[] = [];
 const EMPTY_GRID_THREADS: readonly LocalAgentTaskRecord[] = [];
 const EMPTY_QUEUED_PROMPTS: readonly never[] = [];
+
+export function shouldAdvanceHubSnapshotFetchedAt(params: {
+  prevSessions: readonly AgentSessionInfo[] | undefined;
+  nextSessions: readonly AgentSessionInfo[] | undefined;
+  localPatchedSessions: WeakSet<readonly AgentSessionInfo[]>;
+}): boolean {
+  const { prevSessions, nextSessions, localPatchedSessions } = params;
+  if (!nextSessions || nextSessions === prevSessions) return false;
+  return !localPatchedSessions.has(nextSessions);
+}
 
 export function isTerminalBackedThread(
   thread: Pick<LocalAgentTaskRecord, "id" | "agentKind">,
@@ -726,6 +740,51 @@ export function PrecisionLiveBridge({
   const ingestTranscriptDeltaRef = useRef<
     ((terminalId: string, messages: TerminalTranscriptMessage[]) => void) | null
   >(null);
+  const ingestTerminalQueueUpdateRef = useRef<
+    | ((
+        snapshot: Pick<TerminalQueueSnapshot, "terminal_id" | "paused" | "items">,
+      ) => void)
+    | null
+  >(null);
+  const markReconcilingForResyncRef = useRef<(() => void) | null>(null);
+  const prevHubAgentSessionsRef = useRef(hubSnapshot?.agent_sessions);
+  const wsPatchedAgentSessionsRef = useRef(
+    new WeakSet<readonly AgentSessionInfo[]>(),
+  );
+  const hubSnapshotFetchedAtMsRef = useRef<number>(
+    hubSnapshot?.agent_sessions ? Date.now() : 0,
+  );
+  if (
+    shouldAdvanceHubSnapshotFetchedAt({
+      prevSessions: prevHubAgentSessionsRef.current,
+      nextSessions: hubSnapshot?.agent_sessions,
+      localPatchedSessions: wsPatchedAgentSessionsRef.current,
+    })
+  ) {
+    hubSnapshotFetchedAtMsRef.current = Date.now();
+  }
+  prevHubAgentSessionsRef.current = hubSnapshot?.agent_sessions;
+  const hubSnapshotFetchedAtMs = hubSnapshotFetchedAtMsRef.current;
+  const patchLocalAgentSessions = useCallback(
+    (
+      transform: (
+        prevSessions: AgentSessionInfo[],
+      ) => AgentSessionInfo[] | null,
+    ) => {
+      setHubSnapshot((prev) => {
+        if (!prev) return prev;
+        const prevSessions = prev.agent_sessions ?? [];
+        const nextSessions = transform(prevSessions);
+        if (!nextSessions || nextSessions === prevSessions) return prev;
+        wsPatchedAgentSessionsRef.current.add(nextSessions);
+        return {
+          ...prev,
+          agent_sessions: nextSessions,
+        };
+      });
+    },
+    [setHubSnapshot],
+  );
   useEffect(() => {
     return () => {
       if (wsSyncTimerRef.current !== null) {
@@ -810,34 +869,25 @@ export function PrecisionLiveBridge({
         typeof unwrapped.payload.session === "object"
       ) {
         const nextSession = unwrapped.payload.session as AgentSessionInfo;
-        setHubSnapshot((prev) => {
-          if (!prev) return prev;
-          const prevSessions = prev.agent_sessions ?? [];
+        patchLocalAgentSessions((prevSessions) => {
           const idx = prevSessions.findIndex((s) => s.id === nextSession.id);
-          const nextSessions =
-            idx >= 0
-              ? prevSessions.map((s, i) => (i === idx ? { ...s, ...nextSession } : s))
-              : [...prevSessions, nextSession];
-          return {
-            ...prev,
-            agent_sessions: nextSessions,
-          };
+          return idx >= 0
+            ? prevSessions.map((s, i) =>
+                i === idx ? { ...s, ...nextSession } : s,
+              )
+            : [...prevSessions, nextSession];
         });
       } else if (
         unwrapped.eventType === "agent_session_destroyed" &&
         typeof unwrapped.payload.session_id === "string"
       ) {
         const removedSessionId = unwrapped.payload.session_id;
-        setHubSnapshot((prev) =>
-          prev
-            ? {
-                ...prev,
-                agent_sessions: (prev.agent_sessions ?? []).filter(
-                  (s) => s.id !== removedSessionId,
-                ),
-              }
-            : prev,
-        );
+        patchLocalAgentSessions((prevSessions) => {
+          const filtered = prevSessions.filter(
+            (s) => s.id !== removedSessionId,
+          );
+          return filtered.length === prevSessions.length ? null : filtered;
+        });
       }
       const routed = routeHubWsEvent(rawEvent);
       const seqCheck = hubSeqTrackerRef.current.observe(routed.seq);
@@ -851,7 +901,20 @@ export function PrecisionLiveBridge({
         }
         return;
       }
+      if (routed.kind === "queue-updated") {
+        ingestTerminalQueueUpdateRef.current?.({
+          terminal_id: routed.terminalId,
+          paused: routed.paused,
+          items: routed.items,
+        });
+        return;
+      }
       if (routed.kind === "state-sync") {
+        if (routed.eventType === "requires_resync") {
+          markReconcilingForResyncRef.current?.();
+          scheduleHubSync(true, FULL_HUB_SYNC_SCOPE);
+          return;
+        }
         if (routed.eventType === "open_artifact_changed") {
           void odkQueryClient.invalidateQueries({
             queryKey: ["odk", "hub", "open-artifacts"],
@@ -872,7 +935,7 @@ export function PrecisionLiveBridge({
         );
       }
     },
-    [applyHubWsDelta, scheduleHubSync, setHubSnapshot],
+    [applyHubWsDelta, patchLocalAgentSessions, scheduleHubSync, setHubSnapshot],
   );
   const hubChat = usePrecisionHubChat({
     taskRefStore,
@@ -944,7 +1007,16 @@ export function PrecisionLiveBridge({
     interruptedAtByThread,
     usageByThread,
     swarmMembersByThread,
+    swarmUpdatedAtByThread,
+    swarmExpiryTick,
     swarmOverviewByThread,
+    structuredStatusByThread,
+    pendingStructuredQuestionsByThread,
+    answerStructuredQuestion,
+    reconcilingByThread,
+    contextResetNoticeByThread,
+    dismissContextResetNotice,
+    markReconcilingForResync,
     answeredQuestions,
     answeredQuestionAt,
     questionErrorByMsgId,
@@ -966,10 +1038,12 @@ export function PrecisionLiveBridge({
     seedOptimisticTurn,
     clearThreadTranscript,
     ingestTranscriptDelta,
+    ingestTerminalQueueUpdate,
   } = usePrecisionTranscripts({
     activeThread: effectiveActiveThread,
     extraVisibleThreads: extraVisibleGridThreads,
     hubSnapshot,
+    hubSnapshotFetchedAtMs,
     hubBots,
     isZh,
     onHubSnapshot: setHubSnapshot,
@@ -979,10 +1053,15 @@ export function PrecisionLiveBridge({
     onWakeTriggered: () => {
       void syncFromRealHub();
     },
+    onWsReconnect: () => {
+      void syncFromRealHub(FULL_HUB_SYNC_SCOPE);
+    },
     sendHubWsMessage: hubChat.sendWsMessage,
     wsOpenGen: hubChat.wsOpenGen,
   });
   ingestTranscriptDeltaRef.current = ingestTranscriptDelta;
+  ingestTerminalQueueUpdateRef.current = ingestTerminalQueueUpdate;
+  markReconcilingForResyncRef.current = markReconcilingForResync;
 
   const resolvedMachines = useMemo(
     () => deriveResolvedMachines(hubSnapshot, hubChat.hubStatus.machines),
@@ -998,16 +1077,25 @@ export function PrecisionLiveBridge({
         pendingTurnSinceByThread,
         sendingByThread,
         interruptedAtByThread,
+        structuredStatusByThread,
+        hubSnapshotFetchedAtMs,
+        swarmMembersByThread,
+        swarmUpdatedAtByThread,
         isZh,
       }),
     [
       backgroundTailByThread,
       hubSnapshot,
+      hubSnapshotFetchedAtMs,
       interruptedAtByThread,
       isZh,
       pendingTurnSinceByThread,
       records,
       sendingByThread,
+      structuredStatusByThread,
+      swarmExpiryTick,
+      swarmMembersByThread,
+      swarmUpdatedAtByThread,
       transcriptsByThread,
     ],
   );
@@ -3000,30 +3088,23 @@ export function PrecisionLiveBridge({
           });
         protectSessionRecord(record);
         if (normalizeBotRuntimeMode(result.bot.runtime_mode) === "structured") {
-          setHubSnapshot((prev) => {
-            if (!prev) return prev;
-            const already = (prev.agent_sessions ?? []).some(
-              (s) => s.id === nextThreadId,
-            );
-            if (already) return prev;
-            return {
-              ...prev,
-              agent_sessions: [
-                {
-                  id: nextThreadId,
-                  machine_id: result.bot.machine_id,
-                  agent_kind: options.agent as AgentKind,
-                  cwd: result.bot.cwd || "~",
-                  title: result.bot.name,
-                  status: "starting" as const,
-                  auto_run: true,
-                  acp_session_id: null,
-                  last_event_seq: 0,
-                  created_at_ms: Date.now(),
-                },
-                ...(prev.agent_sessions ?? []),
-              ],
-            };
+          patchLocalAgentSessions((prevSessions) => {
+            if (prevSessions.some((s) => s.id === nextThreadId)) return null;
+            return [
+              {
+                id: nextThreadId,
+                machine_id: result.bot.machine_id,
+                agent_kind: options.agent as AgentKind,
+                cwd: result.bot.cwd || "~",
+                title: result.bot.name,
+                status: "starting" as const,
+                auto_run: true,
+                acp_session_id: null,
+                last_event_seq: 0,
+                created_at_ms: Date.now(),
+              },
+              ...prevSessions,
+            ];
           });
         }
         if (
@@ -3158,31 +3239,26 @@ export function PrecisionLiveBridge({
         protectSessionRecord(record);
 
         if (nextMode === "structured" && nextStructuredId) {
-          setHubSnapshot((prev) => {
-            if (!prev) return prev;
-            const already = (prev.agent_sessions ?? []).some(
-              (s) => s.id === nextStructuredId,
-            );
-            if (already) return prev;
-            const engineKind = (res.bot.engine || "claude") as AgentKind;
-            return {
-              ...prev,
-              agent_sessions: [
-                {
-                  id: nextStructuredId,
-                  machine_id: res.bot.machine_id,
-                  agent_kind: engineKind,
-                  cwd: res.bot.cwd || "~",
-                  title: res.bot.name,
-                  status: "idle" as const,
-                  auto_run: true,
-                  acp_session_id: res.resumed_session_ref ?? null,
-                  last_event_seq: 0,
-                  created_at_ms: Date.now(),
-                },
-                ...(prev.agent_sessions ?? []),
-              ],
-            };
+          const engineKind = (res.bot.engine || "claude") as AgentKind;
+          patchLocalAgentSessions((prevSessions) => {
+            if (prevSessions.some((s) => s.id === nextStructuredId)) {
+              return null;
+            }
+            return [
+              {
+                id: nextStructuredId,
+                machine_id: res.bot.machine_id,
+                agent_kind: engineKind,
+                cwd: res.bot.cwd || "~",
+                title: res.bot.name,
+                status: "idle" as const,
+                auto_run: true,
+                acp_session_id: res.resumed_session_ref ?? null,
+                last_event_seq: 0,
+                created_at_ms: Date.now(),
+              },
+              ...prevSessions,
+            ];
           });
         }
 
@@ -3440,30 +3516,23 @@ export function PrecisionLiveBridge({
             });
           protectSessionRecord(record);
           if (!res.in_place) {
-            setHubSnapshot((prev) => {
-              if (!prev) return prev;
-              const already = (prev.agent_sessions ?? []).some(
-                (s) => s.id === nextThreadId,
-              );
-              if (already) return prev;
-              return {
-                ...prev,
-                agent_sessions: [
-                  {
-                    id: nextThreadId,
-                    machine_id: targetMachineId,
-                    agent_kind: options.agent as AgentKind,
-                    cwd: thread.cwd || recentCwds[0] || "~",
-                    title: ownerAgent?.name || thread.title || targetLabel,
-                    status: "starting" as const,
-                    auto_run: true,
-                    acp_session_id: null,
-                    last_event_seq: 0,
-                    created_at_ms: Date.now(),
-                  },
-                  ...(prev.agent_sessions ?? []),
-                ],
-              };
+            patchLocalAgentSessions((prevSessions) => {
+              if (prevSessions.some((s) => s.id === nextThreadId)) return null;
+              return [
+                {
+                  id: nextThreadId,
+                  machine_id: targetMachineId,
+                  agent_kind: options.agent as AgentKind,
+                  cwd: thread.cwd || recentCwds[0] || "~",
+                  title: ownerAgent?.name || thread.title || targetLabel,
+                  status: "starting" as const,
+                  auto_run: true,
+                  acp_session_id: null,
+                  last_event_seq: 0,
+                  created_at_ms: Date.now(),
+                },
+                ...prevSessions,
+              ];
             });
           }
           if (ownerAgent) {
@@ -3882,19 +3951,10 @@ export function PrecisionLiveBridge({
           status: "in-progress",
         });
       protectSessionRecord(branchRecord);
-      setHubSnapshot((prev) =>
-        prev
-          ? {
-              ...prev,
-              agent_sessions: [
-                session,
-                ...(prev.agent_sessions ?? []).filter(
-                  (s) => s.id !== session.id,
-                ),
-              ],
-            }
-          : prev,
-      );
+      patchLocalAgentSessions((prevSessions) => [
+        session,
+        ...prevSessions.filter((s) => s.id !== session.id),
+      ]);
 
       void saveThreadForkLink(session.id, {
         parentId: sourceThread.id,
@@ -4933,7 +4993,46 @@ export function PrecisionLiveBridge({
                   queuePaused={Boolean(
                     activeThread && queuePausedByThread[activeThread.id],
                   )}
-                  structuredSessionStatus={activeAgentSession?.status ?? null}
+                  structuredSessionStatus={
+                    activeThread
+                      ? resolveEffectiveStructuredStatus({
+                          liveEntry: structuredStatusByThread[activeThread.id],
+                          snapshotStatus: activeAgentSession?.status ?? null,
+                          hubSnapshotFetchedAtMs,
+                        })
+                      : (activeAgentSession?.status ?? null)
+                  }
+                  pendingStructuredQuestions={
+                    activeThread
+                      ? pendingStructuredQuestionsByThread[activeThread.id]
+                      : undefined
+                  }
+                  onAnswerStructuredQuestion={
+                    activeThread
+                      ? (requestId, optionId, text) =>
+                          answerStructuredQuestion(
+                            activeThread.id,
+                            requestId,
+                            optionId,
+                            text,
+                          )
+                      : undefined
+                  }
+                  reconciling={Boolean(
+                    activeThread &&
+                      (reconcilingByThread[activeThread.id] ||
+                        hubChat.wsReconnecting),
+                  )}
+                  contextResetNotice={
+                    activeThread
+                      ? (contextResetNoticeByThread[activeThread.id] ?? null)
+                      : null
+                  }
+                  onDismissContextResetNotice={
+                    activeThread
+                      ? () => dismissContextResetNotice(activeThread.id)
+                      : undefined
+                  }
                   onRemoveQueuedPrompt={(itemId) => {
                     if (activeThread) removeQueuedItem(activeThread, itemId);
                   }}
@@ -4979,19 +5078,12 @@ export function PrecisionLiveBridge({
                           ),
                         )
                         .then(() => {
-                          setHubSnapshot((prev) =>
-                            prev
-                              ? {
-                                  ...prev,
-                                  agent_sessions: (
-                                    prev.agent_sessions ?? []
-                                  ).map((s) =>
-                                    s.id === activeStructuredSessionId
-                                      ? { ...s, current_model_id: persisted }
-                                      : s,
-                                  ),
-                                }
-                              : prev,
+                          patchLocalAgentSessions((prevSessions) =>
+                            prevSessions.map((s) =>
+                              s.id === activeStructuredSessionId
+                                ? { ...s, current_model_id: persisted }
+                                : s,
+                            ),
                           );
                           void syncFromRealHub();
                           return true;
@@ -5081,19 +5173,12 @@ export function PrecisionLiveBridge({
                           ),
                         )
                         .then(() => {
-                          setHubSnapshot((prev) =>
-                            prev
-                              ? {
-                                  ...prev,
-                                  agent_sessions: (
-                                    prev.agent_sessions ?? []
-                                  ).map((s) =>
-                                    s.id === activeStructuredSessionId
-                                      ? { ...s, current_model_id: persisted }
-                                      : s,
-                                  ),
-                                }
-                              : prev,
+                          patchLocalAgentSessions((prevSessions) =>
+                            prevSessions.map((s) =>
+                              s.id === activeStructuredSessionId
+                                ? { ...s, current_model_id: persisted }
+                                : s,
+                            ),
                           );
                           void syncFromRealHub();
                           return true;
