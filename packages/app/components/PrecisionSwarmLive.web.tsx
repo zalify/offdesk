@@ -629,13 +629,13 @@ export function SwarmLiveTicker({
                 </span>
                 <span
                   data-testid="background-work-ticker-elapsed"
-                  className="shrink-0 font-mono text-[11px] tabular-nums text-foreground-secondary"
+                  className="shrink-0 font-mono text-tiny tabular-nums text-foreground-secondary"
                 >
                   {primaryElapsed}
                 </span>
               </>
             ) : null}
-            <span className="ml-auto inline-flex shrink-0 items-center gap-0.5 text-[11px] font-medium text-muted-foreground transition-colors group-hover:text-foreground">
+            <span className="ml-auto inline-flex shrink-0 items-center gap-0.5 text-tiny font-medium text-muted-foreground transition-colors group-hover:text-foreground">
               <span className="hidden sm:inline">
                 {isZh ? "详情" : "Details"}
               </span>
@@ -651,7 +651,7 @@ export function SwarmLiveTicker({
           {/* Line 2: Primary active item (kind, label, detail) + status counts badge */}
           <div
             data-testid="background-work-ticker-line-2"
-            className="flex min-w-0 items-center gap-2 pl-3.5 text-[11.5px] leading-4"
+            className="flex min-w-0 items-center gap-2 pl-3.5 text-sub leading-4"
           >
             <div className="flex min-w-0 flex-1 items-center gap-1.5 truncate text-muted-foreground">
               {primary ? (
@@ -660,7 +660,7 @@ export function SwarmLiveTicker({
                     <Badge
                       variant="mono"
                       size="sm"
-                      className="shrink-0 text-[10px]"
+                      className="shrink-0 text-tiny"
                     >
                       {isZh ? primaryKind.zh : primaryKind.en}
                     </Badge>
@@ -687,7 +687,7 @@ export function SwarmLiveTicker({
                 variant={runningBg.length > 0 ? "secondary" : "outline"}
                 size="sm"
                 data-testid="background-work-ticker-counts"
-                className="shrink-0 font-mono text-[10.5px] tabular-nums"
+                className="shrink-0 font-mono text-tiny tabular-nums"
               >
                 {statusSummary}
               </Badge>
@@ -750,7 +750,7 @@ export function SwarmLiveTicker({
             <>
               <span
                 data-testid="swarm-ticker-latest-seq"
-                className="shrink-0 font-mono text-[10.5px] tabular-nums text-muted-foreground"
+                className="shrink-0 font-mono text-tiny tabular-nums text-muted-foreground"
               >
                 #{latestPost.seq}
               </span>
@@ -771,7 +771,7 @@ export function SwarmLiveTicker({
                 (isZh ? "等待团队看板动态…" : "Waiting for board updates…")}
             </span>
           )}
-          <span className="ml-1 inline-flex shrink-0 items-center gap-0.5 text-[11px] font-medium text-muted-foreground transition-colors group-hover:text-foreground">
+          <span className="ml-1 inline-flex shrink-0 items-center gap-0.5 text-tiny font-medium text-muted-foreground transition-colors group-hover:text-foreground">
             <span className="hidden sm:inline">
               {isZh ? "看板" : "Board"}
             </span>
@@ -787,7 +787,7 @@ export function SwarmLiveTicker({
         {/* Line 2: Active working worker(s) + live status + elapsed duration + count badge */}
         <div
           data-testid="swarm-ticker-line-2"
-          className="flex min-w-0 items-center gap-2 pl-3.5 text-[11.5px] leading-4"
+          className="flex min-w-0 items-center gap-2 pl-3.5 text-sub leading-4"
         >
           <div className="flex min-w-0 flex-1 items-center gap-1.5 truncate text-muted-foreground">
             {primaryWorking ? (
@@ -813,7 +813,7 @@ export function SwarmLiveTicker({
                     </span>
                     <span
                       data-testid="swarm-ticker-elapsed"
-                      className="shrink-0 font-mono text-[11px] tabular-nums text-foreground-secondary"
+                      className="shrink-0 font-mono text-tiny tabular-nums text-foreground-secondary"
                     >
                       {primaryElapsed}
                     </span>
@@ -849,7 +849,7 @@ export function SwarmLiveTicker({
               <Badge
                 variant="outline"
                 size="sm"
-                className="font-mono text-[10px] tabular-nums"
+                className="font-mono text-tiny tabular-nums"
               >
                 {isZh ? `+${runningBg.length} 后台` : `+${runningBg.length} bg`}
               </Badge>
@@ -859,7 +859,7 @@ export function SwarmLiveTicker({
                 variant={workingMembers.length > 0 ? "secondary" : "outline"}
                 size="sm"
                 data-testid="swarm-ticker-counts"
-                className="shrink-0 font-mono text-[10.5px] tabular-nums"
+                className="shrink-0 font-mono text-tiny tabular-nums"
               >
                 {countSummary}
               </Badge>
@@ -929,7 +929,7 @@ export function BackgroundWorkDrawerContent({
             <Badge
               variant={runningCount > 0 ? "secondary" : "outline"}
               size="sm"
-              className="font-mono text-[11px] tabular-nums"
+              className="font-mono text-tiny tabular-nums"
             >
               {statusSummary}
             </Badge>
@@ -952,7 +952,7 @@ export function BackgroundWorkDrawerContent({
             size="xs"
             data-testid="bg-filter-pill-all"
             onClick={() => setKindFilter(null)}
-            className="h-6 shrink-0 rounded-full px-2.5 text-[11px]"
+            className="h-6 shrink-0 rounded-full px-2.5 text-tiny"
           >
             {isZh ? `全部 (${ordered.length})` : `All (${ordered.length})`}
           </Button>
@@ -966,10 +966,10 @@ export function BackgroundWorkDrawerContent({
                 size="xs"
                 data-testid={`bg-filter-pill-${kind}`}
                 onClick={() => setKindFilter(active ? null : kind)}
-                className="h-6 shrink-0 gap-1 rounded-full px-2.5 text-[11px]"
+                className="h-6 shrink-0 gap-1 rounded-full px-2.5 text-tiny"
               >
                 <span>{isZh ? meta.zh : meta.en}</span>
-                <span className="font-mono text-[10px] opacity-75">{count}</span>
+                <span className="font-mono text-tiny opacity-75">{count}</span>
               </Button>
             );
           })}
@@ -1002,7 +1002,7 @@ export function BackgroundWorkDrawerContent({
                     <Badge variant="mono" size="sm" className="shrink-0">
                       {isZh ? kindMeta.zh : kindMeta.en}
                     </Badge>
-                    <span className="min-w-0 flex-1 truncate text-[13px] font-semibold text-foreground">
+                    <span className="min-w-0 flex-1 truncate text-row font-semibold text-foreground">
                       {item.label}
                     </span>
                     <Badge
@@ -1028,7 +1028,7 @@ export function BackgroundWorkDrawerContent({
                       {elapsed ? (
                         <span
                           data-testid={`background-work-elapsed-${item.id}`}
-                          className="inline-flex shrink-0 items-center gap-1 font-mono text-[11px] tabular-nums text-muted-foreground"
+                          className="inline-flex shrink-0 items-center gap-1 font-mono text-tiny tabular-nums text-muted-foreground"
                         >
                           <Clock size={11} aria-hidden="true" />
                           <span>{elapsed}</span>
@@ -1201,7 +1201,7 @@ export function SwarmBoardDrawerContent({
             <Badge
               variant={counts.working > 0 ? "secondary" : "outline"}
               size="sm"
-              className="font-mono text-[11px] tabular-nums"
+              className="font-mono text-tiny tabular-nums"
             >
               {countSummary}
             </Badge>
@@ -1227,7 +1227,7 @@ export function SwarmBoardDrawerContent({
             <span className="font-medium text-foreground-secondary">
               {isZh ? "协作主线 / 计划进度" : "Threads & Plan Progress"}
             </span>
-            <span className="font-mono text-[11px] tabular-nums text-muted-foreground">
+            <span className="font-mono text-tiny tabular-nums text-muted-foreground">
               {plan.completed}/{plan.total} ({plan.pct}%)
             </span>
           </div>
@@ -1384,7 +1384,7 @@ export function SwarmBoardDrawerContent({
                       member.name
                     }
                     className={cn(
-                      "inline-flex shrink-0 items-center gap-1.5 rounded-full border px-2 py-0.5 text-[11px] transition-colors",
+                      "inline-flex shrink-0 items-center gap-1.5 rounded-full border px-2 py-0.5 text-tiny transition-colors",
                       isSelected
                         ? "border-brand bg-brand/10 text-foreground"
                         : "border-border-outline bg-surface text-foreground-secondary hover:border-foreground/25 hover:text-foreground",
@@ -1393,7 +1393,7 @@ export function SwarmBoardDrawerContent({
                     <StatusDot tone="run" size="xs" />
                     <span className="font-medium">{member.name}</span>
                     {elapsed ? (
-                      <span className="font-mono text-[10px] tabular-nums text-muted-foreground">
+                      <span className="font-mono text-tiny tabular-nums text-muted-foreground">
                         {elapsed}
                       </span>
                     ) : null}
@@ -1414,7 +1414,7 @@ export function SwarmBoardDrawerContent({
                 size="xs"
                 data-testid="swarm-filter-pill-all"
                 onClick={() => setSelectedAgent(null)}
-                className="h-6 shrink-0 rounded-full px-2.5 text-[11px]"
+                className="h-6 shrink-0 rounded-full px-2.5 text-tiny"
               >
                 {isZh
                   ? `全部 (${allPosts.length})`
@@ -1430,7 +1430,7 @@ export function SwarmBoardDrawerContent({
                     size="xs"
                     data-testid={`swarm-filter-pill-${opt.name}`}
                     onClick={() => handleFilterClick(opt.name)}
-                    className="h-6 shrink-0 gap-1 rounded-full px-2.5 text-[11px]"
+                    className="h-6 shrink-0 gap-1 rounded-full px-2.5 text-tiny"
                   >
                     {opt.state ? (
                       <StatusDot
@@ -1439,7 +1439,7 @@ export function SwarmBoardDrawerContent({
                       />
                     ) : null}
                     <span>@{opt.name}</span>
-                    <span className="font-mono text-[10px] opacity-75">
+                    <span className="font-mono text-tiny opacity-75">
                       {opt.count}
                     </span>
                   </Button>
@@ -1507,12 +1507,12 @@ export function SwarmBoardDrawerContent({
                           @{post.agent}
                         </UnstyledAction>
                         {timeLabel ? (
-                          <span className="ml-auto shrink-0 font-mono text-[11px] tabular-nums text-muted-foreground">
+                          <span className="ml-auto shrink-0 font-mono text-tiny tabular-nums text-muted-foreground">
                             {timeLabel}
                           </span>
                         ) : null}
                       </div>
-                      <p className="m-0 break-words text-[12.5px] leading-[1.55] text-foreground-secondary [overflow-wrap:anywhere]">
+                      <p className="m-0 break-words text-body leading-[1.55] text-foreground-secondary [overflow-wrap:anywhere]">
                         {tokens.map((tok, i) => {
                           if (tok.kind === "mention") {
                             const isAll = tok.handle.toLowerCase() === "all";
@@ -1524,7 +1524,7 @@ export function SwarmBoardDrawerContent({
                                   if (!isAll) handleFilterClick(tok.handle);
                                 }}
                                 className={cn(
-                                  "mx-0.5 inline rounded px-1 py-0.5 font-mono text-[11.5px] font-medium",
+                                  "mx-0.5 inline rounded px-1 py-0.5 font-mono text-sub font-medium",
                                   isAll
                                     ? "bg-warning/15 text-foreground"
                                     : "bg-brand/12 text-brand hover:bg-brand/20",
@@ -1540,7 +1540,7 @@ export function SwarmBoardDrawerContent({
                                 key={i}
                                 variant="success"
                                 size="sm"
-                                className="mx-0.5 align-middle font-mono text-[10.5px]"
+                                className="mx-0.5 align-middle font-mono text-tiny"
                               >
                                 {tok.value}
                               </Badge>
@@ -1550,7 +1550,7 @@ export function SwarmBoardDrawerContent({
                             return (
                               <span
                                 key={i}
-                                className="font-mono text-[11.5px] font-medium text-foreground"
+                                className="font-mono text-sub font-medium text-foreground"
                               >
                                 {tok.raw}
                               </span>
@@ -1589,7 +1589,7 @@ export function SwarmBoardDrawerContent({
                     <Badge variant="mono" size="sm" className="shrink-0">
                       {isZh ? kindMeta.zh : kindMeta.en}
                     </Badge>
-                    <span className="min-w-0 flex-1 truncate text-[13px] font-semibold text-foreground">
+                    <span className="min-w-0 flex-1 truncate text-row font-semibold text-foreground">
                       {item.label}
                     </span>
                     <Badge
@@ -1612,7 +1612,7 @@ export function SwarmBoardDrawerContent({
                         {item.detail || ""}
                       </span>
                       {elapsed ? (
-                        <span className="shrink-0 font-mono text-[11px] tabular-nums text-muted-foreground">
+                        <span className="shrink-0 font-mono text-tiny tabular-nums text-muted-foreground">
                           {elapsed}
                         </span>
                       ) : null}
@@ -1659,7 +1659,7 @@ export function SwarmBoardDrawerContent({
                   >
                     <div className="flex min-w-0 items-center gap-2">
                       <StatusDot tone={stateMeta.tone} size="xs" />
-                      <span className="min-w-0 flex-1 truncate text-[13px] font-semibold text-foreground">
+                      <span className="min-w-0 flex-1 truncate text-row font-semibold text-foreground">
                         {member.name}
                       </span>
                       {member.model ? (
@@ -1693,7 +1693,7 @@ export function SwarmBoardDrawerContent({
                       <div className="flex min-w-0 items-center justify-between gap-2 pl-3.5 text-xs">
                         <span
                           title={activity}
-                          className="min-w-0 flex-1 truncate font-mono text-[11.5px] text-muted-foreground"
+                          className="min-w-0 flex-1 truncate font-mono text-sub text-muted-foreground"
                         >
                           {activity ||
                             (member.state === "working"
@@ -1704,7 +1704,7 @@ export function SwarmBoardDrawerContent({
                         </span>
                         <div className="flex shrink-0 items-center gap-2">
                           {elapsed ? (
-                            <span className="font-mono text-[11px] tabular-nums text-muted-foreground">
+                            <span className="font-mono text-tiny tabular-nums text-muted-foreground">
                               {elapsed}
                             </span>
                           ) : null}
@@ -1714,7 +1714,7 @@ export function SwarmBoardDrawerContent({
                               size="xs"
                               data-testid={`swarm-roster-posts-${member.name}`}
                               onClick={() => handleFilterClick(member.name)}
-                              className="h-5 px-1.5 text-[11px] text-brand"
+                              className="h-5 px-1.5 text-tiny text-brand"
                             >
                               {isZh
                                 ? `动态 (${memberPosts})`
