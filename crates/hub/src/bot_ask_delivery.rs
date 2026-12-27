@@ -269,21 +269,68 @@ impl MachineManager {
         .is_ok()
     }
 
+    /// Resolve the structured `(machine_id, agent_session_id)` target for a Bot delivery, or
+    /// `None` when the delivery should go through the legacy PTY path.
+    ///
+    /// Priority:
+    /// 1. When `explicit_chat` is supplied (and not `NEW_CHAT`):
+    ///    - If it matches an `agent_sessions` row owned by `user_id`, deliver directly to that
+    ///      structured clone / side-chat session (even if the owning Bot runs in `pty` mode).
+    ///    - If it matches a non-destroyed PTY `terminal_sessions` row that is NOT the Bot's
+    ///      primary legacy terminal while the Bot runs in `structured` mode, return `None` so
+    ///      delivery goes to that PTY sub-session.
+    /// 2. Otherwise (primary conversation, or deleted target falling back to primary): when the
+    ///    owning Bot runs in `structured` mode with a non-empty `structured_session_id`, deliver
+    ///    to `(bot.machine_id, bot.structured_session_id)`.
+    fn resolve_structured_delivery_target(
+        conn: &rusqlite::Connection,
+        user_id: &str,
+        bot_id: &str,
+        explicit_chat: Option<&str>,
+    ) -> Option<(String, String)> {
+        let bot = terminal_bots::get_bot(conn, user_id, bot_id).ok().flatten();
+        if let Some(chat_id) = explicit_chat
+            .map(str::trim)
+            .filter(|c| !c.is_empty() && *c != bot_messages::NEW_CHAT)
+        {
+            if let Ok(Some(session)) = crate::db::agent_sessions::find_session(conn, chat_id) {
+                if session.user_id == user_id {
+                    return Some((session.machine_id, session.id));
+                }
+            }
+            let is_primary_legacy_pty_for_structured_bot = bot.as_ref().is_some_and(|b| {
+                b.runtime_mode == "structured"
+                    && !b.terminal_id.is_empty()
+                    && b.terminal_id == chat_id
+            });
+            if !is_primary_legacy_pty_for_structured_bot {
+                if let Ok(Some(ts)) = crate::db::terminal_sessions::find_by_id(conn, chat_id) {
+                    if ts.destroyed_at.is_none() {
+                        return None;
+                    }
+                }
+            }
+        }
+        let bot = bot?;
+        if bot.runtime_mode != "structured" {
+            return None;
+        }
+        let sid = bot.structured_session_id.filter(|s| !s.trim().is_empty())?;
+        Some((bot.machine_id, sid))
+    }
+
     /// Try to type one answered or skipped ask. True if it was sent.
     pub async fn attempt_bot_ask_delivery(&self, ask: &BotAskRow) -> bool {
-        // Wave 3: When target Bot is in structured mode, deliver via its bound structured
-        // `agent_session` (auto-resuming with `OFFDESK_TERMINAL_ID` if dormant) instead of PTY.
+        // Deliver via the originating structured clone/side-chat session when `ask.terminal_id`
+        // is an `agent_session`, or via the Bot's primary structured session when targeting the
+        // main conversation of a structured Bot (auto-resuming if dormant).
         let structured_target = self.db.get().ok().and_then(|conn| {
-            let bot = terminal_bots::get_bot(&conn, &ask.user_id, &ask.bot_id)
-                .ok()
-                .flatten()?;
-            if bot.runtime_mode == "structured" {
-                bot.structured_session_id
-                    .filter(|s| !s.trim().is_empty())
-                    .map(|sid| (bot.machine_id, sid))
-            } else {
-                None
-            }
+            Self::resolve_structured_delivery_target(
+                &conn,
+                &ask.user_id,
+                &ask.bot_id,
+                Some(&ask.terminal_id),
+            )
         });
         if let Some((machine_id, structured_sid)) = structured_target {
             let online = self.user_can_access_machine(&ask.user_id, &machine_id).await;
@@ -484,6 +531,11 @@ impl MachineManager {
                 terminal_bots::find_active_bot_by_terminal(&conn, tid)
                     .ok()
                     .flatten()
+                    .or_else(|| {
+                        terminal_bots::find_active_bot_by_structured_session(&conn, tid)
+                            .ok()
+                            .flatten()
+                    })
                     .map(|b| b.id)
             });
             (due, owner_bot_id)
@@ -696,25 +748,21 @@ impl MachineManager {
     ) -> usize {
         let Some(lead) = msgs.first() else { return 0 };
 
-        // Wave 3: When target Bot runs in `"structured"` mode (and this batch targets the
-        // Bot's primary conversation rather than an isolated PTY sub-session), deliver
-        // through the bound structured `agent_session` instead of PTY `type_line`/`type_body`.
+        // Deliver through a structured `agent_session` when either:
+        // - `lead.chat` targets a structured clone / side chat (`agent_sessions`), even if the
+        //   owning Bot's primary runtime is `pty`; or
+        // - `lead.chat` is `None` (primary conversation) and the owning Bot runs in `structured`
+        //   mode.
+        // Conversely, when `lead.chat` targets a live PTY sub-session (`terminal_sessions`),
+        // return `None` so delivery uses the PTY path for that sub-session instead of hijacking
+        // it into the main Bot's `structured_session_id`.
         let structured_target = self.db.get().ok().and_then(|conn| {
-            let bot = terminal_bots::get_bot(&conn, &lead.user_id, &lead.to_bot_id)
-                .ok()
-                .flatten()?;
-            if bot.runtime_mode != "structured" {
-                return None;
-            }
-            let sid = bot.structured_session_id.filter(|s| !s.trim().is_empty())?;
-            let targets_isolated_pty = lead.kind == "group_turn"
-                && lead.chat.is_some()
-                && !bot.terminal_id.is_empty()
-                && lead.to_terminal_id != bot.terminal_id;
-            if targets_isolated_pty {
-                return None;
-            }
-            Some((bot.machine_id, sid))
+            Self::resolve_structured_delivery_target(
+                &conn,
+                &lead.user_id,
+                &lead.to_bot_id,
+                lead.chat.as_deref(),
+            )
         });
         if let Some((machine_id, structured_sid)) = structured_target {
             // Defer non-urgent reminders / status FYIs while a structured Bot is busy on a
@@ -2324,5 +2372,474 @@ mod tests {
             }
             other => panic!("expected AgentSessionPrompt, got {other:?}"),
         }
+    }
+
+    fn adopt_helper(conn: &rusqlite::Connection, tid: &str, name: &str) -> crate::db::terminal_bots::TerminalBotRow {
+        crate::db::terminal_sessions::insert(conn, tid, "m1", name, "/work", 80, 24).unwrap();
+        adopt_terminal(
+            conn,
+            "u1",
+            &AdoptRequest {
+                terminal_id: tid,
+                name,
+                role: None,
+                handle: None,
+                space_id: None,
+                is_manager: false,
+            },
+        )
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn side_chat_structured_clone_reply_delivers_to_clone_not_main_bot() {
+        let mut f = fixture(Some(RunAgent::Claude), false).await;
+        let main_sid = "sess-main-probe";
+        let clone_sid = "sess-clone-sidechat";
+
+        let (reply_clone_id, reply_main_id) = {
+            let conn = f.manager.db.get().unwrap();
+            let probe = crate::db::terminal_bots::find_bot_for_terminal(&conn, "u1", "t1")
+                .unwrap()
+                .unwrap();
+            let helper = adopt_helper(&conn, "t-helper", "Helper");
+
+            crate::db::agent_sessions::insert_session(
+                &conn,
+                main_sid,
+                "u1",
+                "m1",
+                offdesk_protocol::AgentKind::Claude,
+                "/work/repo",
+                "Probe Main",
+                offdesk_protocol::AgentSessionStatus::Idle,
+                true,
+                None,
+                None,
+            )
+            .unwrap();
+            crate::db::agent_sessions::insert_session(
+                &conn,
+                clone_sid,
+                "u1",
+                "m1",
+                offdesk_protocol::AgentKind::Claude,
+                "/work/repo",
+                "Probe Side Chat",
+                offdesk_protocol::AgentSessionStatus::Disconnected,
+                true,
+                None,
+                None,
+            )
+            .unwrap();
+            crate::db::agent_sessions::apply_update(
+                &conn,
+                clone_sid,
+                None,
+                None,
+                Some("acp-clone-99"),
+                None,
+                None,
+            )
+            .unwrap();
+            crate::db::terminal_bots::set_structured_runtime(
+                &conn,
+                &probe.id,
+                "claude",
+                main_sid,
+                false,
+            )
+            .unwrap();
+            crate::db::terminal_bots::attach_session(&conn, "u1", &probe.id, clone_sid, None)
+                .unwrap();
+            crate::db::side_chats::register(&conn, "u1", clone_sid, main_sid).unwrap();
+
+            // 1. Side chat clone asks @helper, and @helper replies.
+            let q_clone = bot_messages::send_message(
+                &conn,
+                "u1",
+                &Actor::Bot(probe.id.clone()),
+                &bot_messages::SendInput {
+                    kind: "question",
+                    to: Some("@helper"),
+                    text: "帮我查一下日志",
+                    from_chat: Some(clone_sid),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            let r_clone = bot_messages::send_message(
+                &conn,
+                "u1",
+                &Actor::Bot(helper.id.clone()),
+                &bot_messages::SendInput {
+                    kind: "reply",
+                    reply_to: Some(&q_clone.id),
+                    text: "日志一切正常",
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            assert_eq!(r_clone.chat.as_deref(), Some(clone_sid));
+            assert_eq!(r_clone.to_terminal_id, clone_sid);
+
+            // Mark the outgoing question delivered so only the replies are due.
+            assert!(bot_messages::claim_message(&conn, &q_clone.id));
+            bot_messages::finish_message(&conn, &q_clone.id, true).unwrap();
+
+            // 2. Main Bot also asks @helper, and @helper replies.
+            let q_main = bot_messages::send_message(
+                &conn,
+                "u1",
+                &Actor::Bot(probe.id.clone()),
+                &bot_messages::SendInput {
+                    kind: "question",
+                    to: Some("@helper"),
+                    text: "主对话查状态",
+                    from_chat: Some("t1"),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            assert!(bot_messages::claim_message(&conn, &q_main.id));
+            bot_messages::finish_message(&conn, &q_main.id, true).unwrap();
+            let r_main = bot_messages::send_message(
+                &conn,
+                "u1",
+                &Actor::Bot(helper.id.clone()),
+                &bot_messages::SendInput {
+                    kind: "reply",
+                    reply_to: Some(&q_main.id),
+                    text: "主对话状态正常",
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            assert_eq!(r_main.chat, None);
+            assert_eq!(r_main.to_terminal_id, main_sid);
+
+            (r_clone.id, r_main.id)
+        };
+
+        // Deliver both replies in one pass: they must NOT coalesce into the main Bot!
+        assert_eq!(f.manager.deliver_due_bot_messages().await, 2);
+        assert_eq!(msg_status(&f, &reply_clone_id), "delivered");
+        assert_eq!(msg_status(&f, &reply_main_id), "delivered");
+
+        // Drain machine commands and assert each reply went to its exact session.
+        let mut start_for_clone = false;
+        let mut prompts: Vec<(String, String)> = Vec::new();
+        while let Ok(cmd) = f.rx.try_recv() {
+            match cmd {
+                HubToMachine::AgentSessionStart {
+                    session_id,
+                    resume_acp_session_id,
+                    env_vars,
+                    ..
+                } => {
+                    assert_eq!(session_id, clone_sid, "only dormant clone should auto-resume");
+                    assert_eq!(resume_acp_session_id.as_deref(), Some("acp-clone-99"));
+                    // Must NOT inject main Bot's `t1` into the clone's OFFDESK_TERMINAL_ID
+                    // (machine defaults it to `clone_sid`).
+                    assert_ne!(
+                        env_vars.get("OFFDESK_TERMINAL_ID").map(String::as_str),
+                        Some("t1")
+                    );
+                    start_for_clone = true;
+                }
+                HubToMachine::AgentSessionPrompt { session_id, text, .. } => {
+                    prompts.push((session_id, text));
+                }
+                other => panic!("unexpected machine command: {other:?}"),
+            }
+        }
+        assert!(start_for_clone, "dormant clone should have auto-resumed");
+        assert_eq!(prompts.len(), 2);
+        assert!(
+            prompts
+                .iter()
+                .any(|(sid, text)| sid == clone_sid && text.contains("日志一切正常")),
+            "clone reply must deliver to clone_sid, got {prompts:?}"
+        );
+        assert!(
+            prompts
+                .iter()
+                .any(|(sid, text)| sid == main_sid && text.contains("主对话状态正常")),
+            "main reply must deliver to main_sid, got {prompts:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn pty_bot_structured_clone_reply_delivers_to_structured_clone_not_main_pty() {
+        let mut f = fixture(Some(RunAgent::Claude), false).await;
+        let clone_sid = "sess-clone-of-pty-bot";
+
+        let reply_id = {
+            let conn = f.manager.db.get().unwrap();
+            let probe = crate::db::terminal_bots::find_bot_for_terminal(&conn, "u1", "t1")
+                .unwrap()
+                .unwrap();
+            let helper = adopt_helper(&conn, "t-helper2", "Helper2");
+
+            // Probe stays in `pty` mode, but has a structured clone session attached.
+            crate::db::agent_sessions::insert_session(
+                &conn,
+                clone_sid,
+                "u1",
+                "m1",
+                offdesk_protocol::AgentKind::Claude,
+                "/work/repo",
+                "PTY Bot Clone",
+                offdesk_protocol::AgentSessionStatus::Idle,
+                true,
+                None,
+                None,
+            )
+            .unwrap();
+            crate::db::terminal_bots::attach_session(&conn, "u1", &probe.id, clone_sid, None)
+                .unwrap();
+
+            let q = bot_messages::send_message(
+                &conn,
+                "u1",
+                &Actor::Bot(probe.id.clone()),
+                &bot_messages::SendInput {
+                    kind: "question",
+                    to: Some("@helper2"),
+                    text: "查一下配置",
+                    from_chat: Some(clone_sid),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            assert!(bot_messages::claim_message(&conn, &q.id));
+            bot_messages::finish_message(&conn, &q.id, true).unwrap();
+
+            let reply = bot_messages::send_message(
+                &conn,
+                "u1",
+                &Actor::Bot(helper.id.clone()),
+                &bot_messages::SendInput {
+                    kind: "reply",
+                    reply_to: Some(&q.id),
+                    text: "配置已确认",
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            reply.id
+        };
+
+        assert_eq!(f.manager.deliver_due_bot_messages().await, 1);
+        assert_eq!(msg_status(&f, &reply_id), "delivered");
+        match f.rx.try_recv().expect("AgentSessionPrompt to structured clone") {
+            HubToMachine::AgentSessionPrompt { session_id, text, .. } => {
+                assert_eq!(session_id, clone_sid);
+                assert!(text.contains("配置已确认"), "{text}");
+            }
+            other => panic!("expected AgentSessionPrompt to clone (never PTY t1), got {other:?}"),
+        }
+        assert!(f.rx.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn structured_bot_pty_sub_session_reply_delivers_to_pty_sub_session_not_main() {
+        let mut f = fixture(Some(RunAgent::Claude), false).await;
+        let main_sid = "sess-main-struct";
+        let sub_pty = "t-sub-pty";
+
+        // Register a live idle PTY sub-session on machine m1.
+        f.manager
+            .handle_machine_message(
+                "m1",
+                MachineToHub::TerminalCreated {
+                    request_id: "req-sub".into(),
+                    terminal_id: sub_pty.into(),
+                    title: "Sub PTY".into(),
+                    cwd: "/work".into(),
+                    cols: 80,
+                    rows: 24,
+                },
+            )
+            .await;
+        f.manager
+            .handle_machine_message(
+                "m1",
+                MachineToHub::TerminalAgent {
+                    terminal_id: sub_pty.into(),
+                    agent: Some(RunAgent::Claude),
+                },
+            )
+            .await;
+
+        let reply_id = {
+            let conn = f.manager.db.get().unwrap();
+            crate::db::terminal_sessions::insert(&conn, sub_pty, "m1", "Sub PTY", "/work", 80, 24)
+                .unwrap();
+            let probe = crate::db::terminal_bots::find_bot_for_terminal(&conn, "u1", "t1")
+                .unwrap()
+                .unwrap();
+            let helper = adopt_helper(&conn, "t-helper3", "Helper3");
+
+            crate::db::agent_sessions::insert_session(
+                &conn,
+                main_sid,
+                "u1",
+                "m1",
+                offdesk_protocol::AgentKind::Claude,
+                "/work",
+                "Main Struct",
+                offdesk_protocol::AgentSessionStatus::Idle,
+                true,
+                None,
+                None,
+            )
+            .unwrap();
+            crate::db::terminal_bots::set_structured_runtime(
+                &conn,
+                &probe.id,
+                "claude",
+                main_sid,
+                false,
+            )
+            .unwrap();
+            crate::db::terminal_bots::attach_session(&conn, "u1", &probe.id, sub_pty, None)
+                .unwrap();
+
+            let q = bot_messages::send_message(
+                &conn,
+                "u1",
+                &Actor::Bot(probe.id.clone()),
+                &bot_messages::SendInput {
+                    kind: "question",
+                    to: Some("@helper3"),
+                    text: "PTY支线提问",
+                    from_chat: Some(sub_pty),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            assert!(bot_messages::claim_message(&conn, &q.id));
+            bot_messages::finish_message(&conn, &q.id, true).unwrap();
+
+            let reply = bot_messages::send_message(
+                &conn,
+                "u1",
+                &Actor::Bot(helper.id.clone()),
+                &bot_messages::SendInput {
+                    kind: "reply",
+                    reply_to: Some(&q.id),
+                    text: "回复给PTY支线",
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            reply.id
+        };
+
+        assert_eq!(f.manager.deliver_due_bot_messages().await, 1);
+        assert_eq!(msg_status(&f, &reply_id), "delivered");
+        match f.rx.try_recv().expect("SendAgentKeys to PTY sub-session") {
+            HubToMachine::SendAgentKeys { terminal_id, .. } => {
+                assert_eq!(terminal_id, sub_pty);
+            }
+            other => panic!("expected SendAgentKeys to sub_pty (never main_sid), got {other:?}"),
+        }
+        assert!(f.rx.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn side_chat_structured_clone_bot_ask_answer_delivers_to_clone_not_main_bot() {
+        let mut f = fixture(Some(RunAgent::Claude), false).await;
+        let main_sid = "sess-ask-main";
+        let clone_sid = "sess-ask-clone";
+
+        let clone_ask_id = {
+            let conn = f.manager.db.get().unwrap();
+            // Mark the fixture's default ask already delivered so only our clone ask is due.
+            assert!(bot_asks::claim_delivery(&conn, &f.ask_id).unwrap());
+            bot_asks::finish_delivery(&conn, &f.ask_id, true).unwrap();
+
+            let probe = crate::db::terminal_bots::find_bot_for_terminal(&conn, "u1", "t1")
+                .unwrap()
+                .unwrap();
+            for (sid, title) in [(main_sid, "Main"), (clone_sid, "Clone")] {
+                crate::db::agent_sessions::insert_session(
+                    &conn,
+                    sid,
+                    "u1",
+                    "m1",
+                    offdesk_protocol::AgentKind::Claude,
+                    "/work",
+                    title,
+                    offdesk_protocol::AgentSessionStatus::Idle,
+                    true,
+                    None,
+                    None,
+                )
+                .unwrap();
+            }
+            crate::db::terminal_bots::set_structured_runtime(
+                &conn,
+                &probe.id,
+                "claude",
+                main_sid,
+                false,
+            )
+            .unwrap();
+            crate::db::terminal_bots::attach_session(&conn, "u1", &probe.id, clone_sid, None)
+                .unwrap();
+
+            let ask = bot_asks::create_ask(
+                &conn,
+                "u1",
+                &Actor::Bot(probe.id.clone()),
+                &bot_asks::NewAsk {
+                    question: "分身需要确认方案",
+                    options: &["方案A".to_string(), "方案B".to_string()],
+                    recommended: None,
+                    allow_free_text: true,
+                    item: None,
+                    terminal: Some(clone_sid),
+                    secret_spec: None,
+                },
+            )
+            .unwrap();
+            assert_eq!(ask.terminal_id, clone_sid);
+            bot_asks::answer_ask(
+                &conn,
+                "u1",
+                &Actor::Owner,
+                &ask.id,
+                &bot_asks::AnswerInput {
+                    option_id: None,
+                    text: Some("用方案A"),
+                },
+                None,
+            )
+            .unwrap();
+            ask.id
+        };
+
+        assert_eq!(f.manager.deliver_due_bot_asks().await, 1);
+        {
+            let conn = f.manager.db.get().unwrap();
+            let status: String = conn
+                .query_row(
+                    "SELECT delivery_status FROM bot_asks WHERE id = ?1",
+                    rusqlite::params![&clone_ask_id],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(status, "delivered");
+        }
+        match f.rx.try_recv().expect("AgentSessionPrompt to clone") {
+            HubToMachine::AgentSessionPrompt { session_id, text, .. } => {
+                assert_eq!(session_id, clone_sid);
+                assert!(text.contains("用方案A"), "{text}");
+            }
+            other => panic!("expected AgentSessionPrompt to clone_sid (never main_sid), got {other:?}"),
+        }
+        assert!(f.rx.try_recv().is_err());
     }
 }
