@@ -2319,6 +2319,103 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
     await context.close();
   });
 
+  for (const screen of [
+    { name: "phone", width: 390, height: 844, scheme: "light" },
+    { name: "foldable", width: 768, height: 960, scheme: "dark" },
+  ] as const) {
+    test(`Pulling the message list down moves it with the finger, without laying it out again, on ${screen.name}`, async ({ browser }) => {
+      const context = await browser.newContext({
+        viewport: { width: screen.width, height: screen.height },
+        colorScheme: screen.scheme,
+        hasTouch: true,
+        isMobile: true,
+        locale: "zh-CN",
+      });
+      const page = await context.newPage();
+      await setupApiMocks(page);
+      await hideFeedbackHint(page);
+      await page.goto(`${baseUrl}/?token=layout-guard`, { waitUntil: "networkidle" });
+      const list = page.getByTestId("message-list");
+      const tray = page.getByTestId("precision-mobile-pulldown-tray");
+      const hint = page.getByTestId("pull-down-hint");
+      await expect(list).toBeVisible();
+      const top = () => list.evaluate((el) => el.getBoundingClientRect().top);
+      const rest = await top();
+      const x = 200;
+      const cdp = await context.newCDPSession(page);
+      await cdp.send("Performance.enable");
+      const layouts = async () =>
+        (await cdp.send("Performance.getMetrics")).metrics.find((m) => m.name === "LayoutCount")!.value;
+      const touch = (type: "touchStart" | "touchMove" | "touchEnd", y?: number) =>
+        cdp.send("Input.dispatchTouchEvent", { type, touchPoints: y === undefined ? [] : [{ x, y }] });
+      const shot = async (state: string) => {
+        if (!process.env.LAYOUT_SHOTS) return;
+        await page.screenshot({ path: path.join(process.env.LAYOUT_SHOTS, `pull-down-${screen.name}-${state}.png`) });
+      };
+      const drag = async (from: number, to: number, steps = 20) => {
+        await touch("touchStart", from);
+        for (let i = 1; i <= steps; i += 1) await touch("touchMove", from + ((to - from) * i) / steps);
+      };
+
+      // A little way: it follows, and goes back when it is let go
+      await touch("touchStart", 300);
+      await touch("touchMove", 320);
+      const before = await layouts();
+      const tops: number[] = [];
+      for (let y = 326; y <= 374; y += 6) {
+        await touch("touchMove", y);
+        await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+        tops.push(await top());
+      }
+      expect(await layouts()).toBeLessThanOrEqual(before + 2);
+      for (let i = 1; i < tops.length; i += 1) expect(tops[i]).toBeGreaterThan(tops[i - 1]!);
+      await expect(hint).not.toHaveAttribute("data-armed", "");
+      await expect(hint).toBeInViewport();
+      await shot("pulled");
+      await touch("touchEnd");
+      await expect.poll(top).toBe(rest);
+      await expect(tray).toHaveCount(0);
+
+      // Far enough, but taken back
+      await drag(300, 540);
+      await expect(hint).toHaveAttribute("data-armed", "");
+      await shot("armed");
+      for (const y of [480, 400, 330]) await touch("touchMove", y);
+      await expect(hint).not.toHaveAttribute("data-armed", "");
+      await touch("touchEnd");
+      await expect.poll(top).toBe(rest);
+      await expect(tray).toHaveCount(0);
+
+      // Not at its top it only scrolls
+      const scrolls = await list.evaluate((el) => {
+        el.scrollTo(0, 60);
+        return el.scrollTop > 1;
+      });
+      expect(scrolls).toBe(true);
+      await drag(300, 540);
+      expect(await top()).toBe(rest);
+      await touch("touchEnd");
+      await expect(tray).toHaveCount(0);
+      await list.evaluate((el) => el.scrollTo(0, 0));
+      await page.waitForTimeout(300);
+
+      // Far enough: search and recents come down
+      await drag(300, 540);
+      await touch("touchEnd");
+      await expect(tray).toBeVisible();
+      await expect.poll(async () => (await tray.boundingBox())!.y).toBe(0);
+      await expect.poll(top).toBe(rest);
+      await shot("open");
+      await page.getByTestId("mobile-pulldown-close").tap();
+      await expect(tray).toHaveCount(0);
+      // Nothing of the pull is left behind
+      await expect.poll(() => page.getByTestId("pull-down-content").getAttribute("style")).toBeFalsy();
+      await page.getByTestId("message-row-term-3").tap();
+      await expect(page.locator('[data-testid="precision-header-thread-title"]').first()).toBeVisible();
+      await context.close();
+    });
+  }
+
   test("A phone's message list is where it was after a chat", async ({ browser }) => {
     const context = await browser.newContext({
       viewport: { width: 390, height: 600 },
