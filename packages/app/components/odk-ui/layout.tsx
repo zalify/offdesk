@@ -1276,7 +1276,8 @@ export interface FilterChip<Id extends string> {
 
 /**
  * One row of kinds or states; one of them is on, or with `onClear` none until one is picked.
- * It scrolls sideways when they don't fit.
+ * It scrolls sideways when they don't fit. Under a `ListHeader` it stays put over the list, with
+ * the same room under it as over it: what scrolls goes under that room, never against the chips.
  */
 export function FilterChips<Id extends string>({
   label,
@@ -1298,7 +1299,10 @@ export function FilterChips<Id extends string>({
 }) {
   const touch = usePageFrame().density === "touch";
   return (
-    <div className="@container shrink-0 [[data-slot=list-header]+&]:pt-2">
+    <div
+      data-slot="filter-chips"
+      className="@container shrink-0 [[data-slot=list-header]+&]:py-2"
+    >
       <div
         role="group"
         aria-label={label}
@@ -1428,6 +1432,8 @@ export function ListBody({
       data-testid={testId}
       className={cn(
         "flex min-h-0 flex-1 flex-col overflow-x-hidden overflow-y-auto overscroll-contain pt-2 pb-2",
+        // The chips over it already keep their room
+        "[[data-slot=filter-chips]+&]:pt-0",
         LIST_GAP,
       )}
     >
