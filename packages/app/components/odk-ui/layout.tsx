@@ -66,6 +66,7 @@ import {
   TabsTab,
 } from "./overlays";
 import { NoticeBanner, UnstyledAction } from "./patterns";
+import { PANE_GAP, PANE_LOOK, PANE_RESIZER, usePaneGroup } from "./panes";
 import { CardFrame, CardPanel, Skeleton, StatusDot } from "./surfaces";
 
 // ── What the shell says about its screen ────────────────────────────────────
@@ -650,6 +651,8 @@ export function ListPane({
   const isZh = locale === "zh-CN";
   const { density, split, navigation, listWidthClassName } = usePageFrame();
   const touch = density === "touch";
+  // Beside other panes of the desktop it is one of them
+  const pane = usePaneGroup(false) && split && !touch;
   const { width: storedWidth, setWidth: setStoredWidth } = useListPaneWidth(density);
   const paneRef = React.useRef<HTMLDivElement | null>(null);
   const resizerRef = React.useRef<HTMLDivElement | null>(null);
@@ -823,7 +826,8 @@ export function ListPane({
           touch ? "bg-canvas" : "bg-background",
           split
             ? cn(
-                "shrink-0 border-r border-border",
+                "shrink-0",
+                pane ? PANE_LOOK : "border-r border-border",
                 effectiveWidth === null && (listWidthClassName ?? "w-74"),
               )
             : "flex-1",
@@ -857,7 +861,7 @@ export function ListPane({
           onKeyDown={handleResizerKeyDown}
           className={cn(
             "group relative z-10 flex shrink-0 cursor-col-resize touch-none select-none items-center justify-center focus:outline-none",
-            touch ? "-mx-2.5 w-5" : "-mx-1.5 w-3",
+            touch ? "-mx-2.5 w-5" : pane ? PANE_RESIZER : "-mx-1.5 w-3",
           )}
         >
           <span
@@ -921,6 +925,8 @@ export function ListDetailPage({
   const hasDetail = Boolean(detail);
   if (expanded && !hasDetail) setExpanded(false);
   const showBack = !split || alwaysBack;
+  // On the desktop the list and what is open are two panes, a little apart
+  const panes = usePaneGroup(split && density === "dense") && split && density === "dense";
   useMobileBackHandler(split && hasDetail && alwaysBack, onCloseDetail);
   // Over the list, it gives the list back first
   useMobileBackHandler(split && hasDetail && expanded, () => setExpanded(false));
@@ -936,14 +942,20 @@ export function ListDetailPage({
     <section
       data-testid={testId}
       aria-label={label}
-      className="relative flex h-full min-h-0 min-w-0 flex-1 overflow-hidden bg-background-secondary font-sans text-foreground"
+      className={cn(
+        "relative flex h-full min-h-0 min-w-0 flex-1 font-sans text-foreground",
+        panes ? PANE_GAP : "overflow-hidden bg-background-secondary",
+      )}
     >
       <ListPane hidden={split && expanded && hasDetail}>{list}</ListPane>
       <DetailFrameContext.Provider value={frame}>
         {split ? (
           <div
             data-testid="page-detail"
-            className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-surface"
+            className={cn(
+              "flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden",
+              panes ? PANE_LOOK : "bg-surface",
+            )}
           >
             {hasDetail ? (
               detail
