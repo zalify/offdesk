@@ -651,6 +651,9 @@ async fn run(args: Args) -> Option<shutdown::Stopped> {
 
     state.manager.set_attach_router(state.router.clone());
     state.manager.start_seq_flush_task();
+    // Arm disconnect grace timers for machines that still own live structured
+    // sessions across a Hub restart so offline machines do not remain stuck `working`.
+    state.manager.arm_startup_disconnect_grace().await;
     // Types the owner's answers to Bot asks into their terminals once it is safe
     state.manager.start_bot_ask_delivery_task();
     // Opens the new conversations Bots start with each other
@@ -748,6 +751,7 @@ async fn run(args: Args) -> Option<shutdown::Stopped> {
         .merge(routes::share_public::router(state.clone()))
         .merge(editors)
         .fallback_service(ui_service(args.static_dir.as_deref()))
+        .layer(axum::middleware::from_fn(frame_protection_middleware))
         .layer(tower_http::compression::CompressionLayer::new());
 
     // Installed before listening, so anyone who can reach the hub can also
@@ -890,14 +894,46 @@ async fn client_only_notice() -> impl IntoResponse {
     )
 }
 
+fn is_embed_chat_request(uri: &http::Uri) -> bool {
+    uri.query()
+        .is_some_and(|q| q.split('&').any(|pair| pair == "embed=chat"))
+}
+
+fn is_frame_allowed_path(uri: &http::Uri) -> bool {
+    let path = uri.path();
+    is_embed_chat_request(uri)
+        || path.starts_with("/oa/")
+        || path == "/oa"
+        || path.starts_with("/api/embed/")
+        || path.starts_with("/share/")
+}
+
+async fn frame_protection_middleware(
+    req: http::Request<Body>,
+    next: axum::middleware::Next,
+) -> axum::response::Response {
+    let allow_framing = is_frame_allowed_path(req.uri());
+    let mut res = next.run(req).await;
+    if !allow_framing {
+        if !res.headers().contains_key(header::X_FRAME_OPTIONS) {
+            res.headers_mut()
+                .insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
+        }
+        if !res.headers().contains_key(header::CONTENT_SECURITY_POLICY) {
+            res.headers_mut().insert(
+                header::CONTENT_SECURITY_POLICY,
+                HeaderValue::from_static("frame-ancestors 'none'"),
+            );
+        }
+    }
+    res
+}
+
 async fn embed_csp_middleware(
     req: http::Request<Body>,
     next: axum::middleware::Next,
 ) -> axum::response::Response {
-    let is_embed_chat = req
-        .uri()
-        .query()
-        .is_some_and(|q| q.split('&').any(|pair| pair == "embed=chat"));
+    let is_embed_chat = is_embed_chat_request(req.uri());
     let mut res = next.run(req).await;
     if is_embed_chat {
         let is_html = res
@@ -917,6 +953,17 @@ async fn embed_csp_middleware(
                 res.headers_mut()
                     .insert(header::CONTENT_SECURITY_POLICY, val);
             }
+        }
+    } else {
+        if !res.headers().contains_key(header::X_FRAME_OPTIONS) {
+            res.headers_mut()
+                .insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
+        }
+        if !res.headers().contains_key(header::CONTENT_SECURITY_POLICY) {
+            res.headers_mut().insert(
+                header::CONTENT_SECURITY_POLICY,
+                HeaderValue::from_static("frame-ancestors 'none'"),
+            );
         }
     }
     res
@@ -1138,16 +1185,87 @@ mod tests {
             "missing console.kitik.ai: {csp}"
         );
 
-        // Non-embed HTML does not get the embed frame-ancestors header
+        // Non-embed HTML gets strict clickjacking protection (DENY + frame-ancestors 'none')
         let plain = static_file_service(&static_dir)
             .oneshot(Request::builder().uri("/").body(Body::empty()).unwrap())
             .await
             .unwrap();
-        assert!(plain
+        assert_eq!(
+            plain.headers().get(header::X_FRAME_OPTIONS),
+            Some(&HeaderValue::from_static("DENY"))
+        );
+        assert_eq!(
+            plain.headers().get(header::CONTENT_SECURITY_POLICY),
+            Some(&HeaderValue::from_static("frame-ancestors 'none'"))
+        );
+
+        fs::remove_dir_all(static_dir).expect("static fixture should be removed");
+    }
+
+    #[tokio::test]
+    async fn frame_protection_denies_non_embed_and_preserves_embed_and_artifact_routes() {
+        let router = Router::new()
+            .route("/api/ping", axum::routing::get(|| async { "ok" }))
+            .route("/oa/doc/1/index.html", axum::routing::get(|| async { "artifact" }))
+            .route(
+                "/custom-csp",
+                axum::routing::get(|| async {
+                    (
+                        [(header::CONTENT_SECURITY_POLICY, "default-src 'self'")],
+                        "custom",
+                    )
+                }),
+            )
+            .layer(axum::middleware::from_fn(frame_protection_middleware));
+
+        let api_res = router
+            .clone()
+            .oneshot(Request::builder().uri("/api/ping").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(
+            api_res.headers().get(header::X_FRAME_OPTIONS),
+            Some(&HeaderValue::from_static("DENY"))
+        );
+        assert_eq!(
+            api_res.headers().get(header::CONTENT_SECURITY_POLICY),
+            Some(&HeaderValue::from_static("frame-ancestors 'none'"))
+        );
+
+        // Open Artifacts iframe sub-resources must not be blocked.
+        let oa_res = router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/oa/doc/1/index.html")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert!(oa_res.headers().get(header::X_FRAME_OPTIONS).is_none());
+        assert!(oa_res
             .headers()
             .get(header::CONTENT_SECURITY_POLICY)
             .is_none());
 
-        fs::remove_dir_all(static_dir).expect("static fixture should be removed");
+        // Existing route-specific CSP is preserved while X-Frame-Options still protects framing.
+        let custom_res = router
+            .oneshot(
+                Request::builder()
+                    .uri("/custom-csp")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            custom_res.headers().get(header::CONTENT_SECURITY_POLICY),
+            Some(&HeaderValue::from_static("default-src 'self'"))
+        );
+        assert_eq!(
+            custom_res.headers().get(header::X_FRAME_OPTIONS),
+            Some(&HeaderValue::from_static("DENY"))
+        );
     }
 }

@@ -118,19 +118,35 @@ impl MachineManager {
     }
 
     /// Resolve a user's terminal for prompt-queue operations, including non-archived
-    /// Bots and hibernated resumable non-Bot / side-chat terminals that are currently
-    /// hibernated, hibernating, waking, or wake_failed.
+    /// structured Bots (redirected cleanly via `structured_session_id`), hibernated
+    /// PTY Bots, and hibernated resumable non-Bot / side-chat terminals.
     pub(crate) async fn find_user_prompt_target(
         &self,
         user_id: &str,
         terminal_id: &str,
     ) -> Option<PromptTarget> {
+        let mut structured_redirect: Option<(String, String)> = None;
         let sleeping_target = if let Ok(conn) = self.db.get() {
             if let Ok(Some(bot)) = terminal_bots::find_active_bot_by_terminal(&conn, terminal_id) {
                 if bot.user_id == user_id {
-                    let sleep_state = self.terminal_sleep_state(&conn, terminal_id);
-                    if sleep_state != BotSleepState::Active {
-                        Some((bot.machine_id, sleep_state))
+                    if bot.runtime_mode == "structured" {
+                        if let Some(ref sid) = bot.structured_session_id {
+                            if let Ok(Some(sess)) =
+                                crate::db::agent_sessions::find_session(&conn, sid)
+                            {
+                                if sess.user_id == user_id {
+                                    structured_redirect = Some((sess.machine_id, sess.id));
+                                }
+                            }
+                        }
+                    }
+                    if structured_redirect.is_none() {
+                        let sleep_state = self.terminal_sleep_state(&conn, terminal_id);
+                        if sleep_state != BotSleepState::Active {
+                            Some((bot.machine_id, sleep_state))
+                        } else {
+                            None
+                        }
                     } else {
                         None
                     }
@@ -158,6 +174,12 @@ impl MachineManager {
         } else {
             None
         };
+        if let Some((machine_id, session_id)) = structured_redirect {
+            return Some(PromptTarget::StructuredSession {
+                machine_id,
+                session_id,
+            });
+        }
         if let Some((machine_id, sleep_state)) = sleeping_target {
             return Some(PromptTarget::SleepingBot {
                 machine_id,
@@ -420,13 +442,28 @@ impl MachineManager {
         if self.msg_wake_suppression_reason(terminal_id, None).is_some() {
             return false;
         }
-        // Structured `agent_sessions` dispatch directly through `deliver_to_structured_session`
-        // once the session is no longer `working` / `starting` / `asked`.
+        // Structured `agent_sessions` (addressed either directly by `session_id` or
+        // via a structured Bot's `terminal_id`) dispatch directly through
+        // `deliver_to_structured_session` once the session is no longer
+        // `working` / `starting` / `asked`.
         let structured_session = self.db.get().ok().and_then(|conn| {
             crate::db::agent_sessions::find_session(&conn, terminal_id)
                 .ok()
                 .flatten()
                 .filter(|s| s.user_id == user_id)
+                .or_else(|| {
+                    terminal_bots::find_active_bot_by_terminal(&conn, terminal_id)
+                        .ok()
+                        .flatten()
+                        .filter(|b| b.user_id == user_id && b.runtime_mode == "structured")
+                        .and_then(|b| b.structured_session_id)
+                        .and_then(|sid| {
+                            crate::db::agent_sessions::find_session(&conn, &sid)
+                                .ok()
+                                .flatten()
+                                .filter(|s| s.user_id == user_id)
+                        })
+                })
         });
         if let Some(sess) = structured_session {
             if matches!(sess.status.as_str(), "working" | "starting" | "asked") {
@@ -435,13 +472,33 @@ impl MachineManager {
             if !self.user_can_access_machine(user_id, &sess.machine_id).await {
                 return false;
             }
-            let next = {
+            let (queue_key, next) = {
                 let Ok(conn) = self.db.get() else {
                     return false;
                 };
-                match db_queue::pop_next_queued(&conn, user_id, terminal_id) {
-                    Ok(Some(item)) => item,
-                    _ => return false,
+                if let Ok(Some(item)) = db_queue::pop_next_queued(&conn, user_id, terminal_id) {
+                    (terminal_id.to_string(), item)
+                } else if sess.id == terminal_id {
+                    // Also check prompts queued under the linked structured Bot's `terminal_id`.
+                    let alt_tid = terminal_bots::find_active_bot_by_structured_session(
+                        &conn,
+                        &sess.id,
+                    )
+                    .ok()
+                    .flatten()
+                    .filter(|b| b.user_id == user_id && b.terminal_id != terminal_id)
+                    .map(|b| b.terminal_id);
+                    match alt_tid.and_then(|tid| {
+                        db_queue::pop_next_queued(&conn, user_id, &tid)
+                            .ok()
+                            .flatten()
+                            .map(|item| (tid, item))
+                    }) {
+                        Some(found) => found,
+                        None => return false,
+                    }
+                } else {
+                    return false;
                 }
             };
             let send_res = self
@@ -453,15 +510,15 @@ impl MachineManager {
                     let _ = db_queue::set_paused(
                         &conn,
                         user_id,
-                        terminal_id,
+                        &queue_key,
                         true,
                         Some("Machine offline while dispatching queued prompt"),
                     );
                 }
-                self.broadcast_prompt_queue(user_id, terminal_id);
+                self.broadcast_prompt_queue(user_id, &queue_key);
                 return false;
             }
-            self.broadcast_prompt_queue(user_id, terminal_id);
+            self.broadcast_prompt_queue(user_id, &queue_key);
             return true;
         }
         if let Some(term) = self.find_user_terminal(user_id, terminal_id).await {
@@ -570,6 +627,14 @@ impl MachineManager {
             } => {
                 if !self.user_can_access_machine(owner, &machine_id).await {
                     return Err(AnswerError::Unavailable("The machine is offline"));
+                }
+                if is_owner
+                    && !control_action_allowed(
+                        self.get_controller(owner, &machine_id).as_deref(),
+                        device,
+                    )
+                {
+                    return Err(AnswerError::Conflict("Take control of the machine first"));
                 }
                 // True mid-turn steer ("立即发送 / 插队") on a busy structured session:
                 // - When the node advertises `AGENT_NATIVE_STEER_CAPABILITY` and the
@@ -798,8 +863,9 @@ impl MachineManager {
         .map_err(|_| AnswerError::Unavailable("The machine is offline"))
     }
 
-    /// "Stop & run" (`jump`): send Ctrl+C (`\x03`), pause briefly, then immediately
-    /// dispatch the targeted queued prompt and unpause the queue.
+    /// "Stop & run" (`jump`): interrupt the active turn (Ctrl+C for PTY or
+    /// `AgentSessionCancel` for structured sessions), then immediately dispatch
+    /// the targeted queued prompt and unpause the queue.
     pub async fn jump_queued_prompt(
         &self,
         user_id: &str,
@@ -807,104 +873,196 @@ impl MachineManager {
         item_id: &str,
         device_id: Option<&str>,
     ) -> Result<TerminalQueueSnapshot, AnswerError> {
-        let terminal = self
-            .find_user_terminal(user_id, terminal_id)
+        let (owner_user_id, is_owner, _) =
+            self.resolve_prompt_space_access(user_id, terminal_id);
+        let owner = owner_user_id.as_str();
+        let target = self
+            .find_user_prompt_target(owner, terminal_id)
             .await
             .ok_or(AnswerError::NotFound)?;
         let device = device_id.filter(|d| !d.is_empty());
-        if !control_action_allowed(
-            self.get_controller(user_id, &terminal.machine_id).as_deref(),
-            device,
-        ) {
+        if is_owner
+            && !control_action_allowed(
+                self.get_controller(owner, target.machine_id()).as_deref(),
+                device,
+            )
+        {
             return Err(AnswerError::Conflict("Take control of the machine first"));
         }
-        let item = {
-            let conn = self.db.get().map_err(|_| AnswerError::Internal)?;
-            db_queue::take_specific_queued(&conn, user_id, terminal_id, item_id)
-                .map_err(|_| AnswerError::Internal)?
-                .ok_or(AnswerError::NotFound)?
-        };
-        let keys = self
-            .prompt_keys_for(&terminal.machine_id, &item.body)
-            .await
-            .ok_or(AnswerError::BadRequest("Prompt body cannot be empty"))?;
 
-        // Interrupt current turn first
-        self.send_to_machine(
-            &terminal.machine_id,
-            HubToMachine::SendAgentKeys {
-                terminal_id: terminal.id.clone(),
-                keys: vec![AgentKey::CtrlC],
-            },
-        )
-        .await
-        .map_err(|_| AnswerError::Unavailable("The machine is offline"))?;
+        match target {
+            PromptTarget::StructuredSession {
+                machine_id,
+                session_id,
+            } => {
+                if !self.user_can_access_machine(owner, &machine_id).await {
+                    return Err(AnswerError::Unavailable("The machine is offline"));
+                }
+                let item = {
+                    let conn = self.db.get().map_err(|_| AnswerError::Internal)?;
+                    db_queue::take_specific_queued(&conn, owner, terminal_id, item_id)
+                        .map_err(|_| AnswerError::Internal)?
+                        .ok_or(AnswerError::NotFound)?
+                };
+                let is_working = self
+                    .db
+                    .get()
+                    .ok()
+                    .and_then(|conn| {
+                        crate::db::agent_sessions::find_session(&conn, &session_id)
+                            .ok()
+                            .flatten()
+                    })
+                    .is_some_and(|s| s.status == "working");
+                if is_working {
+                    let _ = self
+                        .send_to_machine(
+                            &machine_id,
+                            HubToMachine::AgentSessionCancel {
+                                session_id: session_id.clone(),
+                            },
+                        )
+                        .await;
+                }
+                let send_res = self
+                    .deliver_to_structured_session(owner, &session_id, item.body, None)
+                    .await;
+                let conn = self.db.get().map_err(|_| AnswerError::Internal)?;
+                if let Err(err) = send_res {
+                    let _ = db_queue::mark_failed(&conn, owner, &item.id, "Delivery failed");
+                    let _ = db_queue::set_paused(
+                        &conn,
+                        owner,
+                        terminal_id,
+                        true,
+                        Some("Machine offline while jumping to queued prompt"),
+                    );
+                    drop(conn);
+                    self.broadcast_prompt_queue(owner, terminal_id);
+                    return Err(match err {
+                        crate::machine_manager::StructuredModeError::NotFound(_) => {
+                            AnswerError::NotFound
+                        }
+                        crate::machine_manager::StructuredModeError::BadRequest(_) => {
+                            AnswerError::BadRequest("Invalid structured prompt request")
+                        }
+                        crate::machine_manager::StructuredModeError::Conflict(_) => {
+                            AnswerError::Unavailable("The machine is offline")
+                        }
+                        crate::machine_manager::StructuredModeError::Internal(_) => {
+                            AnswerError::Internal
+                        }
+                    });
+                }
+                let _ = db_queue::set_paused(&conn, owner, terminal_id, false, None);
+                let snapshot = db_queue::get_snapshot(&conn, owner, terminal_id)
+                    .map_err(|_| AnswerError::Internal)?;
+                self.send_event(
+                    Some(owner.to_string()),
+                    BrowserEvent::TerminalQueueUpdated(snapshot.clone()),
+                );
+                Ok(snapshot)
+            }
+            PromptTarget::Live { machine_id } => {
+                let item = {
+                    let conn = self.db.get().map_err(|_| AnswerError::Internal)?;
+                    db_queue::take_specific_queued(&conn, owner, terminal_id, item_id)
+                        .map_err(|_| AnswerError::Internal)?
+                        .ok_or(AnswerError::NotFound)?
+                };
+                let keys = self
+                    .prompt_keys_for(&machine_id, &item.body)
+                    .await
+                    .ok_or(AnswerError::BadRequest("Prompt body cannot be empty"))?;
 
-        tokio::time::sleep(std::time::Duration::from_millis(120)).await;
+                // Interrupt current turn first
+                self.send_to_machine(
+                    &machine_id,
+                    HubToMachine::SendAgentKeys {
+                        terminal_id: terminal_id.to_string(),
+                        keys: vec![AgentKey::CtrlC],
+                    },
+                )
+                .await
+                .map_err(|_| AnswerError::Unavailable("The machine is offline"))?;
 
-        let send_res = self
-            .send_to_machine(
-                &terminal.machine_id,
-                HubToMachine::SendAgentKeys {
-                    terminal_id: terminal.id.clone(),
-                    keys,
-                },
-            )
-            .await;
+                tokio::time::sleep(std::time::Duration::from_millis(120)).await;
 
-        let conn = self.db.get().map_err(|_| AnswerError::Internal)?;
-        if send_res.is_err() {
-            let _ = db_queue::mark_failed(&conn, user_id, &item.id, "Machine offline");
-            let _ = db_queue::set_paused(
-                &conn,
-                user_id,
-                terminal_id,
-                true,
-                Some("Machine offline while jumping to queued prompt"),
-            );
-            self.broadcast_prompt_queue(user_id, terminal_id);
-            return Err(AnswerError::Unavailable("The machine is offline"));
+                let send_res = self
+                    .send_to_machine(
+                        &machine_id,
+                        HubToMachine::SendAgentKeys {
+                            terminal_id: terminal_id.to_string(),
+                            keys,
+                        },
+                    )
+                    .await;
+
+                let conn = self.db.get().map_err(|_| AnswerError::Internal)?;
+                if send_res.is_err() {
+                    let _ = db_queue::mark_failed(&conn, owner, &item.id, "Machine offline");
+                    let _ = db_queue::set_paused(
+                        &conn,
+                        owner,
+                        terminal_id,
+                        true,
+                        Some("Machine offline while jumping to queued prompt"),
+                    );
+                    drop(conn);
+                    self.broadcast_prompt_queue(owner, terminal_id);
+                    return Err(AnswerError::Unavailable("The machine is offline"));
+                }
+                let _ = db_queue::set_paused(&conn, owner, terminal_id, false, None);
+                let snapshot = db_queue::get_snapshot(&conn, owner, terminal_id)
+                    .map_err(|_| AnswerError::Internal)?;
+                self.send_event(
+                    Some(owner.to_string()),
+                    BrowserEvent::TerminalQueueUpdated(snapshot.clone()),
+                );
+                Ok(snapshot)
+            }
+            PromptTarget::SleepingBot { .. } => Err(AnswerError::NotFound),
         }
-        let _ = db_queue::set_paused(&conn, user_id, terminal_id, false, None);
-        let snapshot =
-            db_queue::get_snapshot(&conn, user_id, terminal_id).map_err(|_| AnswerError::Internal)?;
-        self.send_event(
-            Some(user_id.to_string()),
-            BrowserEvent::TerminalQueueUpdated(snapshot.clone()),
-        );
-        Ok(snapshot)
     }
 
     /// Resume a paused queue and immediately attempt to dispatch the next item if ready.
+    /// Works for both PTY terminals and native structured sessions (including structured
+    /// Bots addressed by their `terminal_id`).
     pub async fn resume_prompt_queue(
         &self,
         user_id: &str,
         terminal_id: &str,
         device_id: Option<&str>,
     ) -> Result<TerminalQueueSnapshot, AnswerError> {
-        let terminal = self
-            .find_user_terminal(user_id, terminal_id)
+        let (owner_user_id, is_owner, _) =
+            self.resolve_prompt_space_access(user_id, terminal_id);
+        let owner = owner_user_id.as_str();
+        let target = self
+            .find_user_prompt_target(owner, terminal_id)
             .await
             .ok_or(AnswerError::NotFound)?;
+        let machine_id = target.machine_id().to_string();
         let device = device_id.filter(|d| !d.is_empty());
-        if !control_action_allowed(
-            self.get_controller(user_id, &terminal.machine_id).as_deref(),
-            device,
-        ) {
+        if is_owner
+            && !control_action_allowed(
+                self.get_controller(owner, &machine_id).as_deref(),
+                device,
+            )
+        {
             return Err(AnswerError::Conflict("Take control of the machine first"));
         }
         {
             let conn = self.db.get().map_err(|_| AnswerError::Internal)?;
-            db_queue::set_paused(&conn, user_id, terminal_id, false, None)
+            db_queue::set_paused(&conn, owner, terminal_id, false, None)
                 .map_err(|_| AnswerError::Internal)?;
         }
-        self.try_dispatch_next_queued_prompt(user_id, &terminal.machine_id, terminal_id)
+        self.try_dispatch_next_queued_prompt(owner, &machine_id, terminal_id)
             .await;
         let conn = self.db.get().map_err(|_| AnswerError::Internal)?;
         let snapshot =
-            db_queue::get_snapshot(&conn, user_id, terminal_id).map_err(|_| AnswerError::Internal)?;
+            db_queue::get_snapshot(&conn, owner, terminal_id).map_err(|_| AnswerError::Internal)?;
         self.send_event(
-            Some(user_id.to_string()),
+            Some(owner.to_string()),
             BrowserEvent::TerminalQueueUpdated(snapshot.clone()),
         );
         Ok(snapshot)
@@ -953,5 +1111,170 @@ mod tests {
     fn a_message_a_node_cannot_paste_is_refused() {
         assert!(!prompt_too_long(&"x".repeat(MAX_PASTE_CHARS)));
         assert!(prompt_too_long(&"x".repeat(MAX_PASTE_CHARS + 1)));
+    }
+
+    #[tokio::test]
+    async fn structured_bot_terminal_id_redirects_and_supports_jump_and_resume() {
+        use super::*;
+        use offdesk_protocol::{AgentKind, AgentSessionStatus, MachineInfo};
+        use r2d2::Pool;
+        use r2d2_sqlite::SqliteConnectionManager;
+
+        let pool = Pool::builder()
+            .max_size(1)
+            .build(SqliteConnectionManager::memory())
+            .unwrap();
+        {
+            let conn = pool.get().unwrap();
+            crate::db::init_db(&conn).unwrap();
+            crate::db::users::create_user(&conn, "user-1", "test", "alice", "Alice", None, "admin")
+                .unwrap();
+            crate::db::machines::ensure_machine_for_user(
+                &conn,
+                "machine-1",
+                "user-1",
+                "devbox",
+                Some("linux"),
+                Some("/home/alice"),
+            )
+            .unwrap();
+            crate::db::terminal_sessions::insert(
+                &conn,
+                "term-bot-1",
+                "machine-1",
+                "Bot",
+                "/work/repo",
+                120,
+                36,
+            )
+            .unwrap();
+            let bot = terminal_bots::adopt_terminal(
+                &conn,
+                "user-1",
+                &terminal_bots::AdoptRequest {
+                    terminal_id: "term-bot-1",
+                    name: "QueueBot",
+                    role: None,
+                    handle: Some("queuebot"),
+                    space_id: None,
+                    is_manager: false,
+                },
+            )
+            .unwrap();
+            crate::db::agent_sessions::insert_session(
+                &conn,
+                "sess-bot-1",
+                "user-1",
+                "machine-1",
+                AgentKind::Claude,
+                "/work/repo",
+                "QueueBot",
+                AgentSessionStatus::Working,
+                true,
+                None,
+                None,
+            )
+            .unwrap();
+            terminal_bots::set_structured_runtime(&conn, &bot.id, "claude", "sess-bot-1", false)
+                .unwrap();
+        }
+
+        let manager = MachineManager::new(pool.clone());
+        let (_conn_id, mut rx) = manager
+            .register_machine(
+                MachineInfo {
+                    id: "machine-1".into(),
+                    name: "devbox".into(),
+                    os: "linux".into(),
+                    home_dir: "/home/alice".into(),
+                    production: false,
+                },
+                Some("user-1".into()),
+            )
+            .await;
+        // Mark session Working after machine registration (non-keepalive registration
+        // intentionally marks pre-existing sessions disconnected).
+        {
+            let conn = pool.get().unwrap();
+            crate::db::agent_sessions::set_status(
+                &conn,
+                "sess-bot-1",
+                AgentSessionStatus::Working,
+            )
+            .unwrap();
+        }
+
+        // 1. `find_user_prompt_target` redirects structured Bot's `terminal_id` to `StructuredSession`.
+        let target = manager
+            .find_user_prompt_target("user-1", "term-bot-1")
+            .await
+            .expect("target resolved");
+        assert!(matches!(
+            target,
+            PromptTarget::StructuredSession {
+                ref machine_id,
+                ref session_id,
+            } if machine_id == "machine-1" && session_id == "sess-bot-1"
+        ));
+
+        // 2. `steer_terminal_prompt` enforces control lease on `StructuredSession`.
+        assert!(matches!(
+            manager
+                .steer_terminal_prompt("user-1", "term-bot-1", "urgent", Some("dev-1"))
+                .await,
+            Err(AnswerError::Conflict(_))
+        ));
+        manager.request_control("user-1", "machine-1", "dev-1");
+
+        // 3. Enqueue two prompts while working -> queued in Hub DB.
+        let snap1 = manager
+            .enqueue_terminal_prompt("user-1", "term-bot-1", "queued-first")
+            .await
+            .unwrap();
+        let snap2 = manager
+            .enqueue_terminal_prompt("user-1", "term-bot-1", "queued-second")
+            .await
+            .unwrap();
+        assert_eq!(snap1.items.len(), 1);
+        assert_eq!(snap2.items.len(), 2);
+        let second_id = snap2.items[1].id.clone();
+
+        // 4. `jump_queued_prompt` on structured session cancels active turn and dispatches item 2.
+        let after_jump = manager
+            .jump_queued_prompt("user-1", "term-bot-1", &second_id, Some("dev-1"))
+            .await
+            .expect("jump_queued_prompt succeeds on structured session");
+        assert!(!after_jump.paused);
+        assert_eq!(after_jump.items.len(), 1);
+        assert_eq!(after_jump.items[0].body, "queued-first");
+
+        assert!(matches!(
+            rx.recv().await,
+            Some(HubToMachine::AgentSessionCancel { ref session_id }) if session_id == "sess-bot-1"
+        ));
+        assert!(matches!(
+            rx.recv().await,
+            Some(HubToMachine::AgentSessionPrompt { ref session_id, ref text, .. })
+                if session_id == "sess-bot-1" && text == "queued-second"
+        ));
+
+        // 5. Pause queue, set session Idle, then `resume_prompt_queue` dispatches remaining item 1.
+        {
+            let conn = pool.get().unwrap();
+            db_queue::set_paused(&conn, "user-1", "term-bot-1", true, Some("paused")).unwrap();
+            crate::db::agent_sessions::set_status(&conn, "sess-bot-1", AgentSessionStatus::Idle)
+                .unwrap();
+        }
+        let after_resume = manager
+            .resume_prompt_queue("user-1", "term-bot-1", Some("dev-1"))
+            .await
+            .expect("resume_prompt_queue succeeds on structured session");
+        assert!(!after_resume.paused);
+        assert!(after_resume.items.is_empty());
+        assert!(matches!(
+            rx.recv().await,
+            Some(HubToMachine::AgentSessionPrompt { ref session_id, ref text, .. })
+                if session_id == "sess-bot-1" && text == "queued-first"
+        ));
     }
 }
