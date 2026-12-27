@@ -50,6 +50,7 @@ import {
   shouldPruneOptimisticMessage,
   typedPromptShape,
   withoutEventLogCopies,
+  type BackgroundWorkItem,
   type SessionViewActivity,
   type SwarmMemberInfo,
   type SwarmOverview,
@@ -83,6 +84,7 @@ import { transcriptActivityAt } from "@/lib/threadLastMessageBackfill";
 import {
   buildThreadLiveActivityMap,
   getActiveWorkingSwarmMembers,
+  getEarliestBackgroundWorkExpiryDeadlineMs,
   getEarliestSwarmExpiryDeadlineMs,
   resolveEffectiveStructuredStatus,
   STALE_SWARM_MEMBER_MS,
@@ -92,6 +94,7 @@ import type { ChatAgentActivity } from "@/components/PrecisionChatPane.web";
 
 export {
   getActiveWorkingSwarmMembers,
+  getEarliestBackgroundWorkExpiryDeadlineMs,
   getEarliestSwarmExpiryDeadlineMs,
   resolveEffectiveStructuredStatus,
   STALE_SWARM_MEMBER_MS,
@@ -945,6 +948,106 @@ export async function fetchTailBotSessionEvents<
     }
   }
   return page?.events ?? [];
+}
+
+/**
+ * Parse a live `AgentEvent::BackgroundWork` payload into normalized `BackgroundWorkItem[]`.
+ * Returns `null` when `event.type !== "background_work"`.
+ */
+export function extractBackgroundWorkFromEvent(
+  event: Record<string, unknown>,
+): BackgroundWorkItem[] | null {
+  if (event.type !== "background_work") return null;
+  const rawItems = Array.isArray(event.items) ? event.items : [];
+  const items: BackgroundWorkItem[] = [];
+  for (const raw of rawItems) {
+    if (!raw || typeof raw !== "object") continue;
+    const obj = raw as Record<string, unknown>;
+    const id = typeof obj.id === "string" ? obj.id.trim() : "";
+    const kind = typeof obj.kind === "string" ? obj.kind.trim() : "";
+    const label = typeof obj.label === "string" ? obj.label.trim() : "";
+    const status = typeof obj.status === "string" ? obj.status.trim() : "";
+    if (!id || !kind || !label || !status) continue;
+    const started_at_ms =
+      typeof obj.started_at_ms === "number" &&
+      Number.isFinite(obj.started_at_ms) &&
+      obj.started_at_ms > 0
+        ? obj.started_at_ms
+        : null;
+    const detail =
+      typeof obj.detail === "string" && obj.detail.trim()
+        ? obj.detail.trim()
+        : null;
+    items.push({
+      id,
+      kind,
+      label,
+      status,
+      ...(started_at_ms !== null ? { started_at_ms } : {}),
+      ...(detail !== null ? { detail } : {}),
+    });
+  }
+  return items;
+}
+
+/**
+ * Reconstructs the latest `background_work` snapshot by scanning ordered
+ * `agent_session_events` returned by Hub.
+ */
+export function extractLatestBackgroundWorkFromEvents(
+  events: readonly { seq: number; event: Record<string, unknown> }[],
+): BackgroundWorkItem[] | null {
+  let latest: BackgroundWorkItem[] | null = null;
+  for (const entry of events) {
+    if (!entry?.event || typeof entry.event !== "object") continue;
+    const parsed = extractBackgroundWorkFromEvent(entry.event);
+    if (parsed !== null) {
+      latest = parsed;
+    }
+  }
+  return latest;
+}
+
+export type ReconcileBackgroundWorkAction =
+  | { action: "skip" }
+  | { action: "clear" }
+  | { action: "set"; items: BackgroundWorkItem[] };
+
+/**
+ * Fenced reconciliation of `sessionView.background_work` against live WS updates:
+ * - Never clobbers a newer live WS `background_work` snapshot (`currentUpdatedAtMs > requestStartedAtMs`).
+ * - Applies non-empty `sessionView.background_work` snapshots.
+ * - Clears stale entries when `isStructured && found` and `sessionView.background_work`
+ *   is empty or omitted (Hub uses `skip_serializing_if = "Vec::is_empty"`).
+ */
+export function reconcileBackgroundWorkFromSessionView(params: {
+  currentUpdatedAtMs?: number | null;
+  requestStartedAtMs: number;
+  isStructured: boolean;
+  found: boolean;
+  items?: readonly BackgroundWorkItem[] | null;
+}): ReconcileBackgroundWorkAction {
+  const {
+    currentUpdatedAtMs,
+    requestStartedAtMs,
+    isStructured,
+    found,
+    items,
+  } = params;
+  if (
+    typeof currentUpdatedAtMs === "number" &&
+    Number.isFinite(currentUpdatedAtMs) &&
+    currentUpdatedAtMs > requestStartedAtMs
+  ) {
+    return { action: "skip" };
+  }
+  if (Array.isArray(items) && items.length > 0) {
+    return { action: "set", items: [...items] };
+  }
+  if (isStructured && found) {
+    return { action: "clear" };
+  }
+  return { action: "skip" };
 }
 
 /**
@@ -1820,6 +1923,15 @@ export function usePrecisionTranscripts({
   const [swarmOverviewByThread, setSwarmOverviewByThread] = useState<
     Record<string, SwarmOverview>
   >({});
+  const [backgroundWorkByThread, setBackgroundWorkByThread] = useState<
+    Record<string, BackgroundWorkItem[]>
+  >({});
+  const [backgroundWorkUpdatedAtByThread, setBackgroundWorkUpdatedAtByThread] =
+    useState<Record<string, number>>({});
+  const backgroundWorkUpdatedAtByThreadRef = useRef(
+    backgroundWorkUpdatedAtByThread,
+  );
+  backgroundWorkUpdatedAtByThreadRef.current = backgroundWorkUpdatedAtByThread;
   const [pendingStructuredQuestionsByThread, setPendingStructuredQuestionsByThread] =
     useState<Record<string, PendingStructuredQuestion[]>>({});
   const pendingStructuredQuestionsRef = useRef(pendingStructuredQuestionsByThread);
@@ -2113,6 +2225,25 @@ export function usePrecisionTranscripts({
       )
         .then((events) => {
           if (!events.length) return;
+          const seededBg = extractLatestBackgroundWorkFromEvents(events);
+          if (seededBg !== null) {
+            const updatedAt = Date.now();
+            setBackgroundWorkByThread((prev) =>
+              seededBg.length > 0
+                ? { ...prev, [sessionId]: seededBg }
+                : prev[sessionId]
+                  ? (() => {
+                      const next = { ...prev };
+                      delete next[sessionId];
+                      return next;
+                    })()
+                  : prev,
+            );
+            setBackgroundWorkUpdatedAtByThread((prev) => ({
+              ...prev,
+              [sessionId]: updatedAt,
+            }));
+          }
           const seeded = extractPendingStructuredQuestionsFromEvents(
             events,
             Date.now(),
@@ -2857,6 +2988,44 @@ export function usePrecisionTranscripts({
               ? prev
               : { ...prev, [thread.id]: canRewind },
           );
+          const bgReconcile = reconcileBackgroundWorkFromSessionView({
+            currentUpdatedAtMs: backgroundWorkUpdatedAtByThreadRef.current[thread.id],
+            requestStartedAtMs,
+            isStructured,
+            found: Boolean(sessionView.found),
+            items: sessionView.background_work,
+          });
+          if (bgReconcile.action === "set") {
+            const bgNow = Date.now();
+            backgroundWorkUpdatedAtByThreadRef.current = {
+              ...backgroundWorkUpdatedAtByThreadRef.current,
+              [thread.id]: bgNow,
+            };
+            setBackgroundWorkByThread((prev) => ({
+              ...prev,
+              [thread.id]: bgReconcile.items,
+            }));
+            setBackgroundWorkUpdatedAtByThread((prev) => ({
+              ...prev,
+              [thread.id]: bgNow,
+            }));
+          } else if (bgReconcile.action === "clear") {
+            const bgNow = Date.now();
+            backgroundWorkUpdatedAtByThreadRef.current = {
+              ...backgroundWorkUpdatedAtByThreadRef.current,
+              [thread.id]: bgNow,
+            };
+            setBackgroundWorkByThread((prev) => {
+              if (!(thread.id in prev)) return prev;
+              const next = { ...prev };
+              delete next[thread.id];
+              return next;
+            });
+            setBackgroundWorkUpdatedAtByThread((prev) => ({
+              ...prev,
+              [thread.id]: bgNow,
+            }));
+          }
           if (isStructured) {
             let reconciledStatus: AgentSessionStatus | null = null;
             setStructuredStatusByThread((prev) => {
@@ -3279,20 +3448,38 @@ export function usePrecisionTranscripts({
     odkQueryClient,
   );
 
-  // Swarm deadline expiry tick: schedule a single exact timeout for the earliest
-  // working Swarm member expiry so stale Swarm helpers stop spinning automatically.
+  // Swarm & BackgroundWork deadline expiry tick: schedule a single exact timeout for
+  // the earliest working Swarm helper or non-cron BackgroundWork expiry so stale items
+  // stop spinning automatically without polling.
   useEffect(() => {
-    const earliest = getEarliestSwarmExpiryDeadlineMs(
+    const now = Date.now();
+    const earliestSwarm = getEarliestSwarmExpiryDeadlineMs(
       swarmMembersByThread,
       swarmUpdatedAtByThread,
+      now,
     );
+    const earliestBg = getEarliestBackgroundWorkExpiryDeadlineMs(
+      backgroundWorkByThread,
+      backgroundWorkUpdatedAtByThread,
+      now,
+    );
+    const earliest =
+      earliestSwarm !== null && earliestBg !== null
+        ? Math.min(earliestSwarm, earliestBg)
+        : (earliestSwarm ?? earliestBg);
     if (earliest === null || typeof window === "undefined") return;
-    const delayMs = Math.max(100, earliest - Date.now() + 50);
+    const delayMs = Math.max(100, earliest - now + 50);
     const timer = window.setTimeout(() => {
       setSwarmExpiryTick((t) => t + 1);
     }, delayMs);
     return () => window.clearTimeout(timer);
-  }, [swarmExpiryTick, swarmMembersByThread, swarmUpdatedAtByThread]);
+  }, [
+    backgroundWorkByThread,
+    backgroundWorkUpdatedAtByThread,
+    swarmExpiryTick,
+    swarmMembersByThread,
+    swarmUpdatedAtByThread,
+  ]);
 
   // Monitor `hubSnapshot.agent_sessions` updates to:
   // 1. Detect fresh reconstructed provider sessions (`acp_session_id` change).
@@ -3674,6 +3861,18 @@ export function usePrecisionTranscripts({
           delete next[sessionId];
           return next;
         });
+        setBackgroundWorkByThread((prev) => {
+          if (!(sessionId in prev)) return prev;
+          const next = { ...prev };
+          delete next[sessionId];
+          return next;
+        });
+        setBackgroundWorkUpdatedAtByThread((prev) => {
+          if (!(sessionId in prev)) return prev;
+          const next = { ...prev };
+          delete next[sessionId];
+          return next;
+        });
         return;
       }
 
@@ -3693,6 +3892,30 @@ export function usePrecisionTranscripts({
       }
 
       setThreadReconciling(sessionId, false);
+
+      // Always track unified `background_work` snapshots (Claude/Codex/Antigravity)
+      // even for background threads so Sidebar live activity & drawers stay live.
+      const bgWorkItems = extractBackgroundWorkFromEvent(ev.event);
+      if (bgWorkItems !== null) {
+        backgroundWorkUpdatedAtByThreadRef.current = {
+          ...backgroundWorkUpdatedAtByThreadRef.current,
+          [sessionId]: now,
+        };
+        setBackgroundWorkByThread((prev) => {
+          if (bgWorkItems.length === 0) {
+            if (!(sessionId in prev)) return prev;
+            const next = { ...prev };
+            delete next[sessionId];
+            return next;
+          }
+          return { ...prev, [sessionId]: bgWorkItems };
+        });
+        setBackgroundWorkUpdatedAtByThread((prev) => ({
+          ...prev,
+          [sessionId]: now,
+        }));
+        return;
+      }
 
       // Always maintain pending structured questions regardless of whether the
       // thread is currently active in the main pane so switching threads shows them immediately.
@@ -5011,6 +5234,18 @@ export function usePrecisionTranscripts({
       delete next[threadId];
       return next;
     });
+    setBackgroundWorkByThread((prev) => {
+      if (!(threadId in prev)) return prev;
+      const next = { ...prev };
+      delete next[threadId];
+      return next;
+    });
+    setBackgroundWorkUpdatedAtByThread((prev) => {
+      if (!(threadId in prev)) return prev;
+      const next = { ...prev };
+      delete next[threadId];
+      return next;
+    });
     setPendingTurnSinceByThread((prev) => {
       if (!(threadId in prev)) return prev;
       const next = { ...prev };
@@ -5186,6 +5421,8 @@ export function usePrecisionTranscripts({
     swarmUpdatedAtByThread,
     swarmExpiryTick,
     swarmOverviewByThread,
+    backgroundWorkByThread,
+    backgroundWorkUpdatedAtByThread,
     structuredStatusByThread,
     pendingStructuredQuestionsByThread,
     answerStructuredQuestion,

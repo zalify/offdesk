@@ -11,14 +11,16 @@
 //! Swarms from idle auto-release, and emits structured `AgentEvent::Plan` updates
 //! whenever the Swarm roster or worker states change.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use offdesk_protocol::{AgentEvent, SwarmMemberInfo, SwarmMemberState, SwarmOverview};
+use offdesk_protocol::{
+    AgentEvent, BackgroundWorkItem, SwarmMemberInfo, SwarmMemberState, SwarmOverview,
+};
 use serde_json::json;
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
@@ -423,15 +425,56 @@ impl Drop for AgySwarmObserver {
 /// subagents so a missed completion line cannot pin idle-release forever.
 /// Recurring `Cron:` jobs remain tracked until explicitly cancelled or finished.
 const BACKGROUND_ITEM_TTL: Duration = Duration::from_secs(60 * 60);
+const BG_LABEL_MAX_CHARS: usize = 96;
+const BG_DETAIL_MAX_CHARS: usize = 160;
+
+fn now_epoch_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+fn clean_single_line(raw: &str, max_chars: usize) -> Option<String> {
+    let collapsed = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+    if collapsed.is_empty() {
+        return None;
+    }
+    let count = collapsed.chars().count();
+    if count <= max_chars {
+        Some(collapsed)
+    } else {
+        let mut s: String = collapsed.chars().take(max_chars.saturating_sub(1)).collect();
+        s.push('…');
+        Some(s)
+    }
+}
+
+fn short_bg_id(id: &str) -> &str {
+    let tail = id.rsplit('/').next().unwrap_or(id);
+    if tail.len() > 12 {
+        &tail[..8]
+    } else {
+        tail
+    }
+}
+
+#[derive(Debug, Clone)]
+struct TrackedAgyBackgroundItem {
+    started_monotonic: Instant,
+    started_at_ms: i64,
+    label: String,
+    detail: Option<String>,
+}
 
 #[derive(Debug, Default)]
 pub struct AgyBackgroundTaskTracker {
     transcript_path: Option<PathBuf>,
     offset: u64,
-    active_tasks: HashMap<String, Instant>,
-    active_crons: HashSet<String>,
-    active_timers: HashMap<String, Instant>,
-    active_subagents: HashMap<String, Instant>,
+    active_tasks: HashMap<String, TrackedAgyBackgroundItem>,
+    active_crons: HashMap<String, TrackedAgyBackgroundItem>,
+    active_timers: HashMap<String, TrackedAgyBackgroundItem>,
+    active_subagents: HashMap<String, TrackedAgyBackgroundItem>,
 }
 
 impl AgyBackgroundTaskTracker {
@@ -452,7 +495,7 @@ impl AgyBackgroundTaskTracker {
             transcript_path: Some(transcript_path),
             offset,
             active_tasks: HashMap::new(),
-            active_crons: HashSet::new(),
+            active_crons: HashMap::new(),
             active_timers: HashMap::new(),
             active_subagents: HashMap::new(),
         }
@@ -460,12 +503,15 @@ impl AgyBackgroundTaskTracker {
 
     fn prune_expired(&mut self) {
         let now = Instant::now();
-        self.active_tasks
-            .retain(|_, started| now.saturating_duration_since(*started) < BACKGROUND_ITEM_TTL);
-        self.active_timers
-            .retain(|_, started| now.saturating_duration_since(*started) < BACKGROUND_ITEM_TTL);
-        self.active_subagents
-            .retain(|_, started| now.saturating_duration_since(*started) < BACKGROUND_ITEM_TTL);
+        self.active_tasks.retain(|_, item| {
+            now.saturating_duration_since(item.started_monotonic) < BACKGROUND_ITEM_TTL
+        });
+        self.active_timers.retain(|_, item| {
+            now.saturating_duration_since(item.started_monotonic) < BACKGROUND_ITEM_TTL
+        });
+        self.active_subagents.retain(|_, item| {
+            now.saturating_duration_since(item.started_monotonic) < BACKGROUND_ITEM_TTL
+        });
     }
 
     fn has_active_items(&mut self) -> bool {
@@ -474,6 +520,61 @@ impl AgyBackgroundTaskTracker {
             || !self.active_crons.is_empty()
             || !self.active_timers.is_empty()
             || !self.active_subagents.is_empty()
+    }
+
+    /// Refresh from any newly appended transcript lines and return a sorted
+    /// snapshot of all active Antigravity background items (subagents, tasks,
+    /// crons, and one-shot timers).
+    pub fn snapshot_items(&mut self) -> Vec<BackgroundWorkItem> {
+        self.refresh_and_has_active_work();
+        let mut items = Vec::with_capacity(
+            self.active_subagents.len()
+                + self.active_tasks.len()
+                + self.active_crons.len()
+                + self.active_timers.len(),
+        );
+        for (id, entry) in &self.active_subagents {
+            items.push(BackgroundWorkItem {
+                id: id.clone(),
+                kind: "subagent".to_string(),
+                label: entry.label.clone(),
+                status: "running".to_string(),
+                started_at_ms: Some(entry.started_at_ms),
+                detail: entry.detail.clone(),
+            });
+        }
+        for (id, entry) in &self.active_tasks {
+            items.push(BackgroundWorkItem {
+                id: id.clone(),
+                kind: "task".to_string(),
+                label: entry.label.clone(),
+                status: "running".to_string(),
+                started_at_ms: Some(entry.started_at_ms),
+                detail: entry.detail.clone(),
+            });
+        }
+        for (id, entry) in &self.active_crons {
+            items.push(BackgroundWorkItem {
+                id: id.clone(),
+                kind: "cron".to_string(),
+                label: entry.label.clone(),
+                status: "running".to_string(),
+                started_at_ms: Some(entry.started_at_ms),
+                detail: entry.detail.clone(),
+            });
+        }
+        for (id, entry) in &self.active_timers {
+            items.push(BackgroundWorkItem {
+                id: id.clone(),
+                kind: "timer".to_string(),
+                label: entry.label.clone(),
+                status: "running".to_string(),
+                started_at_ms: Some(entry.started_at_ms),
+                detail: entry.detail.clone(),
+            });
+        }
+        items.sort_by(|a, b| a.id.cmp(&b.id).then_with(|| a.kind.cmp(&b.kind)));
+        items
     }
 
     /// Consume any new complete JSONL lines appended since the last check and
@@ -541,19 +642,55 @@ impl AgyBackgroundTaskTracker {
 
         // 1. Background task / schedule started by this process.
         if let Some(task_id) = extract_started_task_id(content) {
+            let desc = extract_task_description(content);
+            let now_mono = Instant::now();
+            let started_at_ms = now_epoch_ms();
             if content.contains("Task Description: Cron:") {
-                self.active_crons.insert(task_id.to_string());
+                let (label, detail) = parse_schedule_desc(desc, "Cron:", "Scheduled cron");
+                self.active_crons
+                    .entry(task_id.to_string())
+                    .or_insert_with(|| TrackedAgyBackgroundItem {
+                        started_monotonic: now_mono,
+                        started_at_ms,
+                        label,
+                        detail,
+                    });
             } else if content.contains("Task Description: Timer:") {
-                self.active_timers.insert(task_id.to_string(), Instant::now());
+                let (label, detail) = parse_schedule_desc(desc, "Timer:", "Scheduled timer");
+                self.active_timers
+                    .entry(task_id.to_string())
+                    .or_insert_with(|| TrackedAgyBackgroundItem {
+                        started_monotonic: now_mono,
+                        started_at_ms,
+                        label,
+                        detail,
+                    });
             } else {
-                self.active_tasks.insert(task_id.to_string(), Instant::now());
+                let label = desc
+                    .and_then(|d| clean_single_line(d, BG_LABEL_MAX_CHARS))
+                    .unwrap_or_else(|| format!("Task {}", short_bg_id(task_id)));
+                self.active_tasks
+                    .entry(task_id.to_string())
+                    .or_insert_with(|| TrackedAgyBackgroundItem {
+                        started_monotonic: now_mono,
+                        started_at_ms,
+                        label,
+                        detail: None,
+                    });
             }
         }
 
         // 2. Background subagent launched via `invoke_subagent`.
         if let Some(conv_id) = extract_started_subagent_id(content) {
+            let (label, detail) = extract_subagent_meta(content, conv_id);
             self.active_subagents
-                .insert(conv_id.to_string(), Instant::now());
+                .entry(conv_id.to_string())
+                .or_insert_with(|| TrackedAgyBackgroundItem {
+                    started_monotonic: Instant::now(),
+                    started_at_ms: now_epoch_ms(),
+                    label,
+                    detail,
+                });
         }
 
         // 3. Task or schedule explicitly cancelled/killed (`manage_task(kill)`).
@@ -586,6 +723,61 @@ fn extract_started_task_id(content: &str) -> Option<&str> {
     let rest = content.split_once(marker)?.1.trim_start();
     let id = rest.split_whitespace().next()?;
     (!id.is_empty()).then_some(id)
+}
+
+fn extract_task_description(content: &str) -> Option<&str> {
+    let marker = "Task Description:";
+    let rest = content.split_once(marker)?.1;
+    let first_line = rest.lines().next()?.trim();
+    (!first_line.is_empty()).then_some(first_line)
+}
+
+fn parse_schedule_desc(
+    desc: Option<&str>,
+    prefix: &str,
+    fallback_label: &str,
+) -> (String, Option<String>) {
+    let Some(raw) = desc else {
+        return (fallback_label.to_string(), None);
+    };
+    let body = raw.strip_prefix(prefix).unwrap_or(raw).trim();
+    if let Some((head, prompt)) = body.split_once(", Prompt:") {
+        let label = clean_single_line(&format!("{prefix} {}", head.trim()), BG_LABEL_MAX_CHARS)
+            .unwrap_or_else(|| fallback_label.to_string());
+        let detail = clean_single_line(prompt, BG_DETAIL_MAX_CHARS);
+        (label, detail)
+    } else {
+        let label = clean_single_line(raw, BG_LABEL_MAX_CHARS)
+            .unwrap_or_else(|| fallback_label.to_string());
+        (label, None)
+    }
+}
+
+fn extract_subagent_meta(content: &str, conv_id: &str) -> (String, Option<String>) {
+    if let Some(start) = content.find('{') {
+        if let Some(end) = content.rfind('}') {
+            if let Ok(parsed) = serde_json::from_str::<serde_json::Value>(&content[start..=end]) {
+                let name = parsed
+                    .get("name")
+                    .or_else(|| parsed.get("agentName"))
+                    .or_else(|| parsed.get("taskName"))
+                    .and_then(serde_json::Value::as_str)
+                    .and_then(|s| clean_single_line(s, BG_LABEL_MAX_CHARS));
+                let detail = parsed
+                    .get("description")
+                    .or_else(|| parsed.get("task"))
+                    .and_then(serde_json::Value::as_str)
+                    .and_then(|s| clean_single_line(s, BG_DETAIL_MAX_CHARS));
+                if let Some(label) = name {
+                    return (label, detail);
+                }
+                if let Some(desc) = detail {
+                    return (desc, None);
+                }
+            }
+        }
+    }
+    (format!("Subagent {}", short_bg_id(conv_id)), None)
 }
 
 fn extract_started_subagent_id(content: &str) -> Option<&str> {
@@ -1087,6 +1279,110 @@ mod tests {
             !tracker.refresh_and_has_active_work(),
             "subagent must clear once its completion message arrives"
         );
+        assert!(tracker.snapshot_items().is_empty());
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn background_task_tracker_snapshot_items_cover_all_kinds_and_clear() {
+        use std::io::Write;
+
+        let root = std::env::temp_dir().join(format!("offdesk-bg-snap-{}", uuid::Uuid::new_v4()));
+        let brain = root.join("brain");
+        let transcript = brain
+            .join("conv-snap-1")
+            .join(".system_generated")
+            .join("logs")
+            .join("transcript.jsonl");
+        std::fs::create_dir_all(transcript.parent().unwrap()).unwrap();
+        std::fs::write(&transcript, "").unwrap();
+
+        let mut tracker = AgyBackgroundTaskTracker::new_at_eof("conv-snap-1", Some(&brain));
+        assert!(tracker.snapshot_items().is_empty());
+
+        let append = |line: serde_json::Value| {
+            let mut f = std::fs::OpenOptions::new()
+                .append(true)
+                .open(&transcript)
+                .unwrap();
+            writeln!(f, "{line}").unwrap();
+        };
+
+        append(json!({
+            "step_index": 1,
+            "type": "GENERIC",
+            "status": "RUNNING",
+            "content": "Tool is running as a background task with task id: conv-snap-1/task-cmd\nTask Description: cargo test --workspace"
+        }));
+        append(json!({
+            "step_index": 2,
+            "type": "GENERIC",
+            "status": "RUNNING",
+            "content": "Tool is running as a background task with task id: conv-snap-1/task-cron\nTask Description: Cron: */5 * * * *, Prompt: patrol CI"
+        }));
+        append(json!({
+            "step_index": 3,
+            "type": "GENERIC",
+            "status": "RUNNING",
+            "content": "Tool is running as a background task with task id: conv-snap-1/task-timer\nTask Description: Timer: 10m, Prompt: check deploy"
+        }));
+        append(json!({
+            "step_index": 4,
+            "type": "GENERIC",
+            "status": "DONE",
+            "content": "Created the following subagent:\n{\"conversationId\": \"sub-conv-77\", \"name\": \"Auth Auditor\", \"description\": \"Review JWT\"}"
+        }));
+
+        let items = tracker.snapshot_items();
+        assert_eq!(items.len(), 4);
+        assert!(items.iter().all(|i| i.status == "running" && i.started_at_ms.is_some()));
+
+        let cmd = items.iter().find(|i| i.id == "conv-snap-1/task-cmd").unwrap();
+        assert_eq!(cmd.kind, "task");
+        assert_eq!(cmd.label, "cargo test --workspace");
+
+        let cron = items.iter().find(|i| i.id == "conv-snap-1/task-cron").unwrap();
+        assert_eq!(cron.kind, "cron");
+        assert_eq!(cron.label, "Cron: */5 * * * *");
+        assert_eq!(cron.detail.as_deref(), Some("patrol CI"));
+
+        let timer = items.iter().find(|i| i.id == "conv-snap-1/task-timer").unwrap();
+        assert_eq!(timer.kind, "timer");
+        assert_eq!(timer.label, "Timer: 10m");
+        assert_eq!(timer.detail.as_deref(), Some("check deploy"));
+
+        let sub = items.iter().find(|i| i.id == "sub-conv-77").unwrap();
+        assert_eq!(sub.kind, "subagent");
+        assert_eq!(sub.label, "Auth Auditor");
+        assert_eq!(sub.detail.as_deref(), Some("Review JWT"));
+
+        // Finish/cancel/fire all 4 items -> snapshot clears to [].
+        append(json!({
+            "step_index": 5,
+            "type": "SYSTEM_MESSAGE",
+            "status": "DONE",
+            "content": "Task id \"conv-snap-1/task-cmd\" finished with result: ok"
+        }));
+        append(json!({
+            "step_index": 6,
+            "type": "GENERIC",
+            "status": "DONE",
+            "content": "Task \"conv-snap-1/task-cron\" cancelled."
+        }));
+        append(json!({
+            "step_index": 7,
+            "type": "SYSTEM_MESSAGE",
+            "status": "DONE",
+            "content": "[Message] sender=conv-snap-1/task-timer content=check deploy"
+        }));
+        append(json!({
+            "step_index": 8,
+            "type": "SYSTEM_MESSAGE",
+            "status": "DONE",
+            "content": "[Message] sender=sub-conv-77 content=done"
+        }));
+        assert!(tracker.snapshot_items().is_empty());
 
         let _ = std::fs::remove_dir_all(&root);
     }

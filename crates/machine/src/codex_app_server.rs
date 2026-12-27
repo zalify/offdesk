@@ -30,7 +30,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use offdesk_protocol::{
-    AgentEvent, AgentQuestionOption, AgentSessionStatus, HeadlessSandboxConfig, MachineToHub,
+    AgentEvent, AgentQuestionOption, AgentSessionStatus, BackgroundWorkItem,
+    HeadlessSandboxConfig, MachineToHub,
 };
 use serde_json::{json, Value};
 use tokio::sync::mpsc;
@@ -299,6 +300,7 @@ fn spawn_codex_app_server_session_inner(
         pending_approvals: HashMap::new(),
         queued_prompts: VecDeque::new(),
         bg_work: CodexBackgroundWorkTracker::default(),
+        last_emitted_background_work: None,
         cancel_deadline: None,
         initial_ready_emitted,
     };
@@ -351,22 +353,242 @@ struct QueuedPrompt {
     already_emitted_user_msg: bool,
 }
 
+const CODEX_BG_LABEL_MAX_CHARS: usize = 96;
+const CODEX_BG_DETAIL_MAX_CHARS: usize = 160;
+
+fn codex_now_epoch_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+fn clean_codex_bg_text(raw: &str, max_chars: usize) -> Option<String> {
+    let collapsed = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+    if collapsed.is_empty() {
+        return None;
+    }
+    if collapsed.chars().count() <= max_chars {
+        Some(collapsed)
+    } else {
+        let mut s: String = collapsed.chars().take(max_chars.saturating_sub(1)).collect();
+        s.push('…');
+        Some(s)
+    }
+}
+
+fn short_codex_thread_id(thread_id: &str) -> &str {
+    if thread_id.len() > 12 {
+        &thread_id[..8]
+    } else {
+        thread_id
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct CodexChildWorkItem {
+    label: String,
+    detail: Option<String>,
+    started_at_ms: i64,
+}
+
 #[derive(Debug, Default)]
 struct CodexBackgroundWorkTracker {
-    active_child_threads: HashSet<String>,
+    active_child_threads: HashMap<String, CodexChildWorkItem>,
+    collab_hints: HashMap<String, (Option<String>, Option<String>)>,
 }
 
 impl CodexBackgroundWorkTracker {
-    fn on_child_notification(&mut self, method: &str, thread_id: &str) {
+    fn upsert_child_thread(
+        &mut self,
+        thread_id: &str,
+        label_hint: Option<String>,
+        detail_hint: Option<String>,
+    ) {
+        let (cached_label, cached_detail) = self
+            .collab_hints
+            .get(thread_id)
+            .cloned()
+            .unwrap_or((None, None));
+        let label_candidate = label_hint.or(cached_label);
+        let detail_candidate = detail_hint.or(cached_detail);
+
+        if let Some(existing) = self.active_child_threads.get_mut(thread_id) {
+            if let Some(label) = label_candidate {
+                existing.label = label;
+            }
+            if let Some(detail) = detail_candidate {
+                existing.detail = Some(detail);
+            }
+            return;
+        }
+
+        let label = label_candidate
+            .unwrap_or_else(|| format!("Subagent {}", short_codex_thread_id(thread_id)));
+        self.active_child_threads.insert(
+            thread_id.to_string(),
+            CodexChildWorkItem {
+                label,
+                detail: detail_candidate,
+                started_at_ms: codex_now_epoch_ms(),
+            },
+        );
+    }
+
+    fn on_child_notification(&mut self, method: &str, thread_id: &str, params: &Value) {
         match method {
             "thread/started" | "turn/started" => {
-                self.active_child_threads.insert(thread_id.to_string());
+                let thread = params.get("thread");
+                let label_hint = thread
+                    .and_then(|t| {
+                        t.get("agentNickname")
+                            .or_else(|| t.get("nickname"))
+                            .or_else(|| t.get("name"))
+                            .or_else(|| t.get("title"))
+                    })
+                    .or_else(|| {
+                        params
+                            .get("agentNickname")
+                            .or_else(|| params.get("nickname"))
+                            .or_else(|| params.get("name"))
+                    })
+                    .and_then(Value::as_str)
+                    .and_then(|s| clean_codex_bg_text(s, CODEX_BG_LABEL_MAX_CHARS));
+                let detail_hint = thread
+                    .and_then(|t| {
+                        t.get("preview")
+                            .or_else(|| t.get("prompt"))
+                            .or_else(|| t.get("agentRole"))
+                    })
+                    .or_else(|| params.get("prompt"))
+                    .and_then(Value::as_str)
+                    .and_then(|s| clean_codex_bg_text(s, CODEX_BG_DETAIL_MAX_CHARS));
+                self.upsert_child_thread(thread_id, label_hint, detail_hint);
             }
-            "turn/completed" | "thread/closed" => {
+            "turn/completed" => {
                 self.active_child_threads.remove(thread_id);
+            }
+            "thread/closed" => {
+                self.active_child_threads.remove(thread_id);
+                self.collab_hints.remove(thread_id);
             }
             _ => {}
         }
+    }
+
+    fn observe_collab_item(&mut self, item: &Value) {
+        if item.get("type").and_then(Value::as_str) != Some("collabAgentToolCall") {
+            return;
+        }
+        let tool = item.get("tool").and_then(Value::as_str).unwrap_or("");
+        let label_hint = item
+            .get("agentNickname")
+            .or_else(|| item.get("nickname"))
+            .or_else(|| item.get("receiverName"))
+            .and_then(Value::as_str)
+            .and_then(|s| clean_codex_bg_text(s, CODEX_BG_LABEL_MAX_CHARS));
+        let prompt_hint = item
+            .get("prompt")
+            .and_then(Value::as_str)
+            .and_then(|s| clean_codex_bg_text(s, CODEX_BG_DETAIL_MAX_CHARS));
+
+        let mut target_ids: Vec<String> = Vec::new();
+        for key in ["receiverThreadIds", "receiver_thread_ids"] {
+            if let Some(arr) = item.get(key).and_then(Value::as_array) {
+                for v in arr {
+                    if let Some(tid) = v.as_str().filter(|s| !s.is_empty()) {
+                        target_ids.push(tid.to_string());
+                    }
+                }
+            }
+        }
+        for key in ["receiverThreadId", "receiver_thread_id"] {
+            if let Some(tid) = item.get(key).and_then(Value::as_str).filter(|s| !s.is_empty()) {
+                if !target_ids.iter().any(|x| x == tid) {
+                    target_ids.push(tid.to_string());
+                }
+            }
+        }
+
+        if tool == "closeAgent" {
+            for tid in &target_ids {
+                self.active_child_threads.remove(tid);
+                self.collab_hints.remove(tid);
+            }
+            return;
+        }
+
+        for tid in &target_ids {
+            let entry = self
+                .collab_hints
+                .entry(tid.clone())
+                .or_insert((None, None));
+            if label_hint.is_some() {
+                entry.0 = label_hint.clone();
+            }
+            if prompt_hint.is_some() {
+                entry.1 = prompt_hint.clone();
+            }
+            if let Some(active) = self.active_child_threads.get_mut(tid) {
+                if let Some(ref l) = label_hint {
+                    active.label = l.clone();
+                }
+                if let Some(ref d) = prompt_hint {
+                    active.detail = Some(d.clone());
+                }
+            }
+        }
+
+        if let Some(states) = item
+            .get("agentsStates")
+            .or_else(|| item.get("agents_states"))
+            .and_then(Value::as_object)
+        {
+            for (tid, state_val) in states {
+                if tid.is_empty() {
+                    continue;
+                }
+                let status = state_val
+                    .get("status")
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                let msg = state_val
+                    .get("message")
+                    .and_then(Value::as_str)
+                    .and_then(|s| clean_codex_bg_text(s, CODEX_BG_DETAIL_MAX_CHARS));
+                match status {
+                    "running" | "inProgress" | "in_progress" | "pendingInit" | "pending_init" => {
+                        self.upsert_child_thread(
+                            tid,
+                            label_hint.clone(),
+                            msg.or_else(|| prompt_hint.clone()),
+                        );
+                    }
+                    "completed" | "failed" | "errored" | "shutdown" | "closed" | "notFound"
+                    | "not_found" => {
+                        self.active_child_threads.remove(tid);
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    fn snapshot_items(&self) -> Vec<BackgroundWorkItem> {
+        let mut items: Vec<BackgroundWorkItem> = self
+            .active_child_threads
+            .iter()
+            .map(|(thread_id, item)| BackgroundWorkItem {
+                id: thread_id.clone(),
+                kind: "subagent".to_string(),
+                label: item.label.clone(),
+                status: "running".to_string(),
+                started_at_ms: Some(item.started_at_ms),
+                detail: item.detail.clone(),
+            })
+            .collect();
+        items.sort_by(|a, b| a.id.cmp(&b.id));
+        items
     }
 
     fn has_active_work(&self) -> bool {
@@ -375,6 +597,7 @@ impl CodexBackgroundWorkTracker {
 
     fn clear(&mut self) {
         self.active_child_threads.clear();
+        self.collab_hints.clear();
     }
 }
 
@@ -520,11 +743,23 @@ struct CodexAppServerActor {
     pending_approvals: HashMap<String, PendingServerRequest>,
     queued_prompts: VecDeque<QueuedPrompt>,
     bg_work: CodexBackgroundWorkTracker,
+    last_emitted_background_work: Option<Vec<BackgroundWorkItem>>,
     cancel_deadline: Option<tokio::time::Instant>,
     initial_ready_emitted: bool,
 }
 
 impl CodexAppServerActor {
+    async fn sync_background_work(&mut self) {
+        let items = self.bg_work.snapshot_items();
+        if self.last_emitted_background_work.is_none() && items.is_empty() {
+            return;
+        }
+        if self.last_emitted_background_work.as_ref() == Some(&items) {
+            return;
+        }
+        self.last_emitted_background_work = Some(items.clone());
+        self.emit(AgentEvent::BackgroundWork { items }).await;
+    }
     async fn apply_reattach_snapshot(&mut self, snapshot: ReattachSnapshot) -> Option<String> {
         if !snapshot.replayed_lines.is_empty() || !snapshot.pending_requests.is_empty() {
             self.active_turn
@@ -2150,7 +2385,9 @@ impl CodexAppServerActor {
                 .as_deref()
                 .is_some_and(|root| root != notif_thread_id)
             {
-                self.bg_work.on_child_notification(method, notif_thread_id);
+                self.bg_work
+                    .on_child_notification(method, notif_thread_id, params);
+                self.sync_background_work().await;
                 return;
             }
         }
@@ -2223,20 +2460,24 @@ impl CodexAppServerActor {
             }
             "item/started" => {
                 if let Some(item) = params.get("item") {
+                    self.bg_work.observe_collab_item(item);
                     if let Some((tool_call_id, event)) = map_item_started(item) {
                         if let Some(ref mut turn) = self.active_turn {
                             turn.started_tool_ids.insert(tool_call_id);
                         }
                         self.emit(event).await;
                     }
+                    self.sync_background_work().await;
                 }
             }
             "item/completed" => {
                 if let Some(item) = params.get("item") {
+                    self.bg_work.observe_collab_item(item);
                     let events = self.map_item_completed(item);
                     for event in events {
                         self.emit(event).await;
                     }
+                    self.sync_background_work().await;
                 }
             }
             "turn/plan/updated" => {
@@ -2296,6 +2537,7 @@ impl CodexAppServerActor {
                 );
                 self.cancel_deadline = None;
                 self.bg_work.clear();
+                self.sync_background_work().await;
                 let leftover: Vec<String> = self.pending_approvals.drain().map(|(k, _)| k).collect();
                 for request_id in leftover {
                     self.emit(AgentEvent::QuestionResolved { request_id }).await;
@@ -2538,6 +2780,7 @@ impl CodexAppServerActor {
 
         self.cancel_deadline = None;
         self.bg_work.clear();
+        self.sync_background_work().await;
 
         let had_pending_approvals = !self.pending_approvals.is_empty();
         let leftover: Vec<String> = self.pending_approvals.drain().map(|(k, _)| k).collect();
@@ -2577,6 +2820,7 @@ impl CodexAppServerActor {
             return;
         };
         self.bg_work.clear();
+        self.sync_background_work().await;
         tracing::info!(
             session_id = %self.session_id,
             thread_id = ?self.thread_id,
@@ -2587,6 +2831,7 @@ impl CodexAppServerActor {
 
     async fn shutdown_server(&mut self) {
         self.bg_work.clear();
+        self.sync_background_work().await;
         if let Some(srv) = self.server.take() {
             Self::terminate_server(srv).await;
         }
@@ -4937,6 +5182,7 @@ log({"event": "exit"})
             pending_approvals: HashMap::new(),
             queued_prompts: VecDeque::new(),
             bg_work: CodexBackgroundWorkTracker::default(),
+            last_emitted_background_work: None,
             cancel_deadline: None,
             initial_ready_emitted: true,
         }
@@ -5126,10 +5372,23 @@ log({"event": "exit"})
             "child turn/completed must NOT clear root active_turn"
         );
         assert!(!actor.bg_work.has_active_work());
-        assert!(
-            rx.try_recv().is_err(),
-            "child thread notifications must NOT emit root events or Idle updates"
-        );
+        let mut bg_snapshots = Vec::new();
+        while let Ok(msg) = rx.try_recv() {
+            match msg {
+                MachineToHub::AgentSessionEvent {
+                    event: AgentEvent::BackgroundWork { items },
+                    ..
+                } => bg_snapshots.push(items),
+                other => panic!(
+                    "child thread notifications must ONLY emit BackgroundWork events (never root text/TurnEnded/Idle), got: {other:?}"
+                ),
+            }
+        }
+        assert_eq!(bg_snapshots.len(), 2, "expected start + clear BackgroundWork snapshots");
+        assert_eq!(bg_snapshots[0].len(), 1);
+        assert_eq!(bg_snapshots[0][0].id, "thr-sub-1");
+        assert_eq!(bg_snapshots[0][0].kind, "subagent");
+        assert!(bg_snapshots[1].is_empty(), "completion must clear BackgroundWork to []");
     }
 
     #[tokio::test]
@@ -6879,5 +7138,130 @@ log({"event": "exit"})
             )),
             "item/completed must not duplicate already-streamed replayed delta: {comp_msgs:?}"
         );
+    }
+
+    #[tokio::test]
+    async fn background_work_events_emit_for_child_subagents_and_collab_and_clear_on_completion_or_close() {
+        let (tx, mut rx) = mpsc::channel(64);
+        let mut actor = make_test_actor("s-codex-bg-ev", Some("thr-root"), true, HashMap::new(), tx);
+
+        let drain_bg = |rx: &mut mpsc::Receiver<MachineToHub>| -> Vec<Vec<BackgroundWorkItem>> {
+            let mut out = Vec::new();
+            while let Ok(msg) = rx.try_recv() {
+                if let MachineToHub::AgentSessionEvent {
+                    event: AgentEvent::BackgroundWork { items },
+                    ..
+                } = msg
+                {
+                    out.push(items);
+                }
+            }
+            out
+        };
+
+        // 0. Root turn without child threads emits zero BackgroundWork events.
+        actor
+            .handle_notification(
+                "turn/started",
+                &json!({ "threadId": "thr-root", "turn": { "id": "turn-1" } }),
+            )
+            .await;
+        assert!(drain_bg(&mut rx).is_empty());
+
+        // 1. collabAgentToolCall enriches metadata + child thread/started emits BackgroundWork.
+        actor
+            .handle_notification(
+                "item/started",
+                &json!({
+                    "threadId": "thr-root",
+                    "item": {
+                        "id": "collab-1",
+                        "type": "collabAgentToolCall",
+                        "tool": "spawnAgent",
+                        "agentNickname": "Auditor",
+                        "prompt": "Inspect auth middleware",
+                        "receiverThreadIds": ["thr-sub-a"]
+                    }
+                }),
+            )
+            .await;
+        actor
+            .handle_notification(
+                "thread/started",
+                &json!({ "thread": { "id": "thr-sub-a" } }),
+            )
+            .await;
+        let snaps = drain_bg(&mut rx);
+        assert_eq!(snaps.len(), 1);
+        assert_eq!(snaps[0].len(), 1);
+        assert_eq!(snaps[0][0].id, "thr-sub-a");
+        assert_eq!(snaps[0][0].kind, "subagent");
+        assert_eq!(snaps[0][0].label, "Auditor");
+        assert_eq!(snaps[0][0].detail.as_deref(), Some("Inspect auth middleware"));
+        assert_eq!(snaps[0][0].status, "running");
+        assert!(snaps[0][0].started_at_ms.is_some());
+
+        // 2. Duplicate child turn/started without metadata change is deduplicated.
+        actor
+            .handle_notification(
+                "turn/started",
+                &json!({ "threadId": "thr-sub-a", "turn": { "id": "sub-turn-1" } }),
+            )
+            .await;
+        assert!(drain_bg(&mut rx).is_empty());
+
+        // 3. Second child thread adds sorted entry; completing first shrinks; closing second emits [].
+        actor
+            .handle_notification(
+                "thread/started",
+                &json!({
+                    "thread": { "id": "thr-sub-b", "name": "Verifier", "preview": "Run tests" }
+                }),
+            )
+            .await;
+        let snaps = drain_bg(&mut rx);
+        assert_eq!(snaps.len(), 1);
+        assert_eq!(snaps[0].len(), 2);
+        assert_eq!(snaps[0][0].id, "thr-sub-a");
+        assert_eq!(snaps[0][1].id, "thr-sub-b");
+        assert_eq!(snaps[0][1].label, "Verifier");
+        assert_eq!(snaps[0][1].detail.as_deref(), Some("Run tests"));
+
+        actor
+            .handle_notification(
+                "turn/completed",
+                &json!({
+                    "threadId": "thr-sub-a",
+                    "turn": { "id": "sub-turn-1", "status": "completed" }
+                }),
+            )
+            .await;
+        let snaps = drain_bg(&mut rx);
+        assert_eq!(snaps.len(), 1);
+        assert_eq!(snaps[0].len(), 1);
+        assert_eq!(snaps[0][0].id, "thr-sub-b");
+
+        actor
+            .handle_notification("thread/closed", &json!({ "threadId": "thr-sub-b" }))
+            .await;
+        let snaps = drain_bg(&mut rx);
+        assert_eq!(snaps.len(), 1);
+        assert!(snaps[0].is_empty(), "closing last child must emit empty []");
+
+        // 4. Root thread/closed clears any active child subagent to [].
+        actor
+            .handle_notification(
+                "thread/started",
+                &json!({ "thread": { "id": "thr-sub-c" } }),
+            )
+            .await;
+        assert_eq!(drain_bg(&mut rx).len(), 1);
+
+        actor
+            .handle_notification("thread/closed", &json!({ "threadId": "thr-root" }))
+            .await;
+        let snaps = drain_bg(&mut rx);
+        assert_eq!(snaps.len(), 1);
+        assert!(snaps[0].is_empty(), "root thread/closed must clear BackgroundWork to []");
     }
 }

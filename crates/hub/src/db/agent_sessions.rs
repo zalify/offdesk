@@ -882,6 +882,33 @@ pub fn mark_machine_sessions_disconnected(
         .collect())
 }
 
+/// Return the most recent `background_work` snapshot persisted for `session_id`
+/// (empty if none exists). Used on page reload / session-view projection so
+/// active subagents, bg tasks, crons, timers, and child threads survive refresh.
+pub fn latest_background_work(
+    conn: &Connection,
+    session_id: &str,
+) -> rusqlite::Result<Vec<offdesk_protocol::BackgroundWorkItem>> {
+    let raw: Option<String> = conn
+        .query_row(
+            "SELECT event_json FROM agent_session_events
+             WHERE session_id = ?1
+               AND json_extract(event_json, '$.type') = 'background_work'
+             ORDER BY seq DESC
+             LIMIT 1",
+            params![session_id],
+            |row| row.get(0),
+        )
+        .optional()?;
+    let Some(raw) = raw else {
+        return Ok(Vec::new());
+    };
+    match serde_json::from_str::<offdesk_protocol::AgentEvent>(&raw) {
+        Ok(offdesk_protocol::AgentEvent::BackgroundWork { items }) => Ok(items),
+        _ => Ok(Vec::new()),
+    }
+}
+
 pub fn insert_event(
     conn: &Connection,
     session_id: &str,
@@ -1335,6 +1362,7 @@ pub fn build_lost_session_replay_context(
             offdesk_protocol::AgentEvent::TurnEnded { .. } => {
                 flush_assistant(&mut assistant_buf, &mut entries);
             }
+            offdesk_protocol::AgentEvent::BackgroundWork { .. } => {}
         }
     }
     flush_assistant(&mut assistant_buf, &mut entries);
@@ -2449,5 +2477,62 @@ mod tests {
             "decisions must never be truncated away even under tiny max_chars: {tight_ctx}"
         );
         assert!(!tight_ctx.contains("Turn 1:"));
+    }
+
+    #[test]
+    fn latest_background_work_returns_most_recent_snapshot_and_ignores_unrelated_text() {
+        let conn = test_db();
+        insert_test_session(&conn, "s-bg");
+
+        assert!(latest_background_work(&conn, "s-bg").unwrap().is_empty());
+
+        let first = offdesk_protocol::AgentEvent::BackgroundWork {
+            items: vec![offdesk_protocol::BackgroundWorkItem {
+                id: "sub-1".into(),
+                kind: "subagent".into(),
+                label: "Audit routes".into(),
+                status: "running".into(),
+                started_at_ms: Some(1000),
+                detail: Some("Scanning handlers".into()),
+            }],
+        };
+        insert_event(&conn, "s-bg", 1, &serde_json::to_string(&first).unwrap()).unwrap();
+
+        let second = offdesk_protocol::AgentEvent::BackgroundWork {
+            items: vec![
+                offdesk_protocol::BackgroundWorkItem {
+                    id: "sub-1".into(),
+                    kind: "subagent".into(),
+                    label: "Audit routes".into(),
+                    status: "completed".into(),
+                    started_at_ms: Some(1000),
+                    detail: None,
+                },
+                offdesk_protocol::BackgroundWorkItem {
+                    id: "cron-1".into(),
+                    kind: "cron".into(),
+                    label: "Watch CI".into(),
+                    status: "running".into(),
+                    started_at_ms: Some(2000),
+                    detail: Some("every 2m".into()),
+                },
+            ],
+        };
+        insert_event(&conn, "s-bg", 2, &serde_json::to_string(&second).unwrap()).unwrap();
+
+        // >= 10 decoy events mentioning "background_work" in prose/code must NOT shadow the real snapshot.
+        for seq in 3..=14u64 {
+            let decoy = offdesk_protocol::AgentEvent::UserMessage {
+                text: format!("decoy #{seq}: please check \"background_work\" status"),
+            };
+            insert_event(&conn, "s-bg", seq, &serde_json::to_string(&decoy).unwrap()).unwrap();
+        }
+
+        let latest = latest_background_work(&conn, "s-bg").unwrap();
+        assert_eq!(latest.len(), 2);
+        assert_eq!(latest[0].id, "sub-1");
+        assert_eq!(latest[0].status, "completed");
+        assert_eq!(latest[1].id, "cron-1");
+        assert_eq!(latest[1].kind, "cron");
     }
 }

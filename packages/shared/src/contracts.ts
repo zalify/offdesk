@@ -627,6 +627,17 @@ export interface AgentQuestionOption {
   detail?: string | null
 }
 
+export interface BackgroundWorkItem {
+  id: string
+  /** `"subagent" | "task" | "cron" | "timer" | "thread"` */
+  kind: string
+  label: string
+  /** `"running" | "idle" | "completed" | "failed"` */
+  status: string
+  started_at_ms?: number | null
+  detail?: string | null
+}
+
 /** Normalized ACP session updates; the hub persists them as the event log. */
 export type AgentEvent =
   | { type: "user_message"; text: string }
@@ -655,6 +666,7 @@ export type AgentEvent =
   | { type: "question_resolved"; request_id: string }
   | { type: "turn_ended"; stop_reason: string }
   | { type: "error"; message: string }
+  | { type: "background_work"; items: BackgroundWorkItem[] }
 
 export interface ResourceStats {
   cpu_percent: number

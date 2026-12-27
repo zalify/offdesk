@@ -445,6 +445,15 @@ export function shouldAdvanceHubSnapshotFetchedAt(params: {
   return !localPatchedSessions.has(nextSessions);
 }
 
+export function supportsNativeDirectSteer(params: {
+  isStructuredSession: boolean;
+  agentKind?: string | null;
+}): boolean {
+  if (!params.isStructuredSession) return false;
+  const kind = (params.agentKind ?? "").trim().toLowerCase();
+  return kind === "antigravity" || kind === "claude" || kind === "codex";
+}
+
 export function isTerminalBackedThread(
   thread: Pick<LocalAgentTaskRecord, "id" | "agentKind">,
   hubSnapshot:
@@ -1010,6 +1019,8 @@ export function PrecisionLiveBridge({
     swarmUpdatedAtByThread,
     swarmExpiryTick,
     swarmOverviewByThread,
+    backgroundWorkByThread,
+    backgroundWorkUpdatedAtByThread,
     structuredStatusByThread,
     pendingStructuredQuestionsByThread,
     answerStructuredQuestion,
@@ -1081,10 +1092,14 @@ export function PrecisionLiveBridge({
         hubSnapshotFetchedAtMs,
         swarmMembersByThread,
         swarmUpdatedAtByThread,
+        backgroundWorkByThread,
+        backgroundWorkUpdatedAtByThread,
         isZh,
       }),
     [
       backgroundTailByThread,
+      backgroundWorkByThread,
+      backgroundWorkUpdatedAtByThread,
       hubSnapshot,
       hubSnapshotFetchedAtMs,
       interruptedAtByThread,
@@ -2536,6 +2551,7 @@ export function PrecisionLiveBridge({
     async (
       thread: LocalAgentTaskRecord | null,
       overrideText?: string,
+      opts?: { forceSteer?: boolean },
     ): Promise<boolean> => {
       const threadKey = thread?.id ?? activeDraftKey;
       const text = (overrideText ?? composerDraftsByThread[threadKey] ?? "").trim();
@@ -2572,7 +2588,7 @@ export function PrecisionLiveBridge({
         // the input box; restore only if delivery fails and the user hasn't
         // typed a new draft in the meantime.
         setComposerValueForThread(threadKey, "");
-        const ok = await sendPromptToLiveTerminal(targetThread, text);
+        const ok = await sendPromptToLiveTerminal(targetThread, text, opts);
         if (!ok) {
           setComposerValueForThread(threadKey, (prev) => (prev ? prev : text));
         }
@@ -4967,6 +4983,9 @@ export function PrecisionLiveBridge({
                   swarmOverview={
                     activeThread ? swarmOverviewByThread[activeThread.id] : undefined
                   }
+                  backgroundWork={
+                    activeThread ? backgroundWorkByThread[activeThread.id] : undefined
+                  }
                   queuedPrompts={(() => {
                     if (!activeThread) return EMPTY_QUEUED_PROMPTS;
                     const raw = queuedByThread[activeThread.id];
@@ -5046,6 +5065,19 @@ export function PrecisionLiveBridge({
                     setComposerValueForThread(activeThread?.id ?? "__new__", next)
                   }
                   onSend={(finalText) => handleSendMessage(activeThread, finalText)}
+                  onSteerSend={
+                    activeThread &&
+                    supportsNativeDirectSteer({
+                      isStructuredSession: Boolean(activeAgentSession),
+                      agentKind:
+                        activeAgentSession?.agent_kind ?? activeThread.agentKind,
+                    })
+                      ? (finalText) =>
+                          handleSendMessage(activeThread, finalText, {
+                            forceSteer: true,
+                          })
+                      : undefined
+                  }
                   onSwitchModel={(modelId, command) => {
                     if (activeStructuredSessionId) {
                       const currentEffort =
@@ -5464,6 +5496,7 @@ export function PrecisionLiveBridge({
       usageByThread,
       swarmMembersByThread,
       swarmOverviewByThread,
+      backgroundWorkByThread,
       waitingRunsMap,
       chatAgentOf,
       chatHeadingOf,

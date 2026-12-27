@@ -32,7 +32,18 @@ export type EmbedAgentEvent =
     }
   | { type: "question_resolved"; request_id: string }
   | { type: "turn_ended"; stop_reason: string }
-  | { type: "error"; message: string };
+  | { type: "error"; message: string }
+  | {
+      type: "background_work";
+      items?: Array<{
+        id: string;
+        kind: string;
+        label: string;
+        status: string;
+        started_at_ms?: number | null;
+        detail?: string | null;
+      }>;
+    };
 
 export interface EmbedSequencedEvent {
   seq: number;

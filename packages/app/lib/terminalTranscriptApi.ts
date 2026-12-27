@@ -1,4 +1,5 @@
-import type { AgentRunInfo } from "@offdesk/shared";
+import type { AgentRunInfo, BackgroundWorkItem } from "@offdesk/shared";
+export type { BackgroundWorkItem };
 import { ApiError, eventsWsUrl, getBaseUrl } from "./api";
 import type { SessionUsageSummary } from "./composerEngineControls";
 import type { QueuedPromptInfo } from "./promptQueueApi";
@@ -57,9 +58,16 @@ export interface SwarmBoardPost {
   time?: string | null;
 }
 
+export interface SwarmPlanThread {
+  title: string;
+  status?: string | null;
+  owner?: string | null;
+}
+
 export interface SwarmOverview {
   title?: string | null;
   goal?: string | null;
+  threads?: SwarmPlanThread[];
   recent_posts?: SwarmBoardPost[];
 }
 
@@ -74,6 +82,8 @@ export interface TerminalTranscriptResponse {
   swarm_members?: SwarmMemberInfo[];
   /** Observed Swarm metadata and recent message board posts, when present. */
   swarm_overview?: SwarmOverview | null;
+  /** Latest active/recent background work items persisted for a structured session. */
+  background_work?: BackgroundWorkItem[];
 }
 
 export type SessionViewActivity =
@@ -101,6 +111,8 @@ export interface TerminalSessionViewResponse {
   swarm_members?: SwarmMemberInfo[];
   /** Observed Swarm metadata and recent message board posts, when present. */
   swarm_overview?: SwarmOverview | null;
+  /** Latest active/recent background work items persisted for a structured session. */
+  background_work?: BackgroundWorkItem[];
 }
 
 export interface GetTerminalTranscriptOptions {

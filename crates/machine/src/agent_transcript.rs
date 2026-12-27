@@ -13,8 +13,8 @@ use std::sync::{OnceLock, RwLock};
 
 use offdesk_protocol::{
     AgentMessage, AgentMessageRole, LastSaid, PlanStatus, PlanStep, SessionUsageSummary,
-    SwarmBoardPost, SwarmMemberInfo, SwarmMemberState, SwarmOverview, TranscriptQuestion,
-    TranscriptQuestionOption,
+    SwarmBoardPost, SwarmMemberInfo, SwarmMemberState, SwarmOverview, SwarmPlanThread,
+    TranscriptQuestion, TranscriptQuestionOption,
 };
 use serde_json::Value;
 
@@ -24,10 +24,12 @@ use crate::codex_title::{find_named_descendants, open_files, Process};
 const MAX_SWARM_MEMBERS_BYTES: u64 = 256 * 1024;
 /// Maximum `swarm/plan.json` file size we will read from disk (64 KiB).
 const MAX_SWARM_PLAN_BYTES: u64 = 64 * 1024;
-/// Maximum tail window read from `swarm/board.jsonl` (32 KiB).
-const MAX_SWARM_BOARD_TAIL_BYTES: u64 = 32 * 1024;
+/// Maximum tail window read from `swarm/board.jsonl` (128 KiB).
+const MAX_SWARM_BOARD_TAIL_BYTES: u64 = 128 * 1024;
 /// Maximum number of recent board posts returned in `SwarmOverview::recent_posts`.
-const MAX_SWARM_BOARD_POSTS: usize = 8;
+const MAX_SWARM_BOARD_POSTS: usize = 60;
+/// Maximum number of plan threads returned in `SwarmOverview::threads`.
+const MAX_SWARM_PLAN_THREADS: usize = 24;
 /// Maximum character length for `SwarmOverview::title`.
 const MAX_SWARM_TITLE_CHARS: usize = 160;
 /// Maximum character length for `SwarmOverview::goal`.
@@ -35,7 +37,7 @@ const MAX_SWARM_GOAL_CHARS: usize = 240;
 /// Maximum character length for `SwarmMemberInfo::task`.
 const MAX_SWARM_TASK_CHARS: usize = 160;
 /// Maximum character length for `SwarmBoardPost::text`.
-const MAX_SWARM_BOARD_TEXT_CHARS: usize = 200;
+const MAX_SWARM_BOARD_TEXT_CHARS: usize = 400;
 /// Maximum character length for `SwarmMemberInfo::activity`.
 const MAX_SWARM_WORKER_ACTIVITY_CHARS: usize = 120;
 /// Maximum number of non-stopped workers whose transcripts are tail-read per poll.
@@ -458,6 +460,7 @@ fn parse_swarm_members_map(members_map: serde_json::Map<String, Value>) -> Vec<S
 struct SwarmPlanData {
     goal_title: Option<String>,
     goal_line: Option<String>,
+    threads: Vec<SwarmPlanThread>,
     tasks: HashMap<String, String>,
 }
 
@@ -491,6 +494,70 @@ fn read_swarm_plan_json(plan_path: &Path) -> Option<SwarmPlanData> {
         }
     }
 
+    if let Some(raw_threads) = root
+        .get("threads")
+        .or_else(|| root.get("steps"))
+        .or_else(|| root.get("items"))
+        .and_then(Value::as_array)
+    {
+        for raw_item in raw_threads {
+            if data.threads.len() >= MAX_SWARM_PLAN_THREADS {
+                break;
+            }
+            match raw_item {
+                Value::String(s) => {
+                    if let Some(title) = sanitize_swarm_text(s, MAX_SWARM_TASK_CHARS) {
+                        data.threads.push(SwarmPlanThread {
+                            title,
+                            status: None,
+                            owner: None,
+                        });
+                    }
+                }
+                Value::Object(obj) => {
+                    let raw_title = obj
+                        .get("title")
+                        .or_else(|| obj.get("name"))
+                        .or_else(|| obj.get("line"))
+                        .or_else(|| obj.get("content"))
+                        .or_else(|| obj.get("description"))
+                        .and_then(Value::as_str);
+                    let Some(title) =
+                        raw_title.and_then(|s| sanitize_swarm_text(s, MAX_SWARM_TASK_CHARS))
+                    else {
+                        continue;
+                    };
+                    let status = obj
+                        .get("status")
+                        .or_else(|| obj.get("state"))
+                        .and_then(Value::as_str)
+                        .and_then(|s| sanitize_swarm_text(s, 32))
+                        .or_else(|| {
+                            obj.get("done").and_then(Value::as_bool).map(|done| {
+                                if done {
+                                    "done".to_string()
+                                } else {
+                                    "in_progress".to_string()
+                                }
+                            })
+                        });
+                    let owner = obj
+                        .get("owner")
+                        .or_else(|| obj.get("agent"))
+                        .or_else(|| obj.get("assignee"))
+                        .and_then(Value::as_str)
+                        .and_then(|s| sanitize_swarm_text(s, 48));
+                    data.threads.push(SwarmPlanThread {
+                        title,
+                        status,
+                        owner,
+                    });
+                }
+                _ => {}
+            }
+        }
+    }
+
     if let Some(tasks_obj) = root.get("tasks").and_then(Value::as_object) {
         for (worker, raw_task) in tasks_obj {
             let task_str = match raw_task {
@@ -513,8 +580,8 @@ fn read_swarm_plan_json(plan_path: &Path) -> Option<SwarmPlanData> {
     Some(data)
 }
 
-/// Tail-read at most `MAX_SWARM_BOARD_TAIL_BYTES` (32 KiB) from `swarm/board.jsonl`
-/// and return up to `MAX_SWARM_BOARD_POSTS` (8) recent valid posts in oldest-to-newest
+/// Tail-read at most `MAX_SWARM_BOARD_TAIL_BYTES` (128 KiB) from `swarm/board.jsonl`
+/// and return up to `MAX_SWARM_BOARD_POSTS` (60) recent valid posts in oldest-to-newest
 /// (newest-last) file order.
 fn read_swarm_board_posts(board_path: &Path) -> Vec<SwarmBoardPost> {
     let Ok(mut file) = std::fs::File::open(board_path) else {
@@ -794,9 +861,9 @@ pub fn read_agy_swarm_state(transcript_path: &Path) -> Option<AgySwarmState> {
     let mut members = parse_swarm_members_map(members_map);
 
     let plan = read_swarm_plan_json(&swarm_dir.join("plan.json"));
-    let (plan_title, plan_goal, tasks) = match plan {
-        Some(p) => (p.goal_title, p.goal_line, p.tasks),
-        None => (None, None, HashMap::new()),
+    let (plan_title, plan_goal, plan_threads, tasks) = match plan {
+        Some(p) => (p.goal_title, p.goal_line, p.threads, p.tasks),
+        None => (None, None, Vec::new(), HashMap::new()),
     };
 
     for member in &mut members {
@@ -828,10 +895,15 @@ pub fn read_agy_swarm_state(transcript_path: &Path) -> Option<AgySwarmState> {
 
     let title = plan_title.or(members_title);
     let recent_posts = read_swarm_board_posts(&swarm_dir.join("board.jsonl"));
-    let overview = if title.is_some() || plan_goal.is_some() || !recent_posts.is_empty() {
+    let overview = if title.is_some()
+        || plan_goal.is_some()
+        || !plan_threads.is_empty()
+        || !recent_posts.is_empty()
+    {
         Some(SwarmOverview {
             title,
             goal: plan_goal,
+            threads: plan_threads,
             recent_posts,
         })
     } else {
@@ -4301,7 +4373,7 @@ mod tests {
         )
         .unwrap();
 
-        // Write plan.json with goal + long task (> 160 chars).
+        // Write plan.json with goal + threads + long task (> 160 chars).
         let long_task = format!("Implement backend telemetry {}", "字".repeat(180));
         std::fs::write(
             swarm.join("plan.json"),
@@ -4310,6 +4382,10 @@ mod tests {
                     "title": "Plan B Swarm Visibility",
                     "line": "Show plan, board posts, and live worker activity"
                 },
+                "threads": [
+                    { "title": "Backend telemetry", "status": "done", "owner": "alpha" },
+                    { "title": "Board drawer UX", "status": "in_progress", "owner": "beta" }
+                ],
                 "tasks": {
                     "alpha": long_task,
                     "beta": "Review protocol compat"
@@ -4319,11 +4395,11 @@ mod tests {
         )
         .unwrap();
 
-        // Write board.jsonl (> 32 KiB so seek > 0 drops incomplete first line, > 8 posts
-        // so only latest 8 are kept oldest-to-newest, plus secrets and long UTF-8 text).
+        // Write board.jsonl (> 128 KiB so seek > 0 drops incomplete first line, > 60 posts
+        // so only latest 60 are kept oldest-to-newest, plus secrets and long UTF-8 text).
         {
             let mut f = std::fs::File::create(swarm.join("board.jsonl")).unwrap();
-            for seq in 1..=60u64 {
+            for seq in 1..=200u64 {
                 writeln!(
                     f,
                     "{}",
@@ -4340,7 +4416,7 @@ mod tests {
                 f,
                 "{}",
                 serde_json::json!({
-                    "seq": 61,
+                    "seq": 201,
                     "agent": "alpha",
                     "text": "Auth check: Bearer my_secret_jwt_12345 and sk-ant-api03-abcdef123456 and ghp_9876543210abcdef\nnext   line",
                     "time": "2026-12-27T11:49:00Z"
@@ -4351,9 +4427,9 @@ mod tests {
                 f,
                 "{}",
                 serde_json::json!({
-                    "seq": 62,
+                    "seq": 202,
                     "agent": "beta",
-                    "text": format!("中文消息 {}", "测".repeat(250)),
+                    "text": format!("中文消息 {}", "测".repeat(450)),
                     "time": "2026-12-27T11:50:00Z"
                 })
             )
@@ -4368,24 +4444,31 @@ mod tests {
             overview.goal.as_deref(),
             Some("Show plan, board posts, and live worker activity")
         );
-        // Latest 8 posts kept in oldest-to-newest (newest-last) order: seq 55..=62.
-        assert_eq!(overview.recent_posts.len(), 8);
-        assert_eq!(overview.recent_posts[0].seq, 55);
-        assert_eq!(overview.recent_posts[6].seq, 61);
-        assert_eq!(overview.recent_posts[7].seq, 62);
+        assert_eq!(overview.threads.len(), 2);
+        assert_eq!(overview.threads[0].title, "Backend telemetry");
+        assert_eq!(overview.threads[0].status.as_deref(), Some("done"));
+        assert_eq!(overview.threads[0].owner.as_deref(), Some("alpha"));
+        assert_eq!(overview.threads[1].title, "Board drawer UX");
+        assert_eq!(overview.threads[1].status.as_deref(), Some("in_progress"));
+        // Latest 60 posts kept in oldest-to-newest (newest-last) order: seq 143..=202.
+        assert_eq!(overview.recent_posts.len(), MAX_SWARM_BOARD_POSTS);
+        assert_eq!(overview.recent_posts[0].seq, 143);
+        assert_eq!(overview.recent_posts[MAX_SWARM_BOARD_POSTS - 2].seq, 201);
+        assert_eq!(overview.recent_posts[MAX_SWARM_BOARD_POSTS - 1].seq, 202);
 
-        // Secrets masked and whitespace collapsed on post #61.
-        let p61 = &overview.recent_posts[6].text;
-        assert!(!p61.contains("my_secret_jwt_12345"), "p61={p61}");
-        assert!(!p61.contains("sk-ant-api03-abcdef123456"), "p61={p61}");
-        assert!(!p61.contains("ghp_9876543210abcdef"), "p61={p61}");
-        assert!(p61.contains("Bearer [REDACTED]"), "p61={p61}");
-        assert!(!p61.contains('\n'), "p61={p61}");
-        assert!(p61.contains("next line"), "p61={p61}");
+        // Secrets masked and whitespace collapsed on post #201.
+        let p201 = &overview.recent_posts[MAX_SWARM_BOARD_POSTS - 2].text;
+        assert!(!p201.contains("my_secret_jwt_12345"), "p201={p201}");
+        assert!(!p201.contains("sk-ant-api03-abcdef123456"), "p201={p201}");
+        assert!(!p201.contains("ghp_9876543210abcdef"), "p201={p201}");
+        assert!(p201.contains("Bearer [REDACTED]"), "p201={p201}");
+        assert!(!p201.contains('\n'), "p201={p201}");
+        assert!(p201.contains("next line"), "p201={p201}");
 
-        // UTF-8 safe truncation <= 200 chars on post #62.
-        assert!(overview.recent_posts[7].text.chars().count() <= MAX_SWARM_BOARD_TEXT_CHARS);
-        assert!(overview.recent_posts[7].text.ends_with('…'));
+        // UTF-8 safe truncation <= 400 chars on post #202.
+        let p202 = &overview.recent_posts[MAX_SWARM_BOARD_POSTS - 1].text;
+        assert!(p202.chars().count() <= MAX_SWARM_BOARD_TEXT_CHARS);
+        assert!(p202.ends_with('…'));
 
         // Verify members: task, activity, activity_at_ms, traversal rejection, stopped skipped.
         let by_name: HashMap<&str, &SwarmMemberInfo> =

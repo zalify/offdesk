@@ -8,6 +8,7 @@ import type {
 } from "@/lib/terminalTranscriptApi";
 import {
   Badge,
+  Button,
   MenuPopoverPopup,
   Popover,
   PopoverTrigger,
@@ -90,12 +91,14 @@ export function SwarmPopoverContent({
   isZh,
   initialTab = "members",
   nowMs = Date.now(),
+  onOpenBoard,
 }: {
   live: readonly SwarmMemberInfo[];
   overview?: SwarmOverview | null;
   isZh: boolean;
   initialTab?: "members" | "board";
   nowMs?: number;
+  onOpenBoard?: () => void;
 }) {
   const posts = sortBoardPostsNewestFirst(overview?.recent_posts);
   const hasBoard = posts.length > 0;
@@ -255,6 +258,20 @@ export function SwarmPopoverContent({
           })}
         </ul>
       )}
+
+      {onOpenBoard ? (
+        <div className="border-t border-border-outline px-2 py-1.5">
+          <Button
+            variant="ghost"
+            size="xs"
+            data-testid="chat-swarm-open-drawer"
+            onClick={onOpenBoard}
+            className="w-full justify-center text-xs text-brand"
+          >
+            {isZh ? "打开完整协作看板" : "Open full Swarm Board"}
+          </Button>
+        </div>
+      ) : null}
     </div>
   );
 }
@@ -264,10 +281,12 @@ export function PrecisionChatHelpers({
   members,
   overview,
   isZh,
+  onOpenBoard,
 }: {
   members?: readonly SwarmMemberInfo[] | null;
   overview?: SwarmOverview | null;
   isZh: boolean;
+  onOpenBoard?: () => void;
 }) {
   if (!members || members.length === 0) return null;
   const live = activeHelpers(members);
@@ -293,7 +312,12 @@ export function PrecisionChatHelpers({
         sideOffset={4}
         className="w-[380px] max-w-[calc(100vw-1rem)]"
       >
-        <SwarmPopoverContent live={live} overview={overview} isZh={isZh} />
+        <SwarmPopoverContent
+          live={live}
+          overview={overview}
+          isZh={isZh}
+          onOpenBoard={onOpenBoard}
+        />
       </MenuPopoverPopup>
     </Popover>
   );

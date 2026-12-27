@@ -163,6 +163,10 @@ pub struct SessionViewResponse {
     /// Swarm-level overview (title, goal, recent board posts), if any.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub swarm_overview: Option<offdesk_protocol::SwarmOverview>,
+    /// Latest active/recent background work items (subagents, bg tasks, crons,
+    /// timers, child threads) persisted for a structured session.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub background_work: Vec<offdesk_protocol::BackgroundWorkItem>,
 }
 
 pub fn derive_session_activity(
@@ -250,7 +254,7 @@ async fn get_terminal_session_view(
         }
     };
 
-    let (active_run, queued_prompts, structured_session) = {
+    let (active_run, queued_prompts, structured_session, background_work) = {
         let pool = state.db.clone();
         let tid = terminal_id.clone();
         let mid = machine_id.clone();
@@ -268,12 +272,18 @@ async fn get_terminal_session_view(
                     .ok()
                     .flatten()
                     .filter(|s| s.user_id == uid && s.machine_id == mid);
-                (run, queued, sess)
+                let bg = if sess.is_some() {
+                    crate::db::agent_sessions::latest_background_work(&conn, &tid)
+                        .unwrap_or_default()
+                } else {
+                    Vec::new()
+                };
+                (run, queued, sess, bg)
             }
-            Err(_) => (None, Vec::new(), None),
+            Err(_) => (None, Vec::new(), None, Vec::new()),
         })
         .await
-        .unwrap_or_else(|_| (None, Vec::new(), None))
+        .unwrap_or_else(|_| (None, Vec::new(), None, Vec::new()))
     };
 
     let mut usage = conversation.usage;
@@ -333,6 +343,7 @@ async fn get_terminal_session_view(
         has_earlier: conversation.has_earlier,
         swarm_members: conversation.swarm_members,
         swarm_overview: conversation.swarm_overview,
+        background_work,
     }))
 }
 
