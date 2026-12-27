@@ -1,7 +1,7 @@
 import * as React from "react";
-import { ArrowUp, ChevronDown, Loader2 } from "lucide-react";
+import { ArrowUp, ChevronDown, Loader2, Zap } from "lucide-react";
 import { cn } from "@/lib/cn";
-import { Button, Textarea, type TextareaProps } from "./controls";
+import { Button, Textarea, type ButtonProps, type TextareaProps } from "./controls";
 import { UnstyledAction } from "./patterns";
 import { CardFrame, CardPanel } from "./surfaces";
 
@@ -326,7 +326,12 @@ export function ComposerField({
   children: React.ReactNode;
 }): React.ReactElement {
   return (
-    <div data-slot="composer-field" className="relative min-w-0" data-compact={compact ? "" : undefined}>
+    // A container: what stands at its foot gives way by the box's own width, not the screen's
+    <div
+      data-slot="composer-field"
+      className="@container/composer relative min-w-0"
+      data-compact={compact ? "" : undefined}
+    >
       {children}
     </div>
   );
@@ -409,10 +414,99 @@ export function ComposerActions({
   );
 }
 
+/** Below this width of the box, what is `extra` at its foot gives way to the rest. */
+const COMPOSER_NARROW = "@max-[30rem]/composer:hidden";
+
+/**
+ * A tool at the foot of the composer: an icon alone, with what it does as `label`. An `extra`
+ * one (something that can be done another way) is left out while the box is narrow, so the
+ * model's name and the send button keep their room.
+ */
+export function ComposerTool({
+  label,
+  extra = false,
+  className,
+  children,
+  ...props
+}: Omit<ButtonProps, "variant" | "size" | "aria-label" | "title"> & {
+  label: string;
+  extra?: boolean;
+}): React.ReactElement {
+  return (
+    <Button
+      type="button"
+      variant="ghost"
+      size="icon-sm"
+      aria-label={label}
+      title={label}
+      className={cn(
+        "size-8 shrink-0 rounded-full text-foreground-muted hover:bg-surface-hover/65 hover:text-foreground",
+        extra && COMPOSER_NARROW,
+        className,
+      )}
+      {...props}
+    >
+      {children}
+    </Button>
+  );
+}
+
+/** Around something else at the composer's foot that gives way while the box is narrow. */
+export function ComposerExtra({ children }: { children: React.ReactNode }): React.ReactElement {
+  return <span className={cn("inline-flex shrink-0 items-center", COMPOSER_NARROW)}>{children}</span>;
+}
+
+/**
+ * While the agent works, before the send button (which then queues the text for the next turn):
+ * puts the text into the turn that is running. Its name shortens while the box is narrow.
+ */
+export function ComposerSteerButton({
+  isZh,
+  sending = false,
+  disabled,
+  onClick,
+  "data-testid": testId,
+}: {
+  isZh: boolean;
+  sending?: boolean;
+  disabled?: boolean;
+  onClick: () => void;
+  "data-testid"?: string;
+}): React.ReactElement {
+  const label = isZh
+    ? "插队发送：现在就让它看到，不打断正在做的事 (⌘/Ctrl+Enter)"
+    : "Steer: seen now, without stopping what runs (⌘/Ctrl+Enter)";
+  return (
+    <Button
+      type="button"
+      variant="outline"
+      size="sm"
+      className="shrink-0 gap-1 disabled:opacity-40"
+      data-testid={testId}
+      disabled={disabled}
+      onClick={onClick}
+      aria-label={label}
+      title={label}
+    >
+      {sending ? <Loader2 className="animate-spin" /> : <Zap />}
+      {isZh ? (
+        <>
+          <span className={COMPOSER_NARROW}>插队发送</span>
+          <span className="hidden @max-[30rem]/composer:inline">插队</span>
+        </>
+      ) : (
+        <span>Steer</span>
+      )}
+    </Button>
+  );
+}
+
 export interface ComposerSendButtonProps {
   isZh: boolean;
   sending?: boolean;
   disabled?: boolean;
+  /** While the agent works the text waits for the next turn: said on hover and read out. */
+  queues?: boolean;
   onClick: () => void;
   "data-testid"?: string;
 }
@@ -421,10 +515,21 @@ export function ComposerSendButton({
   isZh,
   sending = false,
   disabled,
+  queues = false,
   onClick,
   "data-testid": testId,
 }: ComposerSendButtonProps): React.ReactElement {
-  const label = sending ? (isZh ? "发送中…" : "Sending…") : isZh ? "发送" : "Send";
+  const label = sending
+    ? isZh
+      ? "发送中…"
+      : "Sending…"
+    : queues
+      ? isZh
+        ? "排队：这一轮做完后发出"
+        : "Queue: sent when this turn ends"
+      : isZh
+        ? "发送"
+        : "Send";
   return (
     <Button
       variant="default"

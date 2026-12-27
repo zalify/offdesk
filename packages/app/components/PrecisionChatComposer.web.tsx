@@ -25,7 +25,6 @@ import {
   Square,
   Undo2,
   X,
-  Zap,
 } from "lucide-react";
 import type { BotSleepState } from "@offdesk/shared";
 import {
@@ -107,7 +106,10 @@ import {
   ComposerField,
   ComposerDock,
   ComposerKeyHint,
+  ComposerExtra,
   ComposerSendButton,
+  ComposerSteerButton,
+  ComposerTool,
   ComposerStopButton,
   ComposerTextarea,
   Dialog,
@@ -1595,16 +1597,14 @@ export function PrecisionChatComposer({
     !sleepy &&
     !newThread &&
     !leadingDispatch;
+  /** Not in the one row of an unused composer on a phone: there the send button is all there is. */
+  const steerOffered = canDirectSteerNow && !compact;
   /** Whom it goes to is said by the figure over it, or by the title. */
   const shortPlaceholder = ask
     ? isZh
       ? "也可以直接写…"
       : "Or write a reply…"
-    : canDirectSteerNow
-      ? isZh
-        ? "插队发送或排队…"
-        : "Steer or queue…"
-      : busy
+    : busy
         ? isZh
           ? "先写下来，忙完就看…"
           : "Write it now, read next…"
@@ -1644,11 +1644,7 @@ export function PrecisionChatComposer({
               : "Previous wake failed — sending will retry wake…"
           : ask
             ? shortPlaceholder
-            : canDirectSteerNow
-              ? isZh
-                ? "运行中 · ⌘/Ctrl+Enter 插队发送，Enter 排队…"
-                : "Working · ⌘/Ctrl+Enter to steer, Enter to queue…"
-              : busy
+            : busy
                 ? shortPlaceholder
                 : targetLabel
                   ? isZh
@@ -2211,125 +2207,74 @@ export function PrecisionChatComposer({
                       tools={tools}
                     />
                   ) : (
-                    <Button
-                      variant="ghost"
-                      size="icon-sm"
-                      className="size-8 shrink-0 rounded-full text-foreground-muted hover:bg-surface-hover/65 hover:text-foreground"
+                    <ComposerTool
+                      label={isZh ? "添加图片或文件附件" : "Attach images or files"}
                       data-testid="coss-composer-attach-btn"
                       onClick={() => fileInputRef.current?.click()}
-                      aria-label={
-                        isZh
-                          ? "添加图片或文件附件"
-                          : "Attach images or files"
-                      }
-                      title={
-                        isZh
-                          ? "添加图片或文件附件"
-                          : "Attach images or files"
-                      }
                     >
                       <Paperclip size={15} strokeWidth={1.8} />
-                    </Button>
+                    </ComposerTool>
                   )}
                   {!compact ? (
-                    <Button
-                      variant="ghost"
-                      size="icon-sm"
-                      className="size-8 shrink-0 rounded-full text-foreground-muted hover:bg-surface-hover/65 hover:text-foreground"
+                    <ComposerTool
+                      extra
+                      label={isZh ? "加密粘贴密钥到 Vault" : "Save encrypted secret to Vault"}
                       data-testid="composer-vault-secret-btn"
                       onClick={() => openVaultSecretDialog(null)}
-                      aria-label={
-                        isZh
-                          ? "加密粘贴密钥到 Vault"
-                          : "Save encrypted secret to Vault"
-                      }
-                      title={
-                        isZh
-                          ? "加密粘贴密钥到 Vault"
-                          : "Save encrypted secret to Vault"
-                      }
                     >
                       <Lock size={15} strokeWidth={1.8} />
-                    </Button>
+                    </ComposerTool>
                   ) : null}
                   {place}
                   {agents.length > 0 && !compact ? (
-                    <Button
-                      variant="ghost"
-                      size="icon-sm"
-                      className="size-8 shrink-0 rounded-full text-foreground-muted hover:bg-surface-hover/65 hover:text-foreground"
+                    <ComposerTool
+                      extra
+                      label={isZh ? "提及或派活给智能体 (@)" : "Mention or dispatch agent (@)"}
                       data-testid="coss-composer-mention-btn"
                       onClick={handleInsertAtTrigger}
-                      aria-label={isZh ? "提及或派活给智能体 (@)" : "Mention or dispatch agent (@)"}
-                      title={isZh ? "提及或派活给智能体 (@)" : "Mention or dispatch agent (@)"}
                     >
                       <AtSign size={15} strokeWidth={1.8} />
-                    </Button>
+                    </ComposerTool>
                   ) : null}
                 </div>
 
                 <div className="inline-flex shrink-0 items-center gap-1">
                   {engineSpec && !compact && !newThread ? (
-                    <PrecisionComposerUsageTrigger
-                      spec={engineSpec}
+                    <ComposerExtra>
+                      <PrecisionComposerUsageTrigger
+                        spec={engineSpec}
+                        isZh={isZh}
+                        selectedModel={enginePrefs.model}
+                        pendingModel={pendingModel}
+                        sessionUsage={sessionUsage}
+                        onRunSlashCommand={handleSlashCommand}
+                      />
+                    </ComposerExtra>
+                  ) : null}
+                  {/* While it works, sending waits for the next turn; one more button puts the
+                      text into this one */}
+                  {steerOffered ? (
+                    <ComposerSteerButton
                       isZh={isZh}
-                      selectedModel={enginePrefs.model}
-                      pendingModel={pendingModel}
-                      sessionUsage={sessionUsage}
-                      onRunSlashCommand={handleSlashCommand}
+                      disabled={!canSend}
+                      onClick={() => handleSubmit("steer")}
+                      data-testid="coss-composer-steer-btn"
                     />
                   ) : null}
-                  {canDirectSteerNow && !compact ? (
-                    <>
-                      <Button
-                        variant="outline"
-                        size="xs"
-                        className="h-7 shrink-0 rounded-full px-2.5 text-xs"
-                        data-testid="coss-composer-queue-btn"
-                        disabled={!canSend}
-                        onClick={() => handleSubmit("default")}
-                        title={
-                          isZh
-                            ? "加入队列，当前轮次完成后自动发送 (Enter)"
-                            : "Queue for after the current turn (Enter)"
-                        }
-                      >
-                        {isZh ? "排队" : "Queue"}
-                      </Button>
-                      <Button
-                        variant="default"
-                        size="xs"
-                        className="h-7 shrink-0 gap-1 rounded-full px-3 text-xs shadow-sm disabled:opacity-40 disabled:shadow-none"
-                        data-testid="coss-composer-steer-btn"
-                        disabled={!canSend}
-                        onClick={() => handleSubmit("steer")}
-                        title={
-                          isZh
-                            ? "立即插队发送，不中断后台任务 (⌘/Ctrl+Enter)"
-                            : "Steer immediately without cancelling background work (⌘/Ctrl+Enter)"
-                        }
-                      >
-                        {isSending ? (
-                          <Loader2 size={12} className="animate-spin" />
-                        ) : (
-                          <Zap size={12} strokeWidth={2.2} />
-                        )}
-                        <span>{isZh ? "插队发送" : "Steer"}</span>
-                      </Button>
-                    </>
-                  ) : (
-                    <ComposerSendButton
-                      isZh={isZh}
-                      sending={isSending}
-                      disabled={!canSend}
-                      onClick={() => handleSubmit("default")}
-                      data-testid={
-                        newThread
-                          ? "agent-workspace-new-session"
+                  <ComposerSendButton
+                    isZh={isZh}
+                    sending={isSending}
+                    disabled={!canSend}
+                    queues={steerOffered}
+                    onClick={() => handleSubmit("default")}
+                    data-testid={
+                      newThread
+                        ? "agent-workspace-new-session"
+                        : steerOffered
+                          ? "coss-composer-queue-btn"
                           : "coss-composer-send-btn"
-                      }
-                    />
-                  )}
+                    }
+                  />
                 </div>
               </ComposerActions>
             </ComposerField>
