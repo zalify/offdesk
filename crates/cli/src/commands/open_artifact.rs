@@ -72,7 +72,7 @@ const VALID_TYPES: [&str; 9] = [
     "page",
 ];
 
-async fn resolve_oa_id(client: &HubClient, query: &str) -> Result<String, CliError> {
+pub(crate) async fn resolve_oa_id(client: &HubClient, query: &str) -> Result<String, CliError> {
     let trimmed = query.trim();
     if trimmed.is_empty() {
         return Err(CliError::Usage("artifact id is required".into()));
@@ -508,7 +508,7 @@ pub async fn guide(
     Ok(())
 }
 
-fn wrap_page_html(raw: &str, title: &str) -> String {
+pub(crate) fn wrap_page_html(raw: &str, title: &str) -> String {
     let trimmed = raw.trim();
     let lower = trimmed.to_ascii_lowercase();
     if lower.starts_with("<!doctype html") || lower.starts_with("<html") {

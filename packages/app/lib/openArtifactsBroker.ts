@@ -12,6 +12,7 @@
 import { getAuthToken, getBaseUrl } from "./api";
 import { isSecureConnection, openSocket } from "./secureTransport";
 import {
+  createOpenArtifact,
   createOpenArtifactComment,
   deleteOpenArtifactComment,
   getOpenArtifactHistoryRev,
@@ -61,6 +62,11 @@ export interface AttachOpenArtifactBrokerOptions {
 }
 
 interface BridgeModule {
+  markdownToDocFiles?(opts: {
+    title: string;
+    markdown: string;
+    actor?: { id: string; name: string };
+  }): Record<string, string>;
   createDocBridge(opts: {
     artifactId: string;
     title: string;
@@ -104,6 +110,81 @@ async function loadEngineBridge(origin: string): Promise<BridgeModule> {
     });
   }
   return cachedBridgeModule;
+}
+
+function buildFallbackDocFiles(title: string, markdown: string): Record<string, string> {
+  const now = new Date().toISOString();
+  const cleanTitle = (title || "Untitled Doc").trim() || "Untitled Doc";
+  const paragraphs = (markdown || "")
+    .split(/\r?\n\r?\n+/)
+    .map((p) => p.trim())
+    .filter(Boolean);
+  const blocks = (paragraphs.length > 0 ? paragraphs : [""]).map((text, idx) => ({
+    id: `fb.${idx + 1}`,
+    type: "paragraph",
+    content: text ? [{ type: "text", text }] : [],
+  }));
+  const manifest = {
+    id: "doc",
+    name: cleanTitle,
+    created: now,
+    head: 1,
+    updated: now,
+    files: [
+      {
+        id: "t1",
+        name: "Tab 1",
+        order: "V",
+        rev: 1,
+        content: { kind: "node", id: "n_t1", engine: "prose" },
+      },
+    ],
+    enums: [],
+  };
+  return {
+    "doc/doc.json": JSON.stringify(manifest, null, 2) + "\n",
+    "doc/tabs/t1.json": JSON.stringify({ rev: 1, blocks }, null, 2) + "\n",
+  };
+}
+
+/**
+ * Upgrade a Markdown note into a rich collaborative Open Artifact (`docs`)
+ * directly in the browser using the Hub-served `@openartifactsai/docs-core`
+ * bridge (zero Node runtime required on Hub). Preserves the original Markdown note.
+ */
+export async function convertMarkdownToOpenArtifactDoc(opts: {
+  title: string;
+  markdown: string;
+  spaceId?: string | null;
+  tags?: string[];
+  projectGroup?: string;
+  actor?: { id: string; name: string };
+}): Promise<OpenArtifactInfo> {
+  const cleanTitle = (opts.title || "Untitled Doc").trim() || "Untitled Doc";
+  let files: Record<string, string>;
+  try {
+    const origin = getBaseUrl() || (typeof window !== "undefined" ? window.location.origin : "");
+    const bridge = await loadEngineBridge(origin);
+    if (typeof bridge.markdownToDocFiles === "function") {
+      files = bridge.markdownToDocFiles({
+        title: cleanTitle,
+        markdown: opts.markdown,
+        actor: opts.actor,
+      });
+    } else {
+      files = buildFallbackDocFiles(cleanTitle, opts.markdown);
+    }
+  } catch {
+    files = buildFallbackDocFiles(cleanTitle, opts.markdown);
+  }
+  return createOpenArtifact({
+    artifact_type: "docs",
+    title: cleanTitle,
+    space_id: opts.spaceId || undefined,
+    tags: opts.tags,
+    project_group: opts.projectGroup,
+    files,
+  });
 }
 
 const SUPPORTED_CAPS = new Set([

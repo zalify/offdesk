@@ -17,6 +17,7 @@ import {
   Pencil,
   Plus,
   Share2,
+  Sparkles,
   Trash2,
   X,
 } from "lucide-react";
@@ -71,6 +72,7 @@ import {
   type OpenArtifactInfo,
   type OpenArtifactType,
 } from "@/lib/openArtifactsApi";
+import { convertMarkdownToOpenArtifactDoc } from "@/lib/openArtifactsBroker";
 import {
   buildOutputs,
   filterOutputs,
@@ -421,6 +423,7 @@ export function PrecisionDocsCanvasWorkspace({
   const [fullscreen, setFullscreen] = useState(false);
   const [deletingDoc, setDeletingDoc] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
+  const [upgradingToDoc, setUpgradingToDoc] = useState(false);
   const [moreAnchor, setMoreAnchor] = useState<HTMLElement | null>(null);
 
   const dbState = useDraftDatabases(onPage, undefined, activeSpaceId);
@@ -1155,6 +1158,53 @@ export function PrecisionDocsCanvasWorkspace({
     [onDraftsChanged, selectedLocalDraft],
   );
 
+  const handleUpgradeMarkdownToOpenArtifactDoc = useCallback(async () => {
+    if (!selectedLocalDraft || upgradingToDoc) return;
+    setUpgradingToDoc(true);
+    setError(null);
+    try {
+      const md = contentDraft || selectedLocalDraft.content || "";
+      const docTitle =
+        (titleDraft || selectedLocalDraft.title || "").trim() ||
+        (isZh ? "协作文档" : "Collaborative Doc");
+      const created = await convertMarkdownToOpenArtifactDoc({
+        title: docTitle,
+        markdown: md,
+        spaceId: selectedLocalDraft.space_id || activeSpaceId || undefined,
+        tags: selectedLocalDraft.tags,
+        projectGroup: selectedLocalDraft.project_group,
+      });
+      await refreshOpenArtifacts();
+      showNotice(
+        isZh
+          ? `已生成协作文档「${created.title}」（原 Markdown 笔记保留）`
+          : `Created collaborative doc "${created.title}" (original Markdown note kept)`,
+      );
+      openOtherOutput({
+        source: "open-artifact",
+        id: created.id,
+        fromDocId: selectedLocalDraft.id,
+      });
+    } catch (err) {
+      setError(
+        err instanceof Error
+          ? err.message
+          : isZh
+            ? "转为协作文档失败"
+            : "Failed to upgrade to collaborative doc",
+      );
+    } finally {
+      setUpgradingToDoc(false);
+    }
+  }, [
+    activeSpaceId,
+    contentDraft,
+    isZh,
+    selectedLocalDraft,
+    titleDraft,
+    upgradingToDoc,
+  ]);
+
   const handleEmbedTableInDoc = useCallback(
     async (db: DraftDatabase) => {
       if (!selectedLocalDraft) return;
@@ -1597,6 +1647,16 @@ export function PrecisionDocsCanvasWorkspace({
                   <MenuItem onClick={() => setHistoryOpen(true)} data-testid="doc-history">
                     <History />
                     <span>{isZh ? "历史版本" : "Version history"}</span>
+                  </MenuItem>
+                ) : null}
+                {selectedLocalDraft && !isCanvasFile && onPage ? (
+                  <MenuItem
+                    disabled={upgradingToDoc}
+                    onClick={() => void handleUpgradeMarkdownToOpenArtifactDoc()}
+                    data-testid="doc-upgrade-oa-docs"
+                  >
+                    {upgradingToDoc ? <Loader2 className="animate-spin" /> : <Sparkles />}
+                    <span>{isZh ? "转为协作文档" : "Upgrade to Collaborative Doc"}</span>
                   </MenuItem>
                 ) : null}
                 <MenuSeparator />
