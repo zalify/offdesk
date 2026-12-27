@@ -19,6 +19,10 @@
 //   /linux          the desktop app for Linux, the AppImage
 //   /desktop        the desktop release page, every file and the notes
 //
+// /discord goes to our Discord server. Link to it, never to a discord.gg
+// address: an invite can expire and its code be taken by someone else's
+// server, and then only DISCORD_INVITE below has to change.
+//
 // It also serves the release mirror. In mainland China github.com and its
 // download hosts are unreliable without a proxy, and offdesk.dev is not, so
 // CI copies releases into the R2 bucket bound as RELEASES
@@ -35,6 +39,8 @@
 // lags or is empty sends people where they went before it existed.
 
 const REPO = "zalify/offdesk";
+// Made with "Expire after: Never" and no limit on uses.
+export const DISCORD_INVITE = "https://discord.gg/u3WfwexdYS";
 const GITHUB_DOWNLOAD = `https://github.com/${REPO}/releases/download`;
 const GITHUB_API_RELEASES = `https://api.github.com/repos/${REPO}/releases`;
 const APP_TAG = /^(?:app-|mobile-|shell-)?v(\d+)\.(\d+)\.(\d+)$/;
@@ -477,6 +483,10 @@ export default {
     // /install, /apk and the desktop links below; its pages move to offdesk.so.
     if (url.hostname === LEGACY_HOST && !KEPT_ON_LEGACY_HOST.test(url.pathname)) {
       return Response.redirect(`https://${PUBLIC_HOST}${url.pathname}${url.search}`, 301);
+    }
+
+    if (/^\/discord\/?$/.test(url.pathname)) {
+      return Response.redirect(DISCORD_INVITE, 302);
     }
 
     const apk = /^\/apk(?:\/([a-z0-9_-]+))?\/?$/.exec(url.pathname);

@@ -80,7 +80,7 @@ chiffrée et redémarre automatiquement après des échecs prolongés du tunnel,
 avec un délai croissant lors des longues pannes.
 
 Questions, installations qui n'ont pas marché, fonctionnalités que vous
-aimeriez voir : [GitHub Issues](https://github.com/zalify/offdesk/issues).
+aimeriez voir : [Discord](https://offdesk.so/discord).
 
 ## Téléchargement
 
@@ -644,7 +644,8 @@ direct au lieu d'être déconnectés.
 
 ## Communauté
 
-[GitHub Issues](https://github.com/zalify/offdesk/issues) pour les questions, les installations et les bugs.
+[Discord](https://offdesk.so/discord) pour les questions et les installations ;
+les [issues](https://github.com/zalify/offdesk/issues) GitHub pour les bugs.
 
 ## Licence
 

@@ -72,7 +72,7 @@ iPhone, Android 휴대폰, 데스크톱 앱에서 사용할 수 있습니다. Of
 재시작하며, 장애가 길어지면 재시도 간격을 늘립니다.
 
 질문, 잘 되지 않은 설정, 원하는 기능은
-[GitHub Issues](https://github.com/zalify/offdesk/issues)로 알려 주세요.
+[Discord](https://offdesk.so/discord)로 알려 주세요.
 
 ## 다운로드
 
@@ -586,8 +586,8 @@ Offdesk(offdesk.so)를 통한 선택적 원격 접속은 암호화된 앱 트래
 
 ## 커뮤니티
 
-질문, 설정 관련 이야기, 버그는 모두
-[GitHub Issues](https://github.com/zalify/offdesk/issues)에 올려 주세요.
+질문과 설정 관련 이야기는 [Discord](https://offdesk.so/discord)에서, 버그는
+GitHub [issues](https://github.com/zalify/offdesk/issues)에 올려 주세요.
 
 ## 라이선스
 
