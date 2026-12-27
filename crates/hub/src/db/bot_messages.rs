@@ -177,11 +177,19 @@ const FROM_CLAUSE: &str = "FROM bot_messages m
 
 const COLUMNS: &str = concat!("m.id, m.user_id, m.space_id, m.from_bot_id, fb.name, fb.handle, m.to_bot_id, tb.name, \
      tb.handle, \
-     COALESCE((SELECT ts.id FROM terminal_sessions ts WHERE ts.id = m.chat AND ts.destroyed_at IS NULL), tb.terminal_id), \
+     COALESCE(\
+        (SELECT ts.id FROM terminal_sessions ts WHERE ts.id = m.chat AND ts.destroyed_at IS NULL), \
+        (SELECT ag.id FROM agent_sessions ag WHERE ag.id = m.chat), \
+        CASE WHEN tb.runtime_mode = 'structured' THEN NULLIF(tb.structured_session_id, '') END, \
+        NULLIF(tb.terminal_id, ''), \
+        tb.structured_session_id, \
+        ''\
+     ), \
      m.kind, m.item_id, i.number, i.title, m.reply_to, m.text, m.done_means, \
      m.delivery_status, m.delivered_at, m.created_at, m.chat, m.from_chat, \
-     (m.chat IS NOT NULL AND m.kind IN ('question', 'handoff', 'mention', 'group_turn') AND NOT EXISTS ( \
-        SELECT 1 FROM terminal_sessions ts WHERE ts.id = m.chat AND ts.destroyed_at IS NULL)), ", super::bot_work_items::item_ref_sql!("i"), ", m.task_ref, m.task_title, m.opening, m.root_request_id, m.group_id, m.group_thread_id");
+     (m.chat IS NOT NULL AND m.kind IN ('question', 'handoff', 'mention', 'group_turn') \
+        AND NOT EXISTS (SELECT 1 FROM terminal_sessions ts WHERE ts.id = m.chat AND ts.destroyed_at IS NULL) \
+        AND NOT EXISTS (SELECT 1 FROM agent_sessions ag WHERE ag.id = m.chat)), ", super::bot_work_items::item_ref_sql!("i"), ", m.task_ref, m.task_title, m.opening, m.root_request_id, m.group_id, m.group_thread_id");
 
 pub fn short_id(id: &str) -> String {
     id.chars().take(8).collect()
@@ -371,6 +379,11 @@ fn lookup_parent_root(conn: &Connection, user_id: &str, key: &str) -> rusqlite::
     }
 }
 
+fn is_primary_chat(bot: &TerminalBotRow, chat_id: &str) -> bool {
+    (!bot.terminal_id.is_empty() && chat_id == bot.terminal_id)
+        || bot.structured_session_id.as_deref() == Some(chat_id)
+}
+
 fn latest_active_incoming_root(
     conn: &Connection,
     user_id: &str,
@@ -379,7 +392,7 @@ fn latest_active_incoming_root(
     now: i64,
 ) -> rusqlite::Result<Option<String>> {
     let trimmed_chat = from_chat.map(str::trim).filter(|c| !c.is_empty());
-    let is_sub_chat = trimmed_chat.is_some_and(|c| c != sender.terminal_id);
+    let is_sub_chat = trimmed_chat.is_some_and(|c| !is_primary_chat(sender, c));
     let sql = if is_sub_chat {
         "SELECT COALESCE(root_request_id, id) FROM bot_messages
          WHERE user_id = ?1 AND to_bot_id = ?2
@@ -399,7 +412,13 @@ fn latest_active_incoming_root(
          ORDER BY COALESCE(delivered_at, created_at) DESC, rowid DESC
          LIMIT 1"
     };
-    let chat_param = trimmed_chat.unwrap_or(sender.terminal_id.as_str());
+    let chat_param = trimmed_chat.unwrap_or_else(|| {
+        if !sender.terminal_id.is_empty() {
+            sender.terminal_id.as_str()
+        } else {
+            sender.structured_session_id.as_deref().unwrap_or("")
+        }
+    });
     conn.query_row(
         sql,
         params![user_id, sender.id, chat_param, now - CHAIN_INHERIT_WINDOW_MS],
@@ -417,7 +436,12 @@ fn resolve_chat(
     now: i64,
 ) -> Result<Option<String>, BotError> {
     let key = chat.map(str::trim).unwrap_or("").to_lowercase();
-    if key.is_empty() || key == "main" || key == target.terminal_id {
+    let matches_primary = (!target.terminal_id.is_empty() && key == target.terminal_id.to_lowercase())
+        || target
+            .structured_session_id
+            .as_deref()
+            .is_some_and(|sid| !sid.is_empty() && key == sid.to_lowercase());
+    if key.is_empty() || key == "main" || matches_primary {
         return Ok(None);
     }
     if key == NEW_CHAT {
@@ -447,17 +471,29 @@ fn resolve_chat(
     if key.len() < MIN_REPLY_PREFIX || !key.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
         return Err(not_found());
     }
+    let structured_sid = target.structured_session_id.as_deref().unwrap_or("");
     let mut stmt = conn.prepare(
-        "SELECT ts.id FROM terminal_sessions ts
-         WHERE ts.destroyed_at IS NULL AND ts.id LIKE ?2 || '%'
-           AND (ts.id = ?3 OR ts.id IN (SELECT terminal_id FROM terminal_bot_sessions WHERE bot_id = ?1))",
+        "SELECT id FROM (
+             SELECT ts.id AS id FROM terminal_sessions ts
+             WHERE ts.destroyed_at IS NULL AND ts.id LIKE ?2 || '%'
+               AND (ts.id = ?3 OR ts.id IN (SELECT terminal_id FROM terminal_bot_sessions WHERE bot_id = ?1))
+             UNION
+             SELECT ag.id AS id FROM agent_sessions ag
+             WHERE ag.id LIKE ?2 || '%'
+               AND (ag.id = ?4 OR ag.id IN (SELECT terminal_id FROM terminal_bot_sessions WHERE bot_id = ?1))
+         )",
     )?;
     let mut ids = stmt
-        .query_map(params![target.id, key, target.terminal_id], |r| r.get::<_, String>(0))?
+        .query_map(params![target.id, key, target.terminal_id, structured_sid], |r| {
+            r.get::<_, String>(0)
+        })?
         .collect::<Result<Vec<_>, _>>()?;
     match ids.len() {
         0 => Err(not_found()),
-        1 => Ok(Some(ids.remove(0)).filter(|id| *id != target.terminal_id)),
+        1 => {
+            let matched = ids.remove(0);
+            Ok(Some(matched).filter(|id| !is_primary_chat(target, id)))
+        }
         _ => Err(BotError::Invalid("that id matches several conversations; use more of it".into())),
     }
 }
@@ -593,7 +629,7 @@ pub fn send_message(
     }
 
     let chat = match &question {
-        Some(q) => q.from_chat.clone().filter(|c| *c != target.terminal_id),
+        Some(q) => q.from_chat.clone().filter(|c| !is_primary_chat(&target, c)),
         None => resolve_chat(conn, sender.as_ref(), &target, input.chat, now)?,
     };
 
@@ -781,7 +817,7 @@ pub fn queue_notice(
     let chat = handoff_ctx
         .as_ref()
         .and_then(|(c, _)| c.clone())
-        .filter(|c| c != NEW_CHAT && *c != target.terminal_id);
+        .filter(|c| c != NEW_CHAT && !is_primary_chat(&target, c));
     let root_request_id = handoff_ctx
         .and_then(|(_, r)| r)
         .unwrap_or_else(|| id.clone());
@@ -1993,5 +2029,107 @@ mod tests {
         assert_eq!(cancel_chain(&conn, "u1", &unrelated.id).unwrap(), 1);
         assert_eq!(cancel_chain(&conn, "u1", &unrelated.id).unwrap(), 0);
         assert_eq!(find_message(&conn, "u1", &unrelated.id).unwrap().unwrap().delivery_status, "canceled");
+    }
+
+    #[test]
+    fn structured_clone_side_chat_reply_and_notice_route_back_to_clone_not_main() {
+        let conn = test_conn();
+        let a = bot(&conn, "t-main-a", "Alpha");
+        let b_bot = bot(&conn, "t-main-b", "Beta");
+
+        // Switch Alpha to structured mode with primary session `sess-main-a` and attach a
+        // structured clone/side chat `sess-clone-a`.
+        for (sid, title) in [("sess-main-a", "Alpha Main"), ("sess-clone-a", "Alpha Side")] {
+            crate::db::agent_sessions::insert_session(
+                &conn,
+                sid,
+                "u1",
+                "m1",
+                offdesk_protocol::AgentKind::Claude,
+                "/work",
+                title,
+                offdesk_protocol::AgentSessionStatus::Idle,
+                true,
+                None,
+                None,
+            )
+            .unwrap();
+        }
+        crate::db::terminal_bots::set_structured_runtime(&conn, &a.id, "claude", "sess-main-a", false).unwrap();
+        crate::db::terminal_bots::attach_session(&conn, "u1", &a.id, "sess-clone-a", None).unwrap();
+
+        // 1. Clone asks @beta -> Beta's reply must target `sess-clone-a`, NOT `t-main-a` or `sess-main-a`.
+        let q_clone = send_message(
+            &conn,
+            "u1",
+            &b(&a),
+            &SendInput { from_chat: Some("sess-clone-a"), ..question("@beta", "Check logs") },
+        )
+        .unwrap();
+        let reply_clone = send_message(
+            &conn,
+            "u1",
+            &b(&b_bot),
+            &SendInput { kind: "reply", reply_to: Some(&q_clone.id), text: "Logs look clean", ..Default::default() },
+        )
+        .unwrap();
+        assert_eq!(reply_clone.chat.as_deref(), Some("sess-clone-a"));
+        assert_eq!(reply_clone.to_terminal_id, "sess-clone-a");
+        assert!(!reply_clone.needs_new_chat);
+
+        // 2. Main structured session asks @beta (carrying `sess-main-a` as `from_chat`) -> reply targets main (`chat = None`, `to_terminal_id = "sess-main-a"`).
+        let q_main = send_message(
+            &conn,
+            "u1",
+            &b(&a),
+            &SendInput { from_chat: Some("sess-main-a"), ..question("@beta", "Main status?") },
+        )
+        .unwrap();
+        let reply_main = send_message(
+            &conn,
+            "u1",
+            &b(&b_bot),
+            &SendInput { kind: "reply", reply_to: Some(&q_main.id), text: "Main is healthy", ..Default::default() },
+        )
+        .unwrap();
+        assert_eq!(reply_main.chat, None);
+        assert_eq!(reply_main.to_terminal_id, "sess-main-a");
+
+        // 3. Clone hands off work to @beta -> review notice routes back to `sess-clone-a`.
+        let h_clone = send_message(
+            &conn,
+            "u1",
+            &b(&a),
+            &SendInput { from_chat: Some("sess-clone-a"), ..handoff("@beta", "Fix cache") },
+        )
+        .unwrap();
+        let item_id = h_clone.item_id.as_deref().unwrap();
+        queue_notice(&conn, "u1", Some(&b_bot.id), &a.id, item_id, "Ready for review").unwrap();
+        let notices = list_messages(
+            &conn,
+            "u1",
+            &MessageFilter { involving_bot: Some(&a.id), kind: Some("notice"), ..Default::default() },
+        )
+        .unwrap();
+        assert_eq!(notices.len(), 1);
+        assert_eq!(notices[0].chat.as_deref(), Some("sess-clone-a"));
+        assert_eq!(notices[0].to_terminal_id, "sess-clone-a");
+
+        // 4. Explicit `--chat` prefix targeting a structured clone resolves without `needs_new_chat`.
+        let direct = send_message(
+            &conn,
+            "u1",
+            &b(&b_bot),
+            &SendInput { chat: Some("sess-clo"), ..question("@alpha", "Follow-up in clone") },
+        )
+        .unwrap();
+        assert_eq!(direct.chat.as_deref(), Some("sess-clone-a"));
+        assert_eq!(direct.to_terminal_id, "sess-clone-a");
+        assert!(!direct.needs_new_chat);
+
+        // 5. If the clone session is deleted, `to_terminal_id` falls back gracefully to Alpha's primary structured session.
+        crate::db::agent_sessions::delete_session(&conn, "sess-clone-a").unwrap();
+        let reloaded = find_message(&conn, "u1", &reply_clone.id).unwrap().unwrap();
+        assert_eq!(reloaded.to_terminal_id, "sess-main-a");
     }
 }

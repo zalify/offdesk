@@ -480,12 +480,18 @@ pub fn create_ask(
         }
     };
     // The conversation it asks from, when that is one of the Bot's own
+    let fallback_terminal = if !bot.terminal_id.is_empty() {
+        bot.terminal_id.as_str()
+    } else {
+        bot.structured_session_id.as_deref().unwrap_or("")
+    };
     let terminal = new
         .terminal
         .map(str::trim)
         .filter(|t| !t.is_empty())
         .filter(|t| {
-            *t == bot.terminal_id
+            (!bot.terminal_id.is_empty() && *t == bot.terminal_id)
+                || bot.structured_session_id.as_deref() == Some(*t)
                 || conn
                     .query_row(
                         "SELECT 1 FROM terminal_bot_sessions WHERE bot_id = ?1 AND terminal_id = ?2",
@@ -497,7 +503,7 @@ pub fn create_ask(
                     .flatten()
                     .is_some()
         })
-        .unwrap_or(bot.terminal_id.as_str())
+        .unwrap_or(fallback_terminal)
         .to_string();
     let tx = conn.unchecked_transaction()?;
     let now = now_ms();
