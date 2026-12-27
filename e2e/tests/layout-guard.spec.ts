@@ -3101,6 +3101,14 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
         const rows = page.locator('[data-testid^="message-row-"][role="listitem"]');
         await expect(group).toHaveText("Acme");
         await audit("messages");
+        // One line under both headers, and the list starts a little below it
+        const header = (await page.getByTestId("messages-list-header").boundingBox())!;
+        expect(header.height).toBe(52);
+        expect((await page.getByTestId("messages-filters").boundingBox())!.y).toBeGreaterThanOrEqual(header.y + 58);
+        if (screen.name !== "phone") {
+          const bar = (await page.getByTestId("detail-bar").first().boundingBox())!;
+          expect(header.y + header.height).toBe(bar.y + bar.height);
+        }
         await group.click();
         await expect(rows).toHaveCount(2);
         await audit("group");
