@@ -461,7 +461,8 @@ async fn say_to_bot(
     }
 }
 
-/// The owner has looked at a Bot's conversation: clears its unread mark on every device.
+/// The owner (or an invited Space Member) has looked at a Bot's conversation:
+/// clears its unread mark for that user's devices.
 async fn mark_bot_seen(
     State(state): State<AppState>,
     auth_user: AuthUser,
@@ -471,9 +472,8 @@ async fn mark_bot_seen(
     let user_id = auth_user.user_id.clone();
     let seen_at = db_blocking(&state, move |conn| {
         check_owner(conn, &user_id, &headers, "仅限用户本人标记已读")?;
-        terminal_bots::get_bot(conn, &user_id, &id)
+        crate::db::space_members::resolve_bot_space_owner(conn, &user_id, &id)
             .map_err(db_err)?
-            .filter(|b| b.archived_at.is_none())
             .ok_or_else(|| err_resp(StatusCode::NOT_FOUND, "Bot not found"))?;
         crate::db::bot_previews::mark_seen(conn, &user_id, &id, now_ms()).map_err(db_err)
     })
@@ -2025,33 +2025,45 @@ async fn attach_bot_session(
     Path(id): Path<String>,
     Json(body): Json<AttachSessionBody>,
 ) -> Result<Json<TerminalBotView>, ApiErr> {
-    let user_id = auth_user.user_id.clone();
-    let bot = db_blocking(&state, move |conn| {
+    let caller_id = auth_user.user_id.clone();
+    let (bot, owner_user_id, is_owner) = db_blocking(&state, move |conn| {
+        let (owner_uid, is_owner) =
+            crate::db::space_members::resolve_bot_space_owner(conn, &caller_id, &id)
+                .map_err(db_err)?
+                .ok_or_else(|| err_resp(StatusCode::NOT_FOUND, "bot not found"))?;
         if let (Some(number), Some(task_id)) = (&body.task_ref, &body.task_id) {
-            crate::db::task_ids::learn(conn, &user_id, number, task_id, now_ms()).map_err(db_err)?;
+            crate::db::task_ids::learn(conn, &owner_uid, number, task_id, now_ms())
+                .map_err(db_err)?;
         }
         terminal_bots::attach_session(
             conn,
-            &user_id,
+            &owner_uid,
             &id,
             &body.terminal_id,
             body.task_ref.as_deref(),
         )
         .map_err(bot_err)?;
-        terminal_bots::get_bot(conn, &user_id, &id)
+        let bot = terminal_bots::get_bot(conn, &owner_uid, &id)
             .map_err(db_err)?
-            .ok_or_else(|| err_resp(StatusCode::NOT_FOUND, "bot not found"))
+            .ok_or_else(|| err_resp(StatusCode::NOT_FOUND, "bot not found"))?;
+        Ok((bot, owner_uid, is_owner))
     })
     .await?;
-    hot_cache::invalidate_terminal_bots(&state, &auth_user.user_id);
+    hot_cache::invalidate_terminal_bots(&state, &owner_user_id);
+    if !is_owner {
+        hot_cache::invalidate_terminal_bots(&state, &auth_user.user_id);
+    }
     state.manager.send_event(
-        Some(auth_user.user_id.clone()),
+        Some(owner_user_id.clone()),
         offdesk_protocol::BrowserEvent::TerminalBotsChanged {
             bot_id: bot.id.clone(),
             action: "session_attached".to_string(),
         },
     );
-    let view = view_one(&state, &auth_user.user_id, bot).await?;
+    let mut view = view_one(&state, &owner_user_id, bot).await?;
+    if !is_owner {
+        view.shared_role = Some(crate::db::space_members::ROLE_MEMBER.to_string());
+    }
     Ok(Json(view))
 }
 

@@ -58,6 +58,15 @@ pub struct TerminalSpaceAccess {
     pub is_shared_space: bool,
 }
 
+#[derive(Clone)]
+pub struct AgentSessionAccess {
+    pub session: super::types::AgentSessionRow,
+    pub owner_user_id: String,
+    pub space_id: Option<String>,
+    pub is_owner: bool,
+    pub is_shared_space: bool,
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct SpaceMemberInfo {
     pub user_id: String,
@@ -323,7 +332,8 @@ pub fn list_shared_bot_terminals_for_user(
     rows.collect()
 }
 
-/// Resolve member user_ids who should receive live events for `terminal_id`.
+/// Resolve member user_ids who should receive live events for `terminal_id`
+/// (matches primary `terminal_id`, `structured_session_id`, or any attached `terminal_bot_sessions`).
 pub fn list_member_user_ids_for_terminal(
     conn: &Connection,
     terminal_id: &str,
@@ -332,10 +342,210 @@ pub fn list_member_user_ids_for_terminal(
         "SELECT DISTINCT sm.user_id
          FROM terminal_bots tb
          JOIN space_members sm ON sm.space_id = tb.space_id
-         WHERE tb.terminal_id = ?1 AND tb.archived_at IS NULL AND sm.user_id != tb.user_id",
+         WHERE tb.archived_at IS NULL
+           AND sm.user_id != tb.user_id
+           AND (
+               tb.terminal_id = ?1
+               OR tb.structured_session_id = ?1
+               OR EXISTS (
+                   SELECT 1
+                   FROM terminal_bot_sessions tbs
+                   WHERE tbs.bot_id = tb.id AND tbs.terminal_id = ?1
+               )
+           )",
     )?;
     let rows = stmt.query_map(params![terminal_id], |row| row.get(0))?;
     rows.collect()
+}
+
+/// Resolve member user_ids who should receive live events for a structured `agent_sessions.id`.
+/// Combines active Bots linked to `session_id` (primary or secondary clone) and `space_id`
+/// scoped on the session row (excluding sessions tied to an archived Bot).
+pub fn list_member_user_ids_for_agent_session(
+    conn: &Connection,
+    session_id: &str,
+    space_id_hint: Option<&str>,
+) -> rusqlite::Result<Vec<String>> {
+    let mut recipients = list_member_user_ids_for_terminal(conn, session_id)?;
+    let resolved_space_id: Option<(String, String)> = match space_id_hint.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(sid) => conn
+            .query_row(
+                "SELECT s.id, s.user_id FROM spaces s WHERE s.id = ?1",
+                params![sid],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?,
+        None => conn
+            .query_row(
+                "SELECT a.space_id, a.user_id
+                 FROM agent_sessions a
+                 WHERE a.id = ?1 AND a.space_id IS NOT NULL",
+                params![session_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?,
+    };
+    if let Some((sid, owner_uid)) = resolved_space_id {
+        let archived_bot_owns: bool = conn
+            .query_row(
+                "SELECT 1 FROM terminal_bots
+                 WHERE archived_at IS NOT NULL
+                   AND user_id = ?1
+                   AND (structured_session_id = ?2 OR terminal_id = ?2)
+                 LIMIT 1",
+                params![owner_uid, session_id],
+                |_| Ok(true),
+            )
+            .optional()?
+            .unwrap_or(false);
+        if !archived_bot_owns {
+            for member_uid in list_space_member_user_ids(conn, &sid)? {
+                if member_uid != owner_uid && !recipients.contains(&member_uid) {
+                    recipients.push(member_uid);
+                }
+            }
+        }
+    }
+    Ok(recipients)
+}
+
+/// Resolve whether `caller_user_id` can access a structured `agent_sessions` row
+/// as either its Owner or an invited Space Member of the session's / Bot's Space.
+pub fn resolve_agent_session_access(
+    conn: &Connection,
+    caller_user_id: &str,
+    session_id: &str,
+) -> rusqlite::Result<Option<AgentSessionAccess>> {
+    let Some(session) = super::agent_sessions::find_session(conn, session_id)? else {
+        return Ok(None);
+    };
+    let active_bot = match super::terminal_bots::find_active_bot_by_structured_session(conn, session_id)? {
+        Some(bot) => Some(bot),
+        None => super::terminal_bots::find_active_bot_by_terminal(conn, session_id)?,
+    };
+    let effective_space_id = active_bot
+        .as_ref()
+        .and_then(|b| b.space_id.clone())
+        .or_else(|| session.space_id.clone());
+
+    if session.user_id == caller_user_id {
+        let shared = match effective_space_id.as_deref() {
+            Some(sid) => is_shared_space(conn, sid)?,
+            None => false,
+        };
+        return Ok(Some(AgentSessionAccess {
+            owner_user_id: session.user_id.clone(),
+            space_id: effective_space_id,
+            is_owner: true,
+            is_shared_space: shared,
+            session,
+        }));
+    }
+
+    // Space Member access via active Bot in a joined Space.
+    if let Some(ref bot) = active_bot {
+        if bot.user_id == session.user_id {
+            if let Some(ref sid) = bot.space_id {
+                if resolve_space_access(conn, caller_user_id, sid)?.is_some() {
+                    return Ok(Some(AgentSessionAccess {
+                        owner_user_id: session.user_id.clone(),
+                        space_id: Some(sid.clone()),
+                        is_owner: false,
+                        is_shared_space: true,
+                        session,
+                    }));
+                }
+            }
+        }
+    }
+
+    // Space Member access via `agent_sessions.space_id` (e.g., newly created thread in a
+    // shared Space before `attach_bot_session` runs), excluding archived Bots.
+    if let Some(ref sid) = session.space_id {
+        if let Some(space_access) = resolve_space_access(conn, caller_user_id, sid)? {
+            if space_access.owner_user_id == session.user_id {
+                let archived_bot_owns: bool = conn
+                    .query_row(
+                        "SELECT 1 FROM terminal_bots
+                         WHERE archived_at IS NOT NULL
+                           AND user_id = ?1
+                           AND (structured_session_id = ?2 OR terminal_id = ?2)
+                         LIMIT 1",
+                        params![session.user_id, session_id],
+                        |_| Ok(true),
+                    )
+                    .optional()?
+                    .unwrap_or(false);
+                if !archived_bot_owns {
+                    return Ok(Some(AgentSessionAccess {
+                        owner_user_id: session.user_id.clone(),
+                        space_id: Some(sid.clone()),
+                        is_owner: false,
+                        is_shared_space: true,
+                        session,
+                    }));
+                }
+            }
+        }
+    }
+
+    Ok(None)
+}
+
+/// Resolve `(owner_user_id, is_owner)` for an active (non-archived) Bot when `caller_user_id`
+/// is either the Bot's owner or a Space Member of the Bot's Space.
+pub fn resolve_bot_space_owner(
+    conn: &Connection,
+    caller_user_id: &str,
+    bot_id: &str,
+) -> rusqlite::Result<Option<(String, bool)>> {
+    let Some(bot) = super::terminal_bots::find_bot_by_id(conn, bot_id)? else {
+        return Ok(None);
+    };
+    if bot.archived_at.is_some() {
+        return Ok(None);
+    }
+    if bot.user_id == caller_user_id {
+        return Ok(Some((bot.user_id, true)));
+    }
+    if let Some(ref sid) = bot.space_id {
+        if let Some(access) = resolve_space_access(conn, caller_user_id, sid)? {
+            if access.owner_user_id == bot.user_id {
+                return Ok(Some((bot.user_id, false)));
+            }
+        }
+    }
+    Ok(None)
+}
+
+/// Resolve the Space Owner `user_id` when `caller_user_id` is an invited member of `space_id`
+/// AND that Space hosts at least one active Bot on `machine_id`.
+/// Prevents a member of Space A from spawning sessions on machines outside Space A.
+pub fn resolve_shared_machine_owner_for_space(
+    conn: &Connection,
+    caller_user_id: &str,
+    machine_id: &str,
+    space_id: &str,
+) -> rusqlite::Result<Option<String>> {
+    let sid = space_id.trim();
+    if sid.is_empty() {
+        return Ok(None);
+    }
+    conn.query_row(
+        "SELECT s.user_id
+         FROM space_members sm
+         JOIN spaces s ON s.id = sm.space_id
+         JOIN terminal_bots tb ON tb.space_id = sm.space_id
+         WHERE sm.user_id = ?1
+           AND sm.space_id = ?2
+           AND tb.machine_id = ?3
+           AND tb.user_id = s.user_id
+           AND tb.archived_at IS NULL
+         LIMIT 1",
+        params![caller_user_id, sid, machine_id],
+        |r| r.get(0),
+    )
+    .optional()
 }
 
 /// Prepend `[来自: <display_name>] ` to a message sent into a shared Space so both the

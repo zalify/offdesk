@@ -226,6 +226,50 @@ async fn load_owned_session_by_id(
     .await
 }
 
+/// Load a session row accessible to `user_id` as either Owner or Space Member
+/// of a shared Space, verifying `machine_id` matches the path (404 on mismatch).
+fn load_accessible_session_conn(
+    conn: &rusqlite::Connection,
+    user_id: &str,
+    machine_id: &str,
+    session_id: &str,
+) -> Result<crate::db::space_members::AgentSessionAccess, (StatusCode, String)> {
+    crate::db::space_members::resolve_agent_session_access(conn, user_id, session_id)
+        .map_err(db_error)?
+        .filter(|access| access.session.machine_id == machine_id)
+        .ok_or_else(|| (StatusCode::NOT_FOUND, "Agent session not found".to_string()))
+}
+
+async fn load_accessible_session(
+    state: &AppState,
+    user_id: &str,
+    machine_id: &str,
+    session_id: &str,
+) -> Result<crate::db::space_members::AgentSessionAccess, (StatusCode, String)> {
+    let uid = user_id.to_string();
+    let mid = machine_id.to_string();
+    let sid = session_id.to_string();
+    db_blocking(state, move |conn| {
+        load_accessible_session_conn(conn, &uid, &mid, &sid)
+    })
+    .await
+}
+
+async fn load_accessible_session_by_id(
+    state: &AppState,
+    user_id: &str,
+    session_id: &str,
+) -> Result<crate::db::space_members::AgentSessionAccess, (StatusCode, String)> {
+    let uid = user_id.to_string();
+    let sid = session_id.to_string();
+    db_blocking(state, move |conn| {
+        crate::db::space_members::resolve_agent_session_access(conn, &uid, &sid)
+            .map_err(db_error)?
+            .ok_or_else(|| (StatusCode::NOT_FOUND, "Agent session not found".to_string()))
+    })
+    .await
+}
+
 /// Session statuses indicating the underlying process is no longer live on the node
 /// (idle release, exit, node disconnect, or runtime error) and should be transparently
 /// auto-resumed on the next prompt.
@@ -308,8 +352,43 @@ async fn create_agent_session(
     Path(machine_id): Path<String>,
     Json(req): Json<CreateAgentSessionRequest>,
 ) -> Result<Json<AgentSessionInfo>, (StatusCode, String)> {
+    // Resolve whether the caller owns `machine_id` directly or is a Space Member
+    // opening a new thread for an active Bot inside a joined shared Space.
+    let caller_owns_live = state
+        .manager
+        .machine_info_for_user(&auth_user.user_id, &machine_id)
+        .await
+        .is_some();
+    let caller_uid = auth_user.user_id.clone();
+    let mid_check = machine_id.clone();
+    let req_space_id = req.space_id.clone();
+    let (owner_user_id, is_owner) = if caller_owns_live {
+        (auth_user.user_id.clone(), true)
+    } else {
+        db_blocking(&state, move |conn| {
+            if crate::db::machines::find_machine_by_id(conn, &mid_check)
+                .map_err(db_error)?
+                .is_some_and(|m| m.user_id == caller_uid)
+            {
+                return Ok((caller_uid, true));
+            }
+            if let Some(ref sid) = req_space_id {
+                if let Some(owner_uid) =
+                    crate::db::space_members::resolve_shared_machine_owner_for_space(
+                        conn, &caller_uid, &mid_check, sid,
+                    )
+                    .map_err(db_error)?
+                {
+                    return Ok((owner_uid, false));
+                }
+            }
+            Err((StatusCode::NOT_FOUND, "Machine not found".to_string()))
+        })
+        .await?
+    };
+
     // A machine can be connected before any terminal created its DB row.
-    crate::routes::terminals::ensure_machine_row(&state, &auth_user.user_id, &machine_id).await?;
+    crate::routes::terminals::ensure_machine_row(&state, &owner_user_id, &machine_id).await?;
     let project_group = title_from_cwd(&req.cwd);
     let title = req
         .title
@@ -319,7 +398,7 @@ async fn create_agent_session(
         .map(str::to_string)
         .unwrap_or_else(|| project_group.clone());
     let vault_key = crate::db::vault::derive_vault_key(&state.jwt_secret);
-    let uid = auth_user.user_id.clone();
+    let uid = owner_user_id.clone();
     let mid = machine_id.clone();
     let pg = project_group.clone();
     let (machine_production, env_vars) = db_blocking(&state, move |conn| {
@@ -331,12 +410,14 @@ async fn create_agent_session(
         Ok((machine.production, env_vars))
     })
     .await?;
-    ensure_control(
-        &state,
-        &auth_user.user_id,
-        &machine_id,
-        req.device_id.as_deref(),
-    )?;
+    if is_owner {
+        ensure_control(
+            &state,
+            &owner_user_id,
+            &machine_id,
+            req.device_id.as_deref(),
+        )?;
+    }
 
     let auto_run = req.auto_run.unwrap_or(!machine_production);
     let session_id = uuid::Uuid::new_v4().to_string();
@@ -374,7 +455,7 @@ async fn create_agent_session(
         .await
         .map_err(|e| (StatusCode::CONFLICT, e))?;
 
-    let uid = auth_user.user_id.clone();
+    let uid = owner_user_id.clone();
     let mid = machine_id.clone();
     let sid = session_id.clone();
     let info = db_blocking(&state, move |conn| {
@@ -424,7 +505,7 @@ async fn create_agent_session(
     .await?;
     state
         .manager
-        .publish_agent_session_created(&auth_user.user_id, info.clone());
+        .publish_agent_session_created(&owner_user_id, info.clone());
     Ok(Json(info))
 }
 
@@ -506,19 +587,40 @@ async fn dispatch_session_resume(
 async fn dispatch_prompt_for_session(
     state: &AppState,
     auth_user: &AuthUser,
-    row: AgentSessionRow,
+    access: crate::db::space_members::AgentSessionAccess,
     req: PromptRequest,
 ) -> Result<StatusCode, (StatusCode, String)> {
+    let row = access.session;
     let machine_id = row.machine_id.clone();
     let session_id = row.id.clone();
-    ensure_control(
-        state,
-        &auth_user.user_id,
-        &machine_id,
-        req.device_id.as_deref(),
-    )?;
+    if access.is_owner {
+        ensure_control(
+            state,
+            &access.owner_user_id,
+            &machine_id,
+            req.device_id.as_deref(),
+        )?;
+    }
+    let prompt_text = if access.is_shared_space {
+        let caller_uid = auth_user.user_id.clone();
+        let space_id = access.space_id.clone();
+        let is_owner = access.is_owner;
+        let raw = req.text;
+        db_blocking(state, move |conn| {
+            Ok(crate::db::space_members::format_shared_space_message(
+                conn,
+                &caller_uid,
+                space_id.as_deref(),
+                is_owner,
+                &raw,
+            ))
+        })
+        .await?
+    } else {
+        req.text
+    };
     if is_session_inactive(&row.status) {
-        dispatch_session_resume(state, &auth_user.user_id, &machine_id, &row).await?;
+        dispatch_session_resume(state, &access.owner_user_id, &machine_id, &row).await?;
     }
     state
         .manager
@@ -526,7 +628,7 @@ async fn dispatch_prompt_for_session(
             &machine_id,
             HubToMachine::AgentSessionPrompt {
                 session_id,
-                text: req.text,
+                text: prompt_text,
                 system_prompt_delta: None,
             },
         )
@@ -541,8 +643,9 @@ async fn prompt_agent_session(
     Path((machine_id, session_id)): Path<(String, String)>,
     Json(req): Json<PromptRequest>,
 ) -> Result<StatusCode, (StatusCode, String)> {
-    let row = load_owned_session(&state, &auth_user.user_id, &machine_id, &session_id).await?;
-    dispatch_prompt_for_session(&state, &auth_user, row, req).await
+    let access =
+        load_accessible_session(&state, &auth_user.user_id, &machine_id, &session_id).await?;
+    dispatch_prompt_for_session(&state, &auth_user, access, req).await
 }
 
 async fn prompt_agent_session_by_id(
@@ -551,8 +654,8 @@ async fn prompt_agent_session_by_id(
     Path(session_id): Path<String>,
     Json(req): Json<PromptRequest>,
 ) -> Result<StatusCode, (StatusCode, String)> {
-    let row = load_owned_session_by_id(&state, &auth_user.user_id, &session_id).await?;
-    dispatch_prompt_for_session(&state, &auth_user, row, req).await
+    let access = load_accessible_session_by_id(&state, &auth_user.user_id, &session_id).await?;
+    dispatch_prompt_for_session(&state, &auth_user, access, req).await
 }
 
 async fn answer_agent_session(
@@ -561,13 +664,17 @@ async fn answer_agent_session(
     Path((machine_id, session_id)): Path<(String, String)>,
     Json(req): Json<AnswerRequest>,
 ) -> Result<StatusCode, (StatusCode, String)> {
-    let row = load_owned_session(&state, &auth_user.user_id, &machine_id, &session_id).await?;
-    ensure_control(
-        &state,
-        &auth_user.user_id,
-        &machine_id,
-        req.device_id.as_deref(),
-    )?;
+    let access =
+        load_accessible_session(&state, &auth_user.user_id, &machine_id, &session_id).await?;
+    let row = access.session;
+    if access.is_owner {
+        ensure_control(
+            &state,
+            &access.owner_user_id,
+            &machine_id,
+            req.device_id.as_deref(),
+        )?;
+    }
     if matches!(row.status.as_str(), "disconnected" | "error") {
         return Err(not_live_error());
     }
@@ -792,23 +899,29 @@ async fn cancel_agent_session(
     Path((machine_id, session_id)): Path<(String, String)>,
     Query(params): Query<std::collections::HashMap<String, String>>,
 ) -> Result<StatusCode, (StatusCode, String)> {
-    let row = load_owned_session(&state, &auth_user.user_id, &machine_id, &session_id).await?;
-    ensure_control(
-        &state,
-        &auth_user.user_id,
-        &machine_id,
-        params.get("device_id").map(String::as_str),
-    )?;
+    let access =
+        load_accessible_session(&state, &auth_user.user_id, &machine_id, &session_id).await?;
+    let row = access.session;
+    if access.is_owner {
+        ensure_control(
+            &state,
+            &access.owner_user_id,
+            &machine_id,
+            params.get("device_id").map(String::as_str),
+        )?;
+    }
     if matches!(row.status.as_str(), "disconnected" | "error") {
         return Err(not_live_error());
     }
     if let Ok(conn) = state.db.get() {
-        if let Ok(Some(bot)) =
-            crate::db::terminal_bots::find_bot_for_terminal(&conn, &auth_user.user_id, &session_id)
-        {
+        if let Ok(Some(bot)) = crate::db::terminal_bots::find_bot_for_terminal(
+            &conn,
+            &access.owner_user_id,
+            &session_id,
+        ) {
             let _ = crate::db::bot_messages::cancel_active_chains_for_bot(
                 &conn,
-                &auth_user.user_id,
+                &access.owner_user_id,
                 &bot.id,
             );
         }
@@ -827,13 +940,17 @@ async fn resume_agent_session(
     Path((machine_id, session_id)): Path<(String, String)>,
     Query(params): Query<std::collections::HashMap<String, String>>,
 ) -> Result<Json<AgentSessionInfo>, (StatusCode, String)> {
-    let row = load_owned_session(&state, &auth_user.user_id, &machine_id, &session_id).await?;
-    ensure_control(
-        &state,
-        &auth_user.user_id,
-        &machine_id,
-        params.get("device_id").map(String::as_str),
-    )?;
+    let access =
+        load_accessible_session(&state, &auth_user.user_id, &machine_id, &session_id).await?;
+    let row = access.session;
+    if access.is_owner {
+        ensure_control(
+            &state,
+            &access.owner_user_id,
+            &machine_id,
+            params.get("device_id").map(String::as_str),
+        )?;
+    }
     if !is_session_inactive(&row.status) {
         return Err((
             StatusCode::CONFLICT,
@@ -841,7 +958,7 @@ async fn resume_agent_session(
         ));
     }
 
-    dispatch_session_resume(&state, &auth_user.user_id, &machine_id, &row).await?;
+    dispatch_session_resume(&state, &access.owner_user_id, &machine_id, &row).await?;
 
     let info = db_blocking(&state, move |conn| {
         let row = agent_sessions::find_session(conn, &session_id)
@@ -852,22 +969,24 @@ async fn resume_agent_session(
     .await?;
     state
         .manager
-        .publish_agent_session_updated(&auth_user.user_id, info.clone());
+        .publish_agent_session_updated(&access.owner_user_id, info.clone());
     Ok(Json(info))
 }
 
 async fn dispatch_patch_agent_session(
     state: &AppState,
-    auth_user: &AuthUser,
-    row: AgentSessionRow,
+    access: crate::db::space_members::AgentSessionAccess,
     req: PatchAgentSessionRequest,
 ) -> Result<Json<AgentSessionInfo>, (StatusCode, String)> {
-    ensure_control(
-        state,
-        &auth_user.user_id,
-        &row.machine_id,
-        req.device_id.as_deref(),
-    )?;
+    let row = access.session;
+    if access.is_owner {
+        ensure_control(
+            state,
+            &access.owner_user_id,
+            &row.machine_id,
+            req.device_id.as_deref(),
+        )?;
+    }
     let trimmed = req.title.trim();
     if trimmed.is_empty() {
         return Err((StatusCode::BAD_REQUEST, "title is required".to_string()));
@@ -884,7 +1003,7 @@ async fn dispatch_patch_agent_session(
     .await?;
     state
         .manager
-        .publish_agent_session_updated(&auth_user.user_id, info.clone());
+        .publish_agent_session_updated(&access.owner_user_id, info.clone());
     Ok(Json(info))
 }
 
@@ -894,8 +1013,9 @@ async fn patch_agent_session(
     Path((machine_id, session_id)): Path<(String, String)>,
     Json(req): Json<PatchAgentSessionRequest>,
 ) -> Result<Json<AgentSessionInfo>, (StatusCode, String)> {
-    let row = load_owned_session(&state, &auth_user.user_id, &machine_id, &session_id).await?;
-    dispatch_patch_agent_session(&state, &auth_user, row, req).await
+    let access =
+        load_accessible_session(&state, &auth_user.user_id, &machine_id, &session_id).await?;
+    dispatch_patch_agent_session(&state, access, req).await
 }
 
 async fn patch_agent_session_by_id(
@@ -904,8 +1024,8 @@ async fn patch_agent_session_by_id(
     Path(session_id): Path<String>,
     Json(req): Json<PatchAgentSessionRequest>,
 ) -> Result<Json<AgentSessionInfo>, (StatusCode, String)> {
-    let row = load_owned_session_by_id(&state, &auth_user.user_id, &session_id).await?;
-    dispatch_patch_agent_session(&state, &auth_user, row, req).await
+    let access = load_accessible_session_by_id(&state, &auth_user.user_id, &session_id).await?;
+    dispatch_patch_agent_session(&state, access, req).await
 }
 
 async fn delete_agent_session(
@@ -935,13 +1055,16 @@ async fn delete_agent_session(
 
     let sid = session_id.clone();
     let uid = auth_user.user_id.clone();
-    let (detached_bot_id, side_chat_removed) = db_blocking(&state, move |conn| {
+    let (detached_bot_id, side_chat_removed, shared_member_uids) = db_blocking(&state, move |conn| {
+        let shared_member_uids =
+            crate::db::space_members::list_member_user_ids_for_agent_session(conn, &sid, None)
+                .unwrap_or_default();
         let detached_bot_id =
             crate::db::terminal_bots::detach_session(conn, &sid).map_err(db_error)?;
         let side_chat_removed =
             crate::db::side_chats::remove(conn, &uid, &sid).map_err(db_error)?;
         agent_sessions::delete_session(conn, &sid).map_err(db_error)?;
-        Ok((detached_bot_id, side_chat_removed))
+        Ok((detached_bot_id, side_chat_removed, shared_member_uids))
     })
     .await?;
     if let Some(bot_id) = detached_bot_id {
@@ -966,6 +1089,13 @@ async fn delete_agent_session(
     state
         .manager
         .publish_agent_session_destroyed(&auth_user.user_id, &session_id);
+    for member_uid in shared_member_uids {
+        if member_uid != auth_user.user_id {
+            state
+                .manager
+                .publish_agent_session_destroyed(&member_uid, &session_id);
+        }
+    }
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -983,7 +1113,8 @@ async fn get_agent_session_events(
     let from_seq = query.from_seq.unwrap_or(0);
     let uid = auth_user.user_id;
     let page = db_blocking(&state, move |conn| {
-        let row = load_owned_session_conn(conn, &uid, &machine_id, &session_id)?;
+        let access = load_accessible_session_conn(conn, &uid, &machine_id, &session_id)?;
+        let row = access.session;
         let events = agent_sessions::events_page(conn, &session_id, from_seq, limit)
             .map_err(db_error)?
             .into_iter()
@@ -1012,9 +1143,8 @@ async fn mark_agent_session_seen(
     let uid = auth_user.user_id.clone();
     let sid = session_id.clone();
     let last_seen_seq = db_blocking(&state, move |conn| {
-        agent_sessions::find_session(conn, &sid)
+        crate::db::space_members::resolve_agent_session_access(conn, &uid, &sid)
             .map_err(db_error)?
-            .filter(|row| row.user_id == uid)
             .ok_or_else(|| (StatusCode::NOT_FOUND, "Agent session not found".to_string()))?;
         agent_sessions::upsert_seen(conn, &uid, &sid, req.last_seen_seq).map_err(db_error)
     })
@@ -1095,7 +1225,7 @@ async fn list_agent_sessions(
 ) -> Result<Json<Vec<AgentSessionInfo>>, (StatusCode, String)> {
     let uid = auth_user.user_id;
     let infos = db_blocking(&state, move |conn| {
-        let rows = agent_sessions::find_sessions_by_user(conn, &uid).map_err(db_error)?;
+        let rows = agent_sessions::find_sessions_visible_to_user(conn, &uid).map_err(db_error)?;
         Ok(rows.iter().map(row_to_info).collect())
     })
     .await?;
@@ -2374,5 +2504,474 @@ mod tests {
             assert!(bot.archived_at.is_none(), "Bot must stay active");
             assert_eq!(bot.structured_session_id.as_deref(), Some("sess-primary"));
         }
+    }
+
+    async fn request_full_as(
+        state: &AppState,
+        user_id: &str,
+        method: Method,
+        uri: &str,
+        body: Option<Value>,
+    ) -> (StatusCode, Value) {
+        let token = sign_jwt(user_id, &state.jwt_secret);
+        let mut builder = Request::builder()
+            .method(method)
+            .uri(uri)
+            .header(header::AUTHORIZATION, format!("Bearer {token}"));
+        let body = match body {
+            Some(value) => {
+                builder = builder.header(header::CONTENT_TYPE, "application/json");
+                Body::from(value.to_string())
+            }
+            None => Body::empty(),
+        };
+        let app = super::router()
+            .merge(crate::routes::terminal_bots::router())
+            .merge(crate::routes::bot_dossier::router())
+            .with_state(state.clone());
+        let response = app.oneshot(builder.body(body).unwrap()).await.unwrap();
+        let status = response.status();
+        let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        let body = if bytes.is_empty() {
+            Value::Null
+        } else {
+            serde_json::from_slice(&bytes)
+                .unwrap_or_else(|_| Value::String(String::from_utf8_lossy(&bytes).into_owned()))
+        };
+        (status, body)
+    }
+
+    #[tokio::test]
+    async fn shared_space_member_structured_agent_sessions_end_to_end() {
+        use crate::db::agent_sessions;
+        use offdesk_protocol::{AgentKind, AgentSessionStatus};
+        let (state, mut cmd_rx) = state_with_machine().await;
+
+        // Seed owner (user-a), Space member (user-member), outsider (user-outsider),
+        // shared Space ("sp-shared"), private Space ("sp-private"), and Bots in each.
+        let (shared_bot_id, shared_primary_sid, private_sid, archived_sid) = {
+            let conn = state.db.get().unwrap();
+            for (uid, name) in [
+                ("user-member", "Colleague Bob"),
+                ("user-outsider", "Outsider Eve"),
+            ] {
+                crate::db::users::create_user(&conn, uid, "test", uid, name, None, "user")
+                    .unwrap();
+            }
+            crate::db::spaces::create_space(
+                &conn,
+                "sp-shared",
+                "user-a",
+                "Team Space",
+                None,
+                None,
+                None,
+                0,
+            )
+            .unwrap();
+            crate::db::spaces::create_space(
+                &conn,
+                "sp-private",
+                "user-a",
+                "Private Space",
+                None,
+                None,
+                None,
+                1,
+            )
+            .unwrap();
+            crate::db::space_members::add_member(&conn, "sp-shared", "user-member").unwrap();
+
+            // Shared structured Bot with an existing structured session
+            crate::db::terminal_sessions::insert(
+                &conn,
+                "term-shared-dormant",
+                "machine-a",
+                "dormant",
+                "/work/project",
+                120,
+                36,
+            )
+            .unwrap();
+            let shared_bot = crate::db::terminal_bots::adopt_terminal(
+                &conn,
+                "user-a",
+                &crate::db::terminal_bots::AdoptRequest {
+                    terminal_id: "term-shared-dormant",
+                    name: "AlphaBot",
+                    role: Some("Project assistant"),
+                    handle: Some("alpha-bot"),
+                    space_id: Some("sp-shared"),
+                    is_manager: false,
+                },
+            )
+            .unwrap();
+            let shared_sid = "sess-alpha-main".to_string();
+            agent_sessions::insert_session(
+                &conn,
+                &shared_sid,
+                "user-a",
+                "machine-a",
+                AgentKind::Antigravity,
+                "/work/project",
+                "AlphaBot",
+                AgentSessionStatus::Disconnected,
+                true,
+                None,
+                None,
+            )
+            .unwrap();
+            agent_sessions::apply_update(
+                &conn,
+                &shared_sid,
+                None,
+                None,
+                Some("acp-alpha-1"),
+                None,
+                None,
+            )
+            .unwrap();
+            agent_sessions::insert_event(
+                &conn,
+                &shared_sid,
+                1,
+                &serde_json::to_string(&offdesk_protocol::AgentEvent::AgentMessageChunk {
+                    text: "Initial update".into(),
+                })
+                .unwrap(),
+            )
+            .unwrap();
+            agent_sessions::bump_last_event_seq(&conn, &shared_sid, 1).unwrap();
+            crate::db::terminal_bots::update_bot_runtime_mode(
+                &conn,
+                &shared_bot.id,
+                "structured",
+                Some(&shared_sid),
+            )
+            .unwrap();
+
+            // Private Space structured session (must NEVER be visible to user-member)
+            let priv_sid = "sess-private-1".to_string();
+            agent_sessions::insert_session(
+                &conn,
+                &priv_sid,
+                "user-a",
+                "machine-a",
+                AgentKind::Claude,
+                "/work/private",
+                "Private Bot",
+                AgentSessionStatus::Idle,
+                true,
+                None,
+                None,
+            )
+            .unwrap();
+            crate::db::bot_items::update_bot_profile(
+                &conn,
+                "user-a",
+                &priv_sid,
+                crate::db::bot_items::BotProfilePatch {
+                    handle: None,
+                    space_id: Some(Some("sp-private")),
+                    persistent: Some(true),
+                },
+            )
+            .unwrap();
+
+            // Archived Bot inside sp-shared (must NEVER be visible to user-member)
+            let arch_sid = "sess-archived-1".to_string();
+            crate::db::terminal_sessions::insert(
+                &conn,
+                "term-archived",
+                "machine-a",
+                "old",
+                "/work/old",
+                120,
+                36,
+            )
+            .unwrap();
+            let arch_bot = crate::db::terminal_bots::adopt_terminal(
+                &conn,
+                "user-a",
+                &crate::db::terminal_bots::AdoptRequest {
+                    terminal_id: "term-archived",
+                    name: "Archived Bot",
+                    role: None,
+                    handle: Some("archived-bot"),
+                    space_id: Some("sp-shared"),
+                    is_manager: false,
+                },
+            )
+            .unwrap();
+            agent_sessions::insert_session(
+                &conn,
+                &arch_sid,
+                "user-a",
+                "machine-a",
+                AgentKind::Antigravity,
+                "/work/old",
+                "Archived Bot",
+                AgentSessionStatus::Disconnected,
+                true,
+                None,
+                None,
+            )
+            .unwrap();
+            crate::db::bot_items::update_bot_profile(
+                &conn,
+                "user-a",
+                &arch_sid,
+                crate::db::bot_items::BotProfilePatch {
+                    handle: None,
+                    space_id: Some(Some("sp-shared")),
+                    persistent: Some(true),
+                },
+            )
+            .unwrap();
+            crate::db::terminal_bots::update_bot_runtime_mode(
+                &conn,
+                &arch_bot.id,
+                "structured",
+                Some(&arch_sid),
+            )
+            .unwrap();
+            crate::db::terminal_bots::archive_bot(&conn, "user-a", &arch_bot.id).unwrap();
+
+            (shared_bot.id, shared_sid, priv_sid, arch_sid)
+        };
+
+        // 1. Space Member sees ONLY the shared Bot's structured session in list & bootstrap
+        //    (and gets machine-a in bootstrap even without live PTY terminals).
+        let (status, list) =
+            request_full_as(&state, "user-member", Method::GET, "/api/agent-sessions", None).await;
+        assert_eq!(status, StatusCode::OK, "{list}");
+        let ids: Vec<&str> = list
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|s| s["id"].as_str())
+            .collect();
+        assert_eq!(ids, vec![shared_primary_sid.as_str()]);
+
+        let snap = state.manager.snapshot_for_user("user-member").await;
+        let snap_ids: Vec<&str> = snap.agent_sessions.iter().map(|s| s.id.as_str()).collect();
+        assert_eq!(snap_ids, vec![shared_primary_sid.as_str()]);
+        assert!(
+            snap.machines.iter().any(|m| m.id == "machine-a"),
+            "shared structured Bot's machine must appear in Space Member bootstrap"
+        );
+
+        // Outsider sees nothing
+        let (status, outsider_list) =
+            request_full_as(&state, "user-outsider", Method::GET, "/api/agent-sessions", None).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(outsider_list.as_array().unwrap().len(), 0);
+
+        // 2. Space Member can read events & mark seen on shared session, NOT private/archived
+        let (status, ev_page) = request_full_as(
+            &state,
+            "user-member",
+            Method::GET,
+            &format!("/api/machines/machine-a/agent-sessions/{shared_primary_sid}/events"),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{ev_page}");
+        assert_eq!(ev_page["events"].as_array().unwrap().len(), 1);
+
+        let (status, _) = request_full_as(
+            &state,
+            "user-member",
+            Method::GET,
+            &format!("/api/machines/machine-a/agent-sessions/{private_sid}/events"),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+
+        let (status, _) = request_full_as(
+            &state,
+            "user-member",
+            Method::GET,
+            &format!("/api/machines/machine-a/agent-sessions/{archived_sid}/events"),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+
+        let (status, seen_body) = request_full_as(
+            &state,
+            "user-member",
+            Method::PUT,
+            &format!("/api/agent-sessions/{shared_primary_sid}/seen"),
+            Some(json!({ "last_seen_seq": 1 })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{seen_body}");
+        assert_eq!(seen_body["last_seen_seq"], 1);
+
+        // 3. Space Member prompts disconnected shared session -> auto-resumes + prepends [来自: Colleague Bob]
+        //    without needing Owner's control lease!
+        let (status, body) = request_full_as(
+            &state,
+            "user-member",
+            Method::POST,
+            &format!("/api/machines/machine-a/agent-sessions/{shared_primary_sid}/prompt"),
+            Some(json!({ "text": "现在项目什么情况？" })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+
+        match cmd_rx.recv().await.unwrap() {
+            HubToMachine::AgentSessionStart {
+                session_id,
+                resume_acp_session_id,
+                ..
+            } => {
+                assert_eq!(session_id, shared_primary_sid);
+                assert_eq!(resume_acp_session_id.as_deref(), Some("acp-alpha-1"));
+            }
+            other => panic!("expected auto-resume AgentSessionStart, got {other:?}"),
+        }
+        match cmd_rx.recv().await.unwrap() {
+            HubToMachine::AgentSessionPrompt { session_id, text, .. } => {
+                assert_eq!(session_id, shared_primary_sid);
+                assert_eq!(text, "[来自: Colleague Bob] 现在项目什么情况？");
+            }
+            other => panic!("expected AgentSessionPrompt, got {other:?}"),
+        }
+
+        // 4. Space Member can open a new thread in sp-shared and attach it to shared Bot,
+        //    AND both Member & Owner receive WS fanout for shared session events.
+        let mut ws_rx = state.manager.subscribe_events_live("user-member");
+
+        // Missing or wrong space_id is strictly rejected (404 Machine not found)
+        let (status, _) = request_full_as(
+            &state,
+            "user-member",
+            Method::POST,
+            "/api/machines/machine-a/agent-sessions",
+            Some(json!({
+                "agent_kind": "antigravity",
+                "cwd": "/work/project",
+                "title": "No space"
+            })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+
+        let (status, _) = request_full_as(
+            &state,
+            "user-member",
+            Method::POST,
+            "/api/machines/machine-a/agent-sessions",
+            Some(json!({
+                "agent_kind": "antigravity",
+                "cwd": "/work/project",
+                "title": "Wrong space",
+                "space_id": "sp-private"
+            })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+
+        let (status, created) = request_full_as(
+            &state,
+            "user-member",
+            Method::POST,
+            "/api/machines/machine-a/agent-sessions",
+            Some(json!({
+                "agent_kind": "antigravity",
+                "cwd": "/work/project",
+                "title": "Member new topic",
+                "space_id": "sp-shared",
+                "bot": true
+            })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{created}");
+        let new_sid = created["id"].as_str().unwrap().to_string();
+        let _ = cmd_rx.recv().await.unwrap();
+
+        // Attach new session to shared Bot as Space Member
+        let (status, attached) = request_full_as(
+            &state,
+            "user-member",
+            Method::POST,
+            &format!("/api/terminal-bots/{shared_bot_id}/sessions"),
+            Some(json!({ "terminal_id": new_sid })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{attached}");
+        assert_eq!(attached["shared_role"].as_str(), Some("member"));
+
+        // Verify WS fanout delivered AgentSessionCreated to BOTH owner and member
+        let mut saw_owner_created = false;
+        let mut saw_member_created = false;
+        while let Ok(env) = ws_rx.receiver.try_recv() {
+            if let offdesk_protocol::BrowserEvent::AgentSessionCreated { session } = env.event {
+                if session.id == new_sid {
+                    if env.target_user_id.as_deref() == Some("user-a") {
+                        saw_owner_created = true;
+                    } else if env.target_user_id.as_deref() == Some("user-member") {
+                        saw_member_created = true;
+                    }
+                }
+            }
+        }
+        assert!(saw_owner_created, "owner must receive AgentSessionCreated");
+        assert!(saw_member_created, "Space Member must receive AgentSessionCreated");
+
+        // 5. Space Member has read-only access to Bot dossier, but cannot mutate dossier
+        let (status, dossier) = request_full_as(
+            &state,
+            "user-member",
+            Method::GET,
+            &format!("/api/terminal-bots/{shared_bot_id}/dossier"),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{dossier}");
+
+        let (status, _) = request_full_as(
+            &state,
+            "user-member",
+            Method::PUT,
+            &format!("/api/terminal-bots/{shared_bot_id}/soul"),
+            Some(json!({ "text": "hijacked" })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+
+        // 6. Owner-only destructive / shell-escape routes stay strictly blocked for Space Member
+        let (status, _) = request_full_as(
+            &state,
+            "user-member",
+            Method::DELETE,
+            &format!("/api/machines/machine-a/agent-sessions/{shared_primary_sid}"),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+
+        let (status, _) = request_full_as(
+            &state,
+            "user-member",
+            Method::POST,
+            &format!("/api/machines/machine-a/agent-sessions/{shared_primary_sid}/open-terminal"),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+
+        let (status, _) = request_full_as(
+            &state,
+            "user-member",
+            Method::POST,
+            &format!("/api/machines/machine-a/agent-sessions/{shared_primary_sid}/model"),
+            Some(json!({ "model_id": "expensive-model" })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
     }
 }
