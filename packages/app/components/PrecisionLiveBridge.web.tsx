@@ -26,7 +26,9 @@ import {
   ApiError,
   createBotSession,
   createSpace,
+  createTerminal,
   createTodo,
+  destroyTerminal,
   handTodo,
   deleteSpace,
   deleteTodo,
@@ -330,6 +332,7 @@ import {
   type CreateCloneDialogTarget,
   type CreateCloneSubmitPayload,
 } from "./PrecisionCreateCloneDialog.web";
+import { PrecisionQuickTerminalDrawer } from "./PrecisionQuickTerminalDrawer.web";
 
 const PrecisionBotSettingsDrawer = lazyComponent(() =>
   import("./PrecisionBotSettingsDrawer.web").then((m) => ({
@@ -533,6 +536,27 @@ export function PrecisionLiveBridge({
     useState<ForkBotDialogTarget | null>(null);
   const [createCloneTarget, setCreateCloneTarget] =
     useState<CreateCloneDialogTarget | null>(null);
+  const [quickTerminal, setQuickTerminal] = useState<{
+    open: boolean;
+    creating: boolean;
+    error: string | null;
+    machineId: string | null;
+    terminalId: string | null;
+    cwd: string | null;
+    cols: number;
+    rows: number;
+  }>({
+    open: false,
+    creating: false,
+    error: null,
+    machineId: null,
+    terminalId: null,
+    cwd: null,
+    cols: 120,
+    rows: 30,
+  });
+  const quickTerminalIdsRef = useRef<Set<string>>(new Set());
+  const quickTerminalSeenLiveRef = useRef(false);
   const customOrgName = useOdkUiStore((s) => s.customOrgName);
   const setCustomOrgName = useOdkUiStore((s) => s.setCustomOrgName);
   const secureConnection = useSecureConnectionStatus();
@@ -4054,6 +4078,189 @@ export function PrecisionLiveBridge({
     string | null
   >(null);
 
+  const resolveQuickTerminalTarget = useCallback(() => {
+    const source = records.find((r) => r.id === activeThreadId) ?? null;
+    const machineId =
+      source?.machineId ||
+      primaryMachine?.id ||
+      hubChat.hubStatus.machineId ||
+      null;
+    const cwd =
+      machineId && source?.machineId === machineId && source.cwd
+        ? source.cwd
+        : (recentCwds[0] ?? "~");
+    return { machineId, cwd };
+  }, [activeThreadId, hubChat.hubStatus.machineId, primaryMachine?.id, recentCwds, records]);
+
+  const spawnQuickTerminal = useCallback(async () => {
+    const { machineId, cwd } = resolveQuickTerminalTarget();
+    if (!machineId) {
+      const msg = isZh ? "没有可用的电脑" : "No machine available";
+      setQuickTerminal((prev) => ({
+        ...prev,
+        open: true,
+        creating: false,
+        error: msg,
+      }));
+      showNotice(msg);
+      return;
+    }
+    setQuickTerminal((prev) => ({
+      ...prev,
+      open: true,
+      creating: true,
+      error: null,
+      machineId,
+      cwd,
+    }));
+    const deviceId = getDeviceId();
+    try {
+      await requestControl(machineId, deviceId).catch(() => {});
+      const term = await createTerminal(
+        machineId,
+        cwd,
+        deviceId,
+        undefined,
+        120,
+        30,
+      );
+      quickTerminalIdsRef.current.add(term.id);
+      quickTerminalSeenLiveRef.current = false;
+      useOdkUiStore.getState().requestFitOnOpen(term.id);
+      setQuickTerminal({
+        open: true,
+        creating: false,
+        error: null,
+        machineId: term.machine_id || machineId,
+        terminalId: term.id,
+        cwd: term.cwd || cwd,
+        cols: term.cols || 120,
+        rows: term.rows || 30,
+      });
+    } catch (err) {
+      const msg =
+        err instanceof Error
+          ? err.message
+          : isZh
+            ? "无法启动终端，请重试"
+            : "Failed to start terminal";
+      setQuickTerminal((prev) => ({
+        ...prev,
+        open: true,
+        creating: false,
+        error: msg,
+      }));
+    }
+  }, [isZh, resolveQuickTerminalTarget]);
+
+  const handleToggleQuickTerminal = useCallback(() => {
+    setQuickTerminal((prev) => {
+      if (prev.open) {
+        return { ...prev, open: false };
+      }
+      if (prev.terminalId) {
+        return { ...prev, open: true };
+      }
+      return prev;
+    });
+    if (!quickTerminal.open && !quickTerminal.terminalId && !quickTerminal.creating) {
+      void spawnQuickTerminal();
+    }
+  }, [
+    quickTerminal.creating,
+    quickTerminal.open,
+    quickTerminal.terminalId,
+    spawnQuickTerminal,
+  ]);
+
+  const handleCloseQuickTerminal = useCallback(() => {
+    const tid = quickTerminal.terminalId;
+    const mid = quickTerminal.machineId;
+    setQuickTerminal({
+      open: false,
+      creating: false,
+      error: null,
+      machineId: null,
+      terminalId: null,
+      cwd: null,
+      cols: 120,
+      rows: 30,
+    });
+    quickTerminalSeenLiveRef.current = false;
+    if (tid && mid) {
+      const deviceId = getDeviceId();
+      void (async () => {
+        await requestControl(mid, deviceId).catch(() => {});
+        await destroyTerminal(mid, tid, deviceId).catch(() => {});
+      })();
+      setHubSnapshot((prev) =>
+        prev
+          ? {
+              ...prev,
+              terminals: (prev.terminals ?? []).filter((t) => t.id !== tid),
+            }
+          : prev,
+      );
+      taskRefStore.remove(tid);
+    }
+  }, [quickTerminal.machineId, quickTerminal.terminalId, setHubSnapshot, taskRefStore]);
+
+  const handleRespawnQuickTerminalHere = useCallback(() => {
+    const oldTid = quickTerminal.terminalId;
+    const oldMid = quickTerminal.machineId;
+    if (oldTid && oldMid) {
+      const deviceId = getDeviceId();
+      void (async () => {
+        await requestControl(oldMid, deviceId).catch(() => {});
+        await destroyTerminal(oldMid, oldTid, deviceId).catch(() => {});
+      })();
+      setHubSnapshot((prev) =>
+        prev
+          ? {
+              ...prev,
+              terminals: (prev.terminals ?? []).filter((t) => t.id !== oldTid),
+            }
+          : prev,
+      );
+      taskRefStore.remove(oldTid);
+    }
+    setQuickTerminal((prev) => ({
+      ...prev,
+      terminalId: null,
+      error: null,
+    }));
+    quickTerminalSeenLiveRef.current = false;
+    void spawnQuickTerminal();
+  }, [
+    quickTerminal.machineId,
+    quickTerminal.terminalId,
+    setHubSnapshot,
+    spawnQuickTerminal,
+    taskRefStore,
+  ]);
+
+  // Auto-clear Quick Terminal state if the user exits the shell (`exit` / Ctrl-D).
+  useEffect(() => {
+    const tid = quickTerminal.terminalId;
+    if (!tid) return;
+    const isLive = Boolean(hubSnapshot?.terminals?.some((t) => t.id === tid));
+    if (isLive) {
+      quickTerminalSeenLiveRef.current = true;
+    } else if (quickTerminalSeenLiveRef.current) {
+      quickTerminalSeenLiveRef.current = false;
+      setQuickTerminal({
+        open: false,
+        creating: false,
+        error: null,
+        machineId: null,
+        terminalId: null,
+        cwd: null,
+        cols: 120,
+        rows: 30,
+      });
+    }
+  }, [hubSnapshot?.terminals, quickTerminal.terminalId]);
+
   const handleOpenSessionTerminal = useCallback(
     async (record: LocalAgentTaskRecord) => {
       if (openingTerminalSessionId === record.id) return;
@@ -4535,6 +4742,8 @@ export function PrecisionLiveBridge({
             onOpenSessionTerminal={
               isStructuredActiveThread ? handleOpenSessionTerminal : undefined
             }
+            onToggleQuickTerminal={handleToggleQuickTerminal}
+            quickTerminalOpen={quickTerminal.open}
             sessionAcpId={activeAgentSession?.acp_session_id ?? null}
             openingSessionTerminal={Boolean(
               activeThread && openingTerminalSessionId === activeThread.id,
@@ -5125,6 +5334,8 @@ export function PrecisionLiveBridge({
       handleDispatchMentionToAgent,
       openCreateCloneDialog,
       handleOpenSessionTerminal,
+      handleToggleQuickTerminal,
+      quickTerminal.open,
       handleRenameThread,
       handleRestartBot,
       handleResolveSideChat,
@@ -5391,6 +5602,12 @@ export function PrecisionLiveBridge({
   );
 
 
+  const visibleWorkbenchThreads = useMemo(
+    () => records.filter((r) => !quickTerminalIdsRef.current.has(r.id)),
+    [records, quickTerminal.terminalId],
+  );
+  const quickTerminalTargetCwd = resolveQuickTerminalTarget().cwd;
+
   return (
     <CloudWorkspaceContext.Provider value={cloudWorkspace}>
       <PrecisionWorkbench
@@ -5401,7 +5618,7 @@ export function PrecisionLiveBridge({
         listLoading={listLoading}
         preferredNameSuggestion={preferredNameSuggestion}
         taskRefStore={taskRefStore}
-        threads={records}
+        threads={visibleWorkbenchThreads}
         activeThreadId={activeThreadId}
         onSelectThread={(record) => setActiveThreadId(record.id)}
         onDeleteThread={handleDeleteThread}
@@ -5410,6 +5627,8 @@ export function PrecisionLiveBridge({
           setNewTaskOpen(false);
           setNewChatOpen(true);
         }}
+        onToggleQuickTerminal={handleToggleQuickTerminal}
+        quickTerminalOpen={quickTerminal.open}
         onNewTerminal={() => {
           const source = records.find((r) => r.id === activeThreadId) ?? null;
           const machineId =
@@ -5622,6 +5841,34 @@ export function PrecisionLiveBridge({
           />
         </React.Suspense>
       ) : null}
+
+      <PrecisionQuickTerminalDrawer
+        open={quickTerminal.open}
+        creating={quickTerminal.creating}
+        error={quickTerminal.error}
+        machineId={quickTerminal.machineId}
+        terminalId={quickTerminal.terminalId}
+        wsUrl={
+          quickTerminal.machineId && quickTerminal.terminalId
+            ? terminalWsUrl(
+                quickTerminal.machineId,
+                quickTerminal.terminalId,
+                getDeviceId(),
+              )
+            : null
+        }
+        cols={quickTerminal.cols}
+        rows={quickTerminal.rows}
+        cwd={quickTerminal.cwd}
+        targetCwd={quickTerminalTargetCwd}
+        isZh={isZh}
+        isMobile={!isDesktopFormFactor}
+        onMinimize={() =>
+          setQuickTerminal((prev) => ({ ...prev, open: false }))
+        }
+        onCloseTerminal={handleCloseQuickTerminal}
+        onRespawnHere={handleRespawnQuickTerminalHere}
+      />
 
       <PrecisionCreateCloneDialog
         target={createCloneTarget}

@@ -329,7 +329,8 @@ export function isSplitChatLayout(activeNav: PrecisionPrimaryView): boolean {
 export type PrecisionGlobalShortcutAction =
   | "command-palette"
   | "new-chat"
-  | "new-task";
+  | "new-task"
+  | "quick-terminal";
 
 function isTerminalKeyboardTarget(target: EventTarget | null | undefined): boolean {
   if (!target || typeof target !== "object") return false;
@@ -383,6 +384,13 @@ export function matchPrecisionGlobalShortcut(
   if (key === "t") {
     if (usesCtrl && isTerminalKeyboardTarget(event.target)) return null;
     return "new-task";
+  }
+  if (key === "j") {
+    if (usesCtrl && isTerminalKeyboardTarget(event.target)) return null;
+    return "quick-terminal";
+  }
+  if (usesCtrl && key === "`") {
+    return "quick-terminal";
   }
   return null;
 }
@@ -476,6 +484,10 @@ export interface PrecisionDesktopShellProps {
   onNewChat?: () => void;
   /** OFF-194: open a plain shell terminal (no agent) as a new conversation. */
   onNewTerminal?: () => void;
+  /** Toggle the floating/docked Quick Shell Terminal drawer (`⌘J` / `Ctrl+\``). */
+  onToggleQuickTerminal?: () => void;
+  /** Whether the Quick Shell Terminal drawer is currently open. */
+  quickTerminalOpen?: boolean;
   /** Called when the user triggers New Task (`⌘T` or Command Palette). */
   onNewTask?: () => void;
   /** Called when the user clicks the circular `+` button at the end of the Agents strip. */
@@ -664,6 +676,7 @@ export function PrecisionDesktopShell({
   onRenameThread,
   onNewChat,
   onNewTerminal,
+  onToggleQuickTerminal,
   onNewTask,
   onNewAgent,
   onStartAgentThread,
@@ -1173,11 +1186,30 @@ export function PrecisionDesktopShell({
         } else {
           handleSelectNav("tasks");
         }
+        return;
+      }
+      if (action === "quick-terminal") {
+        if (onToggleQuickTerminal) {
+          e.preventDefault();
+          setPaletteOpen(false);
+          onToggleQuickTerminal();
+        } else if (onNewTerminal) {
+          e.preventDefault();
+          setPaletteOpen(false);
+          onNewTerminal();
+        }
       }
     };
     window.addEventListener("keydown", onGlobalKeyDown);
     return () => window.removeEventListener("keydown", onGlobalKeyDown);
-  }, [handleSelectNav, onNewChat, onNewTask, onOpenCommandPalette]);
+  }, [
+    handleSelectNav,
+    onNewChat,
+    onNewTask,
+    onNewTerminal,
+    onOpenCommandPalette,
+    onToggleQuickTerminal,
+  ]);
 
   const [closeUnifiedViewerNonce, setCloseUnifiedViewerNonce] = useState(0);
   const stageOpenRef = useRef(stageOpen);
@@ -1639,16 +1671,21 @@ export function PrecisionDesktopShell({
           },
         ]
       : []),
-    ...(onNewTerminal
+    ...(onToggleQuickTerminal || onNewTerminal
       ? [
           {
             id: "terminal",
             icon: <SquareTerminal />,
-            label: isZh ? "新建终端" : "New terminal",
+            label: isZh ? "随手终端" : "Quick terminal",
+            shortcut: "⌘J",
             apart: true,
             onSelect: () => {
-              if (activeNav !== "chat") handleSelectNav("chat");
-              onNewTerminal();
+              if (onToggleQuickTerminal) {
+                onToggleQuickTerminal();
+              } else if (onNewTerminal) {
+                if (activeNav !== "chat") handleSelectNav("chat");
+                onNewTerminal();
+              }
             },
           },
         ]
