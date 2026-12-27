@@ -1281,5 +1281,41 @@ describe("PrecisionChatPane helpers", () => {
     // Clickable plan steps popover trigger is rendered with 1/3 progress
     expect(html).toContain('data-testid="chat-plan-steps"');
     expect(html).toContain("1/3");
+
+    // Completed historical multi-tool groups (followed by an agent reply) stay concise
+    // without rendering the live latest-tool preview line.
+    const completedHtml = renderToStaticMarkup(
+      createElement(
+        QueryClientProvider,
+        { client: queryClient },
+        createElement(PrecisionChatPane, {
+          activeThread: {
+            id: "term-tools-done",
+            ref: "ODK-302",
+            title: "Completed Run",
+            machineId: "m-1",
+            cwd: "/tmp",
+            agentKind: "antigravity",
+            status: "done",
+            createdAt: 1000,
+            updatedAt: 5000,
+          },
+          displayRef: "ODK-302",
+          transcriptMessages: [
+            { id: "u1", role: "user", text: "Run checks", at_ms: 1000 },
+            ...multi,
+            { id: "a1", role: "agent", text: "All checks passed.", at_ms: 4000 },
+          ],
+          fallbackMessages: [],
+          isLoadingTranscript: false,
+          composerValue: "",
+          onComposerChange: () => {},
+          onSend: () => {},
+          onSubmitQuestions: () => {},
+          answeredQuestions: {},
+        }),
+      ),
+    );
+    expect(completedHtml).not.toContain('data-testid="precision-tool-latest-preview"');
   });
 });

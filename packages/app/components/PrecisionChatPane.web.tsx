@@ -611,6 +611,8 @@ interface ToolGroupRowProps {
   id: string;
   tools: readonly TerminalTranscriptMessage[];
   nextAssistantAtMs?: number;
+  /** Show single-line latest-action preview while collapsed (in-progress trailing tool group). */
+  showLatestPreview?: boolean;
   open: boolean;
   isZh: boolean;
   onToggle: (id: string) => void;
@@ -625,6 +627,7 @@ function areToolGroupRowPropsEqual(
     prev.open !== next.open ||
     prev.isZh !== next.isZh ||
     prev.nextAssistantAtMs !== next.nextAssistantAtMs ||
+    prev.showLatestPreview !== next.showLatestPreview ||
     prev.onToggle !== next.onToggle ||
     prev.tools.length !== next.tools.length
   ) {
@@ -650,6 +653,7 @@ const ToolGroupRow = React.memo(function ToolGroupRow({
   id,
   tools,
   nextAssistantAtMs,
+  showLatestPreview = false,
   open,
   isZh,
   onToggle,
@@ -657,8 +661,8 @@ const ToolGroupRow = React.memo(function ToolGroupRow({
   const listRef = useRef<HTMLDivElement | null>(null);
   const summary = useMemo(() => summarizeTools(tools, isZh), [tools, isZh]);
   const latestPreview = useMemo(
-    () => formatLatestToolPreview(tools, isZh),
-    [tools, isZh],
+    () => (showLatestPreview ? formatLatestToolPreview(tools, isZh) : null),
+    [showLatestPreview, tools, isZh],
   );
   // A short run says enough without its duration
   const durationMs = useMemo(
@@ -3024,10 +3028,10 @@ export function PrecisionChatPane({
           const timeBreak = breakAt ? <ChatTimeBreak atMs={breakAt} isZh={isZh} /> : null;
           if (block.kind === "tool-group") {
             const nextBlock = blocks[globalIdx + 1];
+            const hasFollowingAgent =
+              nextBlock?.kind === "message" && nextBlock.message.role === "agent";
             const nextAssistantAtMs =
-              nextBlock?.kind === "message" &&
-              nextBlock.message.role === "agent" &&
-              typeof nextBlock.message.at_ms === "number"
+              hasFollowingAgent && typeof nextBlock.message.at_ms === "number"
                 ? nextBlock.message.at_ms
                 : undefined;
             return (
@@ -3037,6 +3041,7 @@ export function PrecisionChatPane({
                 id={block.id}
                 tools={block.tools}
                 nextAssistantAtMs={nextAssistantAtMs}
+                showLatestPreview={!hasFollowingAgent}
                 open={Boolean(expandedToolGroups[block.id])}
                 isZh={isZh}
                 onToggle={handleToggleExpandedGroup}
