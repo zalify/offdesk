@@ -12,6 +12,7 @@ import {
   updateConsultConfig,
   type ConsultEffort,
   type ConsultMode,
+  type ConsultSensitivity,
   type SecondBrainConfig,
 } from "@/lib/consultApi";
 import {
@@ -36,6 +37,7 @@ export interface SecondBrainSettingsCardProps {
 
 export interface SecondBrainFormState {
   mode: ConsultMode;
+  sensitivity: ConsultSensitivity;
   effort: ConsultEffort;
   preferredText: string;
   allowFallback: boolean;
@@ -49,6 +51,16 @@ export const CONSULT_MODE_OPTIONS: readonly {
   { value: "auto", labelZh: "自动", labelEn: "Auto" },
   { value: "manual", labelZh: "仅手动", labelEn: "Manual" },
   { value: "off", labelZh: "关闭", labelEn: "Off" },
+];
+
+export const CONSULT_SENSITIVITY_OPTIONS: readonly {
+  value: ConsultSensitivity;
+  labelZh: string;
+  labelEn: string;
+}[] = [
+  { value: "proactive", labelZh: "积极（推荐）", labelEn: "Proactive (Rec.)" },
+  { value: "balanced", labelZh: "标准", labelEn: "Balanced" },
+  { value: "conservative", labelZh: "克制", labelEn: "Conservative" },
 ];
 
 export const CONSULT_EFFORT_OPTIONS: readonly {
@@ -66,6 +78,7 @@ export function secondBrainConfigToFormState(
 ): SecondBrainFormState {
   return {
     mode: config.mode,
+    sensitivity: config.sensitivity ?? "proactive",
     effort: config.effort,
     preferredText: formatPreferredSpec(config.preferred),
     allowFallback: config.allow_fallback,
@@ -77,6 +90,7 @@ export function buildSecondBrainConfigFromForm(
 ): SecondBrainConfig {
   return {
     mode: form.mode,
+    sensitivity: form.sensitivity,
     effort: form.effort,
     preferred: parsePreferredSpec(form.preferredText),
     allow_fallback: form.allowFallback,
@@ -92,6 +106,7 @@ export function isSecondBrainFormDirty(
   const next = buildSecondBrainConfigFromForm(form);
   if (
     next.mode !== saved.mode ||
+    (next.sensitivity ?? "proactive") !== (saved.sensitivity ?? "proactive") ||
     next.effort !== saved.effort ||
     next.allow_fallback !== saved.allow_fallback
   ) {
@@ -398,6 +413,59 @@ export function SecondBrainSettingsCard({
               })}
             </SegmentedControl>
           </div>
+
+          {/* Trigger sensitivity (Auto mode) */}
+          {form.mode === "auto" ? (
+            <div className="flex flex-col gap-2">
+              <span
+                id="second-brain-sensitivity-label"
+                className="font-sans text-xs font-semibold tracking-wide text-foreground-secondary"
+              >
+                {isZh ? "调用积极度" : "Trigger sensitivity"}
+              </span>
+              <SegmentedControl
+                role="radiogroup"
+                aria-labelledby="second-brain-sensitivity-label"
+                className="grid w-full grid-cols-3"
+              >
+                {CONSULT_SENSITIVITY_OPTIONS.map((option) => {
+                  const selected = form.sensitivity === option.value;
+                  return (
+                    <SegmentedControlItem
+                      key={option.value}
+                      role="radio"
+                      aria-checked={selected}
+                      data-checked={selected ? "" : undefined}
+                      data-testid={`second-brain-sensitivity-${option.value}`}
+                      onClick={() => {
+                        setForm((prev) => ({
+                          ...prev,
+                          sensitivity: option.value,
+                        }));
+                        setSavedNotice(false);
+                      }}
+                      className="min-h-[34px] truncate text-[12.5px]"
+                    >
+                      {isZh ? option.labelZh : option.labelEn}
+                    </SegmentedControlItem>
+                  );
+                })}
+              </SegmentedControl>
+              <p className="m-0 font-sans text-[11.5px] leading-relaxed text-foreground-muted">
+                {form.sensitivity === "proactive"
+                  ? isZh
+                    ? "定方案前、多选项取舍、1–2 轮未定位卡点及关键对外结论前默认先请第二大脑盲审（自动排除简单问答与后台巡检）。"
+                    : "Default to consulting before plans, tradeoffs, stuck debugging (1–2 tries), and high-stakes outputs (skips trivial Q&A and background patrols)."
+                  : form.sensitivity === "balanced"
+                    ? isZh
+                      ? "在重要方案、实质取舍、疑难排查与高风险改动前主动调用。"
+                      : "Consult proactively on meaningful plans, tradeoffs, tough debugging, and risky changes."
+                    : isZh
+                      ? "仅在重大架构、不可逆高风险变更或多次排查受阻时调用。"
+                      : "Only consult on major architecture, irreversible high-risk changes, or deeply stuck blockers."}
+              </p>
+            </div>
+          ) : null}
 
           {/* Minimum reasoning effort */}
           <div className="flex flex-col gap-2">

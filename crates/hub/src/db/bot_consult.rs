@@ -438,6 +438,7 @@ mod tests {
 
         let updated = SecondBrainConfig {
             mode: ConsultMode::Manual,
+            sensitivity: offdesk_protocol::ConsultSensitivity::Balanced,
             preferred: vec![ConsultPreferredEntry {
                 engine: RunAgent::Codex,
                 model: Some("gpt-6.3-astra".into()),

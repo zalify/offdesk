@@ -26,6 +26,7 @@ describe("SecondBrainSettingsCard helpers", () => {
   it("converts config to form state and back cleanly with unlimited caps", () => {
     const cfg: SecondBrainConfig = {
       mode: "manual",
+      sensitivity: "balanced",
       preferred: [
         { engine: "codex", model: "gpt-6.3-astra" },
         { engine: "claude" },
@@ -39,6 +40,7 @@ describe("SecondBrainSettingsCard helpers", () => {
     const form = secondBrainConfigToFormState(cfg);
     expect(form).toEqual({
       mode: "manual",
+      sensitivity: "balanced",
       effort: "xhigh",
       preferredText: "codex:gpt-6.3-astra, claude",
       allowFallback: false,
@@ -76,6 +78,12 @@ describe("SecondBrainSettingsCard helpers", () => {
 
     const changedForm = { ...sameForm, effort: "xhigh" as const };
     expect(isSecondBrainFormDirty(changedForm, saved)).toBe(true);
+
+    const changedSensitivity = {
+      ...sameForm,
+      sensitivity: "conservative" as const,
+    };
+    expect(isSecondBrainFormDirty(changedSensitivity, saved)).toBe(true);
   });
 
   it("renders initial loading card markup without throwing", () => {

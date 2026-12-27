@@ -12,8 +12,8 @@ use std::time::Duration;
 use chrono::{DateTime, Utc};
 use clap::{Args, Subcommand};
 use offdesk_protocol::{
-    ConsultEffort, ConsultMode, ConsultOutput, ConsultPreferredEntry, ConsultStatus, RunAgent,
-    SecondBrainConfig,
+    ConsultEffort, ConsultMode, ConsultOutput, ConsultPreferredEntry, ConsultSensitivity,
+    ConsultStatus, RunAgent, SecondBrainConfig,
 };
 use reqwest::Method;
 use serde::Deserialize;
@@ -27,10 +27,12 @@ use crate::CliError;
 pub const CONSULT_HTTP_TIMEOUT: Duration = Duration::from_secs(320);
 
 pub const VALID_REASONS: &[&str] = &[
+    "plan",
     "architecture",
     "tradeoff",
     "stuck",
     "high_risk",
+    "review",
     "user_request",
 ];
 
@@ -39,6 +41,8 @@ pub const VALID_EFFORTS: &[&str] = &["medium", "high", "xhigh"];
 pub const VALID_ENGINES: &[&str] = &["claude", "codex", "antigravity"];
 
 pub const VALID_MODES: &[&str] = &["auto", "manual", "off"];
+
+pub const VALID_SENSITIVITIES: &[&str] = &["proactive", "balanced", "conservative"];
 
 const NESTED_SKIP_REASON: &str = "nested consult disabled";
 
@@ -98,6 +102,17 @@ pub fn validate_mode(raw: &str) -> Result<ConsultMode, CliError> {
             VALID_MODES.join(", ")
         ))),
     }
+}
+
+/// Validate and parse `--sensitivity` (`proactive`, `balanced`, or `conservative`).
+pub fn validate_sensitivity(raw: &str) -> Result<ConsultSensitivity, CliError> {
+    ConsultSensitivity::parse_str(raw).ok_or_else(|| {
+        CliError::Usage(format!(
+            "invalid --sensitivity '{}': expected one of {}",
+            raw.trim(),
+            VALID_SENSITIVITIES.join(", ")
+        ))
+    })
 }
 
 /// Parse a `--prefer` spec such as `codex:gpt-6.3-astra,claude` or `auto` (clears list).
@@ -164,6 +179,12 @@ fn parse_mode_arg(raw: &str) -> Result<String, String> {
         .map_err(|e| e.to_string())
 }
 
+fn parse_sensitivity_arg(raw: &str) -> Result<String, String> {
+    validate_sensitivity(raw)
+        .map(|s| s.as_str().to_string())
+        .map_err(|e| e.to_string())
+}
+
 fn mode_as_str(mode: ConsultMode) -> &'static str {
     match mode {
         ConsultMode::Auto => "auto",
@@ -185,7 +206,7 @@ pub struct ConsultArgs {
     #[arg(value_name = "QUESTION")]
     pub question: Vec<String>,
 
-    /// Trigger reason: architecture, tradeoff, stuck, high_risk, or user_request
+    /// Trigger reason: plan, architecture, tradeoff, stuck, high_risk, review, or user_request
     #[arg(long, value_parser = parse_reason_arg)]
     pub reason: Option<String>,
 
@@ -241,6 +262,9 @@ pub enum ConsultAction {
         /// Operating mode: auto, manual, or off
         #[arg(long, value_parser = parse_mode_arg, conflicts_with = "reset")]
         mode: Option<String>,
+        /// Trigger sensitivity when mode=auto: proactive, balanced, or conservative
+        #[arg(long, value_parser = parse_sensitivity_arg, conflicts_with = "reset")]
+        sensitivity: Option<String>,
         /// Minimum reasoning effort: medium, high, or xhigh
         #[arg(long, value_parser = parse_effort_arg, conflicts_with = "reset")]
         effort: Option<String>,
@@ -754,6 +778,7 @@ pub fn format_config_lines(resp: &ConsultConfigResponse, bot_id: Option<&str>) -
     let mut lines = vec![
         format!("Second Brain config ({scope})"),
         format!("  mode:           {}", mode_as_str(resp.config.mode)),
+        format!("  sensitivity:    {}", resp.config.sensitivity.as_str()),
         format!("  effort:         {}", resp.config.effort.as_str()),
         format!("  preferred:      {}", format_prefer_list(&resp.config.preferred)),
         format!("  allow_fallback: {}", resp.config.allow_fallback),
@@ -880,6 +905,7 @@ pub async fn run(client: &HubClient, args: ConsultArgs) -> Result<(), CliError> 
         None => run_consult(client, &args, &headers).await,
         Some(ConsultAction::Config {
             mode,
+            sensitivity,
             effort,
             prefer,
             allow_fallback,
@@ -893,6 +919,7 @@ pub async fn run(client: &HubClient, args: ConsultArgs) -> Result<(), CliError> 
                 client,
                 &headers,
                 mode,
+                sensitivity,
                 effort,
                 prefer,
                 allow_fallback,
@@ -1010,6 +1037,7 @@ async fn run_config(
     client: &HubClient,
     headers: &[(&str, &str)],
     mode: Option<String>,
+    sensitivity: Option<String>,
     effort: Option<String>,
     prefer: Option<String>,
     allow_fallback: Option<bool>,
@@ -1021,6 +1049,7 @@ async fn run_config(
 ) -> Result<(), CliError> {
     let path = config_path(bot.as_deref());
     let has_updates = mode.is_some()
+        || sensitivity.is_some()
         || effort.is_some()
         || prefer.is_some()
         || allow_fallback.is_some()
@@ -1044,6 +1073,9 @@ async fn run_config(
         let mut cfg = current.config;
         if let Some(m) = mode.as_deref() {
             cfg.mode = validate_mode(m)?;
+        }
+        if let Some(s) = sensitivity.as_deref() {
+            cfg.sensitivity = validate_sensitivity(s)?;
         }
         if let Some(e) = effort.as_deref() {
             cfg.effort = validate_effort(e)?;
@@ -1243,6 +1275,7 @@ mod tests {
         match parsed.action {
             Some(ConsultAction::Config {
                 mode,
+                sensitivity,
                 effort,
                 prefer,
                 allow_fallback,
@@ -1253,6 +1286,7 @@ mod tests {
                 json,
             }) => {
                 assert_eq!(mode.as_deref(), Some("manual"));
+                assert_eq!(sensitivity, None);
                 assert_eq!(effort.as_deref(), Some("xhigh"));
                 assert_eq!(prefer.as_deref(), Some("codex:gpt-6.3-astra,claude"));
                 assert_eq!(allow_fallback, Some(false));
@@ -1429,6 +1463,7 @@ mod tests {
         let cfg_resp = ConsultConfigResponse {
             config: SecondBrainConfig {
                 mode: ConsultMode::Auto,
+                sensitivity: ConsultSensitivity::Proactive,
                 preferred: vec![ConsultPreferredEntry {
                     engine: RunAgent::Codex,
                     model: Some("gpt-6.3-astra".into()),
@@ -1444,8 +1479,23 @@ mod tests {
         };
         let cfg_lines = format_config_lines(&cfg_resp, Some("bot-7"));
         assert!(cfg_lines[0].contains("bot bot-7 override"));
+        assert!(cfg_lines.iter().any(|l| l.contains("sensitivity:    proactive")));
         assert!(cfg_lines.iter().any(|l| l.contains("codex:gpt-6.3-astra")));
         assert!(cfg_lines.iter().any(|l| l.contains("today used: 3 / 20")));
+        assert_eq!(validate_reason("plan").unwrap(), "plan");
+        assert_eq!(validate_reason("review").unwrap(), "review");
+        assert_eq!(
+            validate_sensitivity("proactive").unwrap(),
+            ConsultSensitivity::Proactive
+        );
+        assert_eq!(
+            validate_sensitivity("balanced").unwrap(),
+            ConsultSensitivity::Balanced
+        );
+        assert_eq!(
+            validate_sensitivity("conservative").unwrap(),
+            ConsultSensitivity::Conservative
+        );
 
         let logs_resp = ConsultLogsResponse {
             logs: vec![ConsultLogRow {

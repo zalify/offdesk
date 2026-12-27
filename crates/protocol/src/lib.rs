@@ -799,6 +799,39 @@ pub enum ConsultMode {
     Off,
 }
 
+/// How proactively Bots should invoke Second Brain when `mode == Auto`.
+/// Injected dynamically into each Bot's dossier so live Bots adjust behavior without restarts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ConsultSensitivity {
+    /// Default opt-out rule at plans, tradeoffs, stuck debugging (1–2 tries), and high-stakes outputs.
+    #[default]
+    Proactive,
+    /// Consult on substantive tradeoffs, non-trivial plans, cross-layer debugging, and risky changes.
+    Balanced,
+    /// Consult only on major architecture, irreversible high-risk changes, or deeply stuck issues.
+    Conservative,
+}
+
+impl ConsultSensitivity {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Proactive => "proactive",
+            Self::Balanced => "balanced",
+            Self::Conservative => "conservative",
+        }
+    }
+
+    pub fn parse_str(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "proactive" | "aggressive" | "high" => Some(Self::Proactive),
+            "balanced" | "standard" | "normal" | "medium" => Some(Self::Balanced),
+            "conservative" | "low" => Some(Self::Conservative),
+            _ => None,
+        }
+    }
+}
+
 /// Minimum reasoning effort for Second Brain consultations. Defaults to `High` and is never
 /// silently downgraded when selecting a fallback engine.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -854,6 +887,9 @@ fn default_consult_daily_limit() -> u32 {
 pub struct SecondBrainConfig {
     #[serde(default)]
     pub mode: ConsultMode,
+    /// How proactively Bots should invoke Second Brain when `mode == Auto`.
+    #[serde(default)]
+    pub sensitivity: ConsultSensitivity,
     /// Ordered preferred engines/models. Empty means pure automatic heterogeneous selection.
     #[serde(default)]
     pub preferred: Vec<ConsultPreferredEntry>,
@@ -873,6 +909,7 @@ impl Default for SecondBrainConfig {
     fn default() -> Self {
         Self {
             mode: ConsultMode::Auto,
+            sensitivity: ConsultSensitivity::Proactive,
             preferred: Vec::new(),
             effort: ConsultEffort::High,
             allow_fallback: true,

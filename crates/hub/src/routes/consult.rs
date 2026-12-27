@@ -830,9 +830,11 @@ async fn put_config_route(
                 return Err(err_resp(StatusCode::NOT_FOUND, "bot not found"));
             }
             bot_consult::set_bot_override(conn, &uid, bid, body.config.as_ref()).map_err(db_err)?;
+            let _ = crate::db::bot_dossier::bump_bot(conn, bid);
         } else {
             let next = body.config.unwrap_or_default();
             bot_consult::set_user_config(conn, &uid, &next).map_err(db_err)?;
+            let _ = crate::db::bot_dossier::bump_user_bots(conn, &uid);
         }
         let (mut config, is_override) =
             bot_consult::resolve_config_with_override_flag(conn, &uid, bot_id.as_deref())

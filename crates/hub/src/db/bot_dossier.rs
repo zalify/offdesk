@@ -2461,6 +2461,34 @@ pub struct DossierInput<'a> {
     pub scope_directory: &'a [ScopeRow],
     /// Self-learned active lessons selected for this conversation (empty when off or none).
     pub learned_lessons: &'a [LessonRow],
+    /// Effective Second Brain operating mode for this Bot (controls dossier consult guidance).
+    pub consult_mode: offdesk_protocol::ConsultMode,
+    /// Effective Second Brain trigger sensitivity when `consult_mode == Auto`.
+    pub consult_sensitivity: offdesk_protocol::ConsultSensitivity,
+}
+
+fn render_consult_usage_line(
+    mode: offdesk_protocol::ConsultMode,
+    sensitivity: offdesk_protocol::ConsultSensitivity,
+) -> Option<&'static str> {
+    use offdesk_protocol::{ConsultMode, ConsultSensitivity};
+    match mode {
+        ConsultMode::Off => None,
+        ConsultMode::Manual => Some(
+            "- 第二大脑当前为仅手动模式：仅当用户明确要求时调用 `offdesk consult --explicit --reason user_request \"<核心问题>\" [--fact \"<事实>\"] [--option \"<方案>\"]`\n",
+        ),
+        ConsultMode::Auto => match sensitivity {
+            ConsultSensitivity::Proactive => Some(
+                "- **第二大脑（积极模式 · 默认先盲审再拍板）**：遇到以下任一节点，**默认先调用一次** `offdesk consult --reason plan|architecture|tradeoff|stuck|high_risk|review \"<核心问题>\" [--fact \"<事实>\"] [--option \"<备选方案>\"]` 获取异构强模型独立意见（仅简单执行/常识问答或后台巡查跳过）：① 锁定多步骤实施/架构/运营方案前；② 面临多选项实质取舍时；③ 同一问题尝试 1–2 种思路仍未定位根因时；④ 输出高影响代码改动、对外发布或关键商业/策略建议前。提问时先客观给出事实、约束、备选方案与不确定点，**避免先剧透你偏好的答案**以防锚定偏见；最终由你综合决策并向用户说明关键分歧\n",
+            ),
+            ConsultSensitivity::Balanced => Some(
+                "- **第二大脑（标准模式）**：锁定重要方案/架构、面临多选项实质取舍、同一目标 1–2 轮未定位根因、或交付高风险变更/关键结论前，主动调用 `offdesk consult --reason plan|architecture|tradeoff|stuck|high_risk|review \"<核心问题>\" [--fact \"<事实>\"] [--option \"<备选方案>\"]` 获取异构强模型独立盲审（先给事实与备选方案，避免先剧透偏好；普通执行与后台巡查无需调用；最终由你综合决策并向用户说明关键分歧）\n",
+            ),
+            ConsultSensitivity::Conservative => Some(
+                "- 遇到重大架构设计、不可逆高风险变更或两次尝试未解的跨层疑难时，可用 `offdesk consult --reason architecture|tradeoff|stuck|high_risk \"<核心问题>\" [--fact \"<事实>\"] [--option \"<方案>\"]` 邀请异构强模型独立思考一次（普通执行与后台巡查无需调用；最终由你综合决策并向用户说明关键分歧）\n",
+            ),
+        },
+    }
 }
 
 /// Token estimate for CJK-heavy text: two characters per token.
@@ -2754,9 +2782,15 @@ pub fn render_dossier(input: &DossierInput<'_>) -> String {
          - `offdesk bot set --name \"<名字>\" --role \"<职责>\" --avatar <头像id> --color \"#HEX\" --avatar-file <图片>` 修改自己的名字、职责和头像（`offdesk bot avatars` 查看可选内置头像与色板）\n\
          - 用户要求你切换模型、思考强度或底层引擎（Claude / Codex / Antigravity）时，用 `offdesk bot model --list` 查看本机可用引擎和模型，再用 `offdesk bot model <model> [--engine claude|codex|antigravity] [--effort low|medium|high|xhigh]` 切换自己（当前轮回复结束后自动生效，跨引擎自动延续上下文；不能替其他 Bot 切换）\n\
          - `offdesk oa create --type slides|sheets|whiteboard|design|data|page --title \"<标题>\"` 创建 PPT、电子表格、白板、设计稿或数据看板（`offdesk oa types` 查看各类型文件格式，`offdesk oa write/push` 实时更新）\n\
-         - 遇到可重复的错误、工具/能力缺口、规则或 Skill 冲突、或明显能消除的重复手工劳动时，用 `offdesk improve [--area tool|platform|skill|rule|knowledge] [--key <主题>] \"<实际情况与预期>\"` 记一句（静默汇总给维护 Bot 改进，无需例行反思，不打断当前任务）\n\
-         - 遇到重大架构设计、实质性方案取舍、两次尝试未解的跨层疑难或高风险变更时，可用 `offdesk consult --reason architecture|tradeoff|stuck|high_risk \"<核心问题>\" [--fact \"<事实>\"] [--option \"<方案>\"]` 邀请异构强模型独立思考一次（普通执行与后台巡查无需调用；最终由你综合决策并向用户说明关键分歧）\n\
-         - `offdesk journal` 查看已完成事项的日志\n\
+         - 遇到可重复的错误、工具/能力缺口、规则或 Skill 冲突、或明显能消除的重复手工劳动时，用 `offdesk improve [--area tool|platform|skill|rule|knowledge] [--key <主题>] \"<实际情况与预期>\"` 记一句（静默汇总给维护 Bot 改进，无需例行反思，不打断当前任务）\n",
+    );
+    if let Some(consult_line) =
+        render_consult_usage_line(input.consult_mode, input.consult_sensitivity)
+    {
+        out.push_str(consult_line);
+    }
+    out.push_str(
+        "- `offdesk journal` 查看已完成事项的日志\n\
          - `offdesk dossier` 重新读取这份档案\n",
     );
     out
@@ -2949,6 +2983,9 @@ pub fn build_dossier_about(
     } else {
         (None, Vec::new(), Vec::new(), Vec::new())
     };
+    let consult_cfg =
+        super::bot_consult::resolve_effective_config(conn, &bot.user_id, Some(&bot.id))
+            .unwrap_or_default();
     let text = render_dossier(&DossierInput {
         name: &bot.name,
         handle: &bot.handle,
@@ -2966,6 +3003,8 @@ pub fn build_dossier_about(
         scope_profiles: &scope_profiles,
         scope_directory: &scope_directory,
         learned_lessons: &learned_lessons,
+        consult_mode: consult_cfg.mode,
+        consult_sensitivity: consult_cfg.sensitivity,
     });
     let mut memory_ids: Vec<String> = scope_profiles.into_iter().map(|m| m.id).collect();
     memory_ids.extend(notes.map(|n| n.ids).unwrap_or_default());
@@ -3812,11 +3851,80 @@ mod tests {
             scope_profiles: &[],
             scope_directory: &[],
             learned_lessons: &[],
+            consult_mode: offdesk_protocol::ConsultMode::Auto,
+            consult_sensitivity: offdesk_protocol::ConsultSensitivity::Proactive,
         });
         for (i, rule) in rules.iter().enumerate() {
             assert!(text.contains(&format!("{}. {}\n", i + 1, rule)), "rule {i} was cut");
         }
         assert!(text.contains("offdesk memory show"), "memory is the part that gets indexed");
+    }
+
+    #[test]
+    fn dossier_reflects_second_brain_mode_and_sensitivity() {
+        use offdesk_protocol::{ConsultMode, ConsultSensitivity, SecondBrainConfig};
+        let conn = test_conn();
+        let a = bot(&conn, "t1", "顾问");
+        let bot_row = get_bot(&conn, "u1", &a).unwrap().unwrap();
+
+        // Default is Auto + Proactive
+        let text = build_dossier(&conn, &bot_row).unwrap().text;
+        assert!(text.contains("积极模式"), "{text}");
+        assert!(text.contains("避免先剧透你偏好的答案"), "{text}");
+
+        // Balanced
+        crate::db::bot_consult::set_user_config(
+            &conn,
+            "u1",
+            &SecondBrainConfig {
+                mode: ConsultMode::Auto,
+                sensitivity: ConsultSensitivity::Balanced,
+                ..SecondBrainConfig::default()
+            },
+        )
+        .unwrap();
+        let text = build_dossier(&conn, &bot_row).unwrap().text;
+        assert!(text.contains("标准模式"), "{text}");
+
+        // Conservative
+        crate::db::bot_consult::set_user_config(
+            &conn,
+            "u1",
+            &SecondBrainConfig {
+                mode: ConsultMode::Auto,
+                sensitivity: ConsultSensitivity::Conservative,
+                ..SecondBrainConfig::default()
+            },
+        )
+        .unwrap();
+        let text = build_dossier(&conn, &bot_row).unwrap().text;
+        assert!(text.contains("遇到重大架构设计"), "{text}");
+
+        // Manual
+        crate::db::bot_consult::set_user_config(
+            &conn,
+            "u1",
+            &SecondBrainConfig {
+                mode: ConsultMode::Manual,
+                ..SecondBrainConfig::default()
+            },
+        )
+        .unwrap();
+        let text = build_dossier(&conn, &bot_row).unwrap().text;
+        assert!(text.contains("仅手动模式"), "{text}");
+
+        // Off omits consult guidance entirely
+        crate::db::bot_consult::set_user_config(
+            &conn,
+            "u1",
+            &SecondBrainConfig {
+                mode: ConsultMode::Off,
+                ..SecondBrainConfig::default()
+            },
+        )
+        .unwrap();
+        let text = build_dossier(&conn, &bot_row).unwrap().text;
+        assert!(!text.contains("offdesk consult"), "{text}");
     }
 
     #[test]
