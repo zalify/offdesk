@@ -1306,6 +1306,26 @@ impl MachineManager {
         self.event_tx.subscribe()
     }
 
+    /// Subscribe to live events from the current head without replaying historical
+    /// `event_history` frames. Used when a browser opens `/ws/events` without an explicit
+    /// `after_seq` cursor so fresh page loads never replay up to 1,024 stale
+    /// `AgentSessionEvent` streaming chunks.
+    pub fn subscribe_events_live(&self, _user_id: &str) -> EventSubscription {
+        EventSubscription {
+            replay: Vec::new(),
+            receiver: self.event_tx.subscribe(),
+            requires_resync: false,
+        }
+    }
+
+    pub fn subscribe_public_events_live(&self) -> EventSubscription {
+        EventSubscription {
+            replay: Vec::new(),
+            receiver: self.event_tx.subscribe(),
+            requires_resync: false,
+        }
+    }
+
     pub fn subscribe_events_after(&self, user_id: &str, after_seq: u64) -> EventSubscription {
         self.build_event_subscription(Some(user_id), after_seq)
     }

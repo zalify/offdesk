@@ -1063,8 +1063,10 @@ export function usePrecisionHubChat(
     let ws: WebSocket | null = null;
     let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
     let attempt = 0;
+    let lastWsSeq = 0;
 
     const buildWsUrl = (): string => {
+      const afterSeq = lastWsSeq > 0 ? lastWsSeq : undefined;
       if (baseUrl !== undefined) {
         const wsBase = baseUrl.replace(/\/+$/, "").replace(/^http/, "ws");
         const params = new URLSearchParams();
@@ -1072,17 +1074,20 @@ export function usePrecisionHubChat(
         if (resolvedToken) params.set("token", resolvedToken);
         const deviceId = typeof window !== "undefined" ? getDeviceId() : "";
         if (deviceId) params.set("device_id", deviceId);
+        if (afterSeq && afterSeq > 0) params.set("after_seq", String(afterSeq));
         const qs = params.toString();
         return `${wsBase}/ws/events${qs ? `?${qs}` : ""}`;
       }
       const deviceId = typeof window !== "undefined" ? getDeviceId() : undefined;
-      return eventsWsUrl(deviceId || undefined);
+      return eventsWsUrl(deviceId || undefined, afterSeq);
     };
 
     const connect = () => {
       if (disposed) return;
       const url = absoluteWsUrl(buildWsUrl());
       if (!url) return;
+      const usedAfterSeq = lastWsSeq > 0;
+      let receivedAnyFrame = false;
 
       try {
         ws = webSocketFactory ? webSocketFactory(url) : openSocket(url);
@@ -1100,10 +1105,14 @@ export function usePrecisionHubChat(
 
       ws.onmessage = (event) => {
         if (disposed || typeof event.data !== "string") return;
+        receivedAnyFrame = true;
         try {
           const raw = JSON.parse(event.data) as unknown;
           if (raw && typeof raw === "object") {
             const record = raw as Record<string, unknown>;
+            if (typeof record.seq === "number" && Number.isFinite(record.seq) && record.seq > lastWsSeq) {
+              lastWsSeq = record.seq;
+            }
             if (onHubEventRef.current) {
               onHubEventRef.current(record);
             }
@@ -1131,6 +1140,11 @@ export function usePrecisionHubChat(
           wsRef.current = null;
         }
         if (disposed) return;
+        // If Hub closed immediately when we supplied `after_seq` (gap/resync), drop the stale
+        // cursor so the next reconnect subscribes cleanly at the live tail instead of looping.
+        if (usedAfterSeq && !receivedAnyFrame) {
+          lastWsSeq = 0;
+        }
         attempt = Math.min(attempt + 1, 5);
         const delayMs = Math.min(15_000, 1000 * 2 ** (attempt - 1));
         reconnectTimer = setTimeout(connect, delayMs);

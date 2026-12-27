@@ -1,9 +1,10 @@
 //! Bot routine routes: scheduled reminders, patrols and memory tidies for a Bot.
 //!
 //! Same actor model as `bot_dossier`: `X-Offdesk-Terminal-Id` from a non-archived Bot
-//! terminal acts as that Bot, no header is the owner. Only the owner writes; a Bot may list
-//! its own routines (`me` resolves to the calling Bot) and their runs. Another user's Bot or
-//! routine is a 404. The rules live in `db::bot_routines`.
+//! terminal acts as that Bot, no header is the owner. The owner may manage any routine; a
+//! Bot may read its own routines (`me` resolves to the calling Bot) and manage its own
+//! `remind` routines (never other Bots' routines or headless `patrol`/`tidy`/`study` jobs).
+//! Another user's Bot or routine is a 404. The rules live in `db::bot_routines`.
 
 use axum::{
     extract::{Path, State},
@@ -257,14 +258,29 @@ mod tests {
         let (s, _) = call(&state, Method::GET, &format!("/api/bot-routines/{id}/runs"), Some("t1"), None).await;
         assert_eq!(s, StatusCode::OK);
 
-        // Writes by a Bot (even its own routines) are 403; a non-Bot terminal is a 400.
+        // Bot t1 CAN manage its own `remind` routines via `me` or its id.
+        let (s, self_r) = call(&state, Method::POST, "/api/terminal-bots/me/routines", Some("t1"), Some(remind_body())).await;
+        assert_eq!(s, StatusCode::CREATED, "{self_r}");
+        let self_id = self_r["id"].as_str().unwrap().to_string();
+        let (s, _) = call(&state, Method::PATCH, &format!("/api/bot-routines/{self_id}"), Some("t1"), Some(json!({ "enabled": false }))).await;
+        assert_eq!(s, StatusCode::OK);
+        let (s, _) = call(&state, Method::POST, &format!("/api/bot-routines/{self_id}/run"), Some("t1"), None).await;
+        assert_eq!(s, StatusCode::OK);
+        let (s, _) = call(&state, Method::DELETE, &format!("/api/bot-routines/{self_id}"), Some("t1"), None).await;
+        assert_eq!(s, StatusCode::NO_CONTENT);
+
+        // Bot t1 CANNOT create non-remind routines (e.g. patrol) or write Bot t2's routines.
+        let mut patrol = remind_body();
+        patrol["kind"] = json!("patrol");
+        let (s, _) = call(&state, Method::POST, "/api/terminal-bots/me/routines", Some("t1"), Some(patrol)).await;
+        assert_eq!(s, StatusCode::FORBIDDEN);
         for (method, uri, body) in [
             (Method::POST, format!("/api/terminal-bots/{a}/routines"), Some(remind_body())),
             (Method::PATCH, format!("/api/bot-routines/{id}"), Some(json!({ "enabled": false }))),
             (Method::DELETE, format!("/api/bot-routines/{id}"), None),
             (Method::POST, format!("/api/bot-routines/{id}/run"), None),
         ] {
-            let (s, _) = call(&state, method, &uri, Some("t1"), body).await;
+            let (s, _) = call(&state, method, &uri, Some("t2"), body).await;
             assert_eq!(s, StatusCode::FORBIDDEN, "{uri}");
         }
         let (s, _) = call(&state, Method::GET, "/api/terminal-bots/me/routines", Some("t-plain"), None).await;

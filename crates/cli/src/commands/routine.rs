@@ -31,15 +31,15 @@ pub enum RoutineAction {
         #[arg(long)]
         json: bool,
     },
-    /// Add a routine for a Bot (owner only): remind, patrol, tidy, or study on a schedule
+    /// Add a routine for a Bot (a Bot may add its own `remind` routines; owner may add any kind)
     Add(AddArgs),
-    /// Delete a routine (owner only; a unique id prefix is enough)
+    /// Delete a routine (a Bot may delete its own `remind` routines; owner may delete any)
     #[command(visible_alias = "remove")]
     Rm {
         /// Routine id
         id: String,
     },
-    /// Run a routine now, as the current minute's slot (owner only)
+    /// Run a routine now, as the current minute's slot
     Run {
         /// Routine id
         id: String,
@@ -57,13 +57,13 @@ pub enum RoutineAction {
     },
 }
 
-/// `offdesk routine add --bot @h --name X --kind remind --daily 09:00 --prompt "..."`
+/// `offdesk routine add [--bot @h] --name X --kind remind --daily 09:00 --prompt "..."`
 #[derive(Args, Debug)]
 #[command(group(ArgGroup::new("schedule").required(true).args(["daily", "every_hours", "every_minutes"])))]
 pub struct AddArgs {
-    /// The Bot (@handle, id or id prefix)
+    /// The Bot (@handle, id or id prefix; optional inside a Bot terminal, defaults to self)
     #[arg(long)]
-    pub bot: String,
+    pub bot: Option<String>,
     /// A short name, shown in the reminder line
     #[arg(long)]
     pub name: String,
@@ -454,12 +454,34 @@ async fn list(client: &HubClient, bot: Option<String>, json: bool) -> Result<(),
 
 async fn add(client: &HubClient, args: AddArgs) -> Result<(), CliError> {
     let terminal = actor_terminal(client).await?;
-    let all = bots(client).await?;
-    let target = pick_bot(&args.bot, &all)?.clone();
+    let (target_path, target_handle) = match (args.bot.as_deref(), terminal.as_deref()) {
+        (None, Some(term)) => {
+            let handle = bot_for_terminal(client, term)
+                .await?
+                .map(|b| b.handle)
+                .unwrap_or_else(|| "me".into());
+            ("/terminal-bots/me/routines".to_string(), handle)
+        }
+        (Some(q), Some(term)) if matches!(q.trim().to_ascii_lowercase().as_str(), "me" | "@me" | "self" | "@self") => {
+            let handle = bot_for_terminal(client, term)
+                .await?
+                .map(|b| b.handle)
+                .unwrap_or_else(|| "me".into());
+            ("/terminal-bots/me/routines".to_string(), handle)
+        }
+        (Some(query), _) => {
+            let all = bots(client).await?;
+            let target = pick_bot(query, &all)?.clone();
+            (format!("/terminal-bots/{}/routines", target.id), target.handle)
+        }
+        (None, None) => {
+            return Err(CliError::Usage("pass --bot @handle (only optional inside a Bot terminal)".into()));
+        }
+    };
     let prompt = read_prompt(&args.prompt)?;
     let body = add_payload(&args, &prompt, local_offset_minutes())?;
     let raw: Value = client
-        .call_bot(Method::POST, &format!("/terminal-bots/{}/routines", target.id), Some(&body), terminal.as_deref())
+        .call_bot(Method::POST, &target_path, Some(&body), terminal.as_deref())
         .await?;
     if args.json {
         super::out_line(&super::json_pretty(&raw)?);
@@ -469,7 +491,7 @@ async fn add(client: &HubClient, args: AddArgs) -> Result<(), CliError> {
     super::out_line(&format!(
         "Added routine {} for @{}: {} ({}, {}).",
         short_id(&routine.id),
-        target.handle,
+        target_handle,
         routine.name,
         routine.kind,
         format_schedule(&routine)
@@ -483,7 +505,7 @@ mod tests {
 
     fn args(daily: Option<&str>, every: Option<i64>, weekdays: Option<&str>) -> AddArgs {
         AddArgs {
-            bot: "@probe".into(),
+            bot: Some("@probe".into()),
             name: "Standup".into(),
             kind: "remind".into(),
             daily: daily.map(str::to_string),

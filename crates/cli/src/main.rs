@@ -4754,11 +4754,16 @@ mod tests {
         assert!(matches!(
             parse(&["routine", "add", "--bot", "@gefei", "--name", "SEO 研究", "--kind", "study", "--daily", "08:00", "--prompt", "每天调研 B2B 外贸独立站 SEO 案例"]).unwrap().command,
             Commands::Routine { action: RoutineAction::Add(ref a) }
-                if a.bot == "@gefei"
+                if a.bot.as_deref() == Some("@gefei")
                     && a.name == "SEO 研究"
                     && a.kind == "study"
                     && a.daily.as_deref() == Some("08:00")
                     && a.prompt.as_deref() == Some("每天调研 B2B 外贸独立站 SEO 案例")
+        ));
+        // `--bot` may be omitted inside a Bot terminal (defaults to self).
+        assert!(matches!(
+            parse(&["routine", "add", "--name", "SelfCheck", "--kind", "remind", "--daily", "09:00", "--prompt", "check"]).unwrap().command,
+            Commands::Routine { action: RoutineAction::Add(ref a) } if a.bot.is_none() && a.name == "SelfCheck"
         ));
         // `tidy` needs no prompt, while `remind`, `patrol`, and `study` require `--prompt`.
         assert!(matches!(

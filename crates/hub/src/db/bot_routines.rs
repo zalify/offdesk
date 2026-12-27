@@ -31,8 +31,8 @@ use super::terminal_sessions;
 pub const KINDS: &[&str] = &["remind", "patrol", "tidy", "study"];
 pub const MAX_NAME: usize = 60;
 pub const MAX_PROMPT: usize = 4_000;
-/// A reminder is typed as one line (the node takes about 2000 characters per line).
-pub const MAX_REMIND_PROMPT: usize = 1_000;
+/// Reminder prompts can be multi-line structured prompts (same cap as `MAX_PROMPT`).
+pub const MAX_REMIND_PROMPT: usize = 4_000;
 pub const MAX_ROUTINES_PER_BOT: i64 = 20;
 pub const DEFAULT_GRACE_MINUTES: i64 = 120;
 pub const MAX_GRACE_MINUTES: i64 = 24 * 60;
@@ -295,10 +295,19 @@ fn require_routine(conn: &Connection, user_id: &str, id: &str) -> Result<Routine
     find_routine(conn, user_id, id)?.ok_or_else(|| BotError::NotFound("routine not found".into()))
 }
 
-fn require_owner(actor: &Actor) -> Result<(), BotError> {
+/// Owner: any routine of any kind. Bot: only its own `remind` routines (never another
+/// Bot's, and never headless `patrol`/`tidy`/`study` jobs).
+fn require_manage(actor: &Actor, bot_id: &str, kind: &str) -> Result<(), BotError> {
     match actor {
         Actor::Owner => Ok(()),
-        _ => Err(BotError::Forbidden("only the owner can change routines".into())),
+        Actor::Bot(own) if own == bot_id && kind == "remind" => Ok(()),
+        Actor::Bot(own) if own != bot_id => {
+            Err(BotError::Forbidden("a Bot can only manage its own routines".into()))
+        }
+        Actor::Bot(_) => {
+            Err(BotError::Forbidden("a Bot can only manage its own `remind` routines".into()))
+        }
+        Actor::System => Err(BotError::Forbidden("only the owner can change routines".into())),
     }
 }
 
@@ -481,10 +490,10 @@ pub fn create_routine(
     bot_id: &str,
     input: &RoutineInput,
 ) -> Result<RoutineRow, BotError> {
-    require_owner(actor)?;
     let Some(bot) = get_bot(conn, user_id, bot_id)? else {
         return Err(BotError::NotFound("bot not found".into()));
     };
+    require_manage(actor, bot_id, input.kind.trim())?;
     if bot.archived_at.is_some() {
         return invalid("that Bot is archived");
     }
@@ -534,8 +543,8 @@ pub fn update_routine(
     id: &str,
     patch: &RoutinePatch,
 ) -> Result<RoutineRow, BotError> {
-    require_owner(actor)?;
     let current = require_routine(conn, user_id, id)?;
+    require_manage(actor, &current.bot_id, &current.kind)?;
     let mut input = input_of(&current);
     if let Some(v) = &patch.name {
         input.name = v.clone();
@@ -543,6 +552,7 @@ pub fn update_routine(
     if let Some(v) = &patch.kind {
         input.kind = v.clone();
     }
+    require_manage(actor, &current.bot_id, input.kind.trim())?;
     if let Some(v) = &patch.schedule_kind {
         input.schedule_kind = v.clone();
     }
@@ -603,8 +613,8 @@ pub fn update_routine(
 }
 
 pub fn delete_routine(conn: &Connection, user_id: &str, actor: &Actor, id: &str) -> Result<(), BotError> {
-    require_owner(actor)?;
-    require_routine(conn, user_id, id)?;
+    let current = require_routine(conn, user_id, id)?;
+    require_manage(actor, &current.bot_id, &current.kind)?;
     conn.execute("DELETE FROM bot_routines WHERE id = ?1", params![id])?;
     Ok(())
 }
@@ -1048,8 +1058,8 @@ pub fn run_now(
     id: &str,
     now: i64,
 ) -> Result<(RunRow, bool, Option<RoutineJob>), BotError> {
-    require_owner(actor)?;
     let routine = require_routine(conn, user_id, id)?;
+    require_manage(actor, &routine.bot_id, &routine.kind)?;
     let slot = now.div_euclid(60_000) * 60;
     claim_and_run(conn, &routine, slot, now)?
         .ok_or_else(|| BotError::Conflict("this routine already ran in the current minute".into()))
@@ -1322,6 +1332,11 @@ mod tests {
         assert!(msg(create(&|i| i.grace_minutes = Some(0))).contains("grace_minutes"));
         assert!(msg(create(&|i| i.utc_offset_minutes = 900)).contains("utc_offset_minutes"));
         assert!(msg(create(&|i| i.prompt = "y".repeat(MAX_REMIND_PROMPT + 1))).contains("too long"));
+        // Structured reminder prompts up to MAX_REMIND_PROMPT (4000 chars) are accepted.
+        assert!(create(&|i| {
+            i.prompt = "r".repeat(2_600);
+        })
+        .is_ok());
         // A tidy routine needs no prompt; a patrol may be long.
         assert!(create(&|i| {
             i.kind = "tidy".into();
@@ -1330,13 +1345,13 @@ mod tests {
         .is_ok());
         assert!(create(&|i| {
             i.kind = "patrol".into();
-            i.prompt = "z".repeat(MAX_REMIND_PROMPT + 1);
+            i.prompt = "z".repeat(MAX_PROMPT);
         })
         .is_ok());
     }
 
     #[test]
-    fn only_the_owner_writes_and_a_bot_reads_its_own() {
+    fn bot_manages_own_remind_routines_only_and_owner_manages_all() {
         let conn = test_conn();
         let a = adopt(&conn, "t1", "Alpha");
         let b = adopt(&conn, "t2", "Beta");
@@ -1344,18 +1359,53 @@ mod tests {
         let r = create_routine(&conn, "u1", &owner, &a, &remind_input("Standup")).unwrap();
         assert_eq!((r.at_minute, r.weekdays.clone(), r.enabled, r.grace_minutes), (540, vec![0, 1, 2, 3, 4, 5, 6], true, 120));
 
+        let mut patrol_in = remind_input("Patrol");
+        patrol_in.kind = "patrol".into();
+        let patrol = create_routine(&conn, "u1", &owner, &a, &patrol_in).unwrap();
+
         let as_a = Actor::Bot(a.clone());
-        assert!(matches!(create_routine(&conn, "u1", &as_a, &a, &remind_input("x")), Err(BotError::Forbidden(_))));
+        let as_b = Actor::Bot(b.clone());
+
+        // A Bot can create, update, run, and delete its OWN `remind` routines.
+        let own = create_routine(&conn, "u1", &as_a, &a, &remind_input("SelfCheck")).unwrap();
+        let updated_own = update_routine(
+            &conn,
+            "u1",
+            &as_a,
+            &own.id,
+            &RoutinePatch { name: Some("SelfCheck2".into()), ..Default::default() },
+        )
+        .unwrap();
+        assert_eq!(updated_own.name, "SelfCheck2");
+        let (run, queued, job) = run_now(&conn, "u1", &as_a, &own.id, ms(1_000_000)).unwrap();
+        assert_eq!(run.status, "done");
+        assert!(queued && job.is_none());
+        // Cannot escalate its own remind routine to patrol.
+        assert!(matches!(
+            update_routine(&conn, "u1", &as_a, &own.id, &RoutinePatch { kind: Some("patrol".into()), ..Default::default() }),
+            Err(BotError::Forbidden(_))
+        ));
+        delete_routine(&conn, "u1", &as_a, &own.id).unwrap();
+
+        // A Bot CANNOT create/edit/run/delete `patrol` (or other non-remind) routines, even its own.
+        assert!(matches!(create_routine(&conn, "u1", &as_a, &a, &patrol_in), Err(BotError::Forbidden(_))));
         let patch = RoutinePatch { enabled: Some(false), ..Default::default() };
-        assert!(matches!(update_routine(&conn, "u1", &as_a, &r.id, &patch), Err(BotError::Forbidden(_))));
-        assert!(matches!(delete_routine(&conn, "u1", &as_a, &r.id), Err(BotError::Forbidden(_))));
-        assert!(matches!(run_now(&conn, "u1", &as_a, &r.id, ms(1_000_000)), Err(BotError::Forbidden(_))));
+        assert!(matches!(update_routine(&conn, "u1", &as_a, &patrol.id, &patch), Err(BotError::Forbidden(_))));
+        assert!(matches!(delete_routine(&conn, "u1", &as_a, &patrol.id), Err(BotError::Forbidden(_))));
+        assert!(matches!(run_now(&conn, "u1", &as_a, &patrol.id, ms(1_000_000)), Err(BotError::Forbidden(_))));
+
+        // A Bot CANNOT touch another Bot's routines (even `remind`).
+        assert!(matches!(create_routine(&conn, "u1", &as_b, &a, &remind_input("x")), Err(BotError::Forbidden(_))));
+        assert!(matches!(update_routine(&conn, "u1", &as_b, &r.id, &patch), Err(BotError::Forbidden(_))));
+        assert!(matches!(delete_routine(&conn, "u1", &as_b, &r.id), Err(BotError::Forbidden(_))));
+        assert!(matches!(run_now(&conn, "u1", &as_b, &r.id, ms(1_000_000)), Err(BotError::Forbidden(_))));
+
         // Reading: own yes, another Bot's no.
-        assert_eq!(list_routines(&conn, "u1", &as_a, &a).unwrap().len(), 1);
+        assert_eq!(list_routines(&conn, "u1", &as_a, &a).unwrap().len(), 2);
         assert!(runs(&conn, &r.id).is_empty());
         assert!(list_runs(&conn, "u1", &as_a, &r.id).unwrap().is_empty());
         assert!(matches!(list_routines(&conn, "u1", &as_a, &b), Err(BotError::Forbidden(_))));
-        assert!(matches!(list_runs(&conn, "u1", &Actor::Bot(b.clone()), &r.id), Err(BotError::Forbidden(_))));
+        assert!(matches!(list_runs(&conn, "u1", &as_b, &r.id), Err(BotError::Forbidden(_))));
         // Another user sees nothing.
         assert!(matches!(get_routine(&conn, "u2", &owner, &r.id), Err(BotError::NotFound(_))));
         assert!(matches!(list_routines(&conn, "u2", &owner, &a), Err(BotError::NotFound(_))));
@@ -1363,6 +1413,7 @@ mod tests {
         let updated = update_routine(&conn, "u1", &owner, &r.id, &RoutinePatch { name: Some("Daily".into()), ..Default::default() }).unwrap();
         assert_eq!(updated.name, "Daily");
         delete_routine(&conn, "u1", &owner, &r.id).unwrap();
+        delete_routine(&conn, "u1", &owner, &patrol.id).unwrap();
         assert!(list_routines(&conn, "u1", &owner, &a).unwrap().is_empty());
     }
 
