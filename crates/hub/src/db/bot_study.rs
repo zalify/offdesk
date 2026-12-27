@@ -1,6 +1,7 @@
 //! Autonomous background study routine: builds the read-only research prompt for a
 //! headless Claude run (`RoutineMode::Study`) and persists distilled lessons returned
-//! as structured JSON into `bot_lessons` via `bot_learning::create_lesson`.
+//! as structured JSON into `bot_lessons` as `pending` owner review proposals via
+//! `bot_learning::create_lesson` with explicit provenance (`source_kind = "study"` + URL).
 
 use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::Value;
@@ -248,20 +249,10 @@ pub fn apply_answer(
         let source_title = str_field(item, "source_title")
             .map(str::trim)
             .filter(|s| !s.is_empty());
-        let source_kind = match str_field(item, "source_kind")
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
-            Some("owner") => Some("study"),
-            Some(k) => Some(k),
-            None => {
-                if source_url.is_some_and(|u| u.starts_with("http://") || u.starts_with("https://")) {
-                    Some("web")
-                } else {
-                    Some("study")
-                }
-            }
-        };
+        // Study runs browse untrusted web/external sources: lock provenance to `"study"`
+        // regardless of what the model emits so study proposals ALWAYS land as `pending`
+        // owner review items with explicit provenance (`source_kind = "study"` + URL/title).
+        let source_kind = Some("study");
         let confidence = item.get("confidence").and_then(Value::as_f64);
         let raw_supersedes = str_field(item, "supersedes_id")
             .map(str::trim)
@@ -302,10 +293,13 @@ pub fn apply_answer(
             Ok(lesson) => {
                 if resolved_supersedes.is_some() {
                     updated += 1;
-                    detail_lines.push(format!("✓ [{}] {}（更新旧经验）", lesson.topic, lesson.title));
+                    detail_lines.push(format!(
+                        "✓ [{}] {}（待审核，拟更新旧经验）",
+                        lesson.topic, lesson.title
+                    ));
                 } else {
                     added += 1;
-                    detail_lines.push(format!("✓ [{}] {}", lesson.topic, lesson.title));
+                    detail_lines.push(format!("✓ [{}] {}（待审核）", lesson.topic, lesson.title));
                 }
             }
             Err(err) => {
@@ -325,7 +319,7 @@ pub fn apply_answer(
 
     let mut out: Vec<String> = Vec::new();
     out.push(format!(
-        "自主学习完成：新增 {added} 条经验（更新 {updated} 条，忽略 {ignored} 条）"
+        "自主学习完成：新增 {added} 条待审核经验（拟更新 {updated} 条，忽略 {ignored} 条）"
     ));
     let brief = clean_text(&parsed.brief, true);
     if !brief.is_empty() {
@@ -338,7 +332,9 @@ pub fn apply_answer(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::db::bot_learning::{create_lesson, dismiss_lesson, get_lesson, list_lessons, LessonFilter};
+    use crate::db::bot_learning::{
+        approve_lesson, create_lesson, dismiss_lesson, get_lesson, list_lessons, LessonFilter,
+    };
     use crate::db::bot_routines::{create_routine, RoutineInput};
     use crate::db::terminal_bots::tests::{add_terminal, test_conn};
     use crate::db::terminal_bots::{adopt_terminal, AdoptRequest};
@@ -380,17 +376,16 @@ mod tests {
     #[test]
     fn study_prompt_includes_dossier_active_lessons_and_dismissed_reasons() {
         let (conn, bot, routine) = setup();
-        let actor = Actor::Bot(bot.id.clone());
         let active = create_lesson(
             &conn,
             "u1",
-            &actor,
+            &Actor::Owner,
             &bot.id,
             &NewLesson {
                 topic: "sqlite",
                 title: "Use WAL mode",
                 summary: "Improves read/write concurrency",
-                source_kind: Some("web"),
+                source_kind: Some("owner"),
                 source_url: Some("https://sqlite.org/wal.html"),
                 source_title: Some("SQLite WAL"),
                 confidence: Some(0.7),
@@ -401,7 +396,7 @@ mod tests {
         let rejected = create_lesson(
             &conn,
             "u1",
-            &actor,
+            &Actor::Bot(bot.id.clone()),
             &bot.id,
             &NewLesson {
                 topic: "rumor",
@@ -415,6 +410,7 @@ mod tests {
             },
         )
         .unwrap();
+        assert_eq!(rejected.status, "pending");
         dismiss_lesson(
             &conn,
             "u1",
@@ -437,7 +433,7 @@ mod tests {
     }
 
     #[test]
-    fn apply_answer_extracts_fenced_json_and_persists_active_lessons() {
+    fn apply_answer_extracts_fenced_json_and_lands_pending_review_proposals_with_study_provenance() {
         let (conn, bot, _) = setup();
         let output = r#"调研完成，以下是整理后的结果：
 ```json
@@ -458,32 +454,51 @@ mod tests {
 }
 ```"#;
         let summary = apply_answer(&conn, &bot, output).unwrap();
-        assert!(summary.contains("自主学习完成：新增 1 条经验（更新 0 条，忽略 0 条）"), "{summary}");
+        assert!(
+            summary.contains("自主学习完成：新增 1 条待审核经验（拟更新 0 条，忽略 0 条）"),
+            "{summary}"
+        );
         assert!(summary.contains("调研了 SQLite WAL checkpoint 策略"), "{summary}");
-        assert!(summary.contains("✓ [sqlite] 定期执行 WAL checkpoint"), "{summary}");
+        assert!(summary.contains("✓ [sqlite] 定期执行 WAL checkpoint（待审核）"), "{summary}");
 
-        let list = list_lessons(&conn, "u1", &Actor::Owner, &bot.id, &LessonFilter::default()).unwrap();
-        assert_eq!(list.lessons.len(), 1);
-        assert_eq!(list.lessons[0].status, "active");
-        assert_eq!(list.lessons[0].source_kind, "web");
-        assert_eq!(list.lessons[0].source_url.as_deref(), Some("https://sqlite.org/wal.html"));
-        assert!(list.lessons[0].summary.contains("[redacted]"), "{}", list.lessons[0].summary);
+        // Must NOT land straight into active lessons!
+        let active = list_lessons(&conn, "u1", &Actor::Owner, &bot.id, &LessonFilter::default()).unwrap();
+        assert!(active.lessons.is_empty());
+        assert_eq!(active.counts.pending, 1);
+        assert_eq!(active.counts.active, 0);
+
+        let pending = list_lessons(
+            &conn,
+            "u1",
+            &Actor::Owner,
+            &bot.id,
+            &LessonFilter { status: Some("pending"), ..Default::default() },
+        )
+        .unwrap();
+        assert_eq!(pending.lessons.len(), 1);
+        assert_eq!(pending.lessons[0].status, "pending");
+        assert_eq!(pending.lessons[0].source_kind, "study");
+        assert_eq!(pending.lessons[0].source_url.as_deref(), Some("https://sqlite.org/wal.html"));
+        assert!(pending.lessons[0].summary.contains("[redacted]"), "{}", pending.lessons[0].summary);
+
+        // Once owner explicitly approves, it becomes active.
+        let approved = approve_lesson(&conn, "u1", &Actor::Owner, &bot.id, &pending.lessons[0].id).unwrap();
+        assert_eq!(approved.status, "active");
     }
 
     #[test]
-    fn supersedes_id_prefix_resolution_updates_old_lesson() {
+    fn supersedes_id_prefix_resolution_stays_pending_until_owner_approves() {
         let (conn, bot, _) = setup();
-        let actor = Actor::Bot(bot.id.clone());
         let old = create_lesson(
             &conn,
             "u1",
-            &actor,
+            &Actor::Owner,
             &bot.id,
             &NewLesson {
                 topic: "rust",
                 title: "旧版 tokio 写法",
                 summary: "old summary",
-                source_kind: Some("study"),
+                source_kind: Some("owner"),
                 source_url: None,
                 source_title: None,
                 confidence: Some(0.5),
@@ -496,12 +511,33 @@ mod tests {
             "{{\"brief\":\"更新了旧经验\",\"lessons\":[{{\"topic\":\"rust\",\"title\":\"新版 tokio 写法\",\"summary\":\"new summary\",\"source_kind\":\"web\",\"source_url\":\"https://tokio.rs\",\"confidence\":0.8,\"supersedes_id\":\"{prefix}\"}}]}}"
         );
         let summary = apply_answer(&conn, &bot, &output).unwrap();
-        assert!(summary.contains("新增 0 条经验（更新 1 条，忽略 0 条）"), "{summary}");
-        assert!(summary.contains("✓ [rust] 新版 tokio 写法（更新旧经验）"), "{summary}");
+        assert!(summary.contains("新增 0 条待审核经验（拟更新 1 条，忽略 0 条）"), "{summary}");
+        assert!(summary.contains("✓ [rust] 新版 tokio 写法（待审核，拟更新旧经验）"), "{summary}");
+
+        // Before owner approval, old lesson stays active and new lesson is pending!
+        let old_before_approve = get_lesson(&conn, "u1", &Actor::Owner, &bot.id, &old.id).unwrap();
+        assert_eq!(old_before_approve.lesson.status, "active");
+        assert!(old_before_approve.lesson.superseded_by.is_none());
+
+        let pending = list_lessons(
+            &conn,
+            "u1",
+            &Actor::Owner,
+            &bot.id,
+            &LessonFilter { status: Some("pending"), ..Default::default() },
+        )
+        .unwrap();
+        assert_eq!(pending.lessons.len(), 1);
+        assert_eq!(pending.lessons[0].source_kind, "study");
+        assert_eq!(pending.lessons[0].pending_supersedes_id.as_deref(), Some(old.id.as_str()));
+
+        // Owner approves -> new becomes active and old is superseded atomically.
+        let approved = approve_lesson(&conn, "u1", &Actor::Owner, &bot.id, &pending.lessons[0].id).unwrap();
+        assert_eq!(approved.status, "active");
 
         let old_after = get_lesson(&conn, "u1", &Actor::Owner, &bot.id, &old.id).unwrap();
         assert_eq!(old_after.lesson.status, "superseded");
-        assert!(old_after.lesson.superseded_by.is_some());
+        assert_eq!(old_after.lesson.superseded_by.as_deref(), Some(approved.id.as_str()));
 
         let active = list_lessons(&conn, "u1", &Actor::Owner, &bot.id, &LessonFilter::default()).unwrap();
         assert_eq!(active.lessons.len(), 1);
@@ -524,11 +560,18 @@ mod tests {
             .collect();
         let output = serde_json::json!({ "brief": "收获颇丰", "lessons": items }).to_string();
         let summary = apply_answer(&conn, &bot, &output).unwrap();
-        assert!(summary.contains("新增 5 条经验（更新 0 条，忽略 2 条）"), "{summary}");
+        assert!(summary.contains("新增 5 条待审核经验（拟更新 0 条，忽略 2 条）"), "{summary}");
         assert!(summary.contains("超出单次上限"), "{summary}");
 
-        let active = list_lessons(&conn, "u1", &Actor::Owner, &bot.id, &LessonFilter::default()).unwrap();
-        assert_eq!(active.lessons.len(), MAX_LESSONS_PER_RUN);
+        let pending = list_lessons(
+            &conn,
+            "u1",
+            &Actor::Owner,
+            &bot.id,
+            &LessonFilter { status: Some("pending"), ..Default::default() },
+        )
+        .unwrap();
+        assert_eq!(pending.lessons.len(), MAX_LESSONS_PER_RUN);
     }
 
     #[test]
@@ -558,13 +601,22 @@ mod tests {
         .to_string();
 
         let summary = apply_answer(&conn, &bot, &output).unwrap();
-        assert!(summary.contains("新增 1 条经验（更新 0 条，忽略 1 条）"), "{summary}");
+        assert!(summary.contains("新增 1 条待审核经验（拟更新 0 条，忽略 1 条）"), "{summary}");
         assert!(summary.contains("✗ 忽略「Bad URL item」"), "{summary}");
-        assert!(summary.contains("✓ [sec] Good URL item"), "{summary}");
+        assert!(summary.contains("✓ [sec] Good URL item（待审核）"), "{summary}");
 
-        let active = list_lessons(&conn, "u1", &Actor::Owner, &bot.id, &LessonFilter::default()).unwrap();
-        assert_eq!(active.lessons.len(), 1);
-        assert_eq!(active.lessons[0].title, "Good URL item");
+        let pending = list_lessons(
+            &conn,
+            "u1",
+            &Actor::Owner,
+            &bot.id,
+            &LessonFilter { status: Some("pending"), ..Default::default() },
+        )
+        .unwrap();
+        assert_eq!(pending.lessons.len(), 1);
+        assert_eq!(pending.lessons[0].title, "Good URL item");
+        assert_eq!(pending.lessons[0].status, "pending");
+        assert_eq!(pending.lessons[0].source_kind, "study");
     }
 
     #[test]
@@ -574,12 +626,15 @@ mod tests {
         let summary = apply_answer(&conn, &bot, output).unwrap();
         assert_eq!(
             summary,
-            "自主学习完成：新增 0 条经验（更新 0 条，忽略 0 条）\n今日检查了官方文档，暂无重要新变更。"
+            "自主学习完成：新增 0 条待审核经验（拟更新 0 条，忽略 0 条）\n今日检查了官方文档，暂无重要新变更。"
         );
 
         let brief_only = r#"{"brief":"无新收获"}"#;
         let summary2 = apply_answer(&conn, &bot, brief_only).unwrap();
-        assert!(summary2.contains("新增 0 条经验") && summary2.contains("无新收获"), "{summary2}");
+        assert!(
+            summary2.contains("新增 0 条待审核经验") && summary2.contains("无新收获"),
+            "{summary2}"
+        );
 
         for bad in ["", "no json here", "{}", "{\"lessons\":\"bad\"}"] {
             assert!(apply_answer(&conn, &bot, bad).is_err(), "{bad}");

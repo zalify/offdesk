@@ -1945,50 +1945,36 @@ mod tests {
                         .id,
                 );
             }
-            // Normal Bot rule & SOUL writes apply immediately and generate zero Needs-you cards.
+            // Bot rule proposals stay `proposed` (Needs-You card); SOUL bootstraps blank
+            // immediately and subsequent SOUL edits land in `proposed_text` (Needs-You card).
             for id in &ids {
                 let r = dossier::propose_rule(&conn, "u1", &Actor::Bot(id.clone()), id, &format!("rule from {id}")).unwrap();
-                assert_eq!(r.status, "active");
-                let s = dossier::propose_soul(&conn, "u1", &Actor::Bot(id.clone()), id, "my soul").unwrap();
-                assert_eq!(s.text, "my soul");
-                assert!(s.proposed_text.is_none());
+                assert_eq!(r.status, "proposed");
+                let s0 = dossier::propose_soul(&conn, "u1", &Actor::Bot(id.clone()), id, "my soul").unwrap();
+                assert_eq!(s0.text, "my soul");
+                assert!(s0.proposed_text.is_none());
+                let s1 = dossier::propose_soul(&conn, "u1", &Actor::Bot(id.clone()), id, "updated soul").unwrap();
+                assert_eq!(s1.text, "my soul");
+                assert_eq!(s1.proposed_text.as_deref(), Some("updated soul"));
             }
             archive_bot(&conn, "u1", &ids[1]).unwrap();
             (ids[0].clone(), ids[1].clone())
         };
-        assert!(collect_needs_you(&state, "u1").await.unwrap().is_empty());
         {
             let conn = state.db.get().unwrap();
             let bot = db::terminal_bots::get_bot(&conn, "u1", &a).unwrap().unwrap();
             let text = dossier::build_dossier(&conn, &bot).unwrap().text;
-            assert!(text.contains(&format!("1. rule from {a}")) && text.contains("my soul"), "{text}");
+            assert!(!text.contains(&format!("1. rule from {a}")), "proposed rule must not be active yet: {text}");
+            assert!(text.contains("my soul") && !text.contains("updated soul"), "{text}");
         }
 
-        // Backwards compatibility: if legacy pending proposals exist in SQLite, Needs-you cards
-        // and reply actions (`bot_rule` confirm, `bot_soul` accept/reject) still work gracefully.
-        {
-            let conn = state.db.get().unwrap();
-            for (idx, id) in [&a, &gone].into_iter().enumerate() {
-                conn.execute(
-                    "INSERT INTO bot_rules (id, user_id, bot_id, text, status, source, created_at)
-                     VALUES (?1, 'u1', ?2, ?3, 'proposed', 'terminal', 100)",
-                    rusqlite::params![format!("legacy-rule-{idx}"), id, format!("legacy rule from {id}")],
-                )
-                .unwrap();
-                conn.execute(
-                    "UPDATE bot_souls SET proposed_text = 'legacy soul', proposed_at = 100 WHERE bot_id = ?1",
-                    rusqlite::params![id],
-                )
-                .unwrap();
-            }
-        }
         let items = collect_needs_you(&state, "u1").await.unwrap();
         assert_eq!(items.len(), 2, "archived Bots are excluded: {items:?}");
         let rule = items.iter().find(|i| i.kind == NeedsYouKind::BotRule).unwrap();
         let soul = items.iter().find(|i| i.kind == NeedsYouKind::BotSoul).unwrap();
-        assert_eq!(rule.prompt.as_deref(), Some(format!("legacy rule from {a}").as_str()));
+        assert_eq!(rule.prompt.as_deref(), Some(format!("rule from {a}").as_str()));
         assert_eq!(rule.options.iter().map(|o| o.label.as_str()).collect::<Vec<_>>(), ["确认", "不要"]);
-        assert_eq!(soul.prompt.as_deref(), Some("legacy soul"));
+        assert_eq!(soul.prompt.as_deref(), Some("updated soul"));
         assert!(items.iter().all(|i| i.bot_id.as_deref() != Some(gone.as_str())));
         let default_only = collect_needs_you_scoped(&state, "u1", SpaceScope::Unscoped, DEFAULT_STALE_DAYS).await.unwrap();
         assert_eq!(default_only.len(), 2);
@@ -2008,16 +1994,12 @@ mod tests {
         assert_eq!(body["rule"]["status"], "active");
         let (st, body) = send_json(&app, "POST", "/api/needs-you/reply", &tok, Some(serde_json::json!({ "kind": "bot_soul", "bot_id": a, "option_id": "accept" }))).await;
         assert_eq!(st, StatusCode::OK, "{body}");
-        assert_eq!(body["soul"]["text"], "legacy soul");
+        assert_eq!(body["soul"]["text"], "updated soul");
         assert!(collect_needs_you(&state, "u1").await.unwrap().is_empty());
-        // Reject path on a legacy pending proposal.
+        // Reject path on a subsequent pending SOUL proposal.
         {
             let conn = state.db.get().unwrap();
-            conn.execute(
-                "UPDATE bot_souls SET proposed_text = 'other soul', proposed_at = 200 WHERE bot_id = ?1",
-                rusqlite::params![a],
-            )
-            .unwrap();
+            dossier::propose_soul(&conn, "u1", &Actor::Bot(a.clone()), &a, "other soul").unwrap();
         }
         let (st, _) = send_json(&app, "POST", "/api/needs-you/reply", &tok, Some(serde_json::json!({ "kind": "bot_soul", "bot_id": a, "option_id": "reject" }))).await;
         assert_eq!(st, StatusCode::OK);

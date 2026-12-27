@@ -1,21 +1,27 @@
-//! Nightly memory tidy: the prompt a headless, tool-less Claude gets, and how the hub applies
-//! its answer.
+//! Nightly memory tidy: safe consolidation separating deterministic expiry from
+//! LLM-proposed merges, rewrites, and forgets (Ch 31 — Dreaming).
 //!
-//! The model replies with one JSON object, `{"ops": [...]}`, of `merge`, `rewrite` and
-//! `forget` operations on memory ids. The hub never trusts it: the first parsable object with
-//! an `ops` array is taken, every id is checked against this Bot's non-forgotten memories,
-//! owner-authored (`source == "owner"`) and pinned (`pinned == true`) memories are strictly
-//! protected (never offered in the prompt and rejected in `apply_op`), and an op that names an
-//! unknown id, reuses an id an earlier op already changed, or fails the usual memory validation
-//! (length, redaction) is rejected and recorded, the rest is applied in one transaction.
-//! Nothing is deleted or overwritten in place: merge and rewrite both insert a new `source =
-//! 'tidy'` memory and soft-forget the original(s) with `superseded_by = new_id` so the owner
-//! can undo any change verbatim; forget is the same soft forget the owner can undo.
-//! The dossier version is bumped once when anything changed.
+//! Safety invariants:
+//! - **Deterministic expiry** (`expire_due_memories`): memories with an explicit
+//!   `valid_until < now` are expired safely in pure code without calling an LLM.
+//! - **Bounded review proposals** (`propose_answer` / `apply_answer`): LLM-proposed
+//!   `merge`, `rewrite`, and `forget` operations on active memories are NEVER applied
+//!   silently. Every valid proposal is converted into a `pending` row in
+//!   `bot_tidy_proposals`, capped at `MAX_TIDY_PROPOSALS_PER_RUN` (5) per run, with
+//!   contradictions prioritized first and verbatim dated source memory snapshots preserved
+//!   so nothing suffers silent modal drift (e.g., `"may"` -> mandatory).
+//! - **Protected memories**: owner-authored (`source == "owner"`) and pinned
+//!   (`pinned == true`) memories are strictly excluded from LLM tidy prompts and rejected
+//!   both at proposal generation and at approval time.
+//! - **Owner-only execution**: only `Actor::Owner` may approve (`approve_proposal`) or
+//!   reject (`reject_proposal`) a tidy proposal. Approval re-verifies every source memory
+//!   precondition (still live, unprotected, verbatim text unchanged) before applying the
+//!   non-destructive `superseded_by` / soft-forget mutation in one atomic transaction.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use rusqlite::{params, Connection};
+use rusqlite::{params, Connection, OptionalExtension};
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::bot_dossier::{
@@ -24,20 +30,215 @@ use super::bot_dossier::{
 };
 use super::bot_memory_search;
 use super::now_ms;
-use super::terminal_bots::TerminalBotRow;
+use super::terminal_bots::{get_bot, Actor, BotError, TerminalBotRow};
 
 /// The prompt carries this word, so a stand-in model (the e2e fake) can tell a tidy from a patrol.
 pub const TIDY_MARKER: &str = "OFFDESK-TIDY-OPS";
 /// Memories offered to one tidy run (newest updates first).
 pub const MAX_TIDY_MEMORIES: usize = 200;
+/// Hard ceiling on owner review proposals emitted by a single nightly tidy run.
+pub const MAX_TIDY_PROPOSALS_PER_RUN: usize = 5;
+const MAX_PROPOSAL_REASON: usize = 500;
+
+pub fn init_schema(conn: &Connection) -> rusqlite::Result<()> {
+    conn.execute_batch(
+        "
+        CREATE TABLE IF NOT EXISTS bot_tidy_proposals (
+            id TEXT PRIMARY KEY,
+            user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            bot_id TEXT NOT NULL REFERENCES terminal_bots(id) ON DELETE CASCADE,
+            run_id TEXT,
+            op_kind TEXT NOT NULL, -- merge|rewrite|forget
+            is_contradiction INTEGER NOT NULL DEFAULT 0,
+            scope_key TEXT,
+            proposed_topic TEXT,
+            proposed_text TEXT,
+            reason TEXT,
+            source_memories_json TEXT NOT NULL,
+            status TEXT NOT NULL DEFAULT 'pending', -- pending|approved|rejected
+            created_at INTEGER NOT NULL,
+            decided_at INTEGER
+        );
+        CREATE INDEX IF NOT EXISTS idx_bot_tidy_proposals_bot_status
+            ON bot_tidy_proposals(bot_id, status, is_contradiction DESC, created_at DESC);
+        ",
+    )
+}
+
+/// Verbatim dated snapshot of a source memory attached to a tidy review proposal.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct VerbatimSourceMemory {
+    pub id: String,
+    pub topic: String,
+    pub text: String,
+    pub scope_key: Option<String>,
+    pub kind: String,
+    pub source: String,
+    pub created_at: i64,
+    pub updated_at: i64,
+    pub valid_until: Option<i64>,
+}
+
+impl From<&MemoryRow> for VerbatimSourceMemory {
+    fn from(m: &MemoryRow) -> Self {
+        Self {
+            id: m.id.clone(),
+            topic: m.topic.clone(),
+            text: m.text.clone(),
+            scope_key: m.scope_key.clone(),
+            kind: m.kind.clone(),
+            source: m.source.clone(),
+            created_at: m.created_at,
+            updated_at: m.updated_at,
+            valid_until: m.valid_until,
+        }
+    }
+}
+
+/// One bounded owner review proposal generated by a nightly tidy run.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct TidyProposalRow {
+    pub id: String,
+    pub user_id: String,
+    pub bot_id: String,
+    pub run_id: Option<String>,
+    pub op_kind: String,
+    pub is_contradiction: bool,
+    pub scope_key: Option<String>,
+    pub proposed_topic: Option<String>,
+    pub proposed_text: Option<String>,
+    pub reason: Option<String>,
+    pub source_memories: Vec<VerbatimSourceMemory>,
+    pub status: String,
+    pub created_at: i64,
+    pub decided_at: Option<i64>,
+}
+
+/// Outcome of deterministic expiry (`valid_until < now`).
+#[derive(Debug, Clone, Default, Serialize, PartialEq, Eq)]
+pub struct ExpiryReport {
+    pub expired_count: usize,
+    pub expired_ids: Vec<String>,
+}
+
+const PROPOSAL_COLUMNS: &str = "id, user_id, bot_id, run_id, op_kind, is_contradiction, scope_key, \
+    proposed_topic, proposed_text, reason, source_memories_json, status, created_at, decided_at";
+
+fn proposal_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<TidyProposalRow> {
+    let raw_sources: String = r.get(10)?;
+    let source_memories: Vec<VerbatimSourceMemory> =
+        serde_json::from_str(&raw_sources).unwrap_or_default();
+    Ok(TidyProposalRow {
+        id: r.get(0)?,
+        user_id: r.get(1)?,
+        bot_id: r.get(2)?,
+        run_id: r.get(3)?,
+        op_kind: r.get(4)?,
+        is_contradiction: r.get::<_, i64>(5)? != 0,
+        scope_key: r.get(6)?,
+        proposed_topic: r.get(7)?,
+        proposed_text: r.get(8)?,
+        reason: r.get(9)?,
+        source_memories,
+        status: r.get(11)?,
+        created_at: r.get(12)?,
+        decided_at: r.get(13)?,
+    })
+}
+
+/// Deterministically expire all active memories of `bot_id` whose structured `valid_until < now`.
+/// Runs safely in code without an LLM, soft-forgetting expired rows (still restorable by owner)
+/// and removing them from the search index in one atomic transaction.
+pub fn expire_due_memories(
+    conn: &Connection,
+    bot_id: &str,
+    now: i64,
+) -> rusqlite::Result<ExpiryReport> {
+    let tx = conn.unchecked_transaction()?;
+    let report = expire_due_memories_in_tx(&tx, bot_id, now)?;
+    tx.commit()?;
+    Ok(report)
+}
+
+/// Same as `expire_due_memories`, for callers already inside an active SQLite transaction.
+pub(crate) fn expire_due_memories_in_tx(
+    tx: &Connection,
+    bot_id: &str,
+    now: i64,
+) -> rusqlite::Result<ExpiryReport> {
+    let due: Vec<(String, Option<String>)> = {
+        let mut stmt = tx.prepare(
+            "SELECT id, scope_key FROM bot_memories
+             WHERE bot_id = ?1
+               AND forgotten_at IS NULL
+               AND valid_until IS NOT NULL
+               AND valid_until < ?2
+             ORDER BY valid_until ASC, id ASC",
+        )?;
+        let rows = stmt.query_map(params![bot_id, now], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()?
+    };
+    if due.is_empty() {
+        return Ok(ExpiryReport::default());
+    }
+
+    let mut touched_global = false;
+    let mut touched_scopes: HashSet<String> = HashSet::new();
+    let mut expired_ids = Vec::with_capacity(due.len());
+
+    for (id, scope_key) in due {
+        let changed = tx.execute(
+            "UPDATE bot_memories SET forgotten_at = ?1 WHERE id = ?2 AND forgotten_at IS NULL",
+            params![now, id],
+        )?;
+        if changed > 0 {
+            bot_memory_search::remove_memory_index(tx, &id)?;
+            match scope_key {
+                Some(sk) => {
+                    touched_scopes.insert(sk);
+                }
+                None => {
+                    touched_global = true;
+                }
+            }
+            expired_ids.push(id);
+        }
+    }
+
+    if touched_global {
+        bump_bot_silent(tx, bot_id)?;
+    }
+    let mut sorted_scopes: Vec<String> = touched_scopes.into_iter().collect();
+    sorted_scopes.sort();
+    for sk in sorted_scopes {
+        bump_scope_silent(tx, bot_id, &sk)?;
+    }
+
+    Ok(ExpiryReport {
+        expired_count: expired_ids.len(),
+        expired_ids,
+    })
+}
 
 /// The prompt for a tidy run, partitioned by scope so memories from different customers
 /// are never mixed, or `None` when the Bot has no eligible memory to tidy.
-/// Pinned and owner-authored memories are strictly protected and never offered.
+/// Pinned, owner-authored, and already-expired (`valid_until < now`) memories are excluded.
 pub fn tidy_prompt(conn: &Connection, bot: &TerminalBotRow) -> rusqlite::Result<Option<String>> {
+    tidy_prompt_at(conn, bot, now_ms())
+}
+
+pub fn tidy_prompt_at(
+    conn: &Connection,
+    bot: &TerminalBotRow,
+    now: i64,
+) -> rusqlite::Result<Option<String>> {
     let memories: Vec<MemoryRow> = memories_of(conn, &bot.id, false, None)?
         .into_iter()
-        .filter(|m| !m.pinned && m.source != "owner")
+        .filter(|m| {
+            !m.pinned
+                && m.source != "owner"
+                && m.valid_until.is_none_or(|until| until >= now)
+        })
         .collect();
     if memories.is_empty() {
         return Ok(None);
@@ -60,6 +261,9 @@ pub fn tidy_prompt(conn: &Connection, bot: &TerminalBotRow) -> rusqlite::Result<
                     "id": m.id,
                     "scope": scope_tag,
                     "topic": m.topic,
+                    "kind": m.kind,
+                    "created_at": m.created_at,
+                    "updated_at": m.updated_at,
                     "text": m.text
                 })
                 .to_string()
@@ -70,17 +274,18 @@ pub fn tidy_prompt(conn: &Connection, bot: &TerminalBotRow) -> rusqlite::Result<
     Ok(Some(format!(
         "你在整理 Bot「{name}」的长期记忆（{TIDY_MARKER}）。下面是它按作用域分区后的全部记忆，每行一个 JSON 对象。\n\
          \n\
-         目标：合并重复或高度相似的条目，改写含糊、过期或冗长的措辞，遗忘已经没有价值的条目。\
-         进度流水（合并或上线了什么、草稿存在哪、在等谁）属于任务，不属于记忆：把里面长期有用的事实并入按内容命名的主题，其余遗忘。\
+         目标：提出少量高价值的整理**提议**供主人审核（不会直接修改生效记忆）。\
+         优先识别并标注互相矛盾/冲突的记忆（设 \"contradiction\": true），其次合并重复或高度相似的条目、改写含糊或冗长的措辞、遗忘已无价值的条目。\
+         进度流水（合并或上线了什么、草稿存在哪、在等谁）属于任务，不属于记忆：把里面长期有用的事实并入按内容命名的主题，其余建议遗忘。\
          严禁跨作用域合并：merge 的所有 id 必须属于同一个 scope（不同客户或客户与 global 绝对不能合并）。\
-         拿不准就不动，宁少勿多；不要编造记忆里没有的信息。\
+         严禁改变原意或丢失限定词（如「可以/仅限/不要」）；拿不准就不动，宁少勿多；每次最多输出 {MAX_TIDY_PROPOSALS_PER_RUN} 条提议。\
          后台巡查/整理任务中不要调用 offdesk consult。\n\
          \n\
          只回复一个 JSON 对象，不要任何解释，不要 Markdown 代码块。格式：\n\
          {{\"ops\":[\n\
-         {{\"op\":\"merge\",\"ids\":[\"<id1>\",\"<id2>\"],\"topic\":\"合并后的主题\",\"text\":\"合并后的内容\"}},\n\
-         {{\"op\":\"rewrite\",\"id\":\"<id>\",\"text\":\"改写后的内容\"}},\n\
-         {{\"op\":\"forget\",\"id\":\"<id>\"}}\n\
+         {{\"op\":\"merge\",\"ids\":[\"<id1>\",\"<id2>\"],\"topic\":\"合并后的主题\",\"text\":\"合并后的内容\",\"contradiction\":true,\"reason\":\"说明原因\"}},\n\
+         {{\"op\":\"rewrite\",\"id\":\"<id>\",\"text\":\"改写后的内容\",\"contradiction\":false,\"reason\":\"说明原因\"}},\n\
+         {{\"op\":\"forget\",\"id\":\"<id>\",\"contradiction\":false,\"reason\":\"说明原因\"}}\n\
          ]}}\n\
          没有要改动的就回复 {{\"ops\":[]}}。id 必须来自下面的列表，merge 至少两个不同且同 scope 的 id。\n\
          \n\
@@ -107,92 +312,53 @@ fn str_field<'a>(op: &'a Value, key: &str) -> Option<&'a str> {
     op.get(key).and_then(Value::as_str)
 }
 
-/// Apply the model's answer to a Bot's memory. `Err` is a failed run (nothing changed);
-/// `Ok` is the human-readable summary of what was applied and what was rejected.
-pub fn apply_answer(conn: &Connection, bot: &TerminalBotRow, output: &str) -> Result<String, String> {
-    let ops = parse_ops(output)?;
-    let known: HashMap<String, MemoryRow> = memories_of(conn, &bot.id, false, None)
-        .map_err(|e| e.to_string())?
-        .into_iter()
-        .map(|m| (m.id.clone(), m))
-        .collect();
-    let now = now_ms();
-    let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
-    let mut touched: HashSet<String> = HashSet::new();
-    let mut touched_global = false;
-    let mut touched_scopes: HashSet<String> = HashSet::new();
-    let mut lines: Vec<String> = Vec::new();
-    let (mut merged, mut rewritten, mut forgotten, mut rejected) = (0, 0, 0, 0);
-
-    for op in &ops {
-        let kind = str_field(op, "op").unwrap_or("?");
-        let outcome = apply_op(&tx, bot, &known, &mut touched, op, now).map_err(|e| e.to_string());
-        match outcome {
-            Ok((Applied::Merge(n, topic), scope)) => {
-                merged += 1;
-                match scope {
-                    Some(sk) => { touched_scopes.insert(sk); }
-                    None => { touched_global = true; }
-                }
-                lines.push(format!("✓ 合并 {n} 条 → 「{topic}」"));
-            }
-            Ok((Applied::Rewrite(topic), scope)) => {
-                rewritten += 1;
-                match scope {
-                    Some(sk) => { touched_scopes.insert(sk); }
-                    None => { touched_global = true; }
-                }
-                lines.push(format!("✓ 改写「{topic}」"));
-            }
-            Ok((Applied::Forget(topic), scope)) => {
-                forgotten += 1;
-                match scope {
-                    Some(sk) => { touched_scopes.insert(sk); }
-                    None => { touched_global = true; }
-                }
-                lines.push(format!("✓ 遗忘「{topic}」"));
-            }
-            Err(reason) => {
-                rejected += 1;
-                lines.push(format!("✗ 拒绝 {kind}：{reason}"));
-            }
+fn detect_contradiction(op: &Value, reason: Option<&str>) -> bool {
+    if op.get("contradiction").and_then(Value::as_bool) == Some(true) {
+        return true;
+    }
+    if op
+        .get("priority")
+        .and_then(Value::as_str)
+        .is_some_and(|p| p.eq_ignore_ascii_case("contradiction") || p.eq_ignore_ascii_case("conflict"))
+    {
+        return true;
+    }
+    if op
+        .get("category")
+        .and_then(Value::as_str)
+        .is_some_and(|c| c.eq_ignore_ascii_case("contradiction") || c.eq_ignore_ascii_case("conflict"))
+    {
+        return true;
+    }
+    if let Some(r) = reason {
+        let low = r.to_ascii_lowercase();
+        if low.contains("contradict")
+            || low.contains("conflict")
+            || r.contains("矛盾")
+            || r.contains("冲突")
+        {
+            return true;
         }
     }
-    if touched_global {
-        bump_bot_silent(&tx, &bot.id).map_err(|e| e.to_string())?;
-    }
-    let mut sorted_scopes: Vec<String> = touched_scopes.into_iter().collect();
-    sorted_scopes.sort();
-    for sk in sorted_scopes {
-        bump_scope_silent(&tx, &bot.id, &sk).map_err(|e| e.to_string())?;
-    }
-    tx.commit().map_err(|e| e.to_string())?;
-
-    let head = if ops.is_empty() {
-        "整理完成：没有需要改动的记忆".to_string()
-    } else {
-        format!("整理完成：合并 {merged} · 改写 {rewritten} · 遗忘 {forgotten} · 拒绝 {rejected}")
-    };
-    Ok(std::iter::once(head).chain(lines).collect::<Vec<_>>().join("\n"))
+    false
 }
 
-enum Applied {
-    Merge(usize, String),
-    Rewrite(String),
-    Forget(String),
+struct ValidatedProposal {
+    op_kind: &'static str,
+    is_contradiction: bool,
+    scope_key: Option<String>,
+    proposed_topic: Option<String>,
+    proposed_text: Option<String>,
+    reason: Option<String>,
+    source_memories: Vec<VerbatimSourceMemory>,
+    summary_line: String,
 }
 
-/// One op against the memories the run was given. An `Err` is the reason it was rejected.
-/// Returns `(Applied, scope_key)` so the caller bumps only the scopes actually modified.
-fn apply_op(
-    tx: &Connection,
-    bot: &TerminalBotRow,
+fn validate_op(
     known: &HashMap<String, MemoryRow>,
     touched: &mut HashSet<String>,
     op: &Value,
-    now: i64,
-) -> Result<(Applied, Option<String>), String> {
-    // An id must be one of this Bot's live, unprotected memories that no earlier op already changed.
+) -> Result<ValidatedProposal, String> {
     let check = |id: &str, touched: &HashSet<String>| -> Result<(), String> {
         let Some(m) = known.get(id) else {
             return Err(format!("未知的记忆 id {id}"));
@@ -209,8 +375,26 @@ fn apply_op(
         }
     };
     let text_of = |op: &Value| -> Result<String, String> {
-        clean_field("memory", str_field(op, "text").unwrap_or(""), true, MAX_MEMORY_TEXT, true).map_err(|e| e.to_string())
+        clean_field(
+            "memory",
+            str_field(op, "text").unwrap_or(""),
+            true,
+            MAX_MEMORY_TEXT,
+            true,
+        )
+        .map_err(|e| e.to_string())
     };
+    let reason = match str_field(op, "reason").map(str::trim).filter(|s| !s.is_empty()) {
+        Some(raw) => Some(
+            clean_field("reason", raw, false, MAX_PROPOSAL_REASON, false)
+                .map_err(|e| e.to_string())?,
+        )
+        .filter(|s| !s.is_empty()),
+        None => None,
+    };
+    let is_contradiction = detect_contradiction(op, reason.as_deref());
+    let tag = if is_contradiction { "[矛盾优先] " } else { "" };
+
     match str_field(op, "op") {
         Some("merge") => {
             let ids: Vec<&str> = op
@@ -225,38 +409,356 @@ fn apply_op(
             for id in &ids {
                 check(id, touched)?;
             }
-            // Reject cross-scope merges strictly.
             let target_scope = known[ids[0]].scope_key.clone();
             if ids.iter().any(|id| known[*id].scope_key != target_scope) {
                 return Err("禁止跨作用域合并（merge 的所有记忆必须属于同一作用域）".into());
             }
-            let topic = clean_field("topic", str_field(op, "topic").unwrap_or(""), false, MAX_MEMORY_TOPIC, true)
-                .map_err(|e| e.to_string())?;
-            let text = text_of(op)?;
-            let new_id = uuid::Uuid::new_v4().to_string();
-            tx.execute(
-                "INSERT INTO bot_memories (id, user_id, bot_id, topic, text, created_at, updated_at, scope_key, source)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6, ?7, 'tidy')",
-                params![new_id, bot.user_id, bot.id, topic, text, now, target_scope],
+            let topic = clean_field(
+                "topic",
+                str_field(op, "topic").unwrap_or(""),
+                false,
+                MAX_MEMORY_TOPIC,
+                true,
             )
             .map_err(|e| e.to_string())?;
-            bot_memory_search::index_memory(tx, &new_id, &topic, &text).map_err(|e| e.to_string())?;
+            let text = text_of(op)?;
+            let sources: Vec<VerbatimSourceMemory> = ids
+                .iter()
+                .map(|id| VerbatimSourceMemory::from(&known[*id]))
+                .collect();
             for id in &ids {
-                tx.execute(
-                    "UPDATE bot_memories SET forgotten_at = ?1, superseded_by = ?2 WHERE id = ?3",
-                    params![now, new_id, id],
-                )
-                .map_err(|e| e.to_string())?;
-                bot_memory_search::remove_memory_index(tx, id).map_err(|e| e.to_string())?;
                 touched.insert((*id).to_string());
             }
-            Ok((Applied::Merge(ids.len(), topic), target_scope))
+            let summary_line = format!("• {tag}待审核合并 {} 条 → 「{topic}」", ids.len());
+            Ok(ValidatedProposal {
+                op_kind: "merge",
+                is_contradiction,
+                scope_key: target_scope,
+                proposed_topic: Some(topic),
+                proposed_text: Some(text),
+                reason,
+                source_memories: sources,
+                summary_line,
+            })
         }
         Some("rewrite") => {
             let id = str_field(op, "id").ok_or("rewrite 需要 id")?;
             check(id, touched)?;
             let text = text_of(op)?;
             let orig = &known[id];
+            let source = VerbatimSourceMemory::from(orig);
+            touched.insert(id.to_string());
+            let summary_line = format!("• {tag}待审核改写「{}」", orig.topic);
+            Ok(ValidatedProposal {
+                op_kind: "rewrite",
+                is_contradiction,
+                scope_key: orig.scope_key.clone(),
+                proposed_topic: Some(orig.topic.clone()),
+                proposed_text: Some(text),
+                reason,
+                source_memories: vec![source],
+                summary_line,
+            })
+        }
+        Some("forget") => {
+            let id = str_field(op, "id").ok_or("forget 需要 id")?;
+            check(id, touched)?;
+            let orig = &known[id];
+            let source = VerbatimSourceMemory::from(orig);
+            touched.insert(id.to_string());
+            let summary_line = format!("• {tag}待审核遗忘「{}」", orig.topic);
+            Ok(ValidatedProposal {
+                op_kind: "forget",
+                is_contradiction,
+                scope_key: orig.scope_key.clone(),
+                proposed_topic: Some(orig.topic.clone()),
+                proposed_text: None,
+                reason,
+                source_memories: vec![source],
+                summary_line,
+            })
+        }
+        Some(other) => Err(format!("未知的操作 {other}")),
+        None => Err("缺少 op 字段".into()),
+    }
+}
+
+/// Convert the model's tidy answer into bounded owner review proposals (max
+/// `MAX_TIDY_PROPOSALS_PER_RUN` per run, contradictions prioritized first, verbatim dated
+/// source memories preserved). NEVER modifies active `bot_memories` or bumps dossier versions!
+pub fn propose_answer(
+    conn: &Connection,
+    bot: &TerminalBotRow,
+    run_id: Option<&str>,
+    output: &str,
+) -> Result<String, String> {
+    let ops = parse_ops(output)?;
+    if ops.is_empty() {
+        return Ok("整理完成：没有需要改动的记忆".to_string());
+    }
+
+    let known: HashMap<String, MemoryRow> = memories_of(conn, &bot.id, false, None)
+        .map_err(|e| e.to_string())?
+        .into_iter()
+        .map(|m| (m.id.clone(), m))
+        .collect();
+    let now = now_ms();
+    let mut touched: HashSet<String> = HashSet::new();
+    let mut candidates: Vec<ValidatedProposal> = Vec::new();
+    let mut rejected_lines: Vec<String> = Vec::new();
+
+    for op in &ops {
+        let kind = str_field(op, "op").unwrap_or("?");
+        match validate_op(&known, &mut touched, op) {
+            Ok(valid) => candidates.push(valid),
+            Err(reason) => rejected_lines.push(format!("✗ 拒绝 {kind}：{reason}")),
+        }
+    }
+
+    // Prioritize contradictions first while preserving original order within each tier.
+    candidates.sort_by(|a, b| b.is_contradiction.cmp(&a.is_contradiction));
+
+    let deferred = candidates.len().saturating_sub(MAX_TIDY_PROPOSALS_PER_RUN);
+    let selected: Vec<ValidatedProposal> = candidates
+        .into_iter()
+        .take(MAX_TIDY_PROPOSALS_PER_RUN)
+        .collect();
+
+    let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
+    let mut contradiction_count = 0usize;
+    let mut lines: Vec<String> = Vec::new();
+
+    for item in &selected {
+        if item.is_contradiction {
+            contradiction_count += 1;
+        }
+        let sources_json =
+            serde_json::to_string(&item.source_memories).map_err(|e| e.to_string())?;
+        let proposal_id = uuid::Uuid::new_v4().to_string();
+        tx.execute(
+            "INSERT INTO bot_tidy_proposals
+                (id, user_id, bot_id, run_id, op_kind, is_contradiction, scope_key,
+                 proposed_topic, proposed_text, reason, source_memories_json, status, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, 'pending', ?12)",
+            params![
+                proposal_id,
+                bot.user_id,
+                bot.id,
+                run_id,
+                item.op_kind,
+                item.is_contradiction as i64,
+                item.scope_key,
+                item.proposed_topic,
+                item.proposed_text,
+                item.reason,
+                sources_json,
+                now
+            ],
+        )
+        .map_err(|e| e.to_string())?;
+        lines.push(item.summary_line.clone());
+    }
+    tx.commit().map_err(|e| e.to_string())?;
+
+    if deferred > 0 {
+        lines.push(format!(
+            "• 其余 {deferred} 条提议因超出单次上限（最多 {MAX_TIDY_PROPOSALS_PER_RUN} 条）已延后"
+        ));
+    }
+    let rejected = rejected_lines.len();
+    lines.extend(rejected_lines);
+
+    let head = format!(
+        "整理提议已生成：待审核 {} 条（矛盾优先 {} 条 · 延后 {} 条 · 拒绝 {} 条）",
+        selected.len(),
+        contradiction_count,
+        deferred,
+        rejected
+    );
+    Ok(std::iter::once(head)
+        .chain(lines)
+        .collect::<Vec<_>>()
+        .join("\n"))
+}
+
+/// Safe entrypoint compatible with legacy callers: NEVER silently mutates active memories;
+/// converts LLM-proposed changes into bounded `pending` owner review proposals.
+pub fn apply_answer(
+    conn: &Connection,
+    bot: &TerminalBotRow,
+    output: &str,
+) -> Result<String, String> {
+    propose_answer(conn, bot, None, output)
+}
+
+// --- owner review API for tidy proposals ------------------------------------------------
+
+fn require_bot(conn: &Connection, user_id: &str, bot_id: &str) -> Result<TerminalBotRow, BotError> {
+    get_bot(conn, user_id, bot_id)?
+        .filter(|b| b.archived_at.is_none())
+        .ok_or_else(|| BotError::NotFound("bot not found".into()))
+}
+
+fn find_proposal(
+    conn: &Connection,
+    bot_id: &str,
+    proposal_id: &str,
+) -> Result<TidyProposalRow, BotError> {
+    conn.query_row(
+        &format!(
+            "SELECT {PROPOSAL_COLUMNS} FROM bot_tidy_proposals WHERE id = ?1 AND bot_id = ?2"
+        ),
+        params![proposal_id, bot_id],
+        proposal_row,
+    )
+    .optional()?
+    .ok_or_else(|| BotError::NotFound("tidy proposal not found".into()))
+}
+
+/// List tidy proposals for a Bot. `status` filters to `pending`/`approved`/`rejected`, or
+/// defaults to `pending` when omitted (pass `"all"` for every status).
+pub fn list_proposals(
+    conn: &Connection,
+    user_id: &str,
+    actor: &Actor,
+    bot_id: &str,
+    status: Option<&str>,
+) -> Result<Vec<TidyProposalRow>, BotError> {
+    require_bot(conn, user_id, bot_id)?;
+    match actor {
+        Actor::Bot(id) if id != bot_id => {
+            return Err(BotError::Forbidden(
+                "a bot can only view its own tidy proposals".into(),
+            ));
+        }
+        Actor::System => return Err(BotError::Forbidden("not allowed".into())),
+        _ => {}
+    }
+    let status_param: Option<&str> = match status.map(str::trim).filter(|s| !s.is_empty()) {
+        None => Some("pending"),
+        Some("all") => None,
+        Some(s @ ("pending" | "approved" | "rejected")) => Some(s),
+        Some(other) => {
+            return Err(BotError::Invalid(format!(
+                "invalid tidy proposal status '{other}'"
+            )));
+        }
+    };
+    let mut stmt = conn.prepare(&format!(
+        "SELECT {PROPOSAL_COLUMNS} FROM bot_tidy_proposals
+         WHERE bot_id = ?1 AND (?2 IS NULL OR status = ?2)
+         ORDER BY is_contradiction DESC, created_at ASC, rowid ASC"
+    ))?;
+    let rows = stmt.query_map(params![bot_id, status_param], proposal_row)?;
+    Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+}
+
+/// Owner approves a pending tidy proposal: re-checks every source memory precondition
+/// (live, unprotected, verbatim text unchanged) and applies the non-destructive mutation
+/// atomically with marking the proposal `approved`.
+pub fn approve_proposal(
+    conn: &Connection,
+    user_id: &str,
+    actor: &Actor,
+    bot_id: &str,
+    proposal_id: &str,
+) -> Result<TidyProposalRow, BotError> {
+    let bot = require_bot(conn, user_id, bot_id)?;
+    if !matches!(actor, Actor::Owner) {
+        return Err(BotError::Forbidden(
+            "only the owner can approve a tidy proposal".into(),
+        ));
+    }
+    let proposal = find_proposal(conn, bot_id, proposal_id)?;
+    if proposal.status != "pending" {
+        return Err(BotError::Conflict(format!(
+            "tidy proposal is already {}",
+            proposal.status
+        )));
+    }
+    if proposal.source_memories.is_empty() {
+        return Err(BotError::Conflict(
+            "tidy proposal has no verbatim source memories".into(),
+        ));
+    }
+
+    let now = now_ms();
+    let tx = conn.unchecked_transaction()?;
+
+    // Re-load live memories inside transaction and verify preconditions strictly.
+    let live: HashMap<String, MemoryRow> = memories_of(&tx, bot_id, false, None)?
+        .into_iter()
+        .map(|m| (m.id.clone(), m))
+        .collect();
+    for snap in &proposal.source_memories {
+        let Some(cur) = live.get(&snap.id) else {
+            return Err(BotError::Conflict(format!(
+                "source memory {} is no longer active",
+                snap.id
+            )));
+        };
+        if cur.pinned || cur.source == "owner" {
+            return Err(BotError::Conflict(format!(
+                "source memory {} is now protected (owner/pinned)",
+                snap.id
+            )));
+        }
+        if cur.text != snap.text || cur.scope_key != snap.scope_key {
+            return Err(BotError::Conflict(format!(
+                "source memory {} changed since the proposal was generated",
+                snap.id
+            )));
+        }
+    }
+
+    match proposal.op_kind.as_str() {
+        "merge" => {
+            if proposal.source_memories.len() < 2 {
+                return Err(BotError::Conflict(
+                    "merge proposal requires at least two source memories".into(),
+                ));
+            }
+            let topic = proposal
+                .proposed_topic
+                .as_deref()
+                .ok_or_else(|| BotError::Conflict("merge proposal missing topic".into()))?;
+            let text = proposal
+                .proposed_text
+                .as_deref()
+                .ok_or_else(|| BotError::Conflict("merge proposal missing text".into()))?;
+            let target_scope = proposal.source_memories[0].scope_key.as_deref();
+            if proposal
+                .source_memories
+                .iter()
+                .any(|s| s.scope_key.as_deref() != target_scope)
+            {
+                return Err(BotError::Conflict(
+                    "merge proposal spans multiple scopes".into(),
+                ));
+            }
+            let new_id = uuid::Uuid::new_v4().to_string();
+            tx.execute(
+                "INSERT INTO bot_memories
+                    (id, user_id, bot_id, topic, text, created_at, updated_at, scope_key, source)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6, ?7, 'tidy')",
+                params![new_id, bot.user_id, bot.id, topic, text, now, target_scope],
+            )?;
+            bot_memory_search::index_memory(&tx, &new_id, topic, text)?;
+            for snap in &proposal.source_memories {
+                tx.execute(
+                    "UPDATE bot_memories SET forgotten_at = ?1, superseded_by = ?2 WHERE id = ?3",
+                    params![now, new_id, snap.id],
+                )?;
+                bot_memory_search::remove_memory_index(&tx, &snap.id)?;
+            }
+        }
+        "rewrite" => {
+            let snap = &proposal.source_memories[0];
+            let orig = &live[&snap.id];
+            let text = proposal
+                .proposed_text
+                .as_deref()
+                .ok_or_else(|| BotError::Conflict("rewrite proposal missing text".into()))?;
             let new_id = uuid::Uuid::new_v4().to_string();
             tx.execute(
                 "INSERT INTO bot_memories
@@ -274,39 +776,81 @@ fn apply_op(
                     orig.kind,
                     orig.valid_until,
                 ],
-            )
-            .map_err(|e| e.to_string())?;
-            bot_memory_search::index_memory(tx, &new_id, &orig.topic, &text).map_err(|e| e.to_string())?;
+            )?;
+            bot_memory_search::index_memory(&tx, &new_id, &orig.topic, text)?;
             tx.execute(
                 "UPDATE bot_memories SET forgotten_at = ?1, superseded_by = ?2 WHERE id = ?3",
-                params![now, new_id, id],
-            )
-            .map_err(|e| e.to_string())?;
-            bot_memory_search::remove_memory_index(tx, id).map_err(|e| e.to_string())?;
-            touched.insert(id.to_string());
-            Ok((Applied::Rewrite(orig.topic.clone()), orig.scope_key.clone()))
+                params![now, new_id, orig.id],
+            )?;
+            bot_memory_search::remove_memory_index(&tx, &orig.id)?;
         }
-        Some("forget") => {
-            let id = str_field(op, "id").ok_or("forget 需要 id")?;
-            check(id, touched)?;
-            let orig = &known[id];
-            tx.execute("UPDATE bot_memories SET forgotten_at = ?1 WHERE id = ?2", params![now, id])
-                .map_err(|e| e.to_string())?;
-            bot_memory_search::remove_memory_index(tx, id).map_err(|e| e.to_string())?;
-            touched.insert(id.to_string());
-            Ok((Applied::Forget(orig.topic.clone()), orig.scope_key.clone()))
+        "forget" => {
+            let snap = &proposal.source_memories[0];
+            tx.execute(
+                "UPDATE bot_memories SET forgotten_at = ?1 WHERE id = ?2",
+                params![now, snap.id],
+            )?;
+            bot_memory_search::remove_memory_index(&tx, &snap.id)?;
         }
-        Some(other) => Err(format!("未知的操作 {other}")),
-        None => Err("缺少 op 字段".into()),
+        other => {
+            return Err(BotError::Conflict(format!("unknown tidy op '{other}'")));
+        }
     }
+
+    match proposal.scope_key.as_deref() {
+        Some(sk) => bump_scope_silent(&tx, bot_id, sk)?,
+        None => bump_bot_silent(&tx, bot_id)?,
+    }
+    let changed = tx.execute(
+        "UPDATE bot_tidy_proposals SET status = 'approved', decided_at = ?1
+         WHERE id = ?2 AND bot_id = ?3 AND status = 'pending'",
+        params![now, proposal_id, bot_id],
+    )?;
+    if changed == 0 {
+        return Err(BotError::Conflict("tidy proposal is no longer pending".into()));
+    }
+    tx.commit()?;
+    find_proposal(conn, bot_id, proposal_id)
+}
+
+/// Owner rejects a pending tidy proposal; active memories remain untouched.
+pub fn reject_proposal(
+    conn: &Connection,
+    user_id: &str,
+    actor: &Actor,
+    bot_id: &str,
+    proposal_id: &str,
+) -> Result<TidyProposalRow, BotError> {
+    require_bot(conn, user_id, bot_id)?;
+    if !matches!(actor, Actor::Owner) {
+        return Err(BotError::Forbidden(
+            "only the owner can reject a tidy proposal".into(),
+        ));
+    }
+    let changed = conn.execute(
+        "UPDATE bot_tidy_proposals SET status = 'rejected', decided_at = ?1
+         WHERE id = ?2 AND bot_id = ?3 AND status = 'pending'",
+        params![now_ms(), proposal_id, bot_id],
+    )?;
+    if changed == 0 {
+        find_proposal(conn, bot_id, proposal_id)?;
+        return Err(BotError::Conflict(
+            "only a pending tidy proposal can be rejected".into(),
+        ));
+    }
+    find_proposal(conn, bot_id, proposal_id)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::db::bot_dossier::{add_memory, forget_memory, list_memories, restore_memory};
+    use crate::db::bot_dossier::{
+        add_memory, add_memory_v2, bind_session_scope, build_dossier_for_terminal, create_scope,
+        forget_memory, list_memories, notice_status, restore_memory, update_memory,
+        AddMemoryOptions,
+    };
     use crate::db::terminal_bots::tests::{add_terminal, test_conn};
-    use crate::db::terminal_bots::{adopt_terminal, get_bot, Actor, AdoptRequest};
+    use crate::db::terminal_bots::{adopt_terminal, attach_session, get_bot, Actor, AdoptRequest};
 
     fn setup() -> (Connection, TerminalBotRow) {
         let conn = test_conn();
@@ -314,14 +858,23 @@ mod tests {
         let bot = adopt_terminal(
             &conn,
             "u1",
-            &AdoptRequest { terminal_id: "t1", name: "Probe", role: None, handle: None, space_id: None, is_manager: false },
+            &AdoptRequest {
+                terminal_id: "t1",
+                name: "Probe",
+                role: None,
+                handle: None,
+                space_id: None,
+                is_manager: false,
+            },
         )
         .unwrap();
         (conn, bot)
     }
 
     fn mem(conn: &Connection, bot: &TerminalBotRow, topic: &str, text: &str) -> String {
-        add_memory(conn, "u1", &Actor::Bot(bot.id.clone()), &bot.id, topic, text).unwrap().id
+        add_memory(conn, "u1", &Actor::Bot(bot.id.clone()), &bot.id, topic, text)
+            .unwrap()
+            .id
     }
 
     fn live(conn: &Connection, bot: &TerminalBotRow) -> Vec<MemoryRow> {
@@ -333,371 +886,190 @@ mod tests {
     }
 
     #[test]
-    fn the_prompt_lists_live_memories_as_json_lines_and_skips_forgotten_ones() {
+    fn deterministic_expiry_forgets_only_past_valid_until_without_llm() {
         let (conn, bot) = setup();
-        assert_eq!(tidy_prompt(&conn, &bot).unwrap(), None, "no memory, nothing to tidy");
-        let a = mem(&conn, &bot, "deploy", "use\nthe NAS");
-        let b = mem(&conn, &bot, "style", "tabs");
-        forget_memory(&conn, "u1", &Actor::Owner, &bot.id, &b).unwrap();
-        let prompt = tidy_prompt(&conn, &bot).unwrap().unwrap();
-        assert!(prompt.contains(TIDY_MARKER) && prompt.contains("{\"ops\":[]}"));
-        assert!(prompt.contains(&format!("\"id\":\"{a}\"")) && prompt.contains("use\\nthe NAS"));
-        assert!(!prompt.contains(&b));
-    }
+        let now = 10_000_000;
+        let expired = add_memory_v2(
+            &conn,
+            "u1",
+            &Actor::Bot(bot.id.clone()),
+            &bot.id,
+            None,
+            "ooo",
+            "On leave until Nov 14",
+            &AddMemoryOptions {
+                valid_until: Some(now - 1),
+                ..Default::default()
+            },
+        )
+        .unwrap()
+        .id;
+        let active_bounded = add_memory_v2(
+            &conn,
+            "u1",
+            &Actor::Bot(bot.id.clone()),
+            &bot.id,
+            None,
+            "ooo",
+            "Future maintenance window",
+            &AddMemoryOptions {
+                valid_until: Some(now + 60_000),
+                ..Default::default()
+            },
+        )
+        .unwrap()
+        .id;
+        let timeless = mem(&conn, &bot, "policy", "Never restart payments");
 
-    #[test]
-    fn merge_creates_one_memory_and_forgets_the_sources() {
-        let (conn, bot) = setup();
-        let a = mem(&conn, &bot, "deploy", "use the NAS");
-        let b = mem(&conn, &bot, "deploy", "the NAS is nas.chareice.site");
-        let keep = mem(&conn, &bot, "style", "tabs");
-        let before = version(&conn, &bot);
-        let answer = format!(
-            "Here you go:\n```json\n{{\"ops\":[{{\"op\":\"merge\",\"ids\":[\"{a}\",\"{b}\"],\"topic\":\"deploy\",\"text\":\"deploy to the NAS (nas.chareice.site)\"}}]}}\n```"
-        );
-        let summary = apply_answer(&conn, &bot, &answer).unwrap();
-        assert!(summary.contains("合并 1 · 改写 0 · 遗忘 0 · 拒绝 0") && summary.contains("✓ 合并 2 条 → 「deploy」"), "{summary}");
-        let now = live(&conn, &bot);
-        assert_eq!(now.len(), 2);
-        assert!(now.iter().any(|m| m.id == keep));
-        assert!(now.iter().any(|m| m.text == "deploy to the NAS (nas.chareice.site)"));
-        assert_eq!(version(&conn, &bot), before + 1, "one bump for the whole run");
-        // The sources are only soft-forgotten: the owner can bring one back.
-        let restored = restore_memory(&conn, "u1", &Actor::Owner, &bot.id, &a).unwrap();
+        conn.execute("DELETE FROM bot_dossier_notices WHERE bot_id = ?1", params![bot.id])
+            .unwrap();
+        let ver_before = version(&conn, &bot);
+
+        let report = expire_due_memories(&conn, &bot.id, now).unwrap();
+        assert_eq!(report.expired_count, 1);
+        assert_eq!(report.expired_ids, vec![expired.clone()]);
+        assert!(version(&conn, &bot) > ver_before);
+        assert!(notice_status(&conn, &bot.id).unwrap().is_empty());
+
+        let remaining: Vec<String> = live(&conn, &bot).into_iter().map(|m| m.id).collect();
+        assert_eq!(remaining.len(), 2);
+        assert!(remaining.contains(&active_bounded));
+        assert!(remaining.contains(&timeless));
+        assert!(!remaining.contains(&expired));
+
+        // Still soft-forgotten so owner can undo if needed.
+        let restored = restore_memory(&conn, "u1", &Actor::Owner, &bot.id, &expired).unwrap();
         assert!(restored.forgotten_at.is_none());
     }
 
     #[test]
-    fn rewrite_and_forget_apply_and_stay_undoable() {
+    fn the_prompt_lists_live_unexpired_memories_and_skips_forgotten_and_expired_ones() {
         let (conn, bot) = setup();
-        let a = mem(&conn, &bot, "deploy", "old wording");
-        let b = mem(&conn, &bot, "style", "obsolete");
-        let answer = format!(
-            "{{\"ops\":[{{\"op\":\"rewrite\",\"id\":\"{a}\",\"text\":\"new wording\"}},{{\"op\":\"forget\",\"id\":\"{b}\"}}]}}"
-        );
-        let summary = apply_answer(&conn, &bot, &answer).unwrap();
-        assert!(summary.contains("合并 0 · 改写 1 · 遗忘 1 · 拒绝 0") && summary.contains("✓ 改写「deploy」") && summary.contains("✓ 遗忘「style」"), "{summary}");
-        let now = live(&conn, &bot);
-        assert_eq!(now.len(), 1);
-        assert_ne!(now[0].id, a, "rewrite creates a new memory row instead of mutating in place");
-        assert_eq!((now[0].topic.as_str(), now[0].text.as_str(), now[0].source.as_str()), ("deploy", "new wording", "tidy"));
-        assert!(!now[0].pinned);
-
-        // Original rewritten row is soft-forgotten with superseded_by pointing to the new row,
-        // and restoring it recovers the original text verbatim.
-        let all = list_memories(&conn, "u1", &Actor::Owner, &bot.id, true, None).unwrap();
-        let orig = all.iter().find(|m| m.id == a).unwrap();
-        assert!(orig.forgotten_at.is_some());
-        assert_eq!(orig.superseded_by.as_deref(), Some(now[0].id.as_str()));
-        assert_eq!(orig.text, "old wording");
-
-        let restored_a = restore_memory(&conn, "u1", &Actor::Owner, &bot.id, &a).unwrap();
-        assert!(restored_a.forgotten_at.is_none());
-        assert_eq!(restored_a.text, "old wording");
-        assert!(restore_memory(&conn, "u1", &Actor::Owner, &bot.id, &b).unwrap().forgotten_at.is_none());
-    }
-
-    #[test]
-    fn unknown_forgotten_and_reused_ids_are_rejected_but_the_rest_applies() {
-        let (conn, bot) = setup();
-        let a = mem(&conn, &bot, "a", "alpha");
-        let gone = mem(&conn, &bot, "gone", "was forgotten");
-        let c = mem(&conn, &bot, "c", "gamma");
-        forget_memory(&conn, "u1", &Actor::Owner, &bot.id, &gone).unwrap();
-        let answer = format!(
-            "{{\"ops\":[\
-              {{\"op\":\"forget\",\"id\":\"nope\"}},\
-              {{\"op\":\"rewrite\",\"id\":\"{gone}\",\"text\":\"x\"}},\
-              {{\"op\":\"merge\",\"ids\":[\"{a}\",\"nope\"],\"topic\":\"t\",\"text\":\"x\"}},\
-              {{\"op\":\"merge\",\"ids\":[\"{a}\"],\"topic\":\"t\",\"text\":\"x\"}},\
-              {{\"op\":\"forget\",\"id\":\"{a}\"}},\
-              {{\"op\":\"rewrite\",\"id\":\"{a}\",\"text\":\"after forget\"}},\
-              {{\"op\":\"explode\"}},\
-              {{\"op\":\"rewrite\",\"id\":\"{c}\",\"text\":\"\"}},\
-              {{\"op\":\"rewrite\",\"id\":\"{c}\",\"text\":\"gamma two\"}}\
-            ]}}"
-        );
-        let summary = apply_answer(&conn, &bot, &answer).unwrap();
-        assert!(summary.contains("合并 0 · 改写 1 · 遗忘 1 · 拒绝 7"), "{summary}");
-        assert!(summary.contains("未知的记忆 id nope") && summary.contains("已被前面的操作改动") && summary.contains("未知的操作 explode"), "{summary}");
-        let now = live(&conn, &bot);
-        assert_eq!(now.len(), 1);
-        assert_ne!(now[0].id, c);
-        assert_eq!((now[0].topic.as_str(), now[0].text.as_str(), now[0].source.as_str()), ("c", "gamma two", "tidy"));
-    }
-
-    #[test]
-    fn another_bots_memory_is_unknown_to_this_run() {
-        let (conn, bot) = setup();
-        add_terminal(&conn, "t2", "m1");
-        let other = adopt_terminal(
+        let now = 10_000_000;
+        assert_eq!(tidy_prompt_at(&conn, &bot, now).unwrap(), None);
+        let a = mem(&conn, &bot, "deploy", "use\nthe build server");
+        let b = mem(&conn, &bot, "style", "tabs");
+        let expired = add_memory_v2(
             &conn,
             "u1",
-            &AdoptRequest { terminal_id: "t2", name: "Other", role: None, handle: None, space_id: None, is_manager: false },
+            &Actor::Bot(bot.id.clone()),
+            &bot.id,
+            None,
+            "temp",
+            "expired note",
+            &AddMemoryOptions {
+                valid_until: Some(now - 500),
+                ..Default::default()
+            },
         )
-        .unwrap();
-        let theirs = mem(&conn, &other, "secret", "not yours");
-        mem(&conn, &bot, "mine", "mine");
-        let summary = apply_answer(&conn, &bot, &format!("{{\"ops\":[{{\"op\":\"forget\",\"id\":\"{theirs}\"}}]}}")).unwrap();
-        assert!(summary.contains("拒绝 1") && summary.contains("未知的记忆 id"), "{summary}");
-        assert_eq!(live(&conn, &other).len(), 1);
+        .unwrap()
+        .id;
+        forget_memory(&conn, "u1", &Actor::Owner, &bot.id, &b).unwrap();
+        let prompt = tidy_prompt_at(&conn, &bot, now).unwrap().unwrap();
+        assert!(prompt.contains(TIDY_MARKER) && prompt.contains("{\"ops\":[]}"));
+        assert!(prompt.contains(&format!("\"id\":\"{a}\"")) && prompt.contains("use\\nthe build server"));
+        assert!(!prompt.contains(&b));
+        assert!(!prompt.contains(&expired));
     }
 
     #[test]
-    fn malformed_answers_fail_without_changes() {
+    fn propose_answer_never_silently_mutates_active_memories_and_preserves_verbatim_sources() {
         let (conn, bot) = setup();
-        mem(&conn, &bot, "a", "alpha");
+        let a = mem(&conn, &bot, "payments", "Never restart payments on weekdays");
+        let b = mem(&conn, &bot, "payments", "May restart payments on Sunday only");
         let before = version(&conn, &bot);
-        for bad in ["", "no json here", "{\"ops\": [", "{\"not_ops\": []}", "{\"ops\": \"forget everything\"}", "[1,2,3]"] {
-            let error = apply_answer(&conn, &bot, bad).unwrap_err();
-            assert!(error.contains("ops"), "{bad}: {error}");
+
+        // Even if the model drops modal qualifiers ("may" + "only" -> mandatory), active memories
+        // stay untouched until the owner reviews the proposal with verbatim dated sources!
+        let answer = format!(
+            "```json\n{{\"ops\":[{{\"op\":\"merge\",\"ids\":[\"{a}\",\"{b}\"],\"topic\":\"payments\",\"text\":\"Restart payments on Sunday\",\"contradiction\":true,\"reason\":\"两条付款重启规则存在矛盾\"}}]}}\n```"
+        );
+        let summary = apply_answer(&conn, &bot, &answer).unwrap();
+        assert!(summary.contains("待审核 1 条（矛盾优先 1 条"), "{summary}");
+
+        // Zero silent changes to active memories or dossier version!
+        let active = live(&conn, &bot);
+        assert_eq!(active.len(), 2);
+        assert_eq!(version(&conn, &bot), before);
+
+        let proposals =
+            list_proposals(&conn, "u1", &Actor::Owner, &bot.id, Some("pending")).unwrap();
+        assert_eq!(proposals.len(), 1);
+        let p = &proposals[0];
+        assert_eq!(p.op_kind, "merge");
+        assert!(p.is_contradiction);
+        assert_eq!(p.proposed_text.as_deref(), Some("Restart payments on Sunday"));
+        assert_eq!(p.source_memories.len(), 2);
+        assert_eq!(p.source_memories[0].text, "Never restart payments on weekdays");
+        assert!(p.source_memories[0].created_at > 0);
+        assert_eq!(p.source_memories[1].text, "May restart payments on Sunday only");
+        assert!(p.source_memories[1].created_at > 0);
+
+        // Bot cannot approve or reject its own tidy proposal.
+        assert!(matches!(
+            approve_proposal(&conn, "u1", &Actor::Bot(bot.id.clone()), &bot.id, &p.id),
+            Err(BotError::Forbidden(_))
+        ));
+        assert!(matches!(
+            reject_proposal(&conn, "u1", &Actor::Bot(bot.id.clone()), &bot.id, &p.id),
+            Err(BotError::Forbidden(_))
+        ));
+
+        // Owner spots modal drift and rejects -> active memories remain untouched.
+        let rejected = reject_proposal(&conn, "u1", &Actor::Owner, &bot.id, &p.id).unwrap();
+        assert_eq!(rejected.status, "rejected");
+        assert_eq!(live(&conn, &bot).len(), 2);
+        assert_eq!(version(&conn, &bot), before);
+    }
+
+    #[test]
+    fn proposals_are_bounded_to_five_with_contradictions_prioritized_first() {
+        let (conn, bot) = setup();
+        let mut ids = Vec::new();
+        for i in 0..8 {
+            ids.push(mem(&conn, &bot, &format!("t{i}"), &format!("memory text {i}")));
         }
-        assert_eq!(live(&conn, &bot).len(), 1);
-        assert_eq!(version(&conn, &bot), before);
-    }
+        // Send 7 valid ops: 5 normal rewrites first, then 2 contradiction rewrites at the end.
+        // Contradictions MUST be prioritized into the top 5!
+        let ops = serde_json::json!({
+            "ops": [
+                { "op": "rewrite", "id": ids[0], "text": "clean 0", "reason": "minor cleanup" },
+                { "op": "rewrite", "id": ids[1], "text": "clean 1", "reason": "minor cleanup" },
+                { "op": "rewrite", "id": ids[2], "text": "clean 2", "reason": "minor cleanup" },
+                { "op": "rewrite", "id": ids[3], "text": "clean 3", "reason": "minor cleanup" },
+                { "op": "rewrite", "id": ids[4], "text": "clean 4", "reason": "minor cleanup" },
+                { "op": "rewrite", "id": ids[5], "text": "resolve conflict 5", "contradiction": true, "reason": "规则矛盾" },
+                { "op": "rewrite", "id": ids[6], "text": "resolve conflict 6", "reason": "Direct conflict with policy" }
+            ]
+        })
+        .to_string();
 
-    #[test]
-    fn the_first_object_with_ops_wins_over_earlier_braces() {
-        let (conn, bot) = setup();
-        let a = mem(&conn, &bot, "a", "alpha");
-        let answer = format!("Note {{this}} first. {{\"ops\":[{{\"op\":\"forget\",\"id\":\"{a}\"}}]}} {{\"ops\":[]}}");
-        let summary = apply_answer(&conn, &bot, &answer).unwrap();
-        assert!(summary.contains("遗忘 1"), "{summary}");
-        assert!(live(&conn, &bot).is_empty());
-    }
-
-    #[test]
-    fn an_empty_ops_list_changes_nothing_and_does_not_bump_the_version() {
-        let (conn, bot) = setup();
-        mem(&conn, &bot, "a", "alpha");
-        let before = version(&conn, &bot);
-        let summary = apply_answer(&conn, &bot, "{\"ops\":[]}").unwrap();
-        assert_eq!(summary, "整理完成：没有需要改动的记忆");
-        assert_eq!(version(&conn, &bot), before);
-    }
-
-    #[test]
-    fn written_text_is_redacted_and_validated_like_any_memory() {
-        let (conn, bot) = setup();
-        let a = mem(&conn, &bot, "a", "alpha");
-        let b = mem(&conn, &bot, "b", "beta");
-        let long = "z".repeat(MAX_MEMORY_TEXT + 1);
-        let answer = format!(
-            "{{\"ops\":[\
-              {{\"op\":\"rewrite\",\"id\":\"{a}\",\"text\":\"key sk-ant-api03-abcdefghijklmnopqrstuvwxyz0123456789 here\"}},\
-              {{\"op\":\"rewrite\",\"id\":\"{b}\",\"text\":\"{long}\"}}\
-            ]}}"
-        );
-        let summary = apply_answer(&conn, &bot, &answer).unwrap();
-        assert!(summary.contains("改写 1") && summary.contains("拒绝 1"), "{summary}");
-        let rewritten = live(&conn, &bot).into_iter().find(|m| m.topic == "a").unwrap();
-        assert_ne!(rewritten.id, a);
-        assert_eq!(rewritten.source, "tidy");
-        assert!(!rewritten.text.contains("abcdefghijklmnopqrstuvwxyz0123456789"), "{}", rewritten.text);
-        assert_eq!(live(&conn, &bot).into_iter().find(|m| m.id == b).unwrap().text, "beta");
-    }
-
-    #[test]
-    fn tidy_partitions_by_scope_and_rejects_cross_scope_merges() {
-        use crate::db::bot_dossier::{
-            add_memory_v2, bind_session_scope, build_dossier_for_terminal, create_scope,
-            AddMemoryOptions,
-        };
-        use crate::db::terminal_bots::attach_session;
-
-        let (conn, bot) = setup();
-        add_terminal(&conn, "t-alex", "m1");
-        add_terminal(&conn, "t-danny", "m1");
-        attach_session(&conn, "u1", &bot.id, "t-alex", None).unwrap();
-        attach_session(&conn, "u1", &bot.id, "t-danny", None).unwrap();
-        create_scope(&conn, "u1", &Actor::Owner, &bot.id, "Alex", &[]).unwrap();
-        create_scope(&conn, "u1", &Actor::Owner, &bot.id, "Danny", &[]).unwrap();
-        bind_session_scope(&conn, "u1", &Actor::Owner, &bot.id, None, "t-alex", Some("c:alex"), None).unwrap();
-        bind_session_scope(&conn, "u1", &Actor::Owner, &bot.id, None, "t-danny", Some("c:danny"), None).unwrap();
-
-        let bot_actor = Actor::Bot(bot.id.clone());
-        let g1 = mem(&conn, &bot, "policy", "standard FOB terms");
-        let a1 = add_memory_v2(
-            &conn,
-            "u1",
-            &bot_actor,
-            &bot.id,
-            None,
-            "quote",
-            "Alex quote 10 USD",
-            &AddMemoryOptions { scope_key: Some("c:alex"), ..Default::default() },
-        )
-        .unwrap()
-        .id;
-        let a2 = add_memory_v2(
-            &conn,
-            "u1",
-            &bot_actor,
-            &bot.id,
-            None,
-            "quote",
-            "Alex quote includes 13% VAT",
-            &AddMemoryOptions { scope_key: Some("c:alex"), ..Default::default() },
-        )
-        .unwrap()
-        .id;
-        let d1 = add_memory_v2(
-            &conn,
-            "u1",
-            &bot_actor,
-            &bot.id,
-            None,
-            "quote",
-            "Danny prefers sea freight",
-            &AddMemoryOptions { scope_key: Some("c:danny"), ..Default::default() },
-        )
-        .unwrap()
-        .id;
-
-        // Prompt partitions clearly by scope and warns against cross-scope merge.
-        let prompt = tidy_prompt(&conn, &bot).unwrap().unwrap();
-        assert!(prompt.contains("### 作用域：global"), "{prompt}");
-        assert!(prompt.contains("### 作用域：c:alex"), "{prompt}");
-        assert!(prompt.contains("### 作用域：c:danny"), "{prompt}");
-        assert!(prompt.contains("严禁跨作用域合并"), "{prompt}");
-
-        let alex_ver_before = build_dossier_for_terminal(&conn, &bot, Some("t-alex")).unwrap().version;
-        let danny_ver_before = build_dossier_for_terminal(&conn, &bot, Some("t-danny")).unwrap().version;
-        let global_ver_before = version(&conn, &bot);
-
-        // Attempt 2 cross-scope merges (alex+danny, alex+global) and 1 valid same-scope merge (alex+alex).
-        let answer = format!(
-            "{{\"ops\":[\
-              {{\"op\":\"merge\",\"ids\":[\"{a1}\",\"{d1}\"],\"topic\":\"bad\",\"text\":\"leaked\"}},\
-              {{\"op\":\"merge\",\"ids\":[\"{a1}\",\"{g1}\"],\"topic\":\"bad2\",\"text\":\"leaked2\"}},\
-              {{\"op\":\"merge\",\"ids\":[\"{a1}\",\"{a2}\"],\"topic\":\"quote\",\"text\":\"Alex quote 10 USD incl 13% VAT\"}}\
-            ]}}"
-        );
-        let summary = apply_answer(&conn, &bot, &answer).unwrap();
-        assert!(summary.contains("合并 1 · 改写 0 · 遗忘 0 · 拒绝 2"), "{summary}");
-        assert!(summary.contains("禁止跨作用域合并"), "{summary}");
-
-        let now = live(&conn, &bot);
-        assert_eq!(now.len(), 3, "global g1 + danny d1 + merged alex");
-        let merged = now.iter().find(|m| m.text == "Alex quote 10 USD incl 13% VAT").unwrap();
-        assert_eq!(merged.scope_key.as_deref(), Some("c:alex"));
-        assert_eq!(merged.source, "tidy");
-
-        // Only Alex's effective version bumped; Danny and global stayed untouched!
-        assert!(build_dossier_for_terminal(&conn, &bot, Some("t-alex")).unwrap().version > alex_ver_before);
-        assert_eq!(build_dossier_for_terminal(&conn, &bot, Some("t-danny")).unwrap().version, danny_ver_before);
-        assert_eq!(version(&conn, &bot), global_ver_before);
-    }
-
-    #[test]
-    fn tidy_bumps_versions_silently_without_queuing_dossier_notices() {
-        use crate::db::bot_dossier::{
-            add_memory_v2, bind_session_scope, create_scope, notice_status, AddMemoryOptions,
-        };
-        use crate::db::terminal_bots::attach_session;
-
-        let (conn, bot) = setup();
-        add_terminal(&conn, "t-alex", "m1");
-        attach_session(&conn, "u1", &bot.id, "t-alex", None).unwrap();
-        create_scope(&conn, "u1", &Actor::Owner, &bot.id, "Alex", &[]).unwrap();
-        bind_session_scope(&conn, "u1", &Actor::Owner, &bot.id, None, "t-alex", Some("c:alex"), None)
-            .unwrap();
-
-        let g1 = mem(&conn, &bot, "policy", "old global policy");
-        let a1 = add_memory_v2(
-            &conn,
-            "u1",
-            &Actor::Bot(bot.id.clone()),
-            &bot.id,
-            None,
-            "quote",
-            "old alex quote",
-            &AddMemoryOptions { scope_key: Some("c:alex"), ..Default::default() },
-        )
-        .unwrap()
-        .id;
-
-        // Clear any notices queued by adoption / manual owner edits above.
-        conn.execute("DELETE FROM bot_dossier_notices WHERE bot_id = ?1", params![bot.id]).unwrap();
-        assert!(notice_status(&conn, &bot.id).unwrap().is_empty());
-
-        let global_before = version(&conn, &bot);
-        let answer = format!(
-            "{{\"ops\":[\
-              {{\"op\":\"rewrite\",\"id\":\"{g1}\",\"text\":\"new global policy\"}},\
-              {{\"op\":\"rewrite\",\"id\":\"{a1}\",\"text\":\"new alex quote\"}}\
-            ]}}"
-        );
-        apply_answer(&conn, &bot, &answer).unwrap();
-
-        assert!(version(&conn, &bot) > global_before, "global version bumped");
+        let summary = apply_answer(&conn, &bot, &ops).unwrap();
         assert!(
-            notice_status(&conn, &bot.id).unwrap().is_empty(),
-            "background tidy must NEVER queue terminal dossier notices"
+            summary.contains("待审核 5 条（矛盾优先 2 条 · 延后 2 条 · 拒绝 0 条）"),
+            "{summary}"
         );
+
+        let proposals =
+            list_proposals(&conn, "u1", &Actor::Owner, &bot.id, Some("pending")).unwrap();
+        assert_eq!(proposals.len(), MAX_TIDY_PROPOSALS_PER_RUN);
+        assert!(proposals[0].is_contradiction);
+        assert!(proposals[1].is_contradiction);
+        assert_eq!(proposals[0].source_memories[0].id, ids[5]);
+        assert_eq!(proposals[1].source_memories[0].id, ids[6]);
+        assert!(!proposals[2].is_contradiction);
+
+        // Active memories are still completely untouched.
+        assert_eq!(live(&conn, &bot).len(), 8);
     }
 
     #[test]
-    fn owner_and_pinned_memories_are_skipped_by_prompt_and_rejected_by_apply_op() {
-        use crate::db::bot_dossier::{add_memory_v2, AddMemoryOptions};
-
-        let (conn, bot) = setup();
-        let owner_id = add_memory(&conn, "u1", &Actor::Owner, &bot.id, "rule", "never delete prod").unwrap().id;
-        let pinned_bot_id = add_memory_v2(
-            &conn,
-            "u1",
-            &Actor::Bot(bot.id.clone()),
-            &bot.id,
-            None,
-            "pinned",
-            "important SLA",
-            &AddMemoryOptions { pinned: true, ..Default::default() },
-        )
-        .unwrap()
-        .id;
-
-        // When only owner/pinned memories exist, tidy_prompt returns None.
-        assert_eq!(tidy_prompt(&conn, &bot).unwrap(), None);
-
-        // Once an unprotected bot memory is added, ONLY that memory appears in tidy_prompt.
-        let normal_id = mem(&conn, &bot, "notes", "can be tidied");
-        let prompt = tidy_prompt(&conn, &bot).unwrap().unwrap();
-        assert!(prompt.contains(&normal_id), "{prompt}");
-        assert!(!prompt.contains(&owner_id), "owner memory must not be offered: {prompt}");
-        assert!(!prompt.contains(&pinned_bot_id), "pinned memory must not be offered: {prompt}");
-
-        // Even if the model hallucinates or guesses protected ids, merge/rewrite/forget are all rejected.
-        let answer = format!(
-            "{{\"ops\":[\
-              {{\"op\":\"rewrite\",\"id\":\"{owner_id}\",\"text\":\"tampered\"}},\
-              {{\"op\":\"forget\",\"id\":\"{owner_id}\"}},\
-              {{\"op\":\"merge\",\"ids\":[\"{owner_id}\",\"{normal_id}\"],\"topic\":\"x\",\"text\":\"merged\"}},\
-              {{\"op\":\"rewrite\",\"id\":\"{pinned_bot_id}\",\"text\":\"tampered pinned\"}},\
-              {{\"op\":\"forget\",\"id\":\"{pinned_bot_id}\"}},\
-              {{\"op\":\"merge\",\"ids\":[\"{pinned_bot_id}\",\"{normal_id}\"],\"topic\":\"x\",\"text\":\"merged2\"}}\
-            ]}}"
-        );
-        let summary = apply_answer(&conn, &bot, &answer).unwrap();
-        assert!(summary.contains("合并 0 · 改写 0 · 遗忘 0 · 拒绝 6"), "{summary}");
-        assert!(summary.contains("受保护禁止自动整理"), "{summary}");
-
-        // All three memories remain untouched and live.
-        let now = live(&conn, &bot);
-        assert_eq!(now.len(), 3);
-        assert_eq!(now.iter().find(|m| m.id == owner_id).unwrap().text, "never delete prod");
-        assert_eq!(now.iter().find(|m| m.id == owner_id).unwrap().source, "owner");
-        assert_eq!(now.iter().find(|m| m.id == pinned_bot_id).unwrap().text, "important SLA");
-        assert!(now.iter().find(|m| m.id == pinned_bot_id).unwrap().pinned);
-        assert_eq!(now.iter().find(|m| m.id == normal_id).unwrap().text, "can be tidied");
-    }
-
-    #[test]
-    fn rewrite_preserves_metadata_creates_tidy_source_and_allows_verbatim_restore() {
-        use crate::db::bot_dossier::{add_memory_v2, create_scope, AddMemoryOptions};
-
+    fn owner_approval_applies_merge_rewrite_forget_non_destructively_and_checks_preconditions() {
         let (conn, bot) = setup();
         create_scope(&conn, "u1", &Actor::Owner, &bot.id, "Acme", &[]).unwrap();
-        let orig_id = add_memory_v2(
+        let a = mem(&conn, &bot, "deploy", "use build server");
+        let b = mem(&conn, &bot, "deploy", "build server is build.example.internal");
+        let c = add_memory_v2(
             &conn,
             "u1",
             &Actor::Bot(bot.id.clone()),
@@ -715,33 +1087,180 @@ mod tests {
         )
         .unwrap()
         .id;
+        let d = mem(&conn, &bot, "style", "obsolete");
+        let stale_target = mem(&conn, &bot, "changed", "before edit");
 
         let answer = format!(
-            "{{\"ops\":[{{\"op\":\"rewrite\",\"id\":\"{orig_id}\",\"text\":\"concise wording\"}}]}}"
+            "{{\"ops\":[\
+              {{\"op\":\"merge\",\"ids\":[\"{a}\",\"{b}\"],\"topic\":\"deploy\",\"text\":\"deploy via build.example.internal\"}},\
+              {{\"op\":\"rewrite\",\"id\":\"{c}\",\"text\":\"concise wording\"}},\
+              {{\"op\":\"forget\",\"id\":\"{d}\"}},\
+              {{\"op\":\"rewrite\",\"id\":\"{stale_target}\",\"text\":\"new wording\"}}\
+            ]}}"
         );
-        let summary = apply_answer(&conn, &bot, &answer).unwrap();
-        assert!(summary.contains("改写 1 · 遗忘 0 · 拒绝 0"), "{summary}");
+        apply_answer(&conn, &bot, &answer).unwrap();
+        let proposals =
+            list_proposals(&conn, "u1", &Actor::Owner, &bot.id, Some("pending")).unwrap();
+        assert_eq!(proposals.len(), 4);
 
-        let live_rows = live(&conn, &bot);
-        assert_eq!(live_rows.len(), 1);
-        let new_row = &live_rows[0];
-        assert_ne!(new_row.id, orig_id);
-        assert_eq!(new_row.source, "tidy");
-        assert_eq!(new_row.scope_key.as_deref(), Some("c:acme"));
-        assert_eq!(new_row.topic, "pricing");
-        assert_eq!(new_row.kind, "decision");
-        assert_eq!(new_row.valid_until, Some(1_900_000_000_000));
-        assert!(!new_row.pinned);
-        assert_eq!(new_row.text, "concise wording");
+        // Approve merge, rewrite, forget.
+        let p_merge = proposals.iter().find(|p| p.op_kind == "merge").unwrap();
+        let p_rewrite = proposals
+            .iter()
+            .find(|p| p.op_kind == "rewrite" && p.source_memories[0].id == c)
+            .unwrap();
+        let p_forget = proposals.iter().find(|p| p.op_kind == "forget").unwrap();
+        let p_stale = proposals
+            .iter()
+            .find(|p| p.source_memories[0].id == stale_target)
+            .unwrap();
+
+        conn.execute("DELETE FROM bot_dossier_notices WHERE bot_id = ?1", params![bot.id])
+            .unwrap();
+
+        let approved_merge = approve_proposal(&conn, "u1", &Actor::Owner, &bot.id, &p_merge.id).unwrap();
+        assert_eq!(approved_merge.status, "approved");
+        // Double-approval is rejected cleanly.
+        assert!(matches!(
+            approve_proposal(&conn, "u1", &Actor::Owner, &bot.id, &p_merge.id),
+            Err(BotError::Conflict(_))
+        ));
+
+        approve_proposal(&conn, "u1", &Actor::Owner, &bot.id, &p_rewrite.id).unwrap();
+        approve_proposal(&conn, "u1", &Actor::Owner, &bot.id, &p_forget.id).unwrap();
+
+        // Precondition check: if source memory was edited after proposal creation, approval fails!
+        update_memory(
+            &conn,
+            "u1",
+            &Actor::Owner,
+            &bot.id,
+            &stale_target,
+            None,
+            Some("edited by owner"),
+        )
+        .unwrap();
+        assert!(matches!(
+            approve_proposal(&conn, "u1", &Actor::Owner, &bot.id, &p_stale.id),
+            Err(BotError::Conflict(msg)) if msg.contains("changed")
+        ));
+
+        // Verify non-destructive lineage & metadata preservation on rewrite.
+        let now_live = live(&conn, &bot);
+        let rewritten = now_live.iter().find(|m| m.topic == "pricing").unwrap();
+        assert_ne!(rewritten.id, c);
+        assert_eq!(rewritten.source, "tidy");
+        assert_eq!(rewritten.scope_key.as_deref(), Some("c:acme"));
+        assert_eq!(rewritten.kind, "decision");
+        assert_eq!(rewritten.valid_until, Some(1_900_000_000_000));
+        assert_eq!(rewritten.text, "concise wording");
 
         let all = list_memories(&conn, "u1", &Actor::Owner, &bot.id, true, None).unwrap();
-        let old_row = all.iter().find(|m| m.id == orig_id).unwrap();
-        assert!(old_row.forgotten_at.is_some());
-        assert_eq!(old_row.superseded_by.as_deref(), Some(new_row.id.as_str()));
-        assert_eq!(old_row.text, "original verbatim wording");
-
-        let restored = restore_memory(&conn, "u1", &Actor::Owner, &bot.id, &orig_id).unwrap();
+        let old_c = all.iter().find(|m| m.id == c).unwrap();
+        assert!(old_c.forgotten_at.is_some());
+        assert_eq!(old_c.superseded_by.as_deref(), Some(rewritten.id.as_str()));
+        assert_eq!(old_c.text, "original verbatim wording");
+        let restored = restore_memory(&conn, "u1", &Actor::Owner, &bot.id, &c).unwrap();
         assert!(restored.forgotten_at.is_none());
         assert_eq!(restored.text, "original verbatim wording");
+    }
+
+    #[test]
+    fn unknown_protected_cross_scope_and_reused_ids_are_rejected_while_valid_proposals_queue() {
+        let (conn, bot) = setup();
+        add_terminal(&conn, "t-alex", "m1");
+        add_terminal(&conn, "t-danny", "m1");
+        attach_session(&conn, "u1", &bot.id, "t-alex", None).unwrap();
+        attach_session(&conn, "u1", &bot.id, "t-danny", None).unwrap();
+        create_scope(&conn, "u1", &Actor::Owner, &bot.id, "Alex", &[]).unwrap();
+        create_scope(&conn, "u1", &Actor::Owner, &bot.id, "Danny", &[]).unwrap();
+        bind_session_scope(&conn, "u1", &Actor::Owner, &bot.id, None, "t-alex", Some("c:alex"), None).unwrap();
+        bind_session_scope(&conn, "u1", &Actor::Owner, &bot.id, None, "t-danny", Some("c:danny"), None).unwrap();
+
+        let owner_id = add_memory(&conn, "u1", &Actor::Owner, &bot.id, "rule", "never delete prod").unwrap().id;
+        let pinned_id = add_memory_v2(
+            &conn,
+            "u1",
+            &Actor::Bot(bot.id.clone()),
+            &bot.id,
+            None,
+            "pinned",
+            "important SLA",
+            &AddMemoryOptions { pinned: true, ..Default::default() },
+        )
+        .unwrap()
+        .id;
+        let a1 = add_memory_v2(
+            &conn,
+            "u1",
+            &Actor::Bot(bot.id.clone()),
+            &bot.id,
+            None,
+            "quote",
+            "Alex quote 10 USD",
+            &AddMemoryOptions { scope_key: Some("c:alex"), ..Default::default() },
+        )
+        .unwrap()
+        .id;
+        let d1 = add_memory_v2(
+            &conn,
+            "u1",
+            &Actor::Bot(bot.id.clone()),
+            &bot.id,
+            None,
+            "quote",
+            "Danny prefers sea freight",
+            &AddMemoryOptions { scope_key: Some("c:danny"), ..Default::default() },
+        )
+        .unwrap()
+        .id;
+
+        let alex_ver_before = build_dossier_for_terminal(&conn, &bot, Some("t-alex")).unwrap().version;
+        let danny_ver_before = build_dossier_for_terminal(&conn, &bot, Some("t-danny")).unwrap().version;
+
+        let answer = format!(
+            "{{\"ops\":[\
+              {{\"op\":\"forget\",\"id\":\"nope\"}},\
+              {{\"op\":\"rewrite\",\"id\":\"{owner_id}\",\"text\":\"tampered\"}},\
+              {{\"op\":\"forget\",\"id\":\"{pinned_id}\"}},\
+              {{\"op\":\"merge\",\"ids\":[\"{a1}\",\"{d1}\"],\"topic\":\"bad\",\"text\":\"leaked\"}},\
+              {{\"op\":\"rewrite\",\"id\":\"{a1}\",\"text\":\"key sk-ant-api03-abcdefghijklmnopqrstuvwxyz0123456789 here\"}},\
+              {{\"op\":\"forget\",\"id\":\"{a1}\"}}\
+            ]}}"
+        );
+        let summary = apply_answer(&conn, &bot, &answer).unwrap();
+        assert!(summary.contains("待审核 1 条") && summary.contains("拒绝 5 条"), "{summary}");
+        assert!(summary.contains("受保护禁止自动整理"), "{summary}");
+        assert!(summary.contains("禁止跨作用域合并"), "{summary}");
+        assert!(summary.contains("已被前面的操作改动"), "{summary}");
+
+        // Secret is redacted inside the pending proposal itself.
+        let proposals = list_proposals(&conn, "u1", &Actor::Owner, &bot.id, Some("pending")).unwrap();
+        assert_eq!(proposals.len(), 1);
+        assert!(
+            !proposals[0]
+                .proposed_text
+                .as_deref()
+                .unwrap()
+                .contains("abcdefghijklmnopqrstuvwxyz0123456789")
+        );
+
+        // Neither scope version changed until owner approves!
+        assert_eq!(build_dossier_for_terminal(&conn, &bot, Some("t-alex")).unwrap().version, alex_ver_before);
+        assert_eq!(build_dossier_for_terminal(&conn, &bot, Some("t-danny")).unwrap().version, danny_ver_before);
+    }
+
+    #[test]
+    fn malformed_and_empty_answers_change_nothing() {
+        let (conn, bot) = setup();
+        mem(&conn, &bot, "a", "alpha");
+        let before = version(&conn, &bot);
+        for bad in ["", "no json here", "{\"ops\": [", "{\"not_ops\": []}", "{\"ops\": \"forget\"}", "[1,2,3]"] {
+            let error = apply_answer(&conn, &bot, bad).unwrap_err();
+            assert!(error.contains("ops"), "{bad}: {error}");
+        }
+        assert_eq!(apply_answer(&conn, &bot, "{\"ops\":[]}").unwrap(), "整理完成：没有需要改动的记忆");
+        assert!(list_proposals(&conn, "u1", &Actor::Owner, &bot.id, Some("pending")).unwrap().is_empty());
+        assert_eq!(version(&conn, &bot), before);
     }
 }

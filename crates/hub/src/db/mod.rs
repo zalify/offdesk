@@ -348,6 +348,19 @@ pub fn init_db(conn: &Connection) -> rusqlite::Result<()> {
             PRIMARY KEY (user_id, session_id)
         );
 
+        CREATE TABLE IF NOT EXISTS session_decisions (
+            id TEXT PRIMARY KEY,
+            session_id TEXT NOT NULL,
+            decided TEXT NOT NULL,
+            why TEXT NOT NULL,
+            tried TEXT NOT NULL DEFAULT '',
+            source_seq INTEGER NOT NULL DEFAULT 0,
+            created_at TEXT NOT NULL
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_session_decisions_session_created
+            ON session_decisions(session_id, created_at);
+
         -- Agent runs: one coding agent process's life in one terminal
         -- (docs/plans/2026-10-14-agent-runs.md). terminal_id has no foreign key:
         -- a run outlives its terminal's row being marked destroyed.

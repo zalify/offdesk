@@ -154,7 +154,21 @@ pub async fn set(
     Ok(())
 }
 
+fn check_bot_reveal_guard(bot_session_id: Option<&str>) -> Result<(), CliError> {
+    if bot_session_id.map(str::trim).is_some_and(|s| !s.is_empty()) {
+        return Err(CliError::Usage(
+            "Security error: `offdesk vault reveal` is blocked inside Bot/Agent sessions \
+             ($OFFDESK_BOT_SESSION_ID is set). Bots may not dump raw Vault plaintext to stdout; \
+             use a credentialed action or ask the owner via `offdesk vault request`."
+                .to_string(),
+        ));
+    }
+    Ok(())
+}
+
 pub async fn reveal(client: &HubClient, id_or_prefix: &str, json: bool) -> Result<(), CliError> {
+    let bot_session_id = std::env::var("OFFDESK_BOT_SESSION_ID").ok();
+    check_bot_reveal_guard(bot_session_id.as_deref())?;
     let all = client.list_vault(None).await?;
     let target = resolve_prefix(id_or_prefix, &all, |s| s.id.as_str())?;
     let value = client.reveal_vault(&target.id).await?;
@@ -458,5 +472,24 @@ mod tests {
             build_vault_request_payload(&empty_name),
             Err(CliError::Usage(m)) if m.contains("empty")
         ));
+    }
+
+    #[test]
+    fn reveal_is_blocked_inside_bot_sessions_and_allowed_for_humans() {
+        // Normal human terminal (no OFFDESK_BOT_SESSION_ID or whitespace-only) is allowed.
+        assert!(check_bot_reveal_guard(None).is_ok());
+        assert!(check_bot_reveal_guard(Some("")).is_ok());
+        assert!(check_bot_reveal_guard(Some("   ")).is_ok());
+
+        // Inside a Bot/Agent session, raw plaintext reveal must be blocked with a clear security error.
+        let err = check_bot_reveal_guard(Some("sess-bot-123")).unwrap_err();
+        match err {
+            CliError::Usage(msg) => {
+                assert!(msg.contains("Security error"), "unexpected error: {msg}");
+                assert!(msg.contains("OFFDESK_BOT_SESSION_ID"), "unexpected error: {msg}");
+                assert!(msg.contains("plaintext"), "unexpected error: {msg}");
+            }
+            other => panic!("expected CliError::Usage, got {other:?}"),
+        }
     }
 }
