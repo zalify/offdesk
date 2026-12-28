@@ -1122,29 +1122,193 @@ async fn check_foreground_process(
     }))
 }
 
-/// Authorize file read/download/upload/list access on `machine_id` for either
-/// the machine's owner or a Space Member of a shared Space whose active Bots run
-/// on `machine_id` (required so colleagues can preview/download `.docx`/`.pdf`/image
-/// deliverables and attach files in shared Space chats). Destructive `fs_op` and
-/// `write_file` remain owner-only.
-async fn can_access_machine_files(state: &AppState, user_id: &str, machine_id: &str) -> bool {
-    if state.manager.user_can_access_machine(user_id, machine_id).await {
-        return true;
+/// Where a Space Member's chat attachments go (the app's `ASSISTANT_UPLOAD_DIR`).
+const MEMBER_UPLOAD_DIR: &str = "/tmp";
+
+/// How many uploads and one-off paths are remembered for Space Members.
+const MEMBER_GRANTS_MAX: usize = 4096;
+
+/// Uploads a Space Member started and the files they may fetch outside the
+/// project folders (their own attachment, a zip they asked for), newest last.
+static MEMBER_GRANTS: std::sync::Mutex<std::collections::VecDeque<String>> =
+    std::sync::Mutex::new(std::collections::VecDeque::new());
+
+/// An absolute path with `~`, `.` and doubled slashes resolved, a relative one
+/// joined to `cwd`. `None` for anything with `..` or that cannot be made absolute.
+fn clean_absolute(path: &str, cwd: Option<&str>, home: &str) -> Option<String> {
+    let path = path.trim();
+    if path.is_empty() || path.contains('\0') {
+        return None;
     }
-    if !state.manager.is_machine_connected(machine_id).await {
-        return false;
+    let full = if path == "~" || path.starts_with("~/") {
+        if !home.starts_with('/') {
+            return None;
+        }
+        format!("{home}{}", &path[1..])
+    } else if path.starts_with('/') {
+        path.to_string()
+    } else {
+        format!("{}/{path}", clean_absolute(cwd?, None, home)?)
+    };
+    if !full.starts_with('/') {
+        return None;
+    }
+    let mut parts = Vec::new();
+    for part in full.split('/') {
+        match part {
+            "" | "." => {}
+            ".." => return None,
+            part => parts.push(part),
+        }
+    }
+    Some(format!("/{}", parts.join("/")))
+}
+
+fn path_within(path: &str, root: &str) -> bool {
+    path == root
+        || path
+            .strip_prefix(root)
+            .is_some_and(|rest| rest.starts_with('/'))
+}
+
+/// The folders a Space Member may read, from the folders of the Bots they share.
+/// The home folder and anything above it never count, and nothing does when the
+/// machine's home folder is unknown.
+fn member_roots(dirs: &[String], home: &str) -> Vec<String> {
+    let Some(home) = clean_absolute(home, None, "").filter(|home| home != "/") else {
+        return Vec::new();
+    };
+    let mut roots: Vec<String> = Vec::new();
+    for dir in dirs {
+        let Some(root) = clean_absolute(dir, None, &home) else {
+            continue;
+        };
+        if root == "/" || path_within(&home, &root) || roots.contains(&root) {
+            continue;
+        }
+        roots.push(root);
+    }
+    roots
+}
+
+/// A Space Member's reach on one machine.
+#[derive(Debug, Clone)]
+struct MemberFiles {
+    user_id: String,
+    machine_id: String,
+    home: String,
+    roots: Vec<String>,
+}
+
+impl MemberFiles {
+    fn grant_key(&self, kind: &str, value: &str) -> String {
+        format!("{}\n{}\n{kind}:{value}", self.user_id, self.machine_id)
+    }
+
+    fn grant(&self, kind: &str, value: &str) {
+        let key = self.grant_key(kind, value);
+        let mut grants = MEMBER_GRANTS.lock().unwrap_or_else(|e| e.into_inner());
+        if grants.contains(&key) {
+            return;
+        }
+        if grants.len() >= MEMBER_GRANTS_MAX {
+            grants.pop_front();
+        }
+        grants.push_back(key);
+    }
+
+    fn granted(&self, kind: &str, value: &str) -> bool {
+        let key = self.grant_key(kind, value);
+        MEMBER_GRANTS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains(&key)
+    }
+
+    /// The cleaned path when it is inside one of the project folders.
+    fn in_project(&self, path: &str, cwd: Option<&str>) -> Option<String> {
+        let path = clean_absolute(path, cwd, &self.home)?;
+        self.roots
+            .iter()
+            .any(|root| path_within(&path, root))
+            .then_some(path)
+    }
+
+    /// The cleaned path when the member may read it: inside a project folder,
+    /// or a file handed to them (their own attachment, a zip they asked for).
+    fn readable(&self, path: &str, cwd: Option<&str>) -> Option<String> {
+        self.in_project(path, cwd).or_else(|| {
+            let path = clean_absolute(path, cwd, &self.home)?;
+            self.granted("path", &path).then_some(path)
+        })
+    }
+}
+
+enum FileAccess {
+    /// The machine's owner: any path.
+    Owner,
+    /// A Space Member whose Space has Bots on this machine.
+    Member(MemberFiles),
+}
+
+/// Who is asking for files on `machine_id`: its owner, or a Space Member of a
+/// shared Space whose active Bots run there (so colleagues can preview and
+/// download deliverables and attach files in shared Space chats). A member only
+/// reaches the folders of those Bots; `fs_op` and `write_file` stay owner-only.
+async fn file_access(state: &AppState, user_id: &str, machine_id: &str) -> Option<FileAccess> {
+    if state.manager.user_can_access_machine(user_id, machine_id).await {
+        return Some(FileAccess::Owner);
     }
     let db = state.db.clone();
     let uid = user_id.to_string();
     let mid = machine_id.to_string();
-    tokio::task::spawn_blocking(move || {
-        db.get()
-            .ok()
-            .and_then(|conn| crate::db::space_members::user_shares_machine(&conn, &uid, &mid).ok())
-            .unwrap_or(false)
+    let scope = tokio::task::spawn_blocking(move || {
+        let conn = db.get().ok()?;
+        if !crate::db::space_members::user_shares_machine(&conn, &uid, &mid).ok()? {
+            return None;
+        }
+        crate::db::space_members::member_file_scope(&conn, &uid, &mid).ok()
     })
     .await
-    .unwrap_or(false)
+    .ok()??;
+    let (home, live_dirs) = state
+        .manager
+        .machine_home_and_terminal_dirs(machine_id, &scope.terminal_ids)
+        .await?;
+    let mut dirs = scope.dirs;
+    dirs.extend(live_dirs);
+    Some(FileAccess::Member(MemberFiles {
+        user_id: user_id.to_string(),
+        machine_id: machine_id.to_string(),
+        roots: member_roots(&dirs, &home),
+        home,
+    }))
+}
+
+fn outside_project() -> Response {
+    fs_read_error(
+        StatusCode::FORBIDDEN,
+        "permission_denied",
+        "Members can only open files in this project's folders".into(),
+    )
+}
+
+/// `Ok(None)` for the machine's owner, `Ok(Some(_))` for a Space Member, and the
+/// "not found" answer for anyone else.
+async fn member_files(
+    state: &AppState,
+    auth_user: &AuthUser,
+    machine_id: &str,
+) -> Result<Option<MemberFiles>, Response> {
+    match file_access(state, &auth_user.user_id, machine_id).await {
+        Some(FileAccess::Owner) => Ok(None),
+        Some(FileAccess::Member(member)) => Ok(Some(member)),
+        None => Err(fs_read_error(
+            StatusCode::NOT_FOUND,
+            "machine_not_found",
+            "Machine not found".into(),
+        )),
+    }
 }
 
 async fn list_directory(
@@ -1153,11 +1317,16 @@ async fn list_directory(
     Path(machine_id): Path<String>,
     Query(params): Query<HashMap<String, String>>,
 ) -> Result<Json<Vec<DirEntry>>, (StatusCode, String)> {
-    if !can_access_machine_files(&state, &auth_user.user_id, &machine_id).await {
-        return Err((StatusCode::NOT_FOUND, "Machine not found".to_string()));
-    }
-
     let path = params.get("path").map(|s| s.as_str()).unwrap_or("~");
+    let path = match file_access(&state, &auth_user.user_id, &machine_id).await {
+        None => return Err((StatusCode::NOT_FOUND, "Machine not found".to_string())),
+        Some(FileAccess::Owner) => path.to_string(),
+        Some(FileAccess::Member(member)) => member.in_project(path, None).ok_or((
+            StatusCode::FORBIDDEN,
+            "Members can only open files in this project's folders".to_string(),
+        ))?,
+    };
+    let path = path.as_str();
     let show_hidden = matches!(
         params.get("show_hidden").map(String::as_str),
         Some("1" | "true")
@@ -1189,13 +1358,10 @@ async fn read_file(
     use crate::machine_manager::FsReadFailure;
     use offdesk_protocol::FsReadErrorCode as Code;
 
-    if !can_access_machine_files(&state, &auth_user.user_id, &machine_id).await {
-        return fs_read_error(
-            StatusCode::NOT_FOUND,
-            "machine_not_found",
-            "Machine not found".into(),
-        );
-    }
+    let member = match member_files(&state, &auth_user, &machine_id).await {
+        Ok(member) => member,
+        Err(response) => return response,
+    };
     let Some(path) = params.get("path").filter(|p| !p.is_empty()) else {
         return fs_read_error(
             StatusCode::BAD_REQUEST,
@@ -1207,6 +1373,18 @@ async fn read_file(
         .get("cwd")
         .map(String::as_str)
         .filter(|c| !c.is_empty());
+    // A member's path is checked here and sent already resolved.
+    let member_path = match &member {
+        Some(member) => match member.readable(path, cwd) {
+            Some(path) => Some(path),
+            None => return outside_project(),
+        },
+        None => None,
+    };
+    let (path, cwd) = match &member_path {
+        Some(path) => (path, None),
+        None => (path, cwd),
+    };
 
     match state.manager.read_file(&machine_id, path, cwd).await {
         Ok(file) => {
@@ -1446,21 +1624,14 @@ const FS_CHUNK_MAX_BODY: usize = 4 * 1024 * 1024;
 /// Longest `read_range` the node answers (it enforces the same cap).
 const FS_READ_RANGE_MAX: u64 = 4 * 1024 * 1024;
 
-/// Send a transfer request to a machine the caller can use.
-async fn fs_transfer(
+/// Send a transfer request to a machine. The caller has already checked who is
+/// asking with `member_files`, and a member's paths against their folders.
+async fn fs_send(
     state: &AppState,
-    auth_user: &AuthUser,
     machine_id: &str,
     msg: impl FnOnce(String) -> offdesk_protocol::HubToMachine,
     timeout: std::time::Duration,
 ) -> Result<crate::machine_manager::FsTransferReply, Response> {
-    if !can_access_machine_files(state, &auth_user.user_id, machine_id).await {
-        return Err(fs_read_error(
-            StatusCode::NOT_FOUND,
-            "machine_not_found",
-            "Machine not found".into(),
-        ));
-    }
     let request_id = uuid::Uuid::new_v4().to_string();
     let msg = msg(request_id.clone());
     state
@@ -1507,10 +1678,29 @@ async fn fs_upload_begin(
     State(state): State<AppState>,
     auth_user: AuthUser,
     Path(machine_id): Path<String>,
-    Json(body): Json<UploadBeginBody>,
+    Json(mut body): Json<UploadBeginBody>,
 ) -> Response {
     use crate::machine_manager::FsTransferReply;
+    let member = match member_files(&state, &auth_user, &machine_id).await {
+        Ok(member) => member,
+        Err(response) => return response,
+    };
     let upload_id = uuid::Uuid::new_v4().to_string();
+    if let Some(member) = &member {
+        // A member only adds attachments: one folder, a plain name, nothing replaced.
+        let dest = clean_absolute(&body.dest_dir, None, &member.home);
+        let name = body.filename.trim();
+        let plain_name =
+            !name.is_empty() && name != "." && name != ".." && !name.contains(['/', '\\', '\0']);
+        if dest.as_deref() != Some(MEMBER_UPLOAD_DIR) || !plain_name {
+            return outside_project();
+        }
+        body.dest_dir = MEMBER_UPLOAD_DIR.to_string();
+        if matches!(body.on_conflict, offdesk_protocol::OnConflict::Replace) {
+            body.on_conflict = offdesk_protocol::OnConflict::KeepBoth;
+        }
+        member.grant("upload", &upload_id);
+    }
     let id = upload_id.clone();
     let msg = move |request_id| offdesk_protocol::HubToMachine::FsUploadBegin {
         request_id,
@@ -1521,7 +1711,7 @@ async fn fs_upload_begin(
         on_conflict: body.on_conflict,
         chunk_bytes: body.chunk_bytes,
     };
-    match fs_transfer(&state, &auth_user, &machine_id, msg, FS_STEP_TIMEOUT).await {
+    match fs_send(&state, &machine_id, msg, FS_STEP_TIMEOUT).await {
         Ok(FsTransferReply::Ack { parallel, .. }) => {
             Json(serde_json::json!({ "upload_id": upload_id, "parallel": parallel }))
                 .into_response()
@@ -1538,13 +1728,18 @@ async fn fs_upload_chunk(
     Json(body): Json<UploadChunkBody>,
 ) -> Response {
     use crate::machine_manager::FsTransferReply;
+    match member_files(&state, &auth_user, &machine_id).await {
+        Ok(Some(member)) if !member.granted("upload", &body.upload_id) => return outside_project(),
+        Ok(_) => {}
+        Err(response) => return response,
+    }
     let msg = move |request_id| offdesk_protocol::HubToMachine::FsUploadChunk {
         request_id,
         upload_id: body.upload_id,
         index: body.index,
         data: body.data,
     };
-    match fs_transfer(&state, &auth_user, &machine_id, msg, FS_STEP_TIMEOUT).await {
+    match fs_send(&state, &machine_id, msg, FS_STEP_TIMEOUT).await {
         Ok(FsTransferReply::Ack { received, .. }) => {
             Json(serde_json::json!({ "received": received })).into_response()
         }
@@ -1560,12 +1755,23 @@ async fn fs_upload_end(
     Json(body): Json<UploadIdBody>,
 ) -> Response {
     use crate::machine_manager::FsTransferReply;
+    let member = match member_files(&state, &auth_user, &machine_id).await {
+        Ok(Some(member)) if !member.granted("upload", &body.upload_id) => return outside_project(),
+        Ok(member) => member,
+        Err(response) => return response,
+    };
     let msg = move |request_id| offdesk_protocol::HubToMachine::FsUploadEnd {
         request_id,
         upload_id: body.upload_id,
     };
-    match fs_transfer(&state, &auth_user, &machine_id, msg, FS_STEP_TIMEOUT).await {
+    match fs_send(&state, &machine_id, msg, FS_STEP_TIMEOUT).await {
         Ok(FsTransferReply::Done { path, size }) => {
+            // The member may open what they just attached.
+            if let Some(member) = &member {
+                if let Some(clean) = clean_absolute(&path, None, &member.home) {
+                    member.grant("path", &clean);
+                }
+            }
             Json(serde_json::json!({ "path": path, "size": size })).into_response()
         }
         Ok(_) => unexpected_reply(),
@@ -1579,12 +1785,10 @@ async fn fs_upload_abort(
     Path(machine_id): Path<String>,
     Json(body): Json<UploadIdBody>,
 ) -> Response {
-    if !can_access_machine_files(&state, &auth_user.user_id, &machine_id).await {
-        return fs_read_error(
-            StatusCode::NOT_FOUND,
-            "machine_not_found",
-            "Machine not found".into(),
-        );
+    match member_files(&state, &auth_user, &machine_id).await {
+        Ok(Some(member)) if !member.granted("upload", &body.upload_id) => return outside_project(),
+        Ok(_) => {}
+        Err(response) => return response,
     }
     state
         .manager
@@ -1611,9 +1815,17 @@ async fn fs_read_range(
     State(state): State<AppState>,
     auth_user: AuthUser,
     Path(machine_id): Path<String>,
-    Query(query): Query<ReadRangeQuery>,
+    Query(mut query): Query<ReadRangeQuery>,
 ) -> Response {
     use crate::machine_manager::FsTransferReply;
+    match member_files(&state, &auth_user, &machine_id).await {
+        Ok(Some(member)) if !query.path.is_empty() => match member.readable(&query.path, None) {
+            Some(path) => query.path = path,
+            None => return outside_project(),
+        },
+        Ok(_) => {}
+        Err(response) => return response,
+    }
     if query.path.is_empty() {
         return fs_read_error(
             StatusCode::BAD_REQUEST,
@@ -1634,7 +1846,7 @@ async fn fs_read_range(
         offset: query.offset,
         length: query.length,
     };
-    match fs_transfer(&state, &auth_user, &machine_id, msg, FS_STEP_TIMEOUT).await {
+    match fs_send(&state, &machine_id, msg, FS_STEP_TIMEOUT).await {
         Ok(FsTransferReply::Range {
             size,
             data_base64,
@@ -1661,15 +1873,35 @@ async fn fs_zip(
     State(state): State<AppState>,
     auth_user: AuthUser,
     Path(machine_id): Path<String>,
-    Json(body): Json<ZipBody>,
+    Json(mut body): Json<ZipBody>,
 ) -> Response {
     use crate::machine_manager::FsTransferReply;
+    let member = match member_files(&state, &auth_user, &machine_id).await {
+        Ok(member) => member,
+        Err(response) => return response,
+    };
+    if let Some(member) = &member {
+        let mut paths = Vec::with_capacity(body.paths.len());
+        for path in &body.paths {
+            match member.in_project(path, None) {
+                Some(path) => paths.push(path),
+                None => return outside_project(),
+            }
+        }
+        body.paths = paths;
+    }
     let msg = move |request_id| offdesk_protocol::HubToMachine::FsZip {
         request_id,
         paths: body.paths,
     };
-    match fs_transfer(&state, &auth_user, &machine_id, msg, FS_ZIP_TIMEOUT).await {
+    match fs_send(&state, &machine_id, msg, FS_ZIP_TIMEOUT).await {
         Ok(FsTransferReply::Zip { path, size, name }) => {
+            // The member fetches the zip they asked for with `read_range`.
+            if let Some(member) = &member {
+                if let Some(clean) = clean_absolute(&path, None, &member.home) {
+                    member.grant("path", &clean);
+                }
+            }
             Json(serde_json::json!({ "path": path, "size": size, "name": name })).into_response()
         }
         Ok(_) => unexpected_reply(),
@@ -2382,7 +2614,17 @@ mod tests {
         uri: &str,
         body: Option<Value>,
     ) -> (StatusCode, Value) {
-        let token = sign_jwt("user-a", &state.jwt_secret);
+        fs_request_as(state, "user-a", method, uri, body).await
+    }
+
+    async fn fs_request_as(
+        state: &AppState,
+        user_id: &str,
+        method: Method,
+        uri: &str,
+        body: Option<Value>,
+    ) -> (StatusCode, Value) {
+        let token = sign_jwt(user_id, &state.jwt_secret);
         let mut request = Request::builder()
             .method(method)
             .uri(uri)
@@ -3880,5 +4122,261 @@ mod tests {
             )
             .unwrap();
         assert_eq!(attached_count, 0, "deleted sub-session must be detached from terminal_bot_sessions");
+    }
+
+    #[test]
+    fn member_paths_are_cleaned_and_kept_inside_the_project() {
+        use super::{clean_absolute, member_roots, path_within};
+        let home = "/home/u";
+        assert_eq!(clean_absolute("/a//b/./c/", None, home).as_deref(), Some("/a/b/c"));
+        assert_eq!(clean_absolute("~/p", None, home).as_deref(), Some("/home/u/p"));
+        assert_eq!(clean_absolute("~", None, home).as_deref(), Some("/home/u"));
+        assert_eq!(clean_absolute("x/y", Some("~/p"), home).as_deref(), Some("/home/u/p/x/y"));
+        assert_eq!(clean_absolute("/a/../b", None, home), None);
+        assert_eq!(clean_absolute("x/../../y", Some("/a"), home), None);
+        assert_eq!(clean_absolute("x", None, home), None);
+        assert_eq!(clean_absolute("~/p", None, ""), None);
+        assert_eq!(clean_absolute("", None, home), None);
+
+        assert!(path_within("/a/b", "/a/b"));
+        assert!(path_within("/a/b/c", "/a/b"));
+        assert!(!path_within("/a/bc", "/a/b"));
+
+        let dirs: Vec<String> = ["/home/u/p", "~/q/", "/home/u", "/home", "/", "rel", "/home/u/p", "/srv/x/.."]
+            .iter()
+            .map(|d| d.to_string())
+            .collect();
+        assert_eq!(member_roots(&dirs, home), ["/home/u/p", "/home/u/q"]);
+        // Without the machine's home folder nothing can be judged, so nothing is open.
+        assert!(member_roots(&dirs, "").is_empty());
+        assert!(member_roots(&dirs, "/").is_empty());
+    }
+
+    /// user-a's machine with home `/home/u`; user-b is a member of user-a's Space, whose
+    /// Bots sit in `/home/u/proj` and in the home folder itself; user-c is nobody.
+    async fn state_with_space_member() -> (AppState, tokio::sync::mpsc::Receiver<HubToMachine>) {
+        let state = test_state();
+        {
+            let conn = state.db.get().unwrap();
+            crate::db::machines::ensure_machine_for_user(
+                &conn, "machine-a", "user-a", "Machine A", Some("linux"), Some("/home/u"),
+            )
+            .unwrap();
+            for id in ["user-b", "user-c"] {
+                crate::db::users::create_user(&conn, id, "test", id, id, None, "user").unwrap();
+            }
+            crate::db::spaces::create_space(
+                &conn, "space-1", "user-a", "Shared", None, None, Some("/home/u/shared"), 0,
+            )
+            .unwrap();
+            crate::db::space_members::add_member(&conn, "space-1", "user-b").unwrap();
+            for (bot, terminal) in [("bot-1", "t-proj"), ("bot-2", "t-home")] {
+                conn.execute(
+                    "INSERT INTO terminal_bots
+                        (id, user_id, space_id, terminal_id, machine_id, name, handle, created_at, updated_at)
+                     VALUES (?1, 'user-a', 'space-1', ?2, 'machine-a', ?1, ?1, 1, 1)",
+                    rusqlite::params![bot, terminal],
+                )
+                .unwrap();
+            }
+        }
+        let mut info = machine("machine-a");
+        info.home_dir = "/home/u".to_string();
+        let (_, commands) = state
+            .manager
+            .register_machine_with_capabilities(
+                info,
+                Some("user-a".to_string()),
+                vec![offdesk_protocol::FS_OPS_CAPABILITY.to_string()],
+            )
+            .await;
+        state
+            .manager
+            .handle_machine_message(
+                "machine-a",
+                MachineToHub::ExistingTerminals {
+                    terminals: vec![
+                        terminal("t-proj", "/home/u/proj", None),
+                        terminal("t-home", "/home/u", None),
+                    ],
+                },
+            )
+            .await;
+        (state, commands)
+    }
+
+    #[tokio::test]
+    async fn space_member_is_refused_outside_the_project_folders() {
+        let (state, mut commands) = state_with_space_member().await;
+        let base = "/api/machines/machine-a/fs";
+        let get = |uri: String| {
+            let state = state.clone();
+            async move { fs_request_as(&state, "user-b", Method::GET, &uri, None).await.0 }
+        };
+        for uri in [
+            format!("{base}/list"),
+            format!("{base}/list?path=~"),
+            format!("{base}/list?path=/home/u/proj/../.ssh"),
+            format!("{base}/read?path=/etc/passwd"),
+            format!("{base}/read?path=~/.ssh/id_ed25519"),
+            format!("{base}/read?path=../.ssh/id_ed25519&cwd=/home/u/proj"),
+            format!("{base}/read?path=.zshrc&cwd=/home/u"),
+            format!("{base}/read_range?path=/home/u/projx/a"),
+            format!("{base}/read_range?path=/tmp/someone-elses-upload"),
+        ] {
+            assert_eq!(get(uri.clone()).await, StatusCode::FORBIDDEN, "{uri}");
+        }
+        let post = |path: &'static str, body: Value| {
+            let state = state.clone();
+            async move {
+                let uri = format!("{base}/{path}");
+                fs_request_as(&state, "user-b", Method::POST, &uri, Some(body)).await.0
+            }
+        };
+        for (path, body) in [
+            ("zip", json!({ "paths": ["/home/u/proj/out", "/etc"] })),
+            ("upload/begin", json!({ "dest_dir": "/home/u/proj", "filename": "a", "size": 1 })),
+            ("upload/begin", json!({ "dest_dir": "~", "filename": ".zshrc", "size": 1, "on_conflict": "replace" })),
+            ("upload/begin", json!({ "dest_dir": "/tmp", "filename": "../home/u/.zshrc", "size": 1 })),
+            ("upload/chunk", json!({ "upload_id": "not-mine", "index": 0, "data": "AA==" })),
+            ("upload/end", json!({ "upload_id": "not-mine" })),
+            ("upload/abort", json!({ "upload_id": "not-mine" })),
+        ] {
+            assert_eq!(post(path, body.clone()).await, StatusCode::FORBIDDEN, "{path} {body}");
+        }
+        // Someone who is in no Space of this machine doesn't learn it exists.
+        let (status, _) = fs_request_as(
+            &state, "user-c", Method::GET, &format!("{base}/read?path=/home/u/proj/a"), None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        // Nothing above reached the machine.
+        assert!(commands.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn space_member_reads_the_project_and_fetches_what_was_handed_to_them() {
+        let (state, mut commands) = state_with_space_member().await;
+        let base = "/api/machines/machine-a/fs";
+        let machine_side = {
+            let manager = state.manager.clone();
+            tokio::spawn(async move {
+                // A read inside the project arrives resolved.
+                let Some(HubToMachine::FsReadRange { request_id, path, .. }) = commands.recv().await
+                else {
+                    panic!("expected FsReadRange");
+                };
+                assert_eq!(path, "/home/u/proj/out/a.txt");
+                let range = |request_id| MachineToHub::FsReadRangeResult {
+                    request_id,
+                    size: 1,
+                    data_base64: "AA==".into(),
+                    eof: true,
+                };
+                manager.handle_machine_message("machine-a", range(request_id)).await;
+
+                // The Space's own folder counts too.
+                let Some(HubToMachine::FsZip { request_id, paths }) = commands.recv().await else {
+                    panic!("expected FsZip");
+                };
+                assert_eq!(paths, ["/home/u/shared/docs"]);
+                let reply = MachineToHub::FsZipResult {
+                    request_id,
+                    path: "/tmp/offdesk-zips-1/docs.zip".into(),
+                    size: 9,
+                    name: "docs".into(),
+                };
+                manager.handle_machine_message("machine-a", reply).await;
+                let Some(HubToMachine::FsReadRange { request_id, path, .. }) = commands.recv().await
+                else {
+                    panic!("expected FsReadRange");
+                };
+                assert_eq!(path, "/tmp/offdesk-zips-1/docs.zip");
+                manager.handle_machine_message("machine-a", range(request_id)).await;
+
+                // An attachment goes to the attachment folder and never replaces a file.
+                let Some(HubToMachine::FsUploadBegin {
+                    request_id, dest_dir, filename, on_conflict, ..
+                }) = commands.recv().await
+                else {
+                    panic!("expected FsUploadBegin");
+                };
+                assert_eq!((dest_dir.as_str(), filename.as_str()), ("/tmp", "a.png"));
+                assert_eq!(on_conflict, offdesk_protocol::OnConflict::KeepBoth);
+                let reply = MachineToHub::FsUploadAck { request_id, received: 0, parallel: false };
+                manager.handle_machine_message("machine-a", reply).await;
+                let Some(HubToMachine::FsUploadEnd { request_id, .. }) = commands.recv().await
+                else {
+                    panic!("expected FsUploadEnd");
+                };
+                let reply = MachineToHub::FsUploadDone {
+                    request_id,
+                    path: "/tmp/a copy.png".into(),
+                    size: 1,
+                };
+                manager.handle_machine_message("machine-a", reply).await;
+                let Some(HubToMachine::FsReadRange { request_id, path, .. }) = commands.recv().await
+                else {
+                    panic!("expected FsReadRange");
+                };
+                assert_eq!(path, "/tmp/a copy.png");
+                manager.handle_machine_message("machine-a", range(request_id)).await;
+            })
+        };
+
+        let as_member = |method: Method, uri: String, body: Option<Value>| {
+            let state = state.clone();
+            async move { fs_request_as(&state, "user-b", method, &uri, body).await }
+        };
+        let (status, _) = as_member(
+            Method::GET,
+            format!("{base}/read_range?path=/home/u/proj/./out//a.txt"),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+
+        let (status, body) = as_member(
+            Method::POST,
+            format!("{base}/zip"),
+            Some(json!({ "paths": ["~/shared/docs"] })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let zip = body["path"].as_str().unwrap().to_string();
+        let (status, _) =
+            as_member(Method::GET, format!("{base}/read_range?path={zip}"), None).await;
+        assert_eq!(status, StatusCode::OK);
+
+        let (status, body) = as_member(
+            Method::POST,
+            format!("{base}/upload/begin"),
+            Some(json!({ "dest_dir": "/tmp", "filename": "a.png", "size": 1, "on_conflict": "replace" })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let upload = json!({ "upload_id": body["upload_id"] });
+        let (status, body) =
+            as_member(Method::POST, format!("{base}/upload/end"), Some(upload)).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["path"], "/tmp/a copy.png");
+        let (status, _) = as_member(
+            Method::GET,
+            format!("{base}/read_range?path=/tmp/a%20copy.png"),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        // Another member doesn't get the same file by knowing its path.
+        {
+            let conn = state.db.get().unwrap();
+            crate::db::space_members::add_member(&conn, "space-1", "user-c").unwrap();
+        }
+        let (status, _) = fs_request_as(
+            &state, "user-c", Method::GET, &format!("{base}/read_range?path=/tmp/a%20copy.png"), None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        machine_side.await.unwrap();
     }
 }
