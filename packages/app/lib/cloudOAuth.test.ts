@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import {
   buildCloudAuthorizeUrl,
+  cloudApiResource,
   CLOUD_OAUTH_CLIENT_ID,
   CLOUD_OAUTH_DESKTOP_REDIRECT,
   exchangeCloudOAuthCode,
@@ -9,6 +10,15 @@ import {
 } from "./cloudOAuth";
 
 describe("cloudOAuth", () => {
+  it("asks Offdesk's own Cloud for the API address it issues tokens for, not the one it is reached at", async () => {
+    expect(cloudApiResource("https://app.offdesk.so/")).toBe("https://offdesk.so/api");
+    expect(cloudApiResource("https://cloud.example.com")).toBe("https://cloud.example.com/api");
+    const built = await buildCloudAuthorizeUrl({ baseUrl: "https://app.offdesk.so" });
+    const page = new URL(built.url);
+    expect(page.origin).toBe("https://app.offdesk.so");
+    expect(page.searchParams.get("resource")).toBe("https://offdesk.so/api");
+  });
+
   it("builds a valid PKCE S256 authorize URL bound to the Offdesk API resource", async () => {
     const built = await buildCloudAuthorizeUrl({
       baseUrl: "https://cloud.offdesk.dev/",
