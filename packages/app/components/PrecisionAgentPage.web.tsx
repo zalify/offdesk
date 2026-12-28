@@ -35,6 +35,7 @@ import { AgentPortrait } from "./AgentPortrait.web";
 import { countAgentWork } from "./PrecisionAgentList.web";
 import { PrecisionBotSkillsSection } from "./PrecisionBotSkillsSection.web";
 import type { PrecisionAgentMember } from "./PrecisionDesktopShell.web";
+import type { TeamOpsTab } from "./PrecisionTeamOpsDashboard.web";
 
 const PrecisionTeamOpsDashboard = lazyComponent(() =>
   import("./PrecisionTeamOpsDashboard.web").then((m) => ({
@@ -50,11 +51,15 @@ export function PrecisionAgentOpsPane({
   spaceName,
   agents,
   onOpenChat,
+  initialTab,
+  requestedTab,
 }: {
   spaceId: string | null;
   spaceName: string;
   agents: readonly PrecisionAgentMember[];
   onOpenChat: (agent: PrecisionAgentMember) => void;
+  initialTab?: TeamOpsTab;
+  requestedTab?: { tab: TeamOpsTab; seq: number } | null;
 }) {
   const isZh = useI18n().locale === "zh-CN";
   return (
@@ -69,6 +74,8 @@ export function PrecisionAgentOpsPane({
             spaceName={spaceName}
             bots={agents}
             isZh={isZh}
+            initialTab={initialTab}
+            requestedTab={requestedTab}
             onOpenBotChat={(botId) => {
               const matched = agents.find((agent) => agent.id === botId);
               if (matched) onOpenChat(matched);

@@ -13,6 +13,7 @@ import {
   Bot,
   CheckSquare,
   Columns2,
+  FlaskConical,
   Search,
   Sparkles,
   Square,
@@ -90,6 +91,7 @@ import {
 } from "./PrecisionMessageColumn.web";
 import type { ImInboxRow } from "@/lib/imInboxModel";
 import { PrecisionAgentOpsPane, PrecisionAgentPage } from "./PrecisionAgentPage.web";
+import type { TeamOpsTab } from "./PrecisionTeamOpsDashboard.web";
 import {
   CreateBotGroupDialog,
   PrecisionBotGroupChat,
@@ -1666,6 +1668,10 @@ export function PrecisionDesktopShell({
   };
 
   // ── The list beside the chat ──────────────────────────────────────────────
+  const [opsTabRequest, setOpsTabRequest] = useState<{
+    tab: TeamOpsTab;
+    seq: number;
+  } | null>(null);
   const pageAgent = agents.find((agent) => agent.id === agentPane) ?? null;
   /** An agent's page, or the Ops dashboard, in place of a conversation. */
   const openAgentPane = (pane: string) => {
@@ -1673,6 +1679,11 @@ export function PrecisionDesktopShell({
     if (pane !== "ops") setSelectedAgentId(pane);
     setAgentPane(pane);
     handleSelectNav("bots");
+  };
+  const openAgentOpsDebug = () => {
+    setOpsTabRequest((prev) => ({ tab: "debug", seq: (prev?.seq ?? 0) + 1 }));
+    setMessageSegment("bots");
+    openAgentPane("ops");
   };
   const startAgentThread = onStartAgentThread
     ? async (agent: PrecisionAgentMember) => {
@@ -1745,6 +1756,12 @@ export function PrecisionDesktopShell({
       label: isZh ? "管理智能体" : "Manage agents",
       apart: true,
       onSelect: () => setMessageSegment("bots"),
+    },
+    {
+      id: "agent-debug",
+      icon: <FlaskConical />,
+      label: isZh ? "智能体调试" : "Agent debug",
+      onSelect: openAgentOpsDebug,
     },
   ];
 
@@ -1868,7 +1885,10 @@ export function PrecisionDesktopShell({
           onNewAgent,
           ops: {
             active: activeNav === "bots" && agentViewMode === "office" && agentPane === "ops",
-            onOpen: () => openAgentPane("ops"),
+            onOpen: () => {
+              setOpsTabRequest(null);
+              openAgentPane("ops");
+            },
           },
           onStartAgentThread: startAgentThread,
           onOpenAgentProfile: handleOpenAgentProfile,
@@ -2032,6 +2052,8 @@ export function PrecisionDesktopShell({
                     spaceId={activeSpace ? (activeSpace.localSpaceId ?? activeSpace.id) : null}
                     spaceName={activeSpace?.name ?? orgName?.trim() ?? (isZh ? "全部空间" : "All spaces")}
                     agents={scopedAgents}
+                    initialTab={opsTabRequest?.tab}
+                    requestedTab={opsTabRequest}
                     onOpenChat={handleFeishuSelectAgent}
                   />
                 ) : pageAgent ? (
@@ -2406,6 +2428,7 @@ export function PrecisionDesktopShell({
         }}
         onNewChat={() => onNewChat?.()}
         onNewTask={onNewTask}
+        onOpenAgentDebug={openAgentOpsDebug}
         onSelectNav={handleSelectNav}
       />
 

@@ -2,6 +2,7 @@ import React, { useMemo, useState } from "react";
 import {
   CheckSquare,
   CornerDownLeft,
+  FlaskConical,
   Folder,
   MessageSquare,
   Plus,
@@ -66,6 +67,7 @@ export interface PrecisionCommandPaletteProps {
   onSelectThread: (record: LocalAgentTaskRecord) => void;
   onNewChat: () => void;
   onNewTask?: () => void;
+  onOpenAgentDebug?: () => void;
   onSelectNav: (nav: PrecisionPrimaryView) => void;
 }
 
@@ -77,7 +79,7 @@ interface PaletteItem {
   badge?: string;
   /** A canceled task: struck through, after the others. */
   canceled?: boolean;
-  icon: "plus" | "chat" | "tasks" | "task" | "docs" | "files" | "settings" | "feedback" | "agent" | "thread";
+  icon: "plus" | "chat" | "tasks" | "task" | "docs" | "files" | "debug" | "settings" | "feedback" | "agent" | "thread";
   initial?: string;
   agent?: PrecisionAgentMember;
   agentBrand?: ConversationAgentBrand;
@@ -99,6 +101,7 @@ export function PrecisionCommandPalette({
   onSelectThread,
   onNewChat,
   onNewTask,
+  onOpenAgentDebug,
   onSelectNav,
 }: PrecisionCommandPaletteProps) {
   const { locale } = useI18n();
@@ -156,6 +159,18 @@ export function PrecisionCommandPalette({
         icon: "files",
         onSelect: () => onSelectNav("files"),
       },
+      ...(onOpenAgentDebug
+        ? [
+            {
+              value: "action:agent-debug",
+              label: isZh ? "智能体调试" : "Agent debug",
+              searchText:
+                "智能体调试 调试 沙盒 试考 纠偏 运营看板 agent debug sandbox ops",
+              icon: "debug" as const,
+              onSelect: onOpenAgentDebug,
+            },
+          ]
+        : []),
       {
         value: "action:settings",
         label: isZh ? "设置" : "Settings",
@@ -332,6 +347,8 @@ export function PrecisionCommandPalette({
         return <Shapes {...iconProps} />;
       case "files":
         return <Folder {...iconProps} />;
+      case "debug":
+        return <FlaskConical {...iconProps} />;
       case "settings":
         return <Settings {...iconProps} />;
       case "feedback":

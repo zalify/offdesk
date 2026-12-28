@@ -1,6 +1,7 @@
 import { useHubPref } from "@/lib/useHubPref";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
+  FlaskConical,
   MessageSquarePlus,
   Sparkles,
   SquareTerminal,
@@ -85,6 +86,7 @@ import {
 } from "@/components/odk-ui";
 import { collectAgentThreads, resolveAgentPrimaryThread } from "@/lib/agentThreads";
 import { PrecisionAgentOpsPane, PrecisionAgentPage } from "./PrecisionAgentPage.web";
+import type { TeamOpsTab } from "./PrecisionTeamOpsDashboard.web";
 import type { CloudTeamMember } from "@/lib/cloudClient";
 import { PrecisionAccountMenu } from "./PrecisionAccountMenu.web";
 import {
@@ -965,6 +967,10 @@ export function PrecisionMobileShell({
     />
   );
 
+  const [opsTabRequest, setOpsTabRequest] = useState<{
+    tab: TeamOpsTab;
+    seq: number;
+  } | null>(null);
   const listSegment: "chat" | "bots" = activeNav === "bots" ? "bots" : "chat";
   /** An agent's page, or the Ops dashboard, in place of a conversation. */
   const openManagePane = (pane: string) => {
@@ -976,6 +982,11 @@ export function PrecisionMobileShell({
     setFoldableStageOpen(false);
     setManagePane(pane);
     setManageAgentsOpen(true);
+  };
+  const openAgentOpsDebug = () => {
+    setOpsTabRequest((prev) => ({ tab: "debug", seq: (prev?.seq ?? 0) + 1 }));
+    setActiveNav("bots");
+    openManagePane("ops");
   };
   const openAgentFromList = (agent: PrecisionAgentMember) => {
     recordRecentMobileEntry({ kind: "agent", id: agent.id });
@@ -1056,6 +1067,15 @@ export function PrecisionMobileShell({
         if (onToggleQuickTerminal) onToggleQuickTerminal();
         else onNewTerminal?.();
       },
+    });
+  }
+  if (listSegment === "chat") {
+    createChoices.push({
+      id: "agent-debug",
+      icon: <FlaskConical />,
+      label: isZh ? "智能体调试" : "Agent debug",
+      apart: !(onToggleQuickTerminal || onNewTerminal),
+      onSelect: openAgentOpsDebug,
     });
   }
   const messageColumn = (welcome?: ReactNode) => (
@@ -1141,7 +1161,10 @@ export function PrecisionMobileShell({
           onNewAgent,
           ops: {
             active: manageAgentsOpen && managePane === "ops",
-            onOpen: () => openManagePane("ops"),
+            onOpen: () => {
+              setOpsTabRequest(null);
+              openManagePane("ops");
+            },
           },
           onStartAgentThread: startAgentSession,
           onOpenAgentProfile: canOpenProfile ? openAgentProfile : undefined,
@@ -1166,6 +1189,8 @@ export function PrecisionMobileShell({
         spaceId={activeSpaceObj ? (activeSpaceObj.localSpaceId ?? activeSpaceObj.id) : null}
         spaceName={activeSpaceObj?.name ?? resolvedOrgName}
         agents={scopedAgents}
+        initialTab={opsTabRequest?.tab}
+        requestedTab={opsTabRequest}
         onOpenChat={openAgentFromList}
       />
     ) : pageAgent ? (
