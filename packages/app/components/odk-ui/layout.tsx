@@ -2014,7 +2014,15 @@ export function ListRow({
         )}
       </Body>
       {action ? (
-        <span className={cn("flex shrink-0 self-center", touch ? "pr-3" : "pr-2")}>{action}</span>
+        <span
+          className={cn(
+            "flex shrink-0",
+            time || working ? (touch ? "self-end pb-2.5" : "self-end pb-1.5") : "self-center",
+            touch ? "pr-3" : "pr-2",
+          )}
+        >
+          {action}
+        </span>
       ) : null}
       {more ? (
         <IconButton

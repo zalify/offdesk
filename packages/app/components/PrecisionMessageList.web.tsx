@@ -2,16 +2,20 @@ import { useEffect, useMemo, useState } from "react";
 import {
   ArrowDown,
   ArrowUp,
+  Check,
   CopyPlus,
   CornerLeftUp,
   Folder,
   FolderInput,
   FolderMinus,
   FolderPlus,
+  GitBranch,
   GitFork,
+  MessageSquare,
   Pencil,
   Pin,
   PinOff,
+  Plus,
   SlidersHorizontal,
   Sparkles,
   Trash2,
@@ -25,6 +29,7 @@ import {
   ActionsGroup,
   ActionsItem,
   ActionsMenu,
+  Badge,
   Button,
   ConfirmDialog,
   FilterChips,
@@ -40,7 +45,13 @@ import {
   ListRow,
   ListRows,
   ListSection,
+  MenuPopoverPopup,
   NameDialog,
+  NavRow,
+  Popover,
+  PopoverTrigger,
+  SearchInput,
+  StatusDot,
   type ActionsAt,
   type AskChoice,
   type ListTone,
@@ -48,7 +59,13 @@ import {
 import { answerChoices, waitingRunsByTerminal } from "@/lib/agentRunRequests";
 import { answerRunRequest } from "@/lib/answerRunRequest";
 import { approvalQuestion, resolveApprovalPromptPreview } from "@/lib/chatApprovalAndMcp";
+import {
+  buildBotCloneSummaries,
+  filterBotCloneEntries,
+  type BotCloneSummary,
+} from "@/lib/botClonePicker";
 import type { BotGroupSummary } from "@/lib/botGroupsApi";
+import { cn } from "@/lib/cn";
 import { useHubSnapshotCache } from "@/lib/computerView";
 import { useI18n } from "@/lib/i18n";
 import {
@@ -187,6 +204,10 @@ export function PrecisionMessageList({
     initialCollapsed: defaultCollapsedMap,
   });
   const showPinned = !searching && filter === "all" && view.pins.length > 0;
+  const cloneSummaries = useMemo(
+    () => buildBotCloneSummaries({ rows: all, doneIds, threadForks }),
+    [all, doneIds, threadForks],
+  );
   const jumpRows = useMemo(
     () => (showPinned ? [...view.pins, ...view.rows] : view.rows),
     [showPinned, view.pins, view.rows],
@@ -240,12 +261,36 @@ export function PrecisionMessageList({
   const renderRow = (row: ImInboxRow) => {
     const active = isActive(row);
     const unread = unreadOf(row);
+    const cloneSummary =
+      row.primary && row.agent ? cloneSummaries.get(row.agent.id) : undefined;
+    const fork = !row.primary && row.kind === "thread" ? threadForks.get(row.id) : undefined;
+    const lineageBadge =
+      fork?.state === "review" ? (
+        <Badge
+          variant="warning"
+          size="sm"
+          data-testid={`message-row-review-${row.id}`}
+          className="shrink-0"
+        >
+          {isZh ? "待确认" : "Review"}
+        </Badge>
+      ) : fork?.kind === "branch" ? (
+        <Badge
+          variant="secondary"
+          size="sm"
+          data-testid={`message-row-branch-${row.id}`}
+          className="shrink-0"
+        >
+          {isZh ? "↳ 支线" : "↳ Branch"}
+        </Badge>
+      ) : undefined;
     return (
       <ListRow
         key={row.id}
         testId={`message-row-${row.id}`}
         picture={<RowPicture row={row} />}
         title={row.title}
+        badge={lineageBadge}
         time={formatInboxTime(row.lastActivityMs, nowMs, isZh) || undefined}
         working={workingLabel(row, isZh)}
         meta={
@@ -259,6 +304,19 @@ export function PrecisionMessageList({
             <ListCount quiet count={unread} label={unreadLabel(unread, isZh)} />
           ) : row.taskRef ? (
             { label: row.taskRef }
+          ) : undefined
+        }
+        action={
+          cloneSummary && cloneSummary.totalClones > 0 && row.agent ? (
+            <BotClonePill
+              agent={row.agent}
+              summary={cloneSummary}
+              activeThreadId={activeThreadId ?? null}
+              nowMs={nowMs}
+              isZh={isZh}
+              onOpenRow={open}
+              onStartAgentThread={handlers.onStartAgentThread}
+            />
           ) : undefined
         }
         hint={[row.title, row.subtitle].filter(Boolean).join(" · ")}
@@ -518,6 +576,241 @@ const unreadOf = (row: ImInboxRow) =>
 
 const unreadLabel = (count: number, isZh: boolean) =>
   isZh ? `${count} 条未读` : `${count} unread`;
+
+const CLONE_PICKER_SEARCH_THRESHOLD = 4;
+const PICKER_ROW =
+  "min-h-8 border-0 px-2 text-row text-foreground pointer-coarse:min-h-10";
+const PICKER_ICON = "size-3.5 shrink-0 text-foreground-secondary";
+
+/**
+ * Clickable `N 分身` pill on a Bot's primary row in the flat Message List.
+ * Opens a shared searchable clone switcher in `ListRow`'s sibling `action` slot
+ * (using `nativeButton={false}` so it never nests interactive buttons).
+ */
+function BotClonePill({
+  agent,
+  summary,
+  activeThreadId,
+  nowMs,
+  isZh,
+  onOpenRow,
+  onStartAgentThread,
+}: {
+  agent: PrecisionAgentMember;
+  summary: BotCloneSummary;
+  activeThreadId: string | null;
+  nowMs: number;
+  isZh: boolean;
+  onOpenRow: (row: ImInboxRow) => void;
+  onStartAgentThread?: (agent: PrecisionAgentMember) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const [query, setQuery] = useState("");
+
+  const totalChats = summary.totalClones + (summary.mainRow ? 1 : 0);
+  const filteredClones = useMemo(
+    () => filterBotCloneEntries(summary.clones, query),
+    [summary.clones, query],
+  );
+  const showMain =
+    Boolean(summary.mainRow) &&
+    (!query.trim() ||
+      (isZh ? "主对话" : "main chat").includes(query.trim().toLowerCase()) ||
+      agent.name.toLowerCase().includes(query.trim().toLowerCase()));
+  const activeClones = filteredClones.filter((c) => c.isWorking || c.isAttention);
+  const historyClones = filteredClones.filter((c) => !c.isWorking && !c.isAttention);
+
+  const label = isZh
+    ? `${summary.totalClones} 分身`
+    : `${summary.totalClones} ${summary.totalClones === 1 ? "clone" : "clones"}`;
+  const title = isZh
+    ? `${agent.name} 的 ${summary.totalClones} 个分身${summary.activeClones > 0 ? `（${summary.activeClones} 个活跃）` : ""}`
+    : `${summary.totalClones} clones of ${agent.name}${summary.activeClones > 0 ? ` (${summary.activeClones} active)` : ""}`;
+
+  const selectRow = (row: ImInboxRow) => {
+    setOpen(false);
+    setQuery("");
+    onOpenRow(row);
+  };
+
+  return (
+    <Popover
+      open={open}
+      onOpenChange={(next) => {
+        setOpen(next);
+        if (!next) setQuery("");
+      }}
+    >
+      <PopoverTrigger
+        nativeButton={false}
+        render={
+          <span
+            role="button"
+            tabIndex={0}
+            data-testid={`message-row-clones-${agent.id}`}
+            aria-label={title}
+            title={title}
+            onClick={(e) => e.stopPropagation()}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" || e.key === " ") {
+                e.preventDefault();
+                e.stopPropagation();
+                setOpen((prev) => !prev);
+              }
+            }}
+            className={cn(
+              "inline-flex h-5 cursor-pointer items-center gap-1 rounded-full border border-border-outline bg-background px-1.5 text-tiny font-medium leading-none text-foreground-secondary transition-colors select-none hover:border-brand/50 hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+              open && "border-brand/60 bg-accent text-foreground",
+            )}
+          >
+            {summary.pillTone ? <StatusDot tone={summary.pillTone} size="xs" /> : null}
+            <span className="tabular-nums">{label}</span>
+          </span>
+        }
+      />
+      <MenuPopoverPopup
+        side="bottom"
+        align="end"
+        sideOffset={6}
+        data-testid={`bot-clone-picker-${agent.id}`}
+        className="w-[280px] max-w-[calc(100vw-1.5rem)]"
+      >
+        <div className="flex flex-col gap-1">
+          <div className="flex items-center justify-between px-2 pt-0.5 text-xs font-medium text-foreground-muted">
+            <span className="min-w-0 truncate">
+              {isZh ? `${agent.name} 的全部对话（${totalChats}）` : `${agent.name} chats (${totalChats})`}
+            </span>
+          </div>
+          {totalChats >= CLONE_PICKER_SEARCH_THRESHOLD ? (
+            <div className="px-1 py-0.5">
+              <SearchInput
+                size="sm"
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                placeholder={isZh ? "搜索分身…" : "Search clones…"}
+                aria-label={isZh ? `搜索 ${agent.name} 的分身` : `Search ${agent.name} clones`}
+                data-testid={`bot-clone-picker-search-${agent.id}`}
+              />
+            </div>
+          ) : null}
+          {showMain && summary.mainRow ? (
+            <NavRow
+              data-testid={`bot-clone-picker-item-${summary.mainRow.id}`}
+              aria-current={activeThreadId === summary.mainRow.id ? "true" : undefined}
+              onClick={() => selectRow(summary.mainRow!)}
+              className={PICKER_ROW}
+              leading={<MessageSquare strokeWidth={1.8} className={PICKER_ICON} />}
+              trailing={
+                activeThreadId === summary.mainRow.id ? (
+                  <Check strokeWidth={2} className="size-3.5 shrink-0 text-foreground-muted" />
+                ) : (
+                  <span className="shrink-0 text-tiny text-foreground-muted">
+                    {formatInboxTime(summary.mainRow.lastActivityMs, nowMs, isZh)}
+                  </span>
+                )
+              }
+            >
+              <span className="min-w-0 truncate">{isZh ? "主对话" : "Main chat"}</span>
+            </NavRow>
+          ) : null}
+          {activeClones.length > 0 ? (
+            <div className="flex flex-col">
+              <div className="px-2 pt-1 pb-0.5 text-tiny font-medium text-foreground-muted">
+                {isZh ? `进行中 / 待处理（${activeClones.length}）` : `Active (${activeClones.length})`}
+              </div>
+              {activeClones.map((entry) => {
+                const isCur = activeThreadId === entry.row.id;
+                const Icon = entry.isBranch ? GitBranch : MessageSquare;
+                return (
+                  <NavRow
+                    key={entry.row.id}
+                    data-testid={`bot-clone-picker-item-${entry.row.id}`}
+                    aria-current={isCur ? "true" : undefined}
+                    title={entry.row.title}
+                    onClick={() => selectRow(entry.row)}
+                    className={PICKER_ROW}
+                    leading={<Icon strokeWidth={1.8} className={PICKER_ICON} />}
+                    trailing={
+                      isCur ? (
+                        <Check strokeWidth={2} className="size-3.5 shrink-0 text-foreground-muted" />
+                      ) : entry.isReview ? (
+                        <Badge variant="warning" size="sm">
+                          {isZh ? "待确认" : "Review"}
+                        </Badge>
+                      ) : entry.isWorking ? (
+                        <StatusDot tone="run" size="xs" />
+                      ) : entry.row.needsApproval ? (
+                        <StatusDot tone="wa" size="xs" />
+                      ) : (
+                        <ListCount quiet count={unreadOf(entry.row)} />
+                      )
+                    }
+                  >
+                    <span className="min-w-0 truncate">{entry.row.title}</span>
+                  </NavRow>
+                );
+              })}
+            </div>
+          ) : null}
+          {historyClones.length > 0 ? (
+            <div className="flex flex-col">
+              <div className="px-2 pt-1 pb-0.5 text-tiny font-medium text-foreground-muted">
+                {isZh ? `历史分身（${historyClones.length}）` : `History (${historyClones.length})`}
+              </div>
+              {historyClones.map((entry) => {
+                const isCur = activeThreadId === entry.row.id;
+                const Icon = entry.isBranch ? GitBranch : MessageSquare;
+                return (
+                  <NavRow
+                    key={entry.row.id}
+                    data-testid={`bot-clone-picker-item-${entry.row.id}`}
+                    aria-current={isCur ? "true" : undefined}
+                    title={entry.row.title}
+                    onClick={() => selectRow(entry.row)}
+                    className={PICKER_ROW}
+                    leading={<Icon strokeWidth={1.8} className={PICKER_ICON} />}
+                    trailing={
+                      isCur ? (
+                        <Check strokeWidth={2} className="size-3.5 shrink-0 text-foreground-muted" />
+                      ) : (
+                        <span className="shrink-0 text-tiny tabular-nums text-foreground-muted">
+                          {formatInboxTime(entry.row.lastActivityMs, nowMs, isZh)}
+                        </span>
+                      )
+                    }
+                  >
+                    <span className="min-w-0 truncate">{entry.row.title}</span>
+                  </NavRow>
+                );
+              })}
+            </div>
+          ) : null}
+          {!showMain && filteredClones.length === 0 ? (
+            <div className="px-2 py-3 text-center text-xs text-foreground-muted">
+              {isZh ? "没有匹配的分身" : "No matching clones"}
+            </div>
+          ) : null}
+          {onStartAgentThread ? (
+            <div className="mt-0.5 border-t border-border-outline pt-1">
+              <NavRow
+                data-testid={`bot-clone-picker-new-${agent.id}`}
+                onClick={() => {
+                  setOpen(false);
+                  setQuery("");
+                  onStartAgentThread(agent);
+                }}
+                className={cn(PICKER_ROW, "text-foreground-secondary")}
+                leading={<Plus strokeWidth={1.8} className={PICKER_ICON} />}
+              >
+                {isZh ? "新建分身" : "New clone"}
+              </NavRow>
+            </div>
+          ) : null}
+        </div>
+      </MenuPopoverPopup>
+    </Popover>
+  );
+}
 
 /** Said at the end of the row: a portrait that types is easy to miss. */
 function workingLabel(row: ImInboxRow, isZh: boolean): string | undefined {

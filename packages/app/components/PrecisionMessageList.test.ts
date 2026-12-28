@@ -343,4 +343,46 @@ describe("PrecisionMessageList", () => {
     at(html, "message-row-group:grp-v2");
     expect(html).toContain("架构评审群");
   });
+
+  it("shows a clickable clone pill on Bot main rows and branch/review badges on clone rows while keeping flat ordering", () => {
+    const cloneBranch = makeThread({
+      id: "term-alpha-branch",
+      ref: "ODK-10",
+      title: "排查 OTA 问题",
+      updatedAt: NOW - 20_000,
+    });
+    const cloneReview = makeThread({
+      id: "term-alpha-review",
+      ref: "ODK-11",
+      title: "修复折叠屏入口",
+      updatedAt: NOW - 15_000,
+    });
+    const agentWithClones = makeAgent({
+      ...agentAlpha,
+      sessionIds: ["term-alpha", "term-alpha-branch", "term-alpha-review"],
+    });
+    const html = render({
+      threads: [threadA, cloneBranch, cloneReview, threadC],
+      agents: [agentWithClones, agentGamma],
+      botGroups: [],
+      pinnedThreadIds: ["term-alpha"],
+      threadForks: new Map([
+        ["term-alpha-branch", { parentId: "term-alpha", kind: "branch" }],
+        ["term-alpha-review", { parentId: "term-alpha", kind: "branch", state: "review" }],
+      ]),
+    });
+
+    // Main Bot row gets a clickable `2 分身` pill (and Bot without clones gets none)
+    at(html, "message-row-clones-bot-alpha");
+    expect(html).toContain("2 分身");
+    expect(html).not.toContain('data-testid="message-row-clones-bot-gamma"');
+
+    // Clones stay first-class rows in the flat list with clear branch / review badges
+    at(html, "message-row-term-alpha-branch");
+    at(html, "message-row-branch-term-alpha-branch");
+    expect(html).toContain("↳ 支线");
+    at(html, "message-row-term-alpha-review");
+    at(html, "message-row-review-term-alpha-review");
+    expect(html).toContain("待确认");
+  });
 });
