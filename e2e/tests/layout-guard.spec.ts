@@ -1577,7 +1577,26 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
 
       // The list says in words who works; on the desktop it stands beside the chat
       if (!screen.touch) {
-        await expect(page.getByTestId("message-row-term-11").getByTestId("list-working")).toHaveText("工作中");
+        const working = page.getByTestId("message-row-term-11").getByTestId("list-working");
+        await expect(working).toHaveText("工作中");
+        // In the theme colour the person picked, whichever it is
+        for (const accent of ["orange", "emerald"]) {
+          const [is, theme] = await working.evaluate((el, name) => {
+            const root = document.documentElement;
+            const was = root.dataset.accent;
+            root.dataset.accent = name;
+            const probe = document.createElement("i");
+            probe.style.color = "rgb(var(--color-brand-rgb))";
+            document.body.append(probe);
+            const out = [getComputedStyle(el).color, getComputedStyle(probe).color];
+            probe.remove();
+            if (was === undefined) delete root.dataset.accent;
+            else root.dataset.accent = was;
+            return out;
+          }, accent);
+          expect(is).toBe(theme);
+        }
+        expect(await working.evaluate((el) => getComputedStyle(el).color)).not.toBe("rgb(29, 78, 216)");
       }
       // It is first on the box's tray (4px in), and the box stays one row under it on a phone
       await expect(seat).toContainText("正在改首页导航");

@@ -1796,7 +1796,8 @@ export type ListTone = "default" | "new" | "live" | "attention" | "danger";
 const LIST_TONE: Record<ListTone, string> = {
   default: "text-muted-foreground",
   new: "text-foreground",
-  live: "text-info-foreground",
+  // The theme colour the person picked, not a blue of its own
+  live: "text-brand",
   attention: "text-amber-700 dark:text-amber-400",
   danger: "text-danger",
 };
