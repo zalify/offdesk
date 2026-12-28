@@ -5640,6 +5640,73 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
     });
   }
 
+  // 新建项目: one form for the name, the folder, the AI employees and the invite
+  for (const screen of [
+    { name: "desktop", width: 1280, height: 800, touch: false },
+    { name: "foldable", width: 820, height: 900, touch: true },
+    { name: "phone", width: 390, height: 844, touch: true },
+  ]) {
+    test(`A new project takes its name, folder and AI employees in one form, on ${screen.name}`, async ({ browser }) => {
+      const context = await browser.newContext({
+        viewport: { width: screen.width, height: screen.height },
+        hasTouch: screen.touch,
+        isMobile: screen.touch,
+        locale: "zh-CN",
+      });
+      const page = await context.newPage();
+      await setupApiMocks(page);
+      await hideFeedbackHint(page);
+      let made: Record<string, unknown> | null = null;
+      const moved: string[] = [];
+      await page.route(/\/api\/spaces$/, async (route) => {
+        if (route.request().method() !== "POST") return route.fallback();
+        made = route.request().postDataJSON();
+        await route.fulfill({ json: { id: "space-new", name: "Acme 独立站", color: "#2563eb", sort_order: 9, created_at: 1, updated_at: 1 } });
+      });
+      await page.route(/\/api\/terminal-bots\/[^/]+$/, async (route) => {
+        if (route.request().method() !== "PATCH") return route.fallback();
+        moved.push(`${route.request().url().split("/").pop()}:${route.request().postDataJSON().space_id}`);
+        await route.fulfill({ json: {} });
+      });
+      await page.goto(`${baseUrl}/?token=layout-guard`, { waitUntil: "networkidle" });
+      const shot = async (label: string) => {
+        await page.waitForTimeout(400);
+        if (process.env.LAYOUT_SHOTS) {
+          await page.screenshot({ path: path.join(process.env.LAYOUT_SHOTS, `new-project-${screen.name}-${label}.png`) });
+        }
+      };
+      await page.getByTestId("precision-nav-tasks").click();
+      await page.getByTestId("projects-new").click();
+      const form = page.getByTestId("new-project");
+      await expect(form).toBeVisible();
+      const submit = page.getByTestId("new-project-submit");
+      // Only the name is needed
+      await expect(submit).toBeDisabled();
+      await shot("empty");
+      await page.getByTestId("new-project-name").fill("Acme 独立站");
+      await expect(submit).toBeEnabled();
+      await page.getByTestId("new-project-cwd").fill("~/workspaces/acme-store");
+      // An AI employee that is somewhere else moves in, and the form says so
+      await page.getByTestId("new-project-agent-bot-3").click();
+      await expect(form).toContainText("会从现在的项目移过来");
+      // A new one is made on the spot, and needs a name
+      await page.getByTestId("new-project-add-agent").click();
+      await expect(submit).toBeDisabled();
+      await page.getByTestId("new-project-agent-name").fill("设计");
+      await expect(submit).toBeEnabled();
+      expect(await auditLayout(page, `${screen.name}/new-project`)).toEqual([]);
+      expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(screen.width);
+      await shot("filled");
+      // Without the new one: the project is made with its folder, and the one picked moves in
+      await page.getByRole("button", { name: "不新建了" }).click();
+      await submit.click();
+      await expect(form).toHaveCount(0);
+      expect(made).toMatchObject({ name: "Acme 独立站", default_cwd: "~/workspaces/acme-store" });
+      expect(moved).toEqual(["bot-3:space-new"]);
+      await context.close();
+    });
+  }
+
   // 项目: every Space with its chats, tasks, outputs and members; the tasks page is behind it
   for (const screen of [
     { name: "desktop", width: 1280, height: 800, touch: false },

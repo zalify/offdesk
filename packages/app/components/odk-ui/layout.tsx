@@ -443,6 +443,25 @@ function FormLabel({ label, children }: { label: string; children: React.ReactNo
   );
 }
 
+/** One thing to fill in on a `FormPage` that isn't its name: what it is, the control, and a line on what it does. */
+export function FormField({
+  label,
+  hint,
+  children,
+}: {
+  label: string;
+  hint?: React.ReactNode;
+  children: React.ReactNode;
+}) {
+  return (
+    <div className="flex flex-col gap-1.5">
+      <span className="text-xs font-medium text-foreground-secondary">{label}</span>
+      {children}
+      {hint ? <p className="text-tiny text-muted-foreground">{hint}</p> : null}
+    </div>
+  );
+}
+
 /** What a `FormPage` is about, in one line; Enter makes it. */
 export function FormName({
   label,
@@ -1768,7 +1787,16 @@ export function ListSection({
 }
 
 /** Rows that belong together and need no name: the same panel on a tray, without a line over it. */
-export function ListRows({ testId, children }: { testId?: string; children?: React.ReactNode }) {
+export function ListRows({
+  testId,
+  flush = false,
+  children,
+}: {
+  testId?: string;
+  /** Among the fields of a form: as wide as they are, with no inset of its own. */
+  flush?: boolean;
+  children?: React.ReactNode;
+}) {
   const framed = useListFramed();
   if (React.Children.count(children) === 0) return null;
   if (!framed) {
@@ -1779,7 +1807,11 @@ export function ListRows({ testId, children }: { testId?: string; children?: Rea
     );
   }
   return (
-    <div data-testid={testId} data-slot="list-rows" className={cn("flex shrink-0 flex-col", LIST_INSET)}>
+    <div
+      data-testid={testId}
+      data-slot="list-rows"
+      className={cn("flex shrink-0 flex-col", !flush && LIST_INSET)}
+    >
       <CardFrame>
         <ListPanel>{children}</ListPanel>
       </CardFrame>

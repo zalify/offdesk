@@ -76,6 +76,7 @@ export function PrecisionNewChatPage({
   agents,
   spaceId,
   spaceNameById,
+  projectFolder,
   chats,
   machines,
   defaultMachineId,
@@ -88,6 +89,8 @@ export function PrecisionNewChatPage({
   /** Its Agents come first. */
   spaceId: string | null;
   spaceNameById?: Readonly<Record<string, string>>;
+  /** The folder of the project that is open: conversations start there unless another is picked. */
+  projectFolder?: string | null;
   chats: readonly LocalAgentTaskRecord[];
   machines: readonly NewChatMachineOption[];
   defaultMachineId: string | null;
@@ -126,7 +129,11 @@ export function PrecisionNewChatPage({
     [agents],
   );
   const lastTool = useMemo(() => lastNewChatTool(chats, agentChatIds), [agentChatIds, chats]);
-  const folders = useMemo(() => newChatFolders(chats, machineId), [chats, machineId]);
+  const folders = useMemo(() => {
+    const used = newChatFolders(chats, machineId);
+    const own = projectFolder?.trim();
+    return own ? [own, ...used.filter((dir) => dir !== own)] : used;
+  }, [chats, machineId, projectFolder]);
   const tools = newChatTools(installed);
   const tool =
     [pickedTool, lastTool].find((id) => tools.some((t) => t.id === id)) ?? tools[0].id;
