@@ -85,6 +85,8 @@ export const odkQueryKeys = {
   botRoutines: (botId: string) => ["odk", "hub", "bot-routines", botId] as const,
   terminalDossier: (agentId: string, terminalId: string) =>
     ["odk", "hub", "agent-dossier", agentId, "terminal", terminalId] as const,
+  /** Every share; the start of each `botShares` key, so refreshing it refreshes those too. */
+  allBotShares: () => ["odk", "hub", "bot-shares"] as const,
   botShares: (botId: string) => ["odk", "hub", "bot-shares", botId] as const,
   botSkills: (botId: string) => ["odk", "hub", "bot-skills", botId] as const,
   machineSkills: (machineId: string) => ["odk", "hub", "machine-skills", machineId] as const,

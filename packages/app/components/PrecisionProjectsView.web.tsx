@@ -48,6 +48,7 @@ import type { ThreadLiveActivity } from "@/lib/threadLiveActivity";
 import { AgentPortrait } from "./AgentPortrait.web";
 import { cleanConversationTitle } from "./PrecisionAgentIcon.web";
 import { agentStateLabel } from "./PrecisionAgentPage.web";
+import { ProjectAgentAccessSection } from "./PrecisionMemberAgentAccess.web";
 import {
   countAgentWork,
   PrecisionAgentList,
@@ -536,6 +537,7 @@ function ProjectPage({
                 ))}
               </ListSection>
             ) : null}
+            <ProjectAgentAccessSection project={project} />
             <ListSection
               testId="project-agents"
               label={isZh ? "AI 员工" : "AI employees"}
