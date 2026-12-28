@@ -54,7 +54,7 @@ import {
 } from "./PrecisionAgentList.web";
 import type { PrecisionAgentMember } from "./PrecisionDesktopShell.web";
 import { TaskStatusIcon } from "./PrecisionTaskListParts.web";
-import { PrecisionCreateSpaceDialog } from "./PrecisionCreateSpaceDialog.web";
+import { PrecisionNewProjectForm, type NewProjectInput } from "./PrecisionNewProjectForm.web";
 import { WorkspaceSquareLogo } from "./PrecisionWorkspaceLogo.web";
 
 type ProjectTab = "chats" | "tasks" | "outputs" | "members";
@@ -94,10 +94,13 @@ export interface PrecisionProjectsViewProps {
   onOpenOutput?: (draft: DraftInfo) => void;
   onNewChat?: () => void;
   onNewTask?: () => void;
-  onCreateProject?: (input: {
-    name: string;
-    color?: string;
-  }) => Promise<{ id: string } | void> | void;
+  onCreateProject?: (input: NewProjectInput) => Promise<{ id: string } | void> | void;
+  /** Folders used lately, to pick a new project's from. */
+  projectFolders?: readonly string[];
+  /** The computer a new project's new AI employee starts on. */
+  newAgentMachineId?: string | null;
+  /** Signed in to Offdesk Cloud: a new project's people are invited by email. */
+  cloudSignedIn?: boolean;
   /** A project's logo. */
   onEditProject?: (spaceId: string) => void;
   /** The settings of the project that is open. */
@@ -184,6 +187,9 @@ export function PrecisionProjectsView({
   onNewChat,
   onNewTask,
   onCreateProject,
+  projectFolders = [],
+  newAgentMachineId = null,
+  cloudSignedIn = false,
   onEditProject,
   onOpenProjectSettings,
 }: PrecisionProjectsViewProps) {
@@ -342,11 +348,19 @@ export function PrecisionProjectsView({
         }
       />
       {onCreateProject ? (
-        <PrecisionCreateSpaceDialog
+        <PrecisionNewProjectForm
           open={naming}
-          onOpenChange={setNaming}
+          onClose={() => setNaming(false)}
+          agents={projects.flatMap((p) => p.agents)}
+          projectNameOf={(agent) => {
+            const home = projects.find((p) => p.agents.some((a) => a.id === agent.id));
+            return home ? projectName(home, isZh) : isZh ? "个人" : "Personal";
+          }}
+          folders={projectFolders}
+          machineId={newAgentMachineId}
+          cloud={cloudSignedIn}
           onCreate={onCreateProject}
-          onCreated={onOpenProject}
+          onCreated={(project) => onOpenProject(project.id)}
         />
       ) : null}
     </>

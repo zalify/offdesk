@@ -951,7 +951,10 @@ export interface ChatLaunch {
   effort?: string;
   /** `"structured"` starts a native headless `agent_session` (no PTY); `"pty"` (default) starts a PTY terminal. */
   sessionMode?: "structured" | "pty";
-  asAgent?: { name: string; handle?: string; role?: string; isManager?: boolean };
+  /** `spaceId`: the project the new Agent is in. */
+  asAgent?: { name: string; handle?: string; role?: string; isManager?: boolean; spaceId?: string };
+  /** Started beside what is open: the conversation shown doesn't change. */
+  background?: boolean;
 }
 
 function sanitizeAgentStartLabel(text?: string | null): string | undefined {
@@ -2821,6 +2824,7 @@ export function usePrecisionHubState({
             handle: payload.asAgent.handle,
             role: payload.asAgent.role,
             is_manager: payload.asAgent.isManager ? true : undefined,
+            space_id: payload.asAgent.spaceId,
           });
           if (payload.asAgent.handle) {
             setAgentAvatarPref(createdBot.id, { handle: payload.asAgent.handle });
@@ -2850,7 +2854,7 @@ export function usePrecisionHubState({
         }
       }
 
-      setActiveThreadId(term.id);
+      if (!payload.background) setActiveThreadId(term.id);
       return term.id;
     },
     [setActiveThreadId, syncFromRealHub, taskRefStore],

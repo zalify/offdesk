@@ -85,6 +85,7 @@ import { personalTaskListId, taskListId } from "@/lib/taskListId";
 import { countOpenTasks, deriveProjects } from "@/lib/projects";
 import { resolveAgentPrimaryThread } from "@/lib/agentThreads";
 import { PrecisionAgentOpsPane, PrecisionAgentPage } from "./PrecisionAgentPage.web";
+import type { NewProjectInput } from "./PrecisionNewProjectForm.web";
 
 /** In `projectsPlace.agentId`: 运营看板 is open where an AI employee's page would be. */
 const ROSTER_OPS = "__ops__";
@@ -263,6 +264,10 @@ export interface PrecisionWorkbenchProps {
   onSelectSpace?: (spaceId: string) => void;
   /** Create a new Hub Space. */
   onCreateSpace?: (input: { name: string; color?: string }) => Promise<SpaceInfo | void>;
+  /** 新建项目: the Space, its folder and its AI employees in one go. */
+  onCreateProject?: (input: NewProjectInput) => Promise<{ id: string } | void>;
+  projectFolders?: readonly string[];
+  newAgentMachineId?: string | null;
   onOpenSpaceMembers?: (space: { id: string; name: string }) => void;
   /** Move an AI Member to another Hub Space. */
   onMoveAgentToSpace?: (agentId: string, spaceId: string | null) => Promise<void>;
@@ -528,6 +533,9 @@ export function PrecisionWorkbench({
   activeSpaceId = ORG_OVERVIEW_SCOPE_ID,
   onSelectSpace,
   onCreateSpace,
+  onCreateProject,
+  projectFolders,
+  newAgentMachineId,
   onOpenSpaceMembers,
   onMoveAgentToSpace,
   onSetAgentGroup,
@@ -1308,7 +1316,10 @@ export function PrecisionWorkbench({
               : undefined
           }
           onNewTask={onNewTask}
-          onCreateProject={onCreateSpace}
+          onCreateProject={onCreateProject}
+          projectFolders={projectFolders}
+          newAgentMachineId={newAgentMachineId}
+          cloudSignedIn={cloudWorkspace?.status === "connected"}
         />
       ) : (
       <div className="flex h-full min-h-0 flex-col">
