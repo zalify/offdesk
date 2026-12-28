@@ -140,7 +140,7 @@ test('UI updates offer manual checks and retain the current version on failure',
   await bridge(page, null);
   await openApp(page);
   await openSettings(page);
-  await expect(page.getByText('Interface: rc-current · rc')).toBeVisible();
+  await expect(page.getByText('UI rc-current')).toBeVisible();
   await page.evaluate(() => {
     (window as any).__uiUpdatesTest.fail = true;
   });
@@ -150,7 +150,7 @@ test('UI updates offer manual checks and retain the current version on failure',
       .getByTestId('ui-update-settings')
       .getByText('Could not check for interface updates:', { exact: false }),
   ).toContainText('Offline');
-  await expect(page.getByText('Interface: rc-current · rc')).toBeVisible();
+  await expect(page.getByText('UI rc-current')).toBeVisible();
 });
 
 test('UI updates stay hidden in ordinary browsers', async ({ page }) => {
