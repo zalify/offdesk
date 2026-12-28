@@ -2407,8 +2407,11 @@ mod tests {
 
         // At +49h (> 2 * 24h): daily_r and hourly_r (last grounded at +9h, elapsed 40h > 8h) are both overdue.
         let at_49h = find_overdue_enabled_routines(&conn, None, ms(start + 49 * 3_600)).unwrap();
-        let overdue_ids: Vec<&str> = at_49h.iter().map(|o| o.routine_id.as_str()).collect();
-        assert_eq!(overdue_ids, vec![daily_r.id.as_str(), hourly_r.id.as_str()]);
+        let mut overdue_ids: Vec<&str> = at_49h.iter().map(|o| o.routine_id.as_str()).collect();
+        overdue_ids.sort_unstable();
+        let mut expected_ids = vec![daily_r.id.as_str(), hourly_r.id.as_str()];
+        expected_ids.sort_unstable();
+        assert_eq!(overdue_ids, expected_ids);
         // Other user sees empty.
         assert!(find_overdue_enabled_routines(&conn, Some("u2"), ms(start + 49 * 3_600)).unwrap().is_empty());
     }

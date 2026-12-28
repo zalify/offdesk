@@ -198,8 +198,14 @@ import {
 } from "./PrecisionAgentIcon.web";
 import { PrecisionMcpErrorCard } from "./PrecisionMcpErrorCard.web";
 import { ConsultStatusPill } from "./ConsultStatusPill.web";
-import { PrecisionChatHelpers, workingHelpers } from "./PrecisionChatHelpers.web";
-import { SwarmBoardDrawer, SwarmLiveTicker } from "./PrecisionSwarmLive.web";
+import { workingHelpers } from "./PrecisionChatHelpers.web";
+import {
+  PrecisionBackgroundWorkTrigger,
+  SwarmBoardDrawer,
+  SwarmLiveTicker,
+  hasBackgroundWorkContent,
+  hasSwarmTickerContent,
+} from "./PrecisionSwarmLive.web";
 import { BotAskCard } from "./BotAskCard.web";
 import { BotImproveDialog } from "./BotImproveDialog.web";
 import {
@@ -3651,6 +3657,14 @@ export function PrecisionChatPane({
     working,
   ]);
 
+  const hasSwarmTray = hasSwarmTickerContent(swarmMembers, swarmOverview);
+  const hasBgWork = hasBackgroundWorkContent(backgroundWork);
+  // Option A: Swarm docks as a sleek 1-line strip inside ComposerCard's tray (no duplicate
+  // seat trigger); non-Swarm BackgroundWork embeds directly in the working seat's helpers
+  // slot and only falls back to the 1-line tray strip when the main turn is idle.
+  const showTrayStrip =
+    hasSwarmTray || (hasBgWork && seatState?.pose !== "working");
+
   const mcpDiagnostic = useMemo(
     () => detectMcpDisconnectError(transcriptMessages, agentActivity?.sendError),
     [agentActivity?.sendError, transcriptMessages],
@@ -3940,14 +3954,6 @@ export function PrecisionChatPane({
         isZh={isZh}
       />
 
-      <SwarmLiveTicker
-        members={swarmMembers}
-        overview={swarmOverview}
-        backgroundWork={backgroundWork}
-        isZh={isZh}
-        onOpenBoard={() => setSwarmDrawerOpen(true)}
-      />
-
       <PrecisionChatComposer
         onResize={handleComposerResize}
         threadKey={threadKey}
@@ -3972,6 +3978,18 @@ export function PrecisionChatPane({
         onSteerQueuedPrompt={onSteerQueuedPrompt}
         onRemoveQueuedPrompt={onRemoveQueuedPrompt}
         onInterrupt={onInterrupt}
+        topStrip={
+          showTrayStrip ? (
+            <SwarmLiveTicker
+              members={swarmMembers}
+              overview={swarmOverview}
+              backgroundWork={backgroundWork}
+              isZh={isZh}
+              withSeat={Boolean(seatState)}
+              onOpenBoard={() => setSwarmDrawerOpen(true)}
+            />
+          ) : null
+        }
         renderSeat={(stop) =>
           seatState ? (
             <PrecisionChatSeat
@@ -3979,12 +3997,11 @@ export function PrecisionChatPane({
               tool={seatTool}
               state={seatState}
               helpers={
-                swarmMembers?.length ? (
-                  <PrecisionChatHelpers
-                    members={swarmMembers}
-                    overview={swarmOverview}
+                !hasSwarmTray && hasBgWork ? (
+                  <PrecisionBackgroundWorkTrigger
+                    items={backgroundWork}
                     isZh={isZh}
-                    onOpenBoard={() => setSwarmDrawerOpen(true)}
+                    onOpenDrawer={() => setSwarmDrawerOpen(true)}
                   />
                 ) : null
               }

@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowDownUp,
   Check,
+  ChevronDown,
   ChevronRight,
   Clock,
   Cpu,
@@ -22,6 +23,10 @@ import type {
 import {
   Badge,
   Button,
+  ComposerTrayStrip,
+  MenuPopoverPopup,
+  Popover,
+  PopoverTrigger,
   SegmentedControl,
   SegmentedControlItem,
   Sheet,
@@ -60,22 +65,53 @@ const BG_STATUS_META: Record<
 
 const BG_KIND_META: Record<
   string,
-  { zh: string; en: string; pluralEn: string }
+  { zh: string; en: string; singularEn: string; pluralEn: string }
 > = {
-  subagent: { zh: "子代理", en: "Subagent", pluralEn: "subagents" },
-  task: { zh: "后台任务", en: "BG Task", pluralEn: "bg tasks" },
-  cron: { zh: "定时任务", en: "Cron", pluralEn: "crons" },
-  timer: { zh: "计时器", en: "Timer", pluralEn: "timers" },
-  thread: { zh: "子线程", en: "Thread", pluralEn: "threads" },
+  subagent: {
+    zh: "子代理",
+    en: "Subagent",
+    singularEn: "subagent",
+    pluralEn: "subagents",
+  },
+  task: {
+    zh: "后台任务",
+    en: "Task",
+    singularEn: "background task",
+    pluralEn: "background tasks",
+  },
+  cron: {
+    zh: "定时任务",
+    en: "Cron",
+    singularEn: "cron",
+    pluralEn: "crons",
+  },
+  timer: {
+    zh: "计时器",
+    en: "Timer",
+    singularEn: "timer",
+    pluralEn: "timers",
+  },
+  thread: {
+    zh: "子线程",
+    en: "Thread",
+    singularEn: "thread",
+    pluralEn: "threads",
+  },
 };
 
-function bgKindMeta(kind: string): { zh: string; en: string; pluralEn: string } {
+function bgKindMeta(kind: string): {
+  zh: string;
+  en: string;
+  singularEn: string;
+  pluralEn: string;
+} {
   const key = kind.trim().toLowerCase();
   return (
     BG_KIND_META[key] ?? {
       zh: kind || "任务",
       en: kind || "Task",
-      pluralEn: `${kind || "task"}s`,
+      singularEn: (kind || "task").toLowerCase(),
+      pluralEn: `${(kind || "task").toLowerCase()}s`,
     }
   );
 }
@@ -154,14 +190,14 @@ export function orderBackgroundWorkItems(
   return [...items].sort((a, b) => {
     const diff = rank(a.status) - rank(b.status);
     if (diff !== 0) return diff;
-    const aStart = a.started_at_ms ?? 0;
-    const bStart = b.started_at_ms ?? 0;
-    if (aStart !== bStart) return bStart - aStart;
+    const aStart = a.started_at_ms ?? Number.MAX_SAFE_INTEGER;
+    const bStart = b.started_at_ms ?? Number.MAX_SAFE_INTEGER;
+    if (aStart !== bStart) return aStart - bStart;
     return a.label.localeCompare(b.label);
   });
 }
 
-/** Summarize BackgroundWork items by kind (e.g. `2 subagents · 1 bg task`). */
+/** Summarize BackgroundWork items by kind (e.g. `2 subagents · 1 background task`). */
 export function summarizeBackgroundWorkKinds(
   items: readonly BackgroundWorkItem[] | null | undefined,
   isZh: boolean,
@@ -187,7 +223,7 @@ export function summarizeBackgroundWorkKinds(
       const meta = bgKindMeta(key);
       if (isZh) return `${n} 个${meta.zh}`;
       return n === 1
-        ? `1 ${meta.en.toLowerCase()}`
+        ? `1 ${meta.singularEn}`
         : `${n} ${meta.pluralEn}`;
     })
     .join(" · ");
@@ -512,15 +548,195 @@ function orderMembersForDisplay(
 }
 
 /**
- * Live 2-Line Activity Ticker displayed right above the composer whenever a session
- * has EITHER Antigravity `/swarm` members/board posts OR unified `BackgroundWork`
- * items across Claude Code, Codex, and Antigravity. Clicking opens the unified Drawer.
+ * Compact popover content for `PrecisionBackgroundWorkTrigger` (embedded in `PrecisionChatSeat`
+ * while the agent is actively working). Exported for deterministic SSR unit tests.
+ */
+export function BackgroundWorkPopoverContent({
+  items,
+  isZh,
+  nowMs = Date.now(),
+  onOpenDrawer,
+}: {
+  items: readonly BackgroundWorkItem[];
+  isZh: boolean;
+  nowMs?: number;
+  onOpenDrawer?: () => void;
+}) {
+  const ordered = useMemo(() => orderBackgroundWorkItems(items), [items]);
+  const statusSummary = summarizeBackgroundWorkStatuses(ordered, isZh);
+
+  return (
+    <div data-testid="chat-bg-work-popover" className="flex flex-col">
+      <div className="flex items-center justify-between gap-2 border-b border-border-outline px-2.5 py-1.5 text-xs font-medium text-muted-foreground">
+        <span>{isZh ? "后台任务" : "Background work"}</span>
+        {statusSummary ? (
+          <span className="font-mono text-tiny tabular-nums">
+            {statusSummary}
+          </span>
+        ) : null}
+      </div>
+
+      <ul
+        data-testid="chat-bg-work-list"
+        className="m-0 flex max-h-[min(55vh,320px)] list-none flex-col divide-y divide-border-outline/60 overflow-y-auto overscroll-contain p-0"
+      >
+        {ordered.map((item) => {
+          const kindMeta = bgKindMeta(item.kind);
+          const statusMeta = bgStatusMeta(item.status);
+          const elapsed = formatSwarmElapsed(item.started_at_ms, nowMs);
+          return (
+            <li
+              key={item.id}
+              data-testid={`chat-bg-work-item-${item.id}`}
+              className="flex min-w-0 flex-col gap-0.5 px-2.5 py-2 text-sub"
+            >
+              <div className="flex min-w-0 items-start gap-2">
+                <StatusDot
+                  tone={statusMeta.tone}
+                  size="xs"
+                  className="mt-1.5 shrink-0"
+                />
+                <div className="min-w-0 flex-1">
+                  <div className="flex min-w-0 items-center gap-1.5">
+                    <span className="min-w-0 flex-1 break-words font-medium leading-snug text-foreground [overflow-wrap:anywhere]">
+                      {item.label}
+                    </span>
+                    <Badge variant="mono" size="sm" className="shrink-0">
+                      {isZh ? kindMeta.zh : kindMeta.en}
+                    </Badge>
+                  </div>
+                  {item.detail || (elapsed && elapsed !== "0s") ? (
+                    <div className="mt-0.5 flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
+                      {item.detail ? (
+                        <span className="min-w-0 flex-1 truncate">
+                          {item.detail}
+                        </span>
+                      ) : (
+                        <span className="min-w-0 flex-1" />
+                      )}
+                      {elapsed && elapsed !== "0s" ? (
+                        <span className="shrink-0 font-mono text-tiny tabular-nums">
+                          {elapsed}
+                        </span>
+                      ) : null}
+                    </div>
+                  ) : null}
+                </div>
+              </div>
+            </li>
+          );
+        })}
+      </ul>
+
+      {onOpenDrawer ? (
+        <div className="border-t border-border-outline px-2 py-1.5">
+          <Button
+            variant="ghost"
+            size="xs"
+            data-testid="chat-bg-work-open-drawer"
+            onClick={onOpenDrawer}
+            className="w-full justify-center text-xs text-brand"
+          >
+            {isZh ? "在侧栏查看详情" : "Open details panel"}
+          </Button>
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+/**
+ * Compact seat trigger for active non-Swarm `BackgroundWork` items (subagents, tasks, crons,
+ * timers, child threads) embedded directly inside `PrecisionChatSeat`'s `helpers` slot.
+ */
+export function PrecisionBackgroundWorkTrigger({
+  items,
+  isZh,
+  onOpenDrawer,
+  nowMs: nowMsProp,
+}: {
+  items?: readonly BackgroundWorkItem[] | null;
+  isZh: boolean;
+  onOpenDrawer?: () => void;
+  nowMs?: number;
+}) {
+  const ordered = useMemo(() => orderBackgroundWorkItems(items), [items]);
+  const hasRunning = ordered.some((item) => item.status === "running");
+  const [tickNow, setTickNow] = useState(() => nowMsProp ?? Date.now());
+  const effectiveNow = nowMsProp ?? tickNow;
+
+  useEffect(() => {
+    if (nowMsProp !== undefined || !hasRunning) return;
+    setTickNow(Date.now());
+    const id = window.setInterval(() => setTickNow(Date.now()), 1000);
+    return () => window.clearInterval(id);
+  }, [nowMsProp, hasRunning]);
+
+  if (ordered.length === 0) return null;
+
+  const active = ordered.filter(
+    (item) => item.status === "running" || item.status === "idle",
+  );
+  const source = active.length > 0 ? active : ordered;
+  const distinctKinds = new Set(
+    source.map((item) => item.kind.trim().toLowerCase() || "task"),
+  );
+  const triggerLabel =
+    distinctKinds.size === 1
+      ? summarizeBackgroundWorkKinds(source, isZh)
+      : isZh
+        ? `${source.length} 个后台任务`
+        : `${source.length} background tasks`;
+  const dotTone: StatusDotTone = hasRunning
+    ? "run"
+    : ordered.some((item) => item.status === "failed")
+      ? "err"
+      : ordered.some((item) => item.status === "idle")
+        ? "ok"
+        : "offline";
+
+  return (
+    <Popover>
+      <PopoverTrigger
+        render={
+          <UnstyledAction
+            data-testid="chat-bg-work-trigger"
+            className="-mx-1 flex h-full shrink-0 items-center gap-1 rounded-md px-1 text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring data-popup-open:text-foreground"
+          />
+        }
+      >
+        <StatusDot tone={dotTone} size="xs" />
+        <span className="truncate">{triggerLabel}</span>
+        <ChevronDown aria-hidden="true" className="size-3.5 shrink-0" />
+      </PopoverTrigger>
+      <MenuPopoverPopup
+        side="top"
+        align="start"
+        sideOffset={4}
+        className="w-[380px] max-w-[calc(100vw-1rem)]"
+      >
+        <BackgroundWorkPopoverContent
+          items={ordered}
+          isZh={isZh}
+          nowMs={effectiveNow}
+          onOpenDrawer={onOpenDrawer}
+        />
+      </MenuPopoverPopup>
+    </Popover>
+  );
+}
+
+/**
+ * Compact 1-line docked strip rendered inside `ComposerCard`'s top tray whenever a session
+ * has Antigravity `/swarm` activity OR idle `BackgroundWork` items (outliving a turn).
+ * Clicking opens the unified Swarm Board & Background Work Drawer.
  */
 export function SwarmLiveTicker({
   members,
   overview,
   backgroundWork,
   isZh,
+  withSeat = false,
   onOpenBoard,
   nowMs: nowMsProp,
   className,
@@ -529,6 +745,8 @@ export function SwarmLiveTicker({
   overview?: SwarmOverview | null;
   backgroundWork?: readonly BackgroundWorkItem[] | null;
   isZh: boolean;
+  /** True when a `ComposerSeat` sits directly underneath this strip in the same tray. */
+  withSeat?: boolean;
   onOpenBoard: () => void;
   /** Optional clock override for deterministic unit tests. */
   nowMs?: number;
@@ -577,11 +795,10 @@ export function SwarmLiveTicker({
     return null;
   }
 
-  // Case 1: Unified BackgroundWork Ticker (Claude Code / Codex / non-Swarm Antigravity)
+  // Case 1: Idle unified BackgroundWork strip docked on top of the composer tray
   if (!hasSwarm && hasBg) {
     const primary = orderedBg[0];
     const kindSummary = summarizeBackgroundWorkKinds(orderedBg, isZh);
-    const statusSummary = summarizeBackgroundWorkStatuses(orderedBg, isZh);
     const primaryElapsed = primary
       ? formatSwarmElapsed(primary.started_at_ms, effectiveNow)
       : null;
@@ -593,122 +810,73 @@ export function SwarmLiveTicker({
           : orderedBg.some((item) => item.status === "failed")
             ? "err"
             : "offline";
-    const primaryKind = primary ? bgKindMeta(primary.kind) : null;
 
     return (
-      <div
-        className={cn(
-          "mx-auto mb-1.5 w-full max-w-[780px] px-3 sm:px-5",
-          className,
-        )}
+      <ComposerTrayStrip
+        testId="background-work-ticker"
+        withSeat={withSeat}
+        onClick={onOpenBoard}
+        aria-label={
+          isZh ? "打开后台任务与协作详情" : "Open background work details"
+        }
+        className={className}
       >
-        <UnstyledAction
-          data-testid="background-work-ticker"
-          onClick={onOpenBoard}
-          aria-label={
-            isZh ? "打开后台协作与任务看板" : "Open background work drawer"
-          }
-          className="group flex w-full flex-col gap-1 rounded-xl border border-border-outline bg-background-secondary/75 px-3 py-2 text-left transition-colors hover:border-foreground/25 hover:bg-background-secondary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        <StatusDot tone={dotTone} size="xs" className="shrink-0" />
+        <span
+          data-testid="background-work-ticker-summary"
+          className="shrink-0 font-medium text-foreground"
         >
-          {/* Line 1: Kind counts + elapsed + Inspect affordance */}
-          <div
-            data-testid="background-work-ticker-line-1"
-            className="flex min-w-0 items-center gap-1.5 text-xs leading-4"
-          >
-            <StatusDot tone={dotTone} size="xs" className="shrink-0" />
+          {kindSummary}
+        </span>
+        {primary ? (
+          <>
+            <span aria-hidden="true" className="shrink-0 text-muted-foreground">
+              ·
+            </span>
             <span
-              data-testid="background-work-ticker-summary"
-              className="min-w-0 truncate font-semibold text-foreground"
+              data-testid="background-work-ticker-primary-label"
+              title={
+                primary.detail
+                  ? `${primary.label} — ${primary.detail}`
+                  : primary.label
+              }
+              className="min-w-0 flex-1 truncate text-foreground-secondary"
             >
-              {kindSummary}
+              {primary.label}
+              {primary.detail ? ` · ${primary.detail}` : ""}
             </span>
-            {primaryElapsed && runningBg.length > 0 ? (
-              <>
-                <span aria-hidden="true" className="shrink-0 text-muted-foreground">
-                  ·
-                </span>
-                <span
-                  data-testid="background-work-ticker-elapsed"
-                  className="shrink-0 font-mono text-tiny tabular-nums text-foreground-secondary"
-                >
-                  {primaryElapsed}
-                </span>
-              </>
-            ) : null}
-            <span className="ml-auto inline-flex shrink-0 items-center gap-0.5 text-tiny font-medium text-muted-foreground transition-colors group-hover:text-foreground">
-              <span className="hidden sm:inline">
-                {isZh ? "详情" : "Details"}
-              </span>
-              <ChevronRight
-                size={13}
-                strokeWidth={2}
-                aria-hidden="true"
-                className="transition-transform group-hover:translate-x-0.5"
-              />
-            </span>
-          </div>
-
-          {/* Line 2: Primary active item (kind, label, detail) + status counts badge */}
-          <div
-            data-testid="background-work-ticker-line-2"
-            className="flex min-w-0 items-center gap-2 pl-3.5 text-sub leading-4"
+          </>
+        ) : (
+          <span className="min-w-0 flex-1" />
+        )}
+        {primaryElapsed && primaryElapsed !== "0s" && runningBg.length > 0 ? (
+          <span
+            data-testid="background-work-ticker-elapsed"
+            className="hidden shrink-0 font-mono text-tiny tabular-nums text-muted-foreground sm:inline"
           >
-            <div className="flex min-w-0 flex-1 items-center gap-1.5 truncate text-muted-foreground">
-              {primary ? (
-                <>
-                  {primaryKind ? (
-                    <Badge
-                      variant="mono"
-                      size="sm"
-                      className="shrink-0 text-tiny"
-                    >
-                      {isZh ? primaryKind.zh : primaryKind.en}
-                    </Badge>
-                  ) : null}
-                  <span
-                    data-testid="background-work-ticker-primary-label"
-                    className="shrink-0 max-w-[48%] truncate font-medium text-foreground-secondary"
-                  >
-                    {primary.label}
-                  </span>
-                  {primary.detail ? (
-                    <>
-                      <span aria-hidden="true" className="shrink-0">
-                        ·
-                      </span>
-                      <span className="min-w-0 truncate">{primary.detail}</span>
-                    </>
-                  ) : null}
-                </>
-              ) : null}
-            </div>
-            {statusSummary ? (
-              <Badge
-                variant={runningBg.length > 0 ? "secondary" : "outline"}
-                size="sm"
-                data-testid="background-work-ticker-counts"
-                className="shrink-0 font-mono text-tiny tabular-nums"
-              >
-                {statusSummary}
-              </Badge>
-            ) : null}
-          </div>
-        </UnstyledAction>
-      </div>
+            {primaryElapsed}
+          </span>
+        ) : null}
+        <span className="inline-flex shrink-0 items-center gap-0.5 text-tiny font-medium text-muted-foreground transition-colors group-hover:text-foreground">
+          <span className="hidden sm:inline">{isZh ? "详情" : "Details"}</span>
+          <ChevronRight
+            size={13}
+            strokeWidth={2}
+            aria-hidden="true"
+            className="transition-transform group-hover:translate-x-0.5"
+          />
+        </span>
+      </ComposerTrayStrip>
     );
   }
 
-  // Case 2: Antigravity `/swarm` 2-Line Live Ticker
+  // Case 2: Antigravity `/swarm` 1-line live board strip docked on top of the composer tray
   const title = overview?.title?.trim() || "";
   const swarmHeading = title ? `Swarm(${title})` : "Swarm";
   const latestPost = latestSwarmBoardPost(overview);
   const countSummary = summarizeSwarmCounts(orderedMembers, isZh);
   const primaryWorking = workingMembers[0] ?? null;
-  const secondaryWorking = workingMembers[1] ?? null;
   const primaryWaiting = waitingMembers[0] ?? null;
-  const primaryElapsed = primaryWorking
-    ? formatSwarmElapsed(primaryWorking.activity_at_ms, effectiveNow)
-    : null;
   const dotTone: StatusDotTone =
     workingMembers.length > 0 || runningBg.length > 0
       ? "run"
@@ -717,157 +885,83 @@ export function SwarmLiveTicker({
         : "offline";
 
   return (
-    <div
-      className={cn(
-        "mx-auto mb-1.5 w-full max-w-[780px] px-3 sm:px-5",
-        className,
-      )}
+    <ComposerTrayStrip
+      testId="swarm-live-ticker"
+      withSeat={withSeat}
+      onClick={onOpenBoard}
+      aria-label={
+        isZh
+          ? `打开 ${swarmHeading} 协作看板`
+          : `Open ${swarmHeading} board drawer`
+      }
+      className={className}
     >
-      <UnstyledAction
-        data-testid="swarm-live-ticker"
-        onClick={onOpenBoard}
-        aria-label={
-          isZh
-            ? `打开 ${swarmHeading} 协作看板`
-            : `Open ${swarmHeading} board drawer`
-        }
-        className="group flex w-full flex-col gap-1 rounded-xl border border-border-outline bg-background-secondary/75 px-3 py-2 text-left transition-colors hover:border-foreground/25 hover:bg-background-secondary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+      <StatusDot tone={dotTone} size="xs" className="shrink-0" />
+      <span
+        data-testid="swarm-ticker-title"
+        title={swarmHeading}
+        className="max-w-[34%] shrink-0 truncate font-semibold text-foreground"
       >
-        {/* Line 1: Swarm(<title>) + latest board message (#seq, <agent>: <text>) */}
-        <div
-          data-testid="swarm-ticker-line-1"
-          className="flex min-w-0 items-center gap-1.5 text-xs leading-4"
+        {swarmHeading}
+      </span>
+      {latestPost ? (
+        <span
+          data-testid="swarm-ticker-latest-post"
+          title={`#${latestPost.seq} ${latestPost.agent}: ${latestPost.text}`}
+          className="min-w-0 flex-1 truncate text-foreground-secondary"
         >
-          <StatusDot tone={dotTone} size="xs" className="shrink-0" />
           <span
-            data-testid="swarm-ticker-title"
-            title={swarmHeading}
-            className="max-w-[44%] shrink-0 truncate font-semibold text-foreground sm:max-w-[36%]"
+            data-testid="swarm-ticker-latest-seq"
+            className="mr-1 font-mono text-tiny tabular-nums text-muted-foreground"
           >
-            {swarmHeading}
+            #{latestPost.seq}
           </span>
-          {latestPost ? (
-            <>
-              <span
-                data-testid="swarm-ticker-latest-seq"
-                className="shrink-0 font-mono text-tiny tabular-nums text-muted-foreground"
-              >
-                #{latestPost.seq}
-              </span>
-              <span
-                data-testid="swarm-ticker-latest-post"
-                title={`${latestPost.agent}: ${latestPost.text}`}
-                className="min-w-0 flex-1 truncate text-foreground-secondary"
-              >
-                <span className="font-medium text-foreground">
-                  {latestPost.agent}:
-                </span>{" "}
-                {latestPost.text}
-              </span>
-            </>
-          ) : (
-            <span className="min-w-0 flex-1 truncate text-muted-foreground">
-              {overview?.goal?.trim() ||
-                (isZh ? "等待团队看板动态…" : "Waiting for board updates…")}
-            </span>
-          )}
-          <span className="ml-1 inline-flex shrink-0 items-center gap-0.5 text-tiny font-medium text-muted-foreground transition-colors group-hover:text-foreground">
-            <span className="hidden sm:inline">
-              {isZh ? "看板" : "Board"}
-            </span>
-            <ChevronRight
-              size={13}
-              strokeWidth={2}
-              aria-hidden="true"
-              className="transition-transform group-hover:translate-x-0.5"
-            />
-          </span>
-        </div>
-
-        {/* Line 2: Active working worker(s) + live status + elapsed duration + count badge */}
-        <div
-          data-testid="swarm-ticker-line-2"
-          className="flex min-w-0 items-center gap-2 pl-3.5 text-sub leading-4"
+          <span className="font-medium text-foreground">
+            {latestPost.agent}:
+          </span>{" "}
+          {latestPost.text}
+        </span>
+      ) : primaryWorking ? (
+        <span
+          data-testid="swarm-ticker-active-worker"
+          className="min-w-0 flex-1 truncate text-foreground-secondary"
         >
-          <div className="flex min-w-0 flex-1 items-center gap-1.5 truncate text-muted-foreground">
-            {primaryWorking ? (
-              <>
-                <span
-                  data-testid="swarm-ticker-active-worker"
-                  className="shrink-0 font-medium text-foreground-secondary"
-                >
-                  {primaryWorking.name}
-                </span>
-                <span aria-hidden="true" className="shrink-0">
-                  ·
-                </span>
-                <span className="min-w-0 truncate">
-                  {primaryWorking.activity?.trim() ||
-                    primaryWorking.task?.trim() ||
-                    (isZh ? "执行中…" : "Working…")}
-                </span>
-                {primaryElapsed ? (
-                  <>
-                    <span aria-hidden="true" className="shrink-0">
-                      ·
-                    </span>
-                    <span
-                      data-testid="swarm-ticker-elapsed"
-                      className="shrink-0 font-mono text-tiny tabular-nums text-foreground-secondary"
-                    >
-                      {primaryElapsed}
-                    </span>
-                  </>
-                ) : null}
-                {secondaryWorking ? (
-                  <span className="hidden shrink-0 text-muted-foreground sm:inline">
-                    {workingMembers.length > 2
-                      ? ` · ${secondaryWorking.name} +${workingMembers.length - 2}`
-                      : ` · ${secondaryWorking.name}`}
-                  </span>
-                ) : null}
-              </>
-            ) : primaryWaiting ? (
-              <span className="min-w-0 truncate">
-                <span className="font-medium text-foreground-secondary">
-                  {primaryWaiting.name}
-                </span>
-                {" · "}
-                {primaryWaiting.task?.trim() ||
-                  (isZh ? "等待调度" : "Waiting on board")}
-              </span>
-            ) : (
-              <span className="min-w-0 truncate">
-                {isZh
-                  ? "本次协作已结束 · 点击查看完整记录"
-                  : "Swarm run finished · click to inspect board"}
-              </span>
-            )}
-          </div>
-          <div className="flex shrink-0 items-center gap-1.5">
-            {runningBg.length > 0 ? (
-              <Badge
-                variant="outline"
-                size="sm"
-                className="font-mono text-tiny tabular-nums"
-              >
-                {isZh ? `+${runningBg.length} 后台` : `+${runningBg.length} bg`}
-              </Badge>
-            ) : null}
-            {countSummary ? (
-              <Badge
-                variant={workingMembers.length > 0 ? "secondary" : "outline"}
-                size="sm"
-                data-testid="swarm-ticker-counts"
-                className="shrink-0 font-mono text-tiny tabular-nums"
-              >
-                {countSummary}
-              </Badge>
-            ) : null}
-          </div>
-        </div>
-      </UnstyledAction>
-    </div>
+          <span className="font-medium text-foreground">
+            {primaryWorking.name}
+          </span>
+          {" · "}
+          {primaryWorking.activity?.trim() ||
+            primaryWorking.task?.trim() ||
+            (isZh ? "执行中…" : "Working…")}
+        </span>
+      ) : (
+        <span className="min-w-0 flex-1 truncate text-muted-foreground">
+          {overview?.goal?.trim() ||
+            (primaryWaiting
+              ? `${primaryWaiting.name} · ${primaryWaiting.task?.trim() || (isZh ? "等待调度" : "Waiting on board")}`
+              : isZh
+                ? "本次协作已结束 · 点击查看记录"
+                : "Swarm run finished · inspect board")}
+        </span>
+      )}
+      {countSummary ? (
+        <span
+          data-testid="swarm-ticker-counts"
+          className="hidden shrink-0 font-mono text-tiny tabular-nums text-muted-foreground sm:inline"
+        >
+          {countSummary}
+        </span>
+      ) : null}
+      <span className="inline-flex shrink-0 items-center gap-0.5 text-tiny font-medium text-muted-foreground transition-colors group-hover:text-foreground">
+        <span className="hidden sm:inline">{isZh ? "看板" : "Board"}</span>
+        <ChevronRight
+          size={13}
+          strokeWidth={2}
+          aria-hidden="true"
+          className="transition-transform group-hover:translate-x-0.5"
+        />
+      </span>
+    </ComposerTrayStrip>
   );
 }
 
