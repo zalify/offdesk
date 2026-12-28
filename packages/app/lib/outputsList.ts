@@ -177,10 +177,34 @@ export function outputTypeLabel(icon: OutputItem["icon"], isZh: boolean): string
   }
 }
 
-/** Under its name on a card, where its picture says who made it: when, and how many rows. */
+/**
+ * The colour of a kind, on its cover and its icon: docs blue, tables and data green, slides and
+ * motion orange, memos yellow, and what is drawn (canvases, boards, designs, pages) violet.
+ */
+export function outputKindColour(icon: OutputItem["icon"]): string {
+  switch (icon) {
+    case "doc":
+    case "docs":
+      return "#3B82F6";
+    case "table":
+    case "sheets":
+    case "data":
+      return "#10B981";
+    case "slides":
+    case "motion":
+      return "#F97316";
+    case "memo":
+      return "#EAB308";
+    default:
+      return "#8B5CF6";
+  }
+}
+
+/** Under its name on a card: what it is and when; a table, how many rows; a memo, only when. */
 export function outputCardMeta(item: OutputItem, nowMs: number, isZh: boolean): string {
   if (item.source === "table") return outputRowMeta(item, null, nowMs, isZh);
-  return formatInboxTime(item.updatedAt, nowMs, isZh);
+  if (item.kind === "memo") return formatInboxTime(item.updatedAt, nowMs, isZh);
+  return `${outputTypeLabel(item.icon, isZh)} · ${formatInboxTime(item.updatedAt, nowMs, isZh)}`;
 }
 
 /**

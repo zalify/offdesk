@@ -3449,6 +3449,20 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
       };
       await expect(rows).toHaveCount(4);
       await expect(page.getByTestId("detail-placeholder")).toHaveCount(phone ? 0 : 1);
+      // A card is white on the ground, and its cover and icon have the colour of its kind
+      const looks = await rows.evaluateAll((tiles) =>
+        tiles.map((tile) => {
+          const card = tile.querySelector("button")!;
+          const plate = card.querySelector("[class*='cover'] > span")!;
+          const icon = card.querySelector("svg")!.parentElement!;
+          return [getComputedStyle(card).backgroundColor, getComputedStyle(plate).backgroundColor, getComputedStyle(icon).color];
+        }),
+      );
+      expect(new Set(looks.map(([card]) => card)).size).toBe(1);
+      expect(looks[0][0]).toBe(await page.evaluate(() => getComputedStyle(document.body).getPropertyValue("--background") && (() => { const p = document.createElement("i"); p.className = "bg-background"; document.body.append(p); const c = getComputedStyle(p).backgroundColor; p.remove(); return c; })()));
+      // A table, a memo and the docs: three colours, and the two docs alike
+      expect(new Set(looks.map(([, plate]) => plate)).size).toBe(3);
+      expect(new Set(looks.map(([, , icon]) => icon)).size).toBe(3);
       // The kinds keep the same room under them as over them; the list scrolls under that room
       {
         const header = (await page.getByTestId("outputs-list-header").boundingBox())!;

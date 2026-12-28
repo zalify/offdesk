@@ -1254,8 +1254,8 @@ function Chip({
         "rounded-lg text-sub",
         touch ? "h-9 px-3 @max-[380px]:px-2.5" : "h-7 px-2.5",
         on
-          ? "border border-border bg-background text-foreground shadow-xs/5"
-          : "border border-transparent bg-frame text-muted-foreground hover:text-foreground",
+          ? "bg-foreground text-background"
+          : "text-muted-foreground hover:bg-frame hover:text-foreground",
         onOpenActions && "select-none [-webkit-touch-callout:none]",
       )}
     >
@@ -1344,11 +1344,12 @@ export function ListTiles({ children }: { children?: React.ReactNode }) {
   );
 }
 
-/** One thing by its look: a cover, and under it who made it, its name and when. */
+/** One thing by its look: a cover, and under it what it is, its name, when, and who made it. */
 export function ListTile({
   testId,
   cover,
   picture,
+  by,
   title,
   meta,
   hint,
@@ -1358,8 +1359,10 @@ export function ListTile({
   testId?: string;
   /** Fills a plate of 4:3; decorative, the name says what it is. */
   cover: React.ReactNode;
-  /** A `ListAvatar` of size `xs`. */
+  /** A `ListAvatar` of size `xs`: its kind, in the colour of the cover. */
   picture?: React.ReactNode;
+  /** At the end, who made it: a `ListAvatar` of size `line`. */
+  by?: React.ReactNode;
   title: string;
   meta?: string;
   /** On hover, and what a screen reader says: here the whole name. */
@@ -1372,22 +1375,21 @@ export function ListTile({
   const on = split && active;
   return (
     <div role="listitem" data-testid={testId} data-active={on ? "" : undefined} className="min-w-0">
-      {/* A tray of its own: the cover is its panel, the name stands on the tray */}
+      {/* A panel of its own on the ground: the cover brings the colour, the name stands under it */}
       <UnstyledAction
         title={hint}
         aria-label={hint}
         aria-current={on ? "true" : undefined}
         onClick={onOpen}
         className={cn(
-          "group/tile flex w-full min-w-0 flex-col rounded-2xl bg-frame p-1 text-left transition-shadow focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
-          on && "ring-1 ring-foreground/50",
+          "group/tile flex w-full min-w-0 flex-col rounded-2xl border bg-background bg-clip-padding p-1 text-left shadow-xs/5 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+          on ? "border-foreground/50" : "border-border hover:border-foreground/25",
         )}
       >
         <span
           aria-hidden="true"
           className={cn(
-            "@container/cover relative block aspect-[4/3] w-full shrink-0 overflow-hidden rounded-xl border bg-background bg-clip-padding shadow-xs/5 transition-colors",
-            on ? "border-foreground/30" : "border-border group-hover/tile:border-foreground/25",
+            "@container/cover relative block aspect-[4/3] w-full shrink-0 overflow-hidden rounded-xl bg-muted",
           )}
         >
           {cover}
@@ -1402,6 +1404,7 @@ export function ListTile({
               </span>
             ) : null}
           </span>
+          {by}
         </span>
       </UnstyledAction>
     </div>
@@ -1713,6 +1716,7 @@ export function shortPlaceName(name: string): string {
 export function ListAvatar({
   working = false,
   plain = false,
+  tint,
   text,
   mark,
   size = "md",
@@ -1721,6 +1725,8 @@ export function ListAvatar({
   working?: boolean;
   /** An icon in place of a portrait, on grey. */
   plain?: boolean;
+  /** With `plain`: a colour for the icon and, thinned, under it, in place of grey. */
+  tint?: string;
   /** In place of a portrait, a name: the folder a chat works in. */
   text?: string;
   /** With `text`: a small picture on the corner. */
@@ -1763,10 +1769,14 @@ export function ListAvatar({
   return (
     <span
       data-working={working ? "" : undefined}
-      style={box}
+      style={plain && tint ? ({ ...box, "--tint": tint } as React.CSSProperties) : box}
       className={cn(
         "flex shrink-0 items-center justify-center overflow-hidden",
-        plain && "bg-muted text-muted-foreground [&_svg]:stroke-[1.8]",
+        plain && "[&_svg]:stroke-[1.8]",
+        plain &&
+          (tint
+            ? "bg-[color-mix(in_oklab,var(--tint)_14%,var(--background))] text-(--tint) dark:bg-[color-mix(in_oklab,var(--tint)_24%,var(--background))]"
+            : "bg-muted text-muted-foreground"),
         plain &&
           (size === "xs"
             ? "[&_svg]:size-3.5"
