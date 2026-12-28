@@ -73,6 +73,29 @@ function needsAttention(agent: PrecisionAgentMember): boolean {
 }
 
 /**
+ * Mobile menus — both the phone `sheet` and the foldable `popover` — always keep
+ * the UI update / reload action reachable, even when connected directly to a Hub
+ * without a local Tauri OTA bundle bridge. Desktop menus (`rail` / `named`) only
+ * show it when an OTA bridge is active or reporting status.
+ */
+export function shouldShowAccountMenuOtaAction(
+  variant: PrecisionAccountMenuProps["variant"],
+  uiUpdate: Pick<
+    ReturnType<typeof useUiUpdateAction>,
+    "enabled" | "readyToApply" | "inProgress" | "hasError"
+  >,
+): boolean {
+  return (
+    variant === "sheet" ||
+    variant === "popover" ||
+    uiUpdate.enabled ||
+    uiUpdate.readyToApply ||
+    uiUpdate.inProgress ||
+    uiUpdate.hasError
+  );
+}
+
+/**
  * The avatar at the top left: which space is shown, the connected computer, settings and
  * feedback. Everything that isn't daily work lives behind it.
  */
@@ -322,7 +345,7 @@ export function PrecisionAccountMenu({
 
   const settingsRows = onOpenSettings ? (
     <>
-      {touch || uiUpdate.enabled || uiUpdate.readyToApply || uiUpdate.inProgress || uiUpdate.hasError ? (
+      {shouldShowAccountMenuOtaAction(variant, uiUpdate) ? (
         <UnstyledAction
           onClick={pick(uiUpdate.trigger)}
           disabled={uiUpdate.inProgress}
