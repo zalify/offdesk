@@ -236,6 +236,10 @@ export interface OdkUiState {
   /** Bumped by tapping 消息 while its list shows: the list scrolls to the next unread row. */
   inboxJumpSeq: number;
   jumpToNextUnread: () => void;
+  /** Bumped when search / deep-link opens a chat: expands collapsed sections, scrolls it into view, and briefly highlights it. */
+  inboxLocateSeq: number;
+  inboxLocateRowId: string | null;
+  locateInboxRow: (rowId: string) => void;
   /** Asked for from the chat's title or its 摘要 tab; the conversation's chat does it and clears it. */
   chatArtifactRequest: ChatArtifactRequest | null;
   setChatArtifactRequest: (request: ChatArtifactRequest | null) => void;
@@ -372,6 +376,8 @@ function createInitialDataState() {
     phoneDockHiders: 0,
     foldableArtifactSplitCount: 0,
     inboxJumpSeq: 0,
+    inboxLocateSeq: 0,
+    inboxLocateRowId: null as string | null,
     chatArtifactRequest: null as ChatArtifactRequest | null,
     agentBrowserView: null as AgentBrowserView | null,
     // The Hub's `org.name`, loaded once it is connected
@@ -441,6 +447,15 @@ export const useOdkUiStore = create<OdkUiState>((set, get) => ({
 
   setChatArtifactRequest: (request) => set({ chatArtifactRequest: request }),
   jumpToNextUnread: () => set((state) => ({ inboxJumpSeq: state.inboxJumpSeq + 1 })),
+  locateInboxRow: (rowId) =>
+    set((state) => {
+      const clean = rowId.trim();
+      if (!clean) return state;
+      return {
+        inboxLocateSeq: state.inboxLocateSeq + 1,
+        inboxLocateRowId: clean,
+      };
+    }),
 
   setActiveNav: (nav) =>
     set((state) => (state.activeNav === nav ? state : { activeNav: nav })),

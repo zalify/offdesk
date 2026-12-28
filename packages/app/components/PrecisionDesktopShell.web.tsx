@@ -962,6 +962,12 @@ export function PrecisionDesktopShell({
     setSeenJumpSeq(jumpSeq);
     setMessageSegment("chat");
   }
+  const locateSeq = useOdkUiStore((state) => state.inboxLocateSeq);
+  const [seenLocateSeq, setSeenLocateSeq] = useState(locateSeq);
+  if (seenLocateSeq !== locateSeq) {
+    setSeenLocateSeq(locateSeq);
+    setMessageSegment("chat");
+  }
 
   const feishuInboxHoverRef = useRef<HoverDwellController | null>(null);
   if (!feishuInboxHoverRef.current) {
@@ -2371,8 +2377,24 @@ export function PrecisionDesktopShell({
         agents={agents}
         threads={sortedThreads}
         tasks={paletteTasks}
-        onSelectAgent={handleFeishuSelectAgent}
-        onSelectThread={handleSelectThread}
+        onSelectAgent={(agent) => {
+          if (
+            activeOfficeSpaceId !== ORG_OVERVIEW_SCOPE_ID &&
+            !scopedAgents.some((a) => a.id === agent.id)
+          ) {
+            handleSelectOfficeSpace(ORG_OVERVIEW_SCOPE_ID);
+          }
+          handleFeishuSelectAgent(agent);
+        }}
+        onSelectThread={(record) => {
+          if (
+            activeOfficeSpaceId !== ORG_OVERVIEW_SCOPE_ID &&
+            !regularThreads.some((t) => t.id === record.id)
+          ) {
+            handleSelectOfficeSpace(ORG_OVERVIEW_SCOPE_ID);
+          }
+          handleSelectThread(record);
+        }}
         onNewChat={() => onNewChat?.()}
         onNewTask={onNewTask}
         onSelectNav={handleSelectNav}

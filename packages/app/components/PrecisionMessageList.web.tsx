@@ -208,11 +208,24 @@ export function PrecisionMessageList({
     () => buildBotCloneSummaries({ rows: all, doneIds, threadForks }),
     [all, doneIds, threadForks],
   );
+  const pinnedCollapsed = Boolean(collapsedMap[PINNED]);
+  const doneFolded = collapsedMap[DONE] ?? true;
   const jumpRows = useMemo(
     () => (showPinned ? [...view.pins, ...view.rows] : view.rows),
     [showPinned, view.pins, view.rows],
   );
-  const { listRef, highlightedRowId } = useInboxJump(jumpRows);
+  const activeTargetId = activeBotGroupId || activeThreadId || selectedAgentId || null;
+  const { listRef, highlightedRowId } = useInboxJump(jumpRows, {
+    view,
+    all,
+    showPinned,
+    pinnedCollapsed,
+    doneFolded,
+    activeTargetId,
+    onExpandPinned: () => toggleCollapsed(PINNED, true),
+    onExpandDone: () => toggleCollapsed(DONE, true),
+    onShowAll,
+  });
 
   const [rowActions, setRowActions] = useState<{ row: ImInboxRow; at: ActionsAt } | null>(null);
   const [folderActions, setFolderActions] = useState<{
@@ -341,9 +354,7 @@ export function PrecisionMessageList({
       onOpenActions: (at: ActionsAt) => setFolderActions({ id: folder.id, name: folder.name, at }),
     })),
   ];
-  const pinnedCollapsed = Boolean(collapsedMap[PINNED]);
   const pinnedUnread = view.pins.filter((row) => unreadOf(row) > 0).length;
-  const doneFolded = collapsedMap[DONE] ?? true;
   const narrowed = searching || filter !== "all";
   const isEmpty = !showPinned && view.rows.length === 0 && view.done.length === 0;
 

@@ -21,7 +21,9 @@ import { cn } from "@/lib/cn";
 import { taskStatusLabel } from "@/lib/taskStatus";
 import { openFeedback } from "@/lib/feedbackOpen";
 import { useAgentAvatarStore } from "@/lib/agentAvatarPrefs";
+import { resolveBotActiveThreadId } from "@/lib/botRuntimeMode";
 import { formatCompactAgentHandle } from "@/lib/agentHandle";
+import { useOdkUiStore } from "@/lib/odkUiStore";
 import {
   cleanConversationTitle,
   ConversationAgentLogo,
@@ -187,6 +189,9 @@ export function PrecisionCommandPalette({
         onSelect: () => {
           onSelectAgent(agent);
           onSelectNav("chat");
+          useOdkUiStore
+            .getState()
+            .locateInboxRow(resolveBotActiveThreadId(agent) || agent.id);
         },
       };
     });
@@ -211,6 +216,7 @@ export function PrecisionCommandPalette({
           onSelect: () => {
             onSelectThread(rec);
             onSelectNav("chat");
+            useOdkUiStore.getState().locateInboxRow(rec.id);
           },
         };
       });
