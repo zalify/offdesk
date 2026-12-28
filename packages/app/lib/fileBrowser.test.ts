@@ -137,10 +137,10 @@ describe("resolveInputPath", () => {
     expect(resolveInputPath("~", "/tmp")).toBe("~");
     expect(resolveInputPath("~/projects/./webmux/", "/tmp")).toBe("~/projects/webmux");
     expect(resolveInputPath("~/projects/..", "/tmp")).toBe("~");
-    expect(resolveInputPath("~/..", "/tmp", "/home/chareice")).toBe("/home");
+    expect(resolveInputPath("~/..", "/tmp", "/home/dev")).toBe("/home");
   });
   it("resolves relative paths against currentPath", () => {
-    expect(resolveInputPath("webmux", "/home/chareice/projects")).toBe("/home/chareice/projects/webmux");
+    expect(resolveInputPath("webmux", "/home/dev/projects")).toBe("/home/dev/projects/webmux");
     expect(resolveInputPath("./sub/../other", "/tmp/a")).toBe("/tmp/a/other");
     expect(resolveInputPath("../b", "~/projects/a")).toBe("~/projects/b");
     expect(resolveInputPath("..", "~/projects")).toBe("~");

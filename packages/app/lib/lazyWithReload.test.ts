@@ -76,7 +76,7 @@ describe("lazyWithReload", () => {
     expect(
       isStaleChunkError(
         new TypeError(
-          "Failed to fetch dynamically imported module: https://webmux.nas.chareice.site/assets/PrecisionRemoteFilePreview.web-V2yddc5b.js",
+          "Failed to fetch dynamically imported module: https://hub.example.com/assets/PrecisionRemoteFilePreview.web-V2yddc5b.js",
         ),
       ),
     ).toBe(true);

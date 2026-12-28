@@ -145,14 +145,14 @@ mod tests {
     #[test]
     fn project_group_extracts_repo_and_collapses_worktrees() {
         assert_eq!(
-            term_with_cwd("/home/chareice/projects/webmux/feat-antigravity-support").project_group(),
+            term_with_cwd("/home/alice/projects/webmux/feat-antigravity-support").project_group(),
             "webmux"
         );
         assert_eq!(
-            term_with_cwd("/home/chareice/projects/jiashun").project_group(),
-            "jiashun"
+            term_with_cwd("/home/alice/projects/acme").project_group(),
+            "acme"
         );
-        assert_eq!(term_with_cwd("/home/chareice").project_group(), "~");
+        assert_eq!(term_with_cwd("/home/alice").project_group(), "~");
         assert_eq!(term_with_cwd("~").project_group(), "~");
         assert_eq!(term_with_cwd("/var/services/offdesk").project_group(), "offdesk");
     }

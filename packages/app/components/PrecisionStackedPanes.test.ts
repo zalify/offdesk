@@ -23,7 +23,7 @@ function makeThread(id: string, title: string): LocalAgentTaskRecord {
 describe("PrecisionStackedPanes", () => {
   it("renders clean 50/50 full-height panes without vertical spines when 2 panes are open", () => {
     const t1 = makeThread("t1", "总控");
-    const t2 = makeThread("t2", "嘉顺运营");
+    const t2 = makeThread("t2", "销售运营");
     const renderedIds: string[] = [];
 
     const html = renderToStaticMarkup(
@@ -65,7 +65,7 @@ describe("PrecisionStackedPanes", () => {
 
   it("renders sticky 40px vertical spines when 3+ panes are stacked", () => {
     const t1 = makeThread("t1", "总控");
-    const t2 = makeThread("t2", "嘉顺运营");
+    const t2 = makeThread("t2", "销售运营");
     const t3 = makeThread("t3", "金选运营");
 
     const html = renderToStaticMarkup(

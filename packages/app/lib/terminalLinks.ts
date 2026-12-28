@@ -306,7 +306,7 @@ function shouldJoinHardWrappedUrl(params: {
     return true;
   }
 
-  // 2. Trailing dot (e.g. `https://yogasew-catalog.chareice.` + `   workers.dev/`).
+  // 2. Trailing dot (e.g. `https://demo-catalog.example.` + `   workers.dev/`).
   //    Distinguish domain/path continuations from a sentence ending in a URL
   //    followed by ordinary prose (`Visit https://example.com.\nNext sentence here.`).
   if (lastChar === ".") {
@@ -351,7 +351,7 @@ function shouldJoinHardWrappedUrl(params: {
  * Finds all `http://` and `https://` URLs touching `row`, seamlessly joining
  * BOTH terminal soft-wraps (`wrapped: true`) AND TUI hard-wrapped hanging
  * indents / box borders (`wrapped: false`, e.g. Claude Code / Ink wrapping
- * `   • 网址：https://yogasew-catalog.chareice.\n   workers.dev/`).
+ * `   • 网址：https://demo-catalog.example.\n   workers.dev/`).
  *
  * Works whether the caller queries line 1 OR any continuation line of the URL.
  */

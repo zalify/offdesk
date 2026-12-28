@@ -237,7 +237,7 @@
     "radius": 1
   },
   "components/PrecisionOpsDebugTab.web.tsx": {
-    "font-size": 30
+    "font-size": 24
   },
   "components/PrecisionPairMobileCard.web.tsx": {
     "font-size": 1

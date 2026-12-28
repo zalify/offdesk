@@ -581,7 +581,7 @@ Then, inside the `SettingsSection` component, after the existing settings conten
 {!isTauri() && (
   <Pressable
     onPress={() => {
-      const url = getDesktopReleasesUrl("chareice/webmux");
+      const url = getDesktopReleasesUrl("acme/offdesk");
       if (typeof window !== "undefined") {
         window.open(url, "_blank");
       }

@@ -296,7 +296,7 @@ describe("botImprovementsApi formatting and payload helpers", () => {
       note: "Don't quote without asking MOQ first",
       area: "rule",
       botId: "bot-sales",
-      spaceId: "space-jiashun",
+      spaceId: "space-acme",
     });
 
     expect(withNote).toEqual({
@@ -307,7 +307,7 @@ describe("botImprovementsApi formatting and payload helpers", () => {
       urgent: true,
       evidence_ref: "chat-msg:msg-123",
       bot_id: "bot-sales",
-      space_id: "space-jiashun",
+      space_id: "space-acme",
     });
 
     const withoutNote = buildChatMessageImprovementPayload({

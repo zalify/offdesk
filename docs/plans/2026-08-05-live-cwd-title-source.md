@@ -41,7 +41,7 @@
 
 ## Reviewer live verification (not the implementer)
 
-1. Rebuild+reinstall webmux-node, restart: within ~15s `webmux ls` shows real project paths instead of `/home/chareice` for sessions whose apps changed dir (or after `send`ing `cd /tmp` to a sacrificial terminal).
+1. Rebuild+reinstall webmux-node, restart: within ~15s `webmux ls` shows real project paths instead of `/home/dev` for sessions whose apps changed dir (or after `send`ing `cd /tmp` to a sacrificial terminal).
 2. `webmux read --all --json | jq '.terminals[0] | {cwd, title_source}'` shows live cwd + osc/process/none.
 3. Old-binary compat is by design (unknown variant dropped) — code-review the `continue` path, no live test needed.
 4. Mobile/web session sheet cwd updates (bonus, visual only).

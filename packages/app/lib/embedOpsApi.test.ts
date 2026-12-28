@@ -45,10 +45,10 @@ describe("embedOpsApi client", () => {
   });
 
   it("listEmbedOpsGaps encodes optional space_id and tenant", async () => {
-    await listEmbedOpsGaps({ spaceId: "sp 1", tenant: "jiashun" });
+    await listEmbedOpsGaps({ spaceId: "sp 1", tenant: "acme" });
     expect(request).toHaveBeenLastCalledWith(
       "GET",
-      "/api/embed-ops/gaps?space_id=sp+1&tenant=jiashun",
+      "/api/embed-ops/gaps?space_id=sp+1&tenant=acme",
       undefined,
       undefined,
     );
@@ -128,20 +128,20 @@ describe("embedOpsApi client", () => {
     );
 
     await revokeEmbedCustomerAccess({
-      tenantId: "jiashun",
+      tenantId: "acme",
       externalUserId: "mary",
       customerId: "cust-88",
     });
     expect(request).toHaveBeenLastCalledWith(
       "POST",
       "/api/embed-ops/revoke-customer",
-      { tenantId: "jiashun", externalUserId: "mary", customerId: "cust-88" },
+      { tenantId: "acme", externalUserId: "mary", customerId: "cust-88" },
     );
 
     const ac = new AbortController();
     await getEmbedActiveLocks(
       {
-        tenantId: "jiashun",
+        tenantId: "acme",
         customerId: "cust-88",
         spaceId: "sp-sales",
         windowSecs: 900,
@@ -150,7 +150,7 @@ describe("embedOpsApi client", () => {
     );
     expect(request).toHaveBeenLastCalledWith(
       "GET",
-      "/api/embed/active-locks?tenantId=jiashun&customerId=cust-88&spaceId=sp-sales&windowSecs=900",
+      "/api/embed/active-locks?tenantId=acme&customerId=cust-88&spaceId=sp-sales&windowSecs=900",
       undefined,
       ac.signal,
     );

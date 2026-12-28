@@ -129,20 +129,20 @@ function QUADRANTS(ids: string[]) {
 
 describe("terminalWorkspaceLayout", () => {
   const terminals = [
-    terminal("web-1", "/home/chareice/projects/offdesk"),
-    terminal("web-2", "/home/chareice/projects/offdesk"),
-    terminal("api-1", "/home/chareice/projects/zhuyang"),
+    terminal("web-1", "/home/dev/projects/offdesk"),
+    terminal("web-2", "/home/dev/projects/offdesk"),
+    terminal("api-1", "/home/dev/projects/zephyr"),
   ];
 
   it("groups terminals by working directory and activates the selected terminal's group", () => {
     const workspace = createTerminalWorkspace(terminals, "api-1");
 
     expect(workspace.activeGroupId).toBe(
-      "cwd:/home/chareice/projects/zhuyang",
+      "cwd:/home/dev/projects/zephyr",
     );
     expect(workspace.groups.map((group) => group.label)).toEqual([
       "offdesk",
-      "zhuyang",
+      "zephyr",
     ]);
     expect(workspace.groups.map((group) => group.paneCount)).toEqual([2, 1]);
     expect(collectPaneTerminalIds(workspace.groups[0].root)).toEqual([
@@ -154,17 +154,17 @@ describe("terminalWorkspaceLayout", () => {
   it("keeps cwd fallback group order stable when terminal snapshots arrive in a different order", () => {
     const firstSnapshot = createTerminalWorkspace(
       [
-        terminal("api-1", "/home/chareice/projects/zhuyang"),
-        terminal("web-1", "/home/chareice/projects/offdesk"),
-        terminal("ops-1", "/home/chareice/projects/ops"),
+        terminal("api-1", "/home/dev/projects/zephyr"),
+        terminal("web-1", "/home/dev/projects/offdesk"),
+        terminal("ops-1", "/home/dev/projects/ops"),
       ],
       "api-1",
     );
     const secondSnapshot = createTerminalWorkspace(
       [
-        terminal("ops-1", "/home/chareice/projects/ops"),
-        terminal("web-1", "/home/chareice/projects/offdesk"),
-        terminal("api-1", "/home/chareice/projects/zhuyang"),
+        terminal("ops-1", "/home/dev/projects/ops"),
+        terminal("web-1", "/home/dev/projects/offdesk"),
+        terminal("api-1", "/home/dev/projects/zephyr"),
       ],
       "api-1",
     );
@@ -172,7 +172,7 @@ describe("terminalWorkspaceLayout", () => {
     expect(firstSnapshot.groups.map((group) => group.label)).toEqual([
       "offdesk",
       "ops",
-      "zhuyang",
+      "zephyr",
     ]);
     expect(secondSnapshot.groups.map((group) => group.label)).toEqual(
       firstSnapshot.groups.map((group) => group.label),
@@ -435,9 +435,9 @@ describe("terminalWorkspaceLayout", () => {
   it("groups panes by persisted workspace tab before falling back to cwd", () => {
     const workspace = createTerminalWorkspace(
       [
-        groupedTerminal("web-1", "/home/chareice/projects/offdesk", "tab-agents"),
-        groupedTerminal("api-1", "/home/chareice/projects/zhuyang", "tab-agents"),
-        terminal("ops-1", "/home/chareice/projects/ops"),
+        groupedTerminal("web-1", "/home/dev/projects/offdesk", "tab-agents"),
+        groupedTerminal("api-1", "/home/dev/projects/zephyr", "tab-agents"),
+        terminal("ops-1", "/home/dev/projects/ops"),
       ],
       "api-1",
       [
@@ -889,13 +889,13 @@ describe("terminalWorkspaceLayout", () => {
       {
         id: "web-1",
         label: "Terminal web-1",
-        cwd: "/home/chareice/projects/offdesk",
+        cwd: "/home/dev/projects/offdesk",
         active: false,
       },
       {
         id: "web-2",
         label: "Terminal web-2",
-        cwd: "/home/chareice/projects/offdesk",
+        cwd: "/home/dev/projects/offdesk",
         active: true,
       },
     ]);
@@ -939,10 +939,10 @@ describe("terminalWorkspaceLayout", () => {
     const workspace = createTerminalWorkspace(terminals, "web-1");
     const next = selectWorkspaceGroup(
       workspace,
-      "cwd:/home/chareice/projects/zhuyang",
+      "cwd:/home/dev/projects/zephyr",
     );
 
-    expect(next.activeGroupId).toBe("cwd:/home/chareice/projects/zhuyang");
+    expect(next.activeGroupId).toBe("cwd:/home/dev/projects/zephyr");
     expect(next.activeTerminalId).toBe("api-1");
   });
 

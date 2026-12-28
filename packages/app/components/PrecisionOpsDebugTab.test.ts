@@ -58,7 +58,7 @@ const SAMPLE_EVENTS: EmbedSequencedEvent[] = [
     seq: 2,
     event: {
       type: "thought_chunk",
-      text: "先检索运费规则文档并执行 jiashun check 校验。",
+      text: "先检索运费规则文档并执行 policy-check 校验。",
     },
   },
   {
@@ -76,7 +76,7 @@ const SAMPLE_EVENTS: EmbedSequencedEvent[] = [
     event: {
       type: "tool_call",
       tool_call_id: "tc-cli-2",
-      title: "Bash: jiashun check --stage bulk --country US",
+      title: "Bash: policy-check --stage fulfillment --country US",
       kind: "command",
       status: "completed",
     },
@@ -106,9 +106,9 @@ const SAMPLE_SAVED_PROMPTS: DebugSavedPrompt[] = [
     question: "我们这批 500 件大货运到美国运费大概多少钱？",
     mode: "synthetic",
     scenario: {
-      brand: "Jiashun Clothing",
+      brand: "Acme Studio",
       country: "US",
-      stage: "大货装箱后",
+      stage: "售后跟进",
     },
     createdAt: 1_700_000_000_000,
   },
@@ -144,13 +144,13 @@ describe("PrecisionOpsDebugTab pure helpers", () => {
     expect(turns).toHaveLength(1);
     expect(turns[0].question).toContain("500 件大货");
     expect(turns[0].thoughts).toEqual([
-      "先检索运费规则文档并执行 jiashun check 校验。",
+      "先检索运费规则文档并执行 policy-check 校验。",
     ]);
     expect(turns[0].toolSteps).toHaveLength(2);
     expect(turns[0].assistantReply).toBe("大货运费大约 850 美元，具体看船期。");
     expect(turns[0].toolSummary).toContain("read_file: docs/freight-policy.md");
     expect(turns[0].toolSummary).toContain(
-      "Bash: jiashun check --stage bulk --country US",
+      "Bash: policy-check --stage fulfillment --country US",
     );
     expect(formatDebugToolSummary([])).toBeUndefined();
   });
@@ -159,17 +159,17 @@ describe("PrecisionOpsDebugTab pure helpers", () => {
     const sig1 = buildDebugContextSignature({
       botId: "bot-reply",
       mode: "synthetic",
-      scenario: { brand: "Jiashun Clothing", country: "US", stage: "首轮询盘" },
+      scenario: { brand: "Acme Studio", country: "US", stage: "首次咨询" },
     });
     const sig2 = buildDebugContextSignature({
       botId: "bot-reply",
       mode: "synthetic",
-      scenario: { brand: "YogaSew", country: "EU", stage: "打样阶段" },
+      scenario: { brand: "Beta Labs", country: "EU", stage: "方案评估" },
     });
     expect(sig1).not.toBe(sig2);
 
     expect(formatSavedPromptContextSummary(SAMPLE_SAVED_PROMPTS[0], true)).toBe(
-      "模拟 · Jiashun Clothing / US / 大货装箱后",
+      "模拟 · Acme Studio / US / 售后跟进",
     );
     expect(formatSavedPromptContextSummary(SAMPLE_SAVED_PROMPTS[1], true)).toBe(
       "真实客户 · Alex (cust-88)",
@@ -178,21 +178,21 @@ describe("PrecisionOpsDebugTab pure helpers", () => {
 });
 
 describe("PrecisionOpsDebugTab SSR rendering", () => {
-  it("renders synthetic mode chips, safety banner, saved prompts counter, tool diagnostics, reply actions, and correction badge", () => {
+  it("renders synthetic scenario inputs, safety banner, saved prompts counter, tool diagnostics, reply actions, and correction badge", () => {
     const html = renderToStaticMarkup(
       createElement(PrecisionOpsDebugTab, {
         spaceId: "space-sales",
-        spaceName: "嘉顺外贸",
+        spaceName: "示例业务组",
         bots: SAMPLE_BOTS,
         isZh: true,
         onOpenBotChat: () => {},
         initialState: {
           mode: "synthetic",
           scenario: {
-            brand: "Jiashun Clothing",
+            brand: "Acme Studio",
             country: "US",
-            stage: "大货装箱后",
-            notes: "客户要求提前给海运估价",
+            stage: "售后跟进",
+            notes: "客户要求提前给运费估价",
           },
           session: SAMPLE_SESSION,
           events: SAMPLE_EVENTS,
@@ -205,7 +205,7 @@ describe("PrecisionOpsDebugTab SSR rendering", () => {
               botName: "业务回复",
               botHandle: "sales-reply",
               delivered: true,
-              correction: "大货运费不要提前估，要说装箱完称重核算。",
+              correction: "不要提前估价，须先核对规则文档。",
               sentAt: 1_700_000_200_000,
             },
           },
@@ -219,20 +219,17 @@ describe("PrecisionOpsDebugTab SSR rendering", () => {
       "只读试考 · 仅本人可见 · 不写入客户记忆 · 不外发任何客户消息",
     );
 
-    // Mode toggles & synthetic chips
+    // Mode toggles & generic synthetic scenario inputs
     expect(html).toContain('data-testid="ops-debug-mode-synthetic"');
     expect(html).toContain('data-testid="ops-debug-mode-customer"');
     expect(html).toContain("模拟场景");
     expect(html).toContain("真实客户（只读）");
-    expect(html).toContain("Jiashun Clothing");
-    expect(html).toContain("YogaSew");
+    expect(html).toContain('data-testid="ops-debug-scenario-brand"');
+    expect(html).toContain('data-testid="ops-debug-scenario-country"');
+    expect(html).toContain('data-testid="ops-debug-scenario-stage"');
+    expect(html).toContain("Acme Studio");
     expect(html).toContain("US");
-    expect(html).toContain("EU");
-    expect(html).toContain("AU");
-    expect(html).toContain("NG");
-    expect(html).toContain("首轮询盘");
-    expect(html).toContain("打样阶段");
-    expect(html).toContain("大货装箱后");
+    expect(html).toContain("售后跟进");
 
     // Saved prompts toolbar trigger & reset sandbox button
     expect(html).toContain('data-testid="ops-debug-saved-prompts-trigger"');
@@ -240,10 +237,10 @@ describe("PrecisionOpsDebugTab SSR rendering", () => {
     expect(html).toContain('data-testid="ops-debug-reset-btn"');
     expect(html).toContain("新开干净沙盒");
 
-    // Tool diagnostics accordion showing knowledge docs & jiashun check output
+    // Tool diagnostics accordion showing knowledge docs & policy-check output
     expect(html).toContain('data-testid="ops-debug-tool-diagnostics"');
     expect(html).toContain("read_file: docs/freight-policy.md");
-    expect(html).toContain("Bash: jiashun check --stage bulk --country US");
+    expect(html).toContain("Bash: policy-check --stage fulfillment --country US");
     expect(html).toContain("PASS: freight_quote_guard=require_carton_weight");
 
     // Action bar under assistant reply
@@ -270,7 +267,7 @@ describe("PrecisionOpsDebugTab SSR rendering", () => {
     const html = renderToStaticMarkup(
       createElement(PrecisionOpsDebugTab, {
         spaceId: "space-sales",
-        spaceName: "嘉顺外贸",
+        spaceName: "示例业务组",
         bots: SAMPLE_BOTS,
         isZh: true,
         initialState: {

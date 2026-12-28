@@ -644,7 +644,7 @@ export function parseAgentHref(href: string): string | null {
 
 /**
  * Post-process rendered Markdown HTML to turn `@handle` / `@name` mentions matching
- * a known Offdesk Agent (both inside inline `<code>@jiashun</code>` spans and in
+ * a known Offdesk Agent (both inside inline `<code>@sales</code>` spans and in
  * plain prose) into clickable `odk://agent/<id>` links so clicking jumps straight
  * to that Agent. Leaves `<pre>` blocks, existing `<a>` links, and email addresses
  * untouched.
@@ -676,7 +676,7 @@ export function linkifyAgentMentionsInHtml(
   }
   if (tokens.length === 0) return html;
 
-  // Longest tokens first so `@jiashun-ops` matches before `@jiashun`
+  // Longest tokens first so `@sales-ops` matches before `@sales`
   tokens.sort((a, b) => b.length - a.length);
   const escapedAlternation = tokens
     .map((tok) => tok.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))
@@ -1059,8 +1059,8 @@ const PATH_OR_SUBDOMAIN_WEB_TLDS = new Set([
 
 /**
  * Validate whether a trimmed code-span token is a clickable external web URL
- * (e.g. `https://github.com/...`, `www.example.com`, `yingchunorganic.com`,
- * or `wa.me/8618825760920`) and return its normalized `http(s)://` href.
+ * (e.g. `https://github.com/...`, `www.example.com`, `demo-brand.example.com`,
+ * or `wa.me/15550100000`) and return its normalized `http(s)://` href.
  */
 export function extractClickableExternalUrl(rawToken: string): string | null {
   const trimmed = rawToken.trim();
@@ -1100,7 +1100,7 @@ export function extractClickableExternalUrl(rawToken: string): string | null {
   }
 
   // Bare domain (with optional port / path / query / hash) inside inline code:
-  // e.g. `yingchunorganic.com`, `wa.me/8618825760920`, `demo.kitik.ai`.
+  // e.g. `demo-brand.example.com`, `wa.me/15550100000`, `demo.example.ai`.
   const bareMatch =
     /^([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+)(:\d+)?([/?#][^\s<>"]*)?$/.exec(
       trimmed,
@@ -1128,7 +1128,7 @@ export function extractClickableExternalUrl(rawToken: string): string | null {
 
 /**
  * Post-process rendered Markdown HTML to turn inline code spans (`<code>https://...</code>`,
- * `<code>wa.me/...</code>`, `<code>yingchunorganic.com</code>`) and single-line fenced
+ * `<code>wa.me/...</code>`, `<code>demo-brand.example.com</code>`) and single-line fenced
  * code blocks containing only an external URL into clickable `<a>` anchors.
  */
 export function linkifyCodeUrlsInHtml(html: string): string {

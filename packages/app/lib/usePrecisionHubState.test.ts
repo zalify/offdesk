@@ -825,7 +825,7 @@ describe("session stability guards (prevent sync wipes and bounce-backs)", () =>
       name: "自动回复",
       handle: "auto-reply",
       role: "",
-      cwd: "/home/chareice",
+      cwd: "/home/dev",
       engine: "antigravity",
       keep_awake: false,
       is_manager: false,

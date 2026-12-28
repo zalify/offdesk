@@ -84,14 +84,6 @@ import {
 } from "@/lib/embedTranscript";
 import { odkQueryClient, odkQueryKeys } from "@/lib/queryClient";
 
-export const DEBUG_BRAND_PRESETS = ["Jiashun Clothing", "YogaSew"] as const;
-export const DEBUG_COUNTRY_PRESETS = ["US", "EU", "AU", "NG"] as const;
-export const DEBUG_STAGE_PRESETS = [
-  "首轮询盘",
-  "打样阶段",
-  "大货装箱后",
-] as const;
-
 export interface PrecisionOpsDebugBotOption {
   id: string;
   name: string;
@@ -503,13 +495,13 @@ export function PrecisionOpsDebugTab({
     initialState?.mode ?? "synthetic",
   );
   const [brand, setBrand] = useState<string>(
-    initialState?.scenario?.brand ?? DEBUG_BRAND_PRESETS[0],
+    initialState?.scenario?.brand ?? "",
   );
   const [country, setCountry] = useState<string>(
-    initialState?.scenario?.country ?? DEBUG_COUNTRY_PRESETS[0],
+    initialState?.scenario?.country ?? "",
   );
   const [stage, setStage] = useState<string>(
-    initialState?.scenario?.stage ?? DEBUG_STAGE_PRESETS[0],
+    initialState?.scenario?.stage ?? "",
   );
   const [scenarioNotes, setScenarioNotes] = useState<string>(
     initialState?.scenario?.notes ?? "",
@@ -1266,78 +1258,43 @@ export function PrecisionOpsDebugTab({
               data-testid="ops-debug-synthetic-bar"
               className="flex flex-col gap-2 border-t border-border-outline/70 pt-2.5"
             >
-              <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
-                {/* Brand Chips */}
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <span className="text-[11px] font-medium text-foreground-muted">
-                    {isZh ? "品牌" : "Brand"}
-                  </span>
-                  {DEBUG_BRAND_PRESETS.map((preset) => {
-                    const active = brand === preset;
-                    return (
-                      <Button
-                        key={preset}
-                        type="button"
-                        size="xs"
-                        variant={active ? "primary" : "outline"}
-                        aria-pressed={active}
-                        onClick={() => setBrand(active ? "" : preset)}
-                        data-testid={`ops-debug-chip-brand-${preset}`}
-                        className="h-6 px-2 text-[11.5px]"
-                      >
-                        {preset}
-                      </Button>
-                    );
-                  })}
-                </div>
-
-                {/* Country Chips */}
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <span className="text-[11px] font-medium text-foreground-muted">
-                    {isZh ? "国家" : "Country"}
-                  </span>
-                  {DEBUG_COUNTRY_PRESETS.map((preset) => {
-                    const active = country === preset;
-                    return (
-                      <Button
-                        key={preset}
-                        type="button"
-                        size="xs"
-                        variant={active ? "primary" : "outline"}
-                        aria-pressed={active}
-                        onClick={() => setCountry(active ? "" : preset)}
-                        data-testid={`ops-debug-chip-country-${preset}`}
-                        className="h-6 px-2 font-mono text-[11.5px]"
-                      >
-                        {preset}
-                      </Button>
-                    );
-                  })}
-                </div>
-
-                {/* Stage Chips */}
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <span className="text-[11px] font-medium text-foreground-muted">
-                    {isZh ? "阶段" : "Stage"}
-                  </span>
-                  {DEBUG_STAGE_PRESETS.map((preset) => {
-                    const active = stage === preset;
-                    return (
-                      <Button
-                        key={preset}
-                        type="button"
-                        size="xs"
-                        variant={active ? "primary" : "outline"}
-                        aria-pressed={active}
-                        onClick={() => setStage(active ? "" : preset)}
-                        data-testid={`ops-debug-chip-stage-${preset}`}
-                        className="h-6 px-2 text-[11.5px]"
-                      >
-                        {preset}
-                      </Button>
-                    );
-                  })}
-                </div>
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                <Input
+                  size="sm"
+                  value={brand}
+                  onChange={(e) => setBrand(e.target.value)}
+                  placeholder={
+                    isZh
+                      ? "品牌 / 产品线（可选）"
+                      : "Brand / Product (optional)"
+                  }
+                  aria-label={isZh ? "品牌或产品线" : "Brand or product"}
+                  data-testid="ops-debug-scenario-brand"
+                />
+                <Input
+                  size="sm"
+                  value={country}
+                  onChange={(e) => setCountry(e.target.value)}
+                  placeholder={
+                    isZh
+                      ? "地区 / 语言（可选，如 US / EU）"
+                      : "Region / Locale (optional, e.g. US / EU)"
+                  }
+                  aria-label={isZh ? "地区或语言" : "Region or locale"}
+                  data-testid="ops-debug-scenario-country"
+                />
+                <Input
+                  size="sm"
+                  value={stage}
+                  onChange={(e) => setStage(e.target.value)}
+                  placeholder={
+                    isZh
+                      ? "阶段 / 场景（可选，如 首次咨询）"
+                      : "Stage / Scenario (optional, e.g. Onboarding)"
+                  }
+                  aria-label={isZh ? "阶段或场景" : "Stage or scenario"}
+                  data-testid="ops-debug-scenario-stage"
+                />
               </div>
 
               <Input
@@ -1346,8 +1303,8 @@ export function PrecisionOpsDebugTab({
                 onChange={(e) => setScenarioNotes(e.target.value)}
                 placeholder={
                   isZh
-                    ? "自定义场景备注（可选），例如：客户急单要 7 天出样、要求报 DDP 到门价…"
-                    : "Optional custom scenario notes (e.g., rush sample request, DDP pricing)…"
+                    ? "自定义场景备注（可选），例如：新用户首次咨询、要求给出明确步骤与限制说明…"
+                    : "Optional custom scenario notes (e.g., first-time inquiry, strict tone or constraints)…"
                 }
                 aria-label={isZh ? "场景备注" : "Scenario notes"}
                 data-testid="ops-debug-scenario-notes"
@@ -1835,7 +1792,11 @@ export function PrecisionOpsDebugTab({
               rows={5}
               value={correctionDraft}
               onChange={(e) => setCorrectionDraft(e.target.value)}
-              placeholder="直接说这里应该怎么改，例如：大货运费不要提前估，要说装箱完称重核算…"
+              placeholder={
+                isZh
+                  ? "直接说这里应该怎么改，例如：不要给模糊估算，必须先核对规则文档再回复…"
+                  : "Describe what should change (e.g., check the policy doc before quoting numbers)…"
+              }
               aria-label={isZh ? "纠偏说明" : "Correction instruction"}
               data-testid="ops-debug-correct-textarea"
             />

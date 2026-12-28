@@ -34,7 +34,7 @@ describe("embedToolProgress semantic mapping (ODK-461)", () => {
   it("maps customer history, memory, and dossier lookups cleanly", () => {
     const cases = [
       makeStep({
-        title: "run_command: /home/chareice/.local/bin/offdesk memory search --query acme",
+        title: "run_command: /home/dev/.local/bin/offdesk memory search --query acme",
         status: "running",
       }),
       makeStep({
@@ -43,7 +43,7 @@ describe("embedToolProgress semantic mapping (ODK-461)", () => {
       }),
       makeStep({
         title:
-          "read_file: /home/chareice/.offdesk/embed/t1/u1/customers/c1/memory/acme-notes.md",
+          "read_file: /home/dev/.offdesk/embed/t1/u1/customers/c1/memory/acme-notes.md",
         status: "completed",
       }),
       makeStep({
@@ -80,7 +80,7 @@ describe("embedToolProgress semantic mapping (ODK-461)", () => {
   it("maps file reads and attachment inspections without misclassifying /customers/<id>/ workspaces", () => {
     const readOutputImg = makeStep({
       title:
-        "read_file: /home/chareice/.offdesk/embed/t1/u1/customers/c1/outputs/quote-sheet.png",
+        "read_file: /home/dev/.offdesk/embed/t1/u1/customers/c1/outputs/quote-sheet.png",
       status: "completed",
     });
     const readUploadPdf = makeStep({
@@ -89,11 +89,11 @@ describe("embedToolProgress semantic mapping (ODK-461)", () => {
       status: "running",
     });
     const grepCmd = makeStep({
-      title: "Bash: grep -rn 'MOQ' /home/chareice/uploads",
+      title: "Bash: grep -rn 'MOQ' /home/dev/uploads",
       status: "completed",
     });
     const lsCmd = makeStep({
-      title: "Bash: ls -la /home/chareice/.offdesk/embed/t1/u1/customers/c1",
+      title: "Bash: ls -la /home/dev/.offdesk/embed/t1/u1/customers/c1",
       status: "completed",
     });
     const globTool = makeStep({
@@ -176,12 +176,12 @@ describe("embedToolProgress semantic mapping (ODK-461)", () => {
     });
     const pyOut = makeStep({
       title:
-        "Bash: python3 /home/chareice/scripts/render.py --out /home/chareice/.../outputs/acme-sheet.pdf",
+        "Bash: python3 /home/dev/scripts/render.py --out /home/dev/.../outputs/acme-sheet.pdf",
       status: "completed",
     });
     const writeOut = makeStep({
       title:
-        "write_file: /home/chareice/.offdesk/embed/t1/u1/customers/c1/outputs/mockup.png",
+        "write_file: /home/dev/.offdesk/embed/t1/u1/customers/c1/outputs/mockup.png",
       status: "running",
     });
     const playwrightOut = makeStep({
@@ -267,7 +267,7 @@ describe("embedToolProgress semantic mapping (ODK-461)", () => {
     expect(
       mapEmbedToolStepToSemantic(
         makeStep({
-          title: "Bash: python3 /home/chareice/calc_margin.py",
+          title: "Bash: python3 /home/dev/calc_margin.py",
           status: "completed",
         }),
       ),
@@ -302,15 +302,15 @@ describe("embedToolProgress semantic mapping (ODK-461)", () => {
     });
   });
 
-  it("never leaks /home/chareice, /Users, raw run_command, mcp__..., or stdout into Level-0 or Level-1", () => {
+  it("never leaks /home/dev, /Users, raw run_command, mcp__..., or stdout into Level-0 or Level-1", () => {
     const rawSteps: EmbedToolStep[] = [
       makeStep({
         toolCallId: "tc_1",
         title:
-          "run_command: /home/chareice/.local/bin/offdesk memory search --customer c1",
+          "run_command: /home/dev/.local/bin/offdesk memory search --customer c1",
         status: "completed",
         content:
-          "STDOUT_LEAK_TOKEN /home/chareice/.offdesk/db.sqlite\nraw debug line 2",
+          "STDOUT_LEAK_TOKEN /home/dev/.offdesk/db.sqlite\nraw debug line 2",
       }),
       makeStep({
         toolCallId: "tc_2",
@@ -321,9 +321,9 @@ describe("embedToolProgress semantic mapping (ODK-461)", () => {
       makeStep({
         toolCallId: "tc_3",
         title:
-          "Bash: python3 /Users/dev/scripts/build.py --out /home/chareice/outputs/acme-quote.pdf",
+          "Bash: python3 /Users/dev/scripts/build.py --out /home/dev/outputs/acme-quote.pdf",
         status: "running",
-        content: "Traceback (most recent call last): /home/chareice/main.py",
+        content: "Traceback (most recent call last): /home/dev/main.py",
       }),
     ];
 
@@ -333,7 +333,7 @@ describe("embedToolProgress semantic mapping (ODK-461)", () => {
       steps: summary.steps,
     });
 
-    expect(serialized).not.toContain("/home/chareice");
+    expect(serialized).not.toContain("/home/dev");
     expect(serialized).not.toContain("/Users/dev");
     expect(serialized).not.toContain("run_command");
     expect(serialized).not.toContain("mcp__");
@@ -346,7 +346,7 @@ describe("embedToolProgress semantic mapping (ODK-461)", () => {
   });
 
   it("sanitizes unsafe detail candidates defensively", () => {
-    expect(sanitizeSemanticDetail("/home/chareice/file.txt")).toBeNull();
+    expect(sanitizeSemanticDetail("/home/dev/file.txt")).toBeNull();
     expect(sanitizeSemanticDetail("/Users/alice/file.txt")).toBeNull();
     expect(sanitizeSemanticDetail("C:\\Users\\alice\\file.txt")).toBeNull();
     expect(sanitizeSemanticDetail("run_command")).toBeNull();

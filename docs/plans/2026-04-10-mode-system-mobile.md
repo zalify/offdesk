@@ -269,7 +269,7 @@ ClientMessage::Resize { cols, rows } => {
 ### Step 6: Verify backend compiles
 
 ```bash
-cd /home/chareice/Projects/terminal-canvas/feature-mode-system
+cd /home/dev/Projects/terminal-canvas/feature-mode-system
 cargo build 2>&1
 ```
 
@@ -400,7 +400,7 @@ Pass `isController`, `deviceId`, `handleRequestControl`, `handleReleaseControl` 
 ### Step 4: Verify frontend compiles
 
 ```bash
-cd /home/chareice/Projects/terminal-canvas/feature-mode-system/client
+cd /home/dev/Projects/terminal-canvas/feature-mode-system/client
 pnpm build 2>&1
 ```
 
@@ -595,7 +595,7 @@ Also disable the destroy button in Watch mode (pass `isController` to TerminalCa
 ### Step 6: Verify and commit
 
 ```bash
-cd /home/chareice/Projects/terminal-canvas/feature-mode-system/client
+cd /home/dev/Projects/terminal-canvas/feature-mode-system/client
 pnpm build 2>&1
 ```
 
@@ -840,7 +840,7 @@ const handleToggleCommandBar = useCallback(() => {
 ### Step 3: Verify and commit
 
 ```bash
-cd /home/chareice/Projects/terminal-canvas/feature-mode-system/client
+cd /home/dev/Projects/terminal-canvas/feature-mode-system/client
 pnpm build 2>&1
 ```
 
@@ -1024,7 +1024,7 @@ Then in TerminalCard desktop usage, wrap it with a fixed-width container:
 ### Step 6: Verify and commit
 
 ```bash
-cd /home/chareice/Projects/terminal-canvas/feature-mode-system/client
+cd /home/dev/Projects/terminal-canvas/feature-mode-system/client
 pnpm build 2>&1
 ```
 
@@ -1139,7 +1139,7 @@ Mobile maximized layout (Watch mode):
 
 ```bash
 # Backend
-cd /home/chareice/Projects/terminal-canvas/feature-mode-system
+cd /home/dev/Projects/terminal-canvas/feature-mode-system
 cargo build 2>&1
 
 # Frontend

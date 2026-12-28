@@ -1088,8 +1088,8 @@ mod tests {
     #[test]
     fn upsert_updates_same_title_and_sorts_by_updated_at_desc() {
         let conn = test_conn();
-        let d1 = upsert_draft(&conn, "u1", "客户回复", "v1", "jiashun", Some("t1"), false, false).unwrap();
-        let d2 = upsert_draft(&conn, "u1", "客户回复", "v2", "jiashun", Some("t1"), false, false).unwrap();
+        let d1 = upsert_draft(&conn, "u1", "客户回复", "v1", "acme", Some("t1"), false, false).unwrap();
+        let d2 = upsert_draft(&conn, "u1", "客户回复", "v2", "acme", Some("t1"), false, false).unwrap();
         assert_eq!(d1.id, d2.id);
         assert_eq!(d2.content, "v2");
 
@@ -1114,9 +1114,9 @@ mod tests {
         assert_eq!(all[0].id, d1.id);
         assert_eq!(all[1].id, d3.id);
 
-        let only_jiashun = list_drafts(&conn, "u1", Some("jiashun"), false).unwrap();
-        assert_eq!(only_jiashun.len(), 1);
-        assert_eq!(only_jiashun[0].title, "客户回复");
+        let only_acme = list_drafts(&conn, "u1", Some("acme"), false).unwrap();
+        assert_eq!(only_acme.len(), 1);
+        assert_eq!(only_acme[0].title, "客户回复");
 
         // Archive d1 -> hidden from default list, visible with include_archived.
         let archived = update_draft(

@@ -669,7 +669,7 @@ describe("buildThreadLiveActivityMap", () => {
           {
             id: "m-old",
             role: "agent",
-            text: "已合入：`yunzhua/site-emb#24` 已按精确 SHA (`871e4df9`) squash 合入 `main` → **`bb7d19e`**",
+            text: "已合入：`acme/site-demo#24` 已按精确 SHA (`871e4df9`) squash 合入 `main` → **`bb7d19e`**",
             at_ms: oldReplyAt,
           },
         ],
@@ -680,7 +680,7 @@ describe("buildThreadLiveActivityMap", () => {
 
     const activity = map.get("t-wake");
     expect(activity?.state).toBe("working");
-    expect(activity?.summary).not.toContain("yunzhua/site-emb#24");
+    expect(activity?.summary).not.toContain("acme/site-demo#24");
     expect(activity?.summary).not.toContain("`");
     expect(activity?.summary).toBe("正在思考与执行…");
   });
@@ -698,7 +698,7 @@ describe("buildThreadLiveActivityMap", () => {
             id: "t-geo",
             machine_id: "mac-1",
             title: "GEO 实验室",
-            cwd: "/home/chareice/Offdesk/outputs/geo-research",
+            cwd: "/home/dev/Offdesk/outputs/geo-research",
             cols: 120,
             rows: 36,
             reachable: true,
@@ -713,7 +713,7 @@ describe("buildThreadLiveActivityMap", () => {
             machine_id: "mac-1",
             terminal_id: "t-geo",
             agent: "claude",
-            cwd: "/home/chareice/Offdesk/outputs/geo-research",
+            cwd: "/home/dev/Offdesk/outputs/geo-research",
             status: "working",
             started_at_ms: now - 162_000,
             updated_at_ms: now - 1_000,
@@ -738,7 +738,7 @@ describe("buildThreadLiveActivityMap", () => {
             id: "t-geo",
             machine_id: "mac-1",
             title: "GEO 实验室",
-            cwd: "/home/chareice/Offdesk/outputs/geo-research",
+            cwd: "/home/dev/Offdesk/outputs/geo-research",
             cols: 120,
             rows: 36,
             reachable: true,
@@ -753,7 +753,7 @@ describe("buildThreadLiveActivityMap", () => {
             machine_id: "mac-1",
             terminal_id: "t-geo",
             agent: "claude",
-            cwd: "/home/chareice/Offdesk/outputs/geo-research",
+            cwd: "/home/dev/Offdesk/outputs/geo-research",
             status: "done",
             started_at_ms: now - 162_000,
             updated_at_ms: now - 2_000,
@@ -764,7 +764,7 @@ describe("buildThreadLiveActivityMap", () => {
             machine_id: "mac-1",
             terminal_id: "t-geo",
             agent: "codex",
-            cwd: "/home/chareice/Offdesk/outputs/geo-research",
+            cwd: "/home/dev/Offdesk/outputs/geo-research",
             status: "idle",
             started_at_ms: now - 1_000,
             updated_at_ms: now - 500,

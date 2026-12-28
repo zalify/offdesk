@@ -178,7 +178,7 @@ describe("displayTodoTitle", () => {
   const shown = (title: string, tags: string[]) => displayTodoTitle(makeTodo({ title, tags }));
 
   test("drops an inline tag at the end or in the middle that the todo also carries", () => {
-    expect(shown("回复 Redmond 的 3 个 Tech Pack 链接 #嘉顺", ["嘉顺"])).toBe("回复 Redmond 的 3 个 Tech Pack 链接");
+    expect(shown("回复 Redmond 的 3 个 Tech Pack 链接 #外贸", ["外贸"])).toBe("回复 Redmond 的 3 个 Tech Pack 链接");
     expect(shown("Reply to #Acme about samples", ["acme"])).toBe("Reply to about samples");
   });
 
@@ -194,6 +194,6 @@ describe("displayTodoTitle", () => {
   });
 
   test("falls back to the stored title when only tags are left", () => {
-    expect(shown("#嘉顺", ["嘉顺"])).toBe("#嘉顺");
+    expect(shown("#外贸", ["外贸"])).toBe("#外贸");
   });
 });

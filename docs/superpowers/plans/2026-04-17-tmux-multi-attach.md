@@ -213,7 +213,7 @@ Goal: Create `HubRouter` data structure with full unit-test coverage. Not yet wi
 
 - [ ] **Step 1: Find module declaration site**
 
-Run: `grep -n "^mod " /home/chareice/projects/webmux/debug-buffer-trim/crates/hub/src/main.rs /home/chareice/projects/webmux/debug-buffer-trim/crates/hub/src/lib.rs 2>/dev/null`
+Run: `grep -n "^mod " /home/dev/projects/webmux/debug-buffer-trim/crates/hub/src/main.rs /home/dev/projects/webmux/debug-buffer-trim/crates/hub/src/lib.rs 2>/dev/null`
 
 Use whichever file declares the existing `mod machine_manager;` — add `mod attach_router;` next to it.
 
@@ -393,7 +393,7 @@ Goal: Implement `AttachManager` that spawns a `tmux attach` per attach_id, owns 
 
 - [ ] **Step 1: Read the existing tmux attach spawn code**
 
-Run: `cat /home/chareice/projects/webmux/debug-buffer-trim/crates/machine/src/pty.rs | sed -n '565,640p'`
+Run: `cat /home/dev/projects/webmux/debug-buffer-trim/crates/machine/src/pty.rs | sed -n '565,640p'`
 
 Note the body of `attach_to_tmux` — open PTY pair, build `CommandBuilder::new("tmux")` with `attach-session -t <name>`, spawn, take writer, clone reader.
 
@@ -742,7 +742,7 @@ Goal: 5-second polling task that compares `tmux ls` to known terminals; emits `T
 
 - [ ] **Step 1: Read existing tmux-listing helper in pty.rs**
 
-Run: `grep -n "fn tmux_list_sessions" /home/chareice/projects/webmux/debug-buffer-trim/crates/machine/src/pty.rs`
+Run: `grep -n "fn tmux_list_sessions" /home/dev/projects/webmux/debug-buffer-trim/crates/machine/src/pty.rs`
 
 This helper exists; expose it via a `pub fn` if not already.
 
@@ -857,13 +857,13 @@ Goal: hub `/ws/terminal` handler uses `OpenAttach` instead of `subscribe_termina
 
 - [ ] **Step 1: Read the current handler**
 
-Run: `sed -n '83,200p' /home/chareice/projects/webmux/debug-buffer-trim/crates/hub/src/ws.rs`
+Run: `sed -n '83,200p' /home/dev/projects/webmux/debug-buffer-trim/crates/hub/src/ws.rs`
 
 Familiarize with `terminal_ws_handler`, `handle_terminal_ws`, the `?after_seq=` parsing, and the `subscribe_terminal_output_from` call.
 
 - [ ] **Step 2: Add `Arc<HubRouter>` to `AppState`**
 
-In whatever file declares `AppState` (search `grep -n "pub struct AppState" /home/chareice/projects/webmux/debug-buffer-trim/crates/hub/src/`), add an `Arc<crate::attach_router::HubRouter>` field. Initialize in `main.rs` where `AppState` is constructed.
+In whatever file declares `AppState` (search `grep -n "pub struct AppState" /home/dev/projects/webmux/debug-buffer-trim/crates/hub/src/`), add an `Arc<crate::attach_router::HubRouter>` field. Initialize in `main.rs` where `AppState` is constructed.
 
 - [ ] **Step 3: Rewrite `handle_terminal_ws` to use OpenAttach**
 
@@ -1395,7 +1395,7 @@ Goal: Set tmux to `window-size manual` so window size is controller-driven only.
 
 - [ ] **Step 1: Find the config builder**
 
-Run: `grep -n "fn build_tmux_config" /home/chareice/projects/webmux/debug-buffer-trim/crates/machine/src/pty.rs`
+Run: `grep -n "fn build_tmux_config" /home/dev/projects/webmux/debug-buffer-trim/crates/machine/src/pty.rs`
 
 - [ ] **Step 2: Add `set -g window-size manual`**
 
@@ -1605,7 +1605,7 @@ Goal: Remove the no-tmux fallback. Add startup check + install-script check.
 
 - [ ] **Step 1: Locate direct-mode functions**
 
-Run: `grep -n "create_terminal_direct\|is_shell_command\|use_tmux" /home/chareice/projects/webmux/debug-buffer-trim/crates/machine/src/pty.rs`
+Run: `grep -n "create_terminal_direct\|is_shell_command\|use_tmux" /home/dev/projects/webmux/debug-buffer-trim/crates/machine/src/pty.rs`
 
 - [ ] **Step 2: Delete `create_terminal_direct` and helpers**
 
@@ -1692,7 +1692,7 @@ git commit -m "machine: refuse to start without tmux + actionable install hint"
 
 - [ ] **Step 1: Read the existing install script**
 
-Run: `cat /home/chareice/projects/webmux/debug-buffer-trim/scripts/install.sh`
+Run: `cat /home/dev/projects/webmux/debug-buffer-trim/scripts/install.sh`
 
 - [ ] **Step 2: Add a tmux probe near the top**
 
