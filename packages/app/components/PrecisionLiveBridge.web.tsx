@@ -342,6 +342,7 @@ import {
 } from "./PrecisionCreateCloneDialog.web";
 import { PrecisionQuickTerminalDrawer } from "./PrecisionQuickTerminalDrawer.web";
 
+import type { AgentSettingsSection } from "./PrecisionBotSettingsDrawer.web";
 const PrecisionBotSettingsDrawer = lazyComponent(() =>
   import("./PrecisionBotSettingsDrawer.web").then((m) => ({
     default: m.PrecisionBotSettingsDrawer,
@@ -3266,6 +3267,8 @@ export function PrecisionLiveBridge({
   const [botSettingsAgentId, setBotSettingsAgentId] = useState<string | null>(
     null,
   );
+  const [botSettingsSection, setBotSettingsSection] =
+    useState<AgentSettingsSection>("profile");
   const [editingDrawerAgentId, setEditingDrawerAgentId] = useState<
     string | null
   >(null);
@@ -4937,10 +4940,20 @@ export function PrecisionLiveBridge({
             }
             onToggleBotSettings={
               activeAgent
-                ? () =>
+                ? () => {
+                    setBotSettingsSection("profile");
                     setBotSettingsAgentId((prev) =>
                       prev === activeAgent.id ? null : activeAgent.id,
-                    )
+                    );
+                  }
+                : undefined
+            }
+            onOpenBotDebug={
+              activeAgent
+                ? () => {
+                    setBotSettingsSection("debug");
+                    setBotSettingsAgentId(activeAgent.id);
+                  }
                 : undefined
             }
             onRestartBot={
@@ -6325,15 +6338,36 @@ export function PrecisionLiveBridge({
             }}
             agent={botSettingsAgent}
             machineName={botSettingsMachineName}
+            initialSection={botSettingsSection}
+            activeTerminalId={activeThreadId ?? null}
+            activeThreadTitle={
+              activeThreadId
+                ? (records.find((r) => r.id === activeThreadId)?.title ?? null)
+                : null
+            }
+            spaceName={
+              unifiedSpaces.find(
+                (s) =>
+                  s.id === botSettingsAgent.spaceId ||
+                  s.localSpaceId === botSettingsAgent.spaceId,
+              )?.name ?? null
+            }
             skillsSection={
               <PrecisionBotSkillsSection
                 botId={botSettingsAgent.id}
                 machineId={botSettingsAgent.machineId}
-                compact
               />
             }
             onOpenManageAgents={() => {
               useOdkUiStore.getState().setActiveNav("bots");
+            }}
+            onOpenBotChat={(botId) => {
+              const target = agentMembers.find((a) => a.id === botId);
+              if (!target) return;
+              const tid =
+                resolveBotActiveThreadId(target) || target.terminalId || null;
+              if (tid) useOdkUiStore.getState().setActiveThreadId(tid);
+              useOdkUiStore.getState().setActiveNav("chat");
             }}
             onSwitchRuntime={handleSwitchAgentRuntime}
             onSwitchRuntimeMode={handleSwitchBotRuntimeMode}

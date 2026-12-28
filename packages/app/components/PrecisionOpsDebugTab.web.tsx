@@ -143,6 +143,8 @@ export interface PrecisionOpsDebugTabProps {
   isZh?: boolean;
   onOpenBotChat?: (botId: string) => void;
   initialState?: PrecisionOpsDebugInitialState;
+  /** When embedded inside an Agent's own Settings page: hide the redundant Bot selector and only show customer-replay mode if customer sessions actually exist. */
+  lockedBot?: boolean;
   className?: string;
 }
 
@@ -471,6 +473,7 @@ export function PrecisionOpsDebugTab({
   isZh = true,
   onOpenBotChat,
   initialState,
+  lockedBot = false,
   className,
 }: PrecisionOpsDebugTabProps): React.ReactElement {
   const defaultBotId = useMemo(() => pickDefaultDebugBotId(bots), [bots]);
@@ -1032,6 +1035,7 @@ export function PrecisionOpsDebugTab({
   const contextChangedSinceSession =
     Boolean(session) && sessionContextSig !== currentContextSig;
   const customers = customersQuery.data?.customers ?? [];
+  const showCustomerModeToggle = !lockedBot || customers.length > 0 || mode === "customer";
   const activeBotLabel = activeBot?.name || session?.botName || (isZh ? "目标 Bot" : "Bot");
 
   return (
@@ -1054,9 +1058,13 @@ export function PrecisionOpsDebugTab({
         )}
         icon={<ShieldCheck className="size-4 shrink-0" />}
         title={
-          isZh
-            ? "只读试考 · 仅本人可见 · 不写入客户记忆 · 不外发任何客户消息"
-            : "Read-Only Sandbox · Private to You · No Customer Memory Writes · Zero Outbound Messages"
+          showCustomerModeToggle
+            ? isZh
+              ? "只读试考 · 仅本人可见 · 不写入客户记忆 · 不外发任何客户消息"
+              : "Read-Only Sandbox · Private to You · No Customer Memory Writes · Zero Outbound Messages"
+            : isZh
+              ? "只读试考沙盒 · 仅本人可见 · 不写入记忆 · 不外发消息"
+              : "Read-Only Sandbox · Private to You · No Memory Writes · Zero Outbound Messages"
         }
         actions={
           session ? (
@@ -1077,7 +1085,7 @@ export function PrecisionOpsDebugTab({
           <div className="flex flex-wrap items-center justify-between gap-2">
             {/* Left: Target Bot Picker + Mode Switcher */}
             <div className="flex flex-wrap items-center gap-2">
-              {bots.length > 0 ? (
+              {lockedBot ? null : bots.length > 0 ? (
                 <div className="flex items-center gap-1.5">
                   <span className="text-xs font-medium text-foreground-muted">
                     {isZh ? "试考 Bot" : "Target Bot"}
@@ -1120,32 +1128,34 @@ export function PrecisionOpsDebugTab({
                 </Badge>
               )}
 
-              <SegmentedControl
-                size="sm"
-                aria-label={isZh ? "调试上下文模式" : "Debug context mode"}
-                data-testid="ops-debug-mode-toggle"
-              >
-                <SegmentedControlItem
-                  aria-pressed={mode === "synthetic"}
-                  data-checked={mode === "synthetic" ? "" : undefined}
-                  onClick={() => setMode("synthetic")}
-                  data-testid="ops-debug-mode-synthetic"
-                  className="text-xs"
+              {showCustomerModeToggle ? (
+                <SegmentedControl
+                  size="sm"
+                  aria-label={isZh ? "调试上下文模式" : "Debug context mode"}
+                  data-testid="ops-debug-mode-toggle"
                 >
-                  <Sparkles className="size-3.5" />
-                  <span>{isZh ? "模拟场景" : "Synthetic"}</span>
-                </SegmentedControlItem>
-                <SegmentedControlItem
-                  aria-pressed={mode === "customer"}
-                  data-checked={mode === "customer" ? "" : undefined}
-                  onClick={() => setMode("customer")}
-                  data-testid="ops-debug-mode-customer"
-                  className="text-xs"
-                >
-                  <UserCheck className="size-3.5" />
-                  <span>{isZh ? "真实客户（只读）" : "Real Customer (RO)"}</span>
-                </SegmentedControlItem>
-              </SegmentedControl>
+                  <SegmentedControlItem
+                    aria-pressed={mode === "synthetic"}
+                    data-checked={mode === "synthetic" ? "" : undefined}
+                    onClick={() => setMode("synthetic")}
+                    data-testid="ops-debug-mode-synthetic"
+                    className="text-xs"
+                  >
+                    <Sparkles className="size-3.5" />
+                    <span>{isZh ? "模拟场景" : "Synthetic"}</span>
+                  </SegmentedControlItem>
+                  <SegmentedControlItem
+                    aria-pressed={mode === "customer"}
+                    data-checked={mode === "customer" ? "" : undefined}
+                    onClick={() => setMode("customer")}
+                    data-testid="ops-debug-mode-customer"
+                    className="text-xs"
+                  >
+                    <UserCheck className="size-3.5" />
+                    <span>{isZh ? "真实客户（只读）" : "Real Customer (RO)"}</span>
+                  </SegmentedControlItem>
+                </SegmentedControl>
+              ) : null}
             </div>
 
             {/* Right: 常用考题 Popover + 新开干净沙盒 */}

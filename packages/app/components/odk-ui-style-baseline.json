@@ -93,8 +93,8 @@
     "font-size": 30
   },
   "components/PrecisionAgentDossierPanel.web.tsx": {
-    "font-size": 26,
-    "radius": 2
+    "font-size": 19,
+    "radius": 1
   },
   "components/PrecisionAgentWorkspace.web.tsx": {
     "font-size": 25
@@ -116,7 +116,7 @@
     "font-size": 1
   },
   "components/PrecisionBotSettingsDrawer.web.tsx": {
-    "font-size": 11
+    "font-size": 5
   },
   "components/PrecisionBotShareDialog.web.tsx": {
     "font-size": 8
