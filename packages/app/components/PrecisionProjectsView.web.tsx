@@ -1,0 +1,561 @@
+import { useMemo, useState } from "react";
+import { useQuery } from "@tanstack/react-query";
+import {
+  ClipboardList,
+  FileText,
+  MessageSquare,
+  Plus,
+  SquareCheckBig,
+  SquarePen,
+  UserRound,
+} from "lucide-react";
+import type { CloudTaskItem, LocalAgentTaskRecord } from "@offdesk/shared";
+import {
+  Button,
+  DetailBar,
+  DetailBarButton,
+  DetailBarMenu,
+  DetailBody,
+  DetailTabs,
+  DetailTitle,
+  ListAvatar,
+  ListBody,
+  ListDetailPage,
+  ListEmpty,
+  ListHeader,
+  ListHeaderAction,
+  ListRow,
+  ListRows,
+  ListSection,
+  ListState,
+  MenuItem,
+  NameDialog,
+} from "@/components/odk-ui";
+import type { DraftInfo } from "@/lib/api";
+import { useI18n } from "@/lib/i18n";
+import { formatThreadActivityAge } from "@/lib/precisionThreadGrouping";
+import { PERSONAL_PROJECT_ID, type Project } from "@/lib/projects";
+import { odkQueryClient } from "@/lib/queryClient";
+import { listSpaceMembers, type SpaceMemberInfo } from "@/lib/spaceMembersApi";
+import { isTaskEnded } from "@/lib/taskStatus";
+import type { ThreadLiveActivity } from "@/lib/threadLiveActivity";
+import { AgentPortrait } from "./AgentPortrait.web";
+import { cleanConversationTitle } from "./PrecisionAgentIcon.web";
+import { agentStateLabel } from "./PrecisionAgentPage.web";
+import { countAgentWork } from "./PrecisionAgentList.web";
+import type { PrecisionAgentMember } from "./PrecisionDesktopShell.web";
+import { TaskStatusIcon } from "./PrecisionTaskListParts.web";
+import { WorkspaceSquareLogo } from "./PrecisionWorkspaceLogo.web";
+
+type ProjectTab = "chats" | "tasks" | "outputs" | "members";
+
+/** How many of a project's tasks and outputs its page lists before it sends on to their own page. */
+const PREVIEW_ROWS = 12;
+
+export interface PrecisionProjectsViewProps {
+  projects: readonly Project[];
+  /** Tasks that are not ended, in every list. */
+  openTaskCount: number;
+  /** The project open beside the list. */
+  openProjectId: string | null;
+  onOpenProject: (projectId: string | null) => void;
+  drafts?: readonly DraftInfo[];
+  threadLiveActivityById?: ReadonlyMap<string, ThreadLiveActivity>;
+  /** The tasks page, on one list or on all of them (`null`). */
+  onShowTasks: (listId: string | null) => void;
+  onOpenTask: (task: CloudTaskItem) => void;
+  onOpenThread: (threadId: string) => void;
+  onOpenAgentChat?: (agent: PrecisionAgentMember) => void;
+  onOpenOutput?: (draft: DraftInfo) => void;
+  onNewChat?: () => void;
+  onNewTask?: () => void;
+  onCreateProject?: (name: string) => Promise<unknown> | void;
+}
+
+function projectName(project: Project, isZh: boolean): string {
+  return project.space ? project.name : isZh ? "个人" : "Personal";
+}
+
+function ProjectPicture({ project, size }: { project: Project; size: "sm" | "md" }) {
+  if (!project.space) {
+    return (
+      <ListAvatar plain size={size}>
+        <UserRound />
+      </ListAvatar>
+    );
+  }
+  return (
+    <ListAvatar size={size}>
+      <WorkspaceSquareLogo
+        kind="space"
+        name={project.space.name}
+        logo={project.space.logo}
+        color={project.space.color}
+        initial
+        className="size-full rounded-none text-sub"
+      />
+    </ListAvatar>
+  );
+}
+
+/** Under a project's name: what is going on in it, the most pressing first. */
+function projectLine(
+  project: Project,
+  isZh: boolean,
+): { text: string; tone: "live" | "attention" | "default" } {
+  const parts: string[] = [];
+  if (project.waiting > 0) parts.push(isZh ? `${project.waiting} 个等你确认` : `${project.waiting} need you`);
+  if (project.working > 0) parts.push(isZh ? `${project.working} 个在工作` : `${project.working} working`);
+  if (project.openTaskCount > 0) {
+    parts.push(
+      isZh
+        ? `${project.openTaskCount} 个任务`
+        : `${project.openTaskCount} ${project.openTaskCount === 1 ? "task" : "tasks"}`,
+    );
+  }
+  if (parts.length === 0) {
+    return { text: isZh ? "没有待办" : "Nothing to do", tone: "default" };
+  }
+  return {
+    text: parts.join(" · "),
+    tone: project.waiting > 0 ? "attention" : project.working > 0 ? "live" : "default",
+  };
+}
+
+/**
+ * 项目: every Space as a project, with the tasks of all of them on top. A project's page puts
+ * its chats, tasks, outputs and members (people and AI employees) in one place; tasks open on
+ * the tasks page, which leads back here.
+ */
+export function PrecisionProjectsView({
+  projects,
+  openTaskCount,
+  openProjectId,
+  onOpenProject,
+  drafts = [],
+  threadLiveActivityById,
+  onShowTasks,
+  onOpenTask,
+  onOpenThread,
+  onOpenAgentChat,
+  onOpenOutput,
+  onNewChat,
+  onNewTask,
+  onCreateProject,
+}: PrecisionProjectsViewProps) {
+  const isZh = useI18n().locale === "zh-CN";
+  const [query, setQuery] = useState("");
+  const [naming, setNaming] = useState(false);
+  const now = Date.now();
+  const needle = query.trim().toLowerCase();
+  const shown = needle
+    ? projects.filter((p) => projectName(p, isZh).toLowerCase().includes(needle))
+    : // The personal one only once there is something in it
+      projects.filter((p) => p.space || p.threads.length > 0 || p.openTaskCount > 0);
+  const open = projects.find((p) => p.id === openProjectId) ?? null;
+  const title = isZh ? "项目" : "Projects";
+
+  return (
+    <>
+      <ListDetailPage
+        label={title}
+        testId="projects-view"
+        placeholder={isZh ? "选一个项目，在这里看它的对话、任务和产出" : "Pick a project to see its chats, tasks and outputs"}
+        onCloseDetail={() => onOpenProject(null)}
+        detail={
+          open ? (
+            <ProjectPage
+              key={open.id}
+              project={open}
+              drafts={drafts}
+              threadLiveActivityById={threadLiveActivityById}
+              onShowTasks={onShowTasks}
+              onOpenTask={onOpenTask}
+              onOpenThread={onOpenThread}
+              onOpenAgentChat={onOpenAgentChat}
+              onOpenOutput={onOpenOutput}
+              onNewChat={onNewChat}
+              onNewTask={onNewTask}
+            />
+          ) : null
+        }
+        list={
+          <>
+            <ListHeader
+              testId="projects"
+              title={title}
+              search={{
+                label: isZh ? "搜索项目" : "Search projects",
+                query,
+                onQueryChange: setQuery,
+              }}
+            >
+              {onCreateProject ? (
+                <ListHeaderAction
+                  label={isZh ? "新建项目" : "New project"}
+                  data-testid="projects-new"
+                  onClick={() => setNaming(true)}
+                >
+                  <Plus />
+                </ListHeaderAction>
+              ) : null}
+            </ListHeader>
+            <ListBody testId="projects-list">
+              {needle ? null : (
+                <ListRows testId="projects-shortcuts">
+                  <ListRow
+                    testId="projects-all-tasks"
+                    picture={
+                      <ListAvatar plain>
+                        <SquareCheckBig />
+                      </ListAvatar>
+                    }
+                    title={isZh ? "全部任务" : "All tasks"}
+                    meta={
+                      openTaskCount > 0
+                        ? isZh
+                          ? `${openTaskCount} 个待办`
+                          : `${openTaskCount} to do`
+                        : isZh
+                          ? "没有待办"
+                          : "Nothing to do"
+                    }
+                    onOpen={() => onShowTasks(null)}
+                  />
+                </ListRows>
+              )}
+              {shown.length === 0 ? (
+                <ListEmpty testId="projects-empty">
+                  {needle
+                    ? isZh
+                      ? "没有叫这个名字的项目"
+                      : "No project by that name"
+                    : isZh
+                      ? "还没有项目。一个项目放一件持续在做的事：它的对话、任务、产出和成员。"
+                      : "No projects yet. A project holds one ongoing piece of work: its chats, tasks, outputs and members."}
+                </ListEmpty>
+              ) : (
+                <ListRows testId="projects-rows">
+                  {shown.map((project) => {
+                    const line = projectLine(project, isZh);
+                    return (
+                      <ListRow
+                        key={project.id}
+                        testId={`project-row-${project.id}`}
+                        picture={<ProjectPicture project={project} size="md" />}
+                        title={projectName(project, isZh)}
+                        time={formatThreadActivityAge(project.lastActiveAt, now, isZh) ?? undefined}
+                        meta={line.text}
+                        metaTone={line.tone}
+                        active={project.id === openProjectId}
+                        onOpen={() => onOpenProject(project.id)}
+                      />
+                    );
+                  })}
+                </ListRows>
+              )}
+            </ListBody>
+          </>
+        }
+      />
+      {onCreateProject ? (
+        <NameDialog
+          testId="project-name"
+          title={isZh ? "新建项目" : "New project"}
+          label={isZh ? "项目名称" : "Project name"}
+          placeholder={isZh ? "例如：Acme 独立站" : "For example: Acme store"}
+          action={isZh ? "创建" : "Create"}
+          open={naming}
+          onClose={() => setNaming(false)}
+          onSubmit={(name) => {
+            setNaming(false);
+            void onCreateProject(name);
+          }}
+        />
+      ) : null}
+    </>
+  );
+}
+
+function ProjectPage({
+  project,
+  drafts,
+  threadLiveActivityById,
+  onShowTasks,
+  onOpenTask,
+  onOpenThread,
+  onOpenAgentChat,
+  onOpenOutput,
+  onNewChat,
+  onNewTask,
+}: {
+  project: Project;
+  drafts: readonly DraftInfo[];
+  threadLiveActivityById?: ReadonlyMap<string, ThreadLiveActivity>;
+} & Pick<
+  PrecisionProjectsViewProps,
+  | "onShowTasks"
+  | "onOpenTask"
+  | "onOpenThread"
+  | "onOpenAgentChat"
+  | "onOpenOutput"
+  | "onNewChat"
+  | "onNewTask"
+>) {
+  const isZh = useI18n().locale === "zh-CN";
+  const [tab, setTab] = useState<ProjectTab>("chats");
+  const now = Date.now();
+  const name = projectName(project, isZh);
+  const spaceId = project.space?.localSpaceId ?? null;
+
+  // The people in it: only a Space that is shared has any besides its owner
+  const people = useQuery(
+    {
+      queryKey: ["space-members", spaceId],
+      queryFn: () => listSpaceMembers(spaceId!),
+      enabled: Boolean(spaceId),
+      staleTime: 60_000,
+      retry: false,
+    },
+    odkQueryClient,
+  );
+  // An older Hub answers something else: then only the AI employees are listed
+  const humans: SpaceMemberInfo[] =
+    people.data?.owner && Array.isArray(people.data.members)
+      ? [people.data.owner, ...people.data.members]
+      : [];
+
+  const outputs = useMemo(
+    () =>
+      drafts
+        .filter((draft) => !draft.archived && (draft.space_id ?? null) === spaceId)
+        .sort((a, b) => b.updated_at - a.updated_at),
+    [drafts, spaceId],
+  );
+  const openTasks = project.tasks.filter((task) => !isTaskEnded(task.status));
+  const agentByThread = useMemo(() => {
+    const map = new Map<string, PrecisionAgentMember>();
+    for (const agent of project.agents) {
+      for (const id of [agent.terminalId, agent.structuredSessionId, ...(agent.sessionIds ?? [])]) {
+        if (id) map.set(id, agent);
+      }
+    }
+    return map;
+  }, [project.agents]);
+
+  const threadRow = (thread: LocalAgentTaskRecord) => {
+    const live = threadLiveActivityById?.get(thread.id);
+    const agent = agentByThread.get(thread.id);
+    const waits = live?.state === "waiting";
+    const works = live?.state === "working";
+    return (
+      <ListRow
+        key={thread.id}
+        testId={`project-chat-${thread.id}`}
+        picture={
+          agent ? (
+            <ListAvatar size="sm" working={works}>
+              <AgentPortrait agent={agent} />
+            </ListAvatar>
+          ) : (
+            <ListAvatar plain size="sm" working={works}>
+              <MessageSquare />
+            </ListAvatar>
+          )
+        }
+        title={cleanConversationTitle(thread.title) || thread.ref}
+        time={works ? undefined : (formatThreadActivityAge(thread.updatedAt, now, isZh) ?? undefined)}
+        working={works ? (isZh ? "工作中" : "Working") : undefined}
+        meta={
+          [agent?.name, waits || works ? live?.summary : null].filter(Boolean).join(" · ") ||
+          undefined
+        }
+        metaTone={waits ? "attention" : works ? "live" : "default"}
+        onOpen={() => onOpenThread(thread.id)}
+      />
+    );
+  };
+
+  const active = project.threads.filter((t) => {
+    const state = threadLiveActivityById?.get(t.id)?.state;
+    return state === "working" || state === "waiting";
+  });
+  const rest = project.threads.filter((t) => !active.includes(t));
+  const members = project.agents.length + humans.length;
+
+  return (
+    <>
+      <DetailBar
+        actions={
+          onNewChat ? (
+            <DetailBarButton primary data-testid="project-new-chat" onClick={onNewChat}>
+              <SquarePen />
+              {isZh ? "新对话" : "New chat"}
+            </DetailBarButton>
+          ) : undefined
+        }
+        menu={
+          onNewTask ? (
+            <DetailBarMenu testId="project-more">
+              <MenuItem onClick={onNewTask} data-testid="project-new-task">
+                <ClipboardList />
+                {isZh ? "新建任务" : "New task"}
+              </MenuItem>
+            </DetailBarMenu>
+          ) : undefined
+        }
+      >
+        <DetailTitle
+          testId="project-title"
+          value={name}
+          meta={projectLine(project, isZh).text}
+          picture={<ProjectPicture project={project} size="sm" />}
+        />
+      </DetailBar>
+      <DetailBody className="gap-4">
+        {/* In line with the sections under it */}
+        <div className="mx-2">
+        <DetailTabs<ProjectTab>
+          label={isZh ? "项目里的内容" : "In this project"}
+          testId="project-tab"
+          value={tab}
+          onChange={setTab}
+          items={[
+            { id: "chats", label: isZh ? "对话" : "Chats", count: project.threads.length },
+            { id: "tasks", label: isZh ? "任务" : "Tasks", count: project.openTaskCount },
+            { id: "outputs", label: isZh ? "产出" : "Outputs", count: outputs.length },
+            { id: "members", label: isZh ? "成员" : "Members", count: members },
+          ]}
+        />
+        </div>
+
+        {tab === "chats" ? (
+          project.threads.length === 0 ? (
+            <ListEmpty testId="project-chats-empty">
+              {isZh ? "这个项目还没有对话" : "No chats in this project yet"}
+            </ListEmpty>
+          ) : (
+            <>
+              {active.length > 0 ? (
+                <ListSection
+                  testId="project-chats-active"
+                  label={isZh ? "进行中" : "In progress"}
+                  count={active.length}
+                >
+                  {active.map(threadRow)}
+                </ListSection>
+              ) : null}
+              {rest.length > 0 ? (
+                <ListSection
+                  testId="project-chats-recent"
+                  label={isZh ? "最近" : "Recent"}
+                  count={rest.length}
+                >
+                  {rest.map(threadRow)}
+                </ListSection>
+              ) : null}
+            </>
+          )
+        ) : null}
+
+        {tab === "tasks" ? (
+          <ListSection
+            testId="project-tasks"
+            label={isZh ? "待办" : "To do"}
+            count={project.openTaskCount}
+            empty={isZh ? "没有待办的任务" : "No tasks to do"}
+            action={
+              <Button
+                variant="ghost"
+                size="xs"
+                data-testid="project-tasks-all"
+                onClick={() => onShowTasks(project.listId)}
+              >
+                {isZh ? "在任务页打开" : "Open in Tasks"}
+              </Button>
+            }
+          >
+            {openTasks.slice(0, PREVIEW_ROWS).map((task) => (
+              <ListRow
+                key={task.id}
+                testId={`project-task-${task.ref}`}
+                icon={<TaskStatusIcon status={task.status} />}
+                title={task.title}
+                meta={[task.ref, task.agentName ?? task.assigneeName].filter(Boolean).join(" · ")}
+                onOpen={() => onOpenTask(task)}
+              />
+            ))}
+          </ListSection>
+        ) : null}
+
+        {tab === "outputs" ? (
+          <ListSection
+            testId="project-outputs"
+            label={isZh ? "最近的产出" : "Recent outputs"}
+            count={outputs.length}
+            empty={isZh ? "这个项目还没有产出" : "No outputs in this project yet"}
+          >
+            {outputs.slice(0, PREVIEW_ROWS).map((draft) => (
+              <ListRow
+                key={draft.id}
+                testId={`project-output-${draft.id}`}
+                icon={<FileText />}
+                title={draft.title || (isZh ? "未命名" : "Untitled")}
+                time={formatThreadActivityAge(draft.updated_at, now, isZh) ?? undefined}
+                onOpen={onOpenOutput ? () => onOpenOutput(draft) : undefined}
+              />
+            ))}
+          </ListSection>
+        ) : null}
+
+        {tab === "members" ? (
+          <>
+            {humans.length > 0 ? (
+              <ListSection testId="project-people" label={isZh ? "人" : "People"} count={humans.length}>
+                {humans.map((person) => (
+                  <ListRow
+                    key={person.user_id}
+                    testId={`project-person-${person.user_id}`}
+                    picture={<ListAvatar size="sm" text={person.display_name} />}
+                    title={person.display_name}
+                    trailing={
+                      <ListState>
+                        {person.role === "owner" ? (isZh ? "所有者" : "Owner") : isZh ? "成员" : "Member"}
+                      </ListState>
+                    }
+                  />
+                ))}
+              </ListSection>
+            ) : null}
+            <ListSection
+              testId="project-agents"
+              label={isZh ? "AI 员工" : "AI employees"}
+              count={project.agents.length}
+              empty={isZh ? "这个项目里还没有 AI 员工" : "No AI employees in this project yet"}
+            >
+              {project.agents.map((agent) => {
+                const working = countAgentWork(agent, threadLiveActivityById);
+                const state = agentStateLabel(agent, working, isZh);
+                return (
+                  <ListRow
+                    key={agent.id}
+                    testId={`project-agent-${agent.id}`}
+                    picture={
+                      <ListAvatar size="sm" working={working > 0}>
+                        <AgentPortrait agent={agent} />
+                      </ListAvatar>
+                    }
+                    title={agent.name}
+                    meta={agent.role?.trim() || undefined}
+                    trailing={<ListState tone={state.tone}>{state.text}</ListState>}
+                    onOpen={onOpenAgentChat ? () => onOpenAgentChat(agent) : undefined}
+                  />
+                );
+              })}
+            </ListSection>
+          </>
+        ) : null}
+      </DetailBody>
+    </>
+  );
+}

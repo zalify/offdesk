@@ -1,5 +1,5 @@
 import React from "react";
-import { MessageSquare, Monitor, Shapes, SquareCheckBig } from "lucide-react";
+import { FolderKanban, MessageSquare, Monitor, Shapes } from "lucide-react";
 import { ListCount, UnstyledAction } from "@/components/odk-ui";
 import { cn } from "@/lib/cn";
 import { useI18n } from "@/lib/i18n";
@@ -15,7 +15,8 @@ export interface MainNavItem {
 /** The app's four pages, the same on phone, foldable and desktop. */
 export const MAIN_NAV_ITEMS: readonly MainNavItem[] = [
   { id: "chat", zh: "消息", en: "Messages", Icon: MessageSquare },
-  { id: "tasks", zh: "任务", en: "Tasks", Icon: SquareCheckBig },
+  // Its id is still `tasks`: every project's tasks are in here
+  { id: "tasks", zh: "项目", en: "Projects", Icon: FolderKanban },
   { id: "docs", zh: "产出", en: "Artifacts", Icon: Shapes },
   { id: "files", zh: "电脑", en: "Computer", Icon: Monitor },
 ];

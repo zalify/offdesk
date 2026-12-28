@@ -838,6 +838,8 @@ export interface CloudMultiListViewProps {
   selectedListId?: TaskListFilter;
   /** Callback when switching to another list. */
   onSelectListId?: (id: TaskListFilter) => void;
+  /** The page was opened from 项目: the way back there, in the list's header. */
+  onBack?: () => void;
   /** Optional initial status tab. */
   initialStatusTab?: TaskStatusTab;
   /** Optional search query controlled from parent. */
@@ -902,6 +904,7 @@ export function CloudMultiListView({
   initialListId = "ALL",
   selectedListId: controlledListId,
   onSelectListId,
+  onBack,
   searchQuery,
   onNewTask,
   focusedTaskId,
@@ -2968,6 +2971,8 @@ export function CloudMultiListView({
           <>
             <ListHeader
               testId="tasks"
+              onBack={onBack}
+              backLabel={isZh ? "返回项目" : "Back to projects"}
               title={
                 <ListTitleMenu
                   testId="tasks-list-menu"

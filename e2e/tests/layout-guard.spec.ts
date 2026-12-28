@@ -223,6 +223,15 @@ function buildMockFixture() {
 }
 
 /** Every agent with its groups: behind 智能体 in the messages header. */
+/** After 项目 was picked in the main nav: its tasks page, unless that is what it already shows. */
+async function showTasksPage(page: Page) {
+  const all = page.getByTestId("projects-all-tasks");
+  const tasks = page.getByTestId("cloud-multi-list-view");
+  await expect(all.or(tasks).first()).toBeVisible();
+  if (await all.isVisible()) await all.click();
+  await expect(tasks).toBeVisible();
+}
+
 async function openAgentList(page: Page) {
   await page.getByTestId("messages-agents").click();
 }
@@ -1995,6 +2004,7 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
 
     // Elsewhere, whoever waits comes first in sight, and opens its chat
     await page.getByTestId("precision-nav-tasks").click();
+    await showTasksPage(page);
     const glances = page.getByTestId("sidebar-glances").getByRole("button");
     await expect(glances.first()).toHaveAttribute("data-asking", "true");
     await audit("folded");
@@ -2010,6 +2020,7 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
     await expect.poll(() => saved.join()).toContain('"pref.offdesk:sidebar-open":"1"');
     await audit("open");
     await page.getByTestId("precision-nav-tasks").click();
+    await showTasksPage(page);
     await expect(sidebar.getByTestId("message-list")).toBeVisible();
     await expect(page.getByTestId("sidebar-glances")).toHaveCount(0);
     await audit("open-tasks");
@@ -3907,7 +3918,8 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
       });
     });
     await page.goto(`${baseUrl}/?token=layout-guard`, { waitUntil: "domcontentloaded" });
-    await page.getByRole("button", { name: "任务", exact: true }).filter({ visible: true }).first().click();
+    await page.getByTestId("precision-nav-tasks").filter({ visible: true }).first().click();
+    await showTasksPage(page);
 
     const lists = { ALL: "11", RYA: "2", MOG: "3", OFF: "3" };
     const expectCounts = async (picked: string) => {
@@ -3944,6 +3956,7 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
     await setupCloudMocks(page, (teamId) => (teamId === "team-off" ? 700 : 50));
     await page.goto(`${baseUrl}/?token=layout-guard`, { waitUntil: "domcontentloaded" });
     await page.locator('[data-testid="precision-nav-tasks"]').click();
+    await showTasksPage(page);
 
     const space = page.locator('[data-testid="precision-sidebar"] [data-testid="precision-org-space-trigger"]');
     const title = page.getByTestId("tasks-list-menu");
@@ -4012,6 +4025,7 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
     // Leaving Tasks and coming back doesn't reopen the task opened earlier
     await page.locator('[data-testid="precision-nav-chat"]').click();
     await page.locator('[data-testid="precision-nav-tasks"]').click();
+    await showTasksPage(page);
     await expectSpace("Videos");
 
     await context.close();
@@ -4039,6 +4053,7 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
 
       await page.goto(`${baseUrl}/?token=layout-guard`, { waitUntil: "domcontentloaded" });
       await page.locator('[data-testid="precision-nav-tasks"]').click();
+      await showTasksPage(page);
       await page.getByText("Offdesk 任务 1", { exact: true }).first().click();
       // On a phone the task opens in a sheet
       const detail = name === "phone"
@@ -4121,6 +4136,7 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
 
       await page.goto(`${baseUrl}/?token=layout-guard`, { waitUntil: "domcontentloaded" });
       await page.locator('[data-testid="precision-nav-tasks"]').click();
+      await showTasksPage(page);
       await expect(page.getByText("Offdesk 任务 1", { exact: true }).first()).toBeVisible();
 
       const input = page.getByTestId("precision-new-task-title");
@@ -4253,6 +4269,8 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
       if (device === "phone") await page.getByTestId("detail-back").click();
 
       await page.getByTestId("precision-nav-tasks").click();
+
+      await showTasksPage(page);
       await expect(task).toBeHidden();
       await page.getByTestId("tasks-new").click();
       const form = page.getByTestId("precision-new-task");
@@ -4297,6 +4315,7 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
     });
     await page.goto(`${baseUrl}/?token=layout-guard`, { waitUntil: "domcontentloaded" });
     await page.locator('[data-testid="precision-nav-tasks"]').click();
+    await showTasksPage(page);
     await page.getByText("本机任务", { exact: true }).first().click();
     const detail = page.locator('[data-testid="page-detail"]');
     const person = detail.getByTestId("task-detail-person");
@@ -4395,6 +4414,7 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
     });
     await page.goto(`${baseUrl}/?token=layout-guard`, { waitUntil: "domcontentloaded" });
     await page.locator('[data-testid="precision-nav-tasks"]').click();
+    await showTasksPage(page);
     const status = (label: string) => page.getByRole("button", { name: `状态：${label}` });
     await status("未开始").click();
     await page.getByRole("menuitem", { name: "已完成" }).click();
@@ -4438,6 +4458,7 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
       });
       await page.goto(`${baseUrl}/?token=layout-guard`, { waitUntil: "domcontentloaded" });
       await page.locator('[data-testid="precision-nav-tasks"]').click();
+      await showTasksPage(page);
       const list = page.getByTestId("tasks-list-header");
       await page.getByText("Offdesk 任务 1", { exact: true }).first().click();
       const detail = page.locator(name === "phone" ? '[data-slot="sheet-popup"]' : '[data-testid="page-detail"]');
@@ -4543,6 +4564,7 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
     // A foldable: a task over the whole width gives the list back, and stays open
     const fold = await open(820, 1000);
     await fold.getByTestId("precision-nav-tasks").tap();
+    await showTasksPage(fold);
     await pickTaskList(fold, "OFF");
     await fold.getByTestId("task-row-OFF-1").getByText("Offdesk 任务 1").tap();
     await fold.getByTestId("detail-expand").tap();
@@ -4831,6 +4853,7 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
       });
       await page.goto(`${baseUrl}/?token=layout-guard`, { waitUntil: "domcontentloaded" });
       await page.getByTestId("precision-nav-tasks").click();
+      await showTasksPage(page);
       const row = page.getByTestId("task-row-ODK-12");
       await expect(row).toHaveCount(1);
       // Whose it is starts the second line: a small picture, the name, then the ref. Nothing
@@ -4942,6 +4965,7 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
     });
     await page.goto(`${baseUrl}/?token=layout-guard`, { waitUntil: "domcontentloaded" });
     await page.locator('[data-testid="precision-nav-tasks"]').click();
+    await showTasksPage(page);
     await pickTaskList(page, "OFF");
     await page.getByText("Offdesk 任务 1", { exact: true }).first().click();
 
@@ -5025,6 +5049,7 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
 
     await page.goto(`${baseUrl}/?token=layout-guard`, { waitUntil: "domcontentloaded" });
     await page.locator('[data-testid="precision-nav-tasks"]').click();
+    await showTasksPage(page);
     await pickTaskList(page, "OFF");
     await page.getByText("Offdesk 任务 1", { exact: true }).first().click();
     const detail = page.locator('[data-testid="page-detail"]');
@@ -5133,6 +5158,7 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
 
     await page.goto(`${baseUrl}/?token=layout-guard`, { waitUntil: "domcontentloaded" });
     await page.locator('[data-testid="precision-nav-tasks"]').click();
+    await showTasksPage(page);
     await pickTaskList(page, "OFF");
     await page.getByText("Offdesk 任务 1", { exact: true }).first().click();
     const tiles = page.locator('[data-testid="page-detail"]').getByRole("button", { name: /^预览附件/ });
@@ -5317,6 +5343,7 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
       await page.goto(`${baseUrl}/?token=layout-guard`, { waitUntil: "domcontentloaded" });
       await page.waitForTimeout(1000);
       await page.locator('[data-testid="precision-nav-tasks"]').click();
+      await showTasksPage(page);
       await page.getByText("Offdesk 任务 1", { exact: true }).first().click();
       // On a phone the task opens in a sheet
       const detail = page.locator(name === "phone" ? '[data-slot="sheet-popup"]' : '[data-testid="page-detail"]');
@@ -5392,6 +5419,7 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
 
     await page.goto(`${baseUrl}/?token=layout-guard`, { waitUntil: "domcontentloaded" });
     await page.locator('[data-testid="precision-nav-tasks"]').click();
+    await showTasksPage(page);
     await pickTaskList(page, "OFF");
     await page.getByText("Offdesk 任务 1", { exact: true }).first().click();
     const detail = page.locator('[data-testid="page-detail"]');
@@ -5667,6 +5695,69 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
         expect(frames.length).toBeGreaterThan(0);
         expect(Math.max(...frames), "distance from the bottom in any painted frame").toBeLessThan(2);
       });
+    });
+  }
+
+  // 项目: every Space with its chats, tasks, outputs and members; the tasks page is behind it
+  for (const screen of [
+    { name: "desktop", width: 1280, height: 800, touch: false },
+    { name: "foldable", width: 820, height: 900, touch: true },
+    { name: "phone", width: 390, height: 844, touch: true },
+  ]) {
+    test(`Projects: the list, a project's page and the way to its tasks, on ${screen.name}`, async ({ browser }) => {
+      const context = await browser.newContext({
+        viewport: { width: screen.width, height: screen.height },
+        hasTouch: screen.touch,
+        isMobile: screen.touch,
+        locale: "zh-CN",
+      });
+      const page = await context.newPage();
+      await setupApiMocks(page);
+      await hideFeedbackHint(page);
+      await page.goto(`${baseUrl}/?token=layout-guard`, { waitUntil: "networkidle" });
+      const shot = async (label: string) => {
+        await page.waitForTimeout(350);
+        if (process.env.LAYOUT_SHOTS) {
+          await page.screenshot({ path: path.join(process.env.LAYOUT_SHOTS, `projects-${screen.name}-${label}.png`) });
+        }
+      };
+      const nav = page.getByTestId("precision-nav-tasks");
+      // The folded sidebar on the desktop names it under the pointer
+      if (screen.touch) await expect(nav).toContainText("项目");
+      await nav.click();
+      const view = page.getByTestId("projects-view");
+      await expect(view.getByTestId("projects-all-tasks")).toContainText("全部任务");
+      const row = view.getByTestId("project-row-sp-odk");
+      await expect(row).toBeVisible();
+      await shot("list");
+      const findings = await auditLayout(page, `projects/${screen.name}/list`);
+
+      // A project's page: its name, then what is in it
+      await row.click();
+      await expect(page.getByTestId("project-title")).toBeVisible();
+      await expect(page.getByTestId("project-tab-chats")).toHaveAttribute("aria-selected", "true");
+      await shot("chats");
+      findings.push(...(await auditLayout(page, `projects/${screen.name}/chats`)));
+      await page.getByTestId("project-tab-members").click();
+      await expect(page.getByTestId("project-agent-bot-1")).toContainText("ODK开发");
+      // Only this project's AI employees
+      await expect(page.getByTestId("project-agent-bot-3")).toHaveCount(0);
+      await shot("members");
+      findings.push(...(await auditLayout(page, `projects/${screen.name}/members`)));
+      await page.getByTestId("project-tab-tasks").click();
+      await expect(page.getByTestId("project-tasks-heading")).toBeVisible();
+      await shot("tasks");
+
+      // Its tasks open on the tasks page, which leads back to the projects
+      await page.getByTestId("project-tasks-all").click();
+      await expect(page.getByTestId("cloud-multi-list-view")).toBeVisible();
+      await expect(page.getByTestId("projects-view")).toHaveCount(0);
+      await shot("tasks-page");
+      await page.getByTestId("tasks-list-back").click();
+      await expect(page.getByTestId("projects-view")).toBeVisible();
+      await expect(page.getByTestId("cloud-multi-list-view")).toHaveCount(0);
+      expect(findings, JSON.stringify(findings, null, 2)).toEqual([]);
+      await context.close();
     });
   }
 

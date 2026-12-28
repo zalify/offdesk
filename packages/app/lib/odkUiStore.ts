@@ -143,6 +143,13 @@ export interface McpServersFocus {
 /** `McpServersFocus.seq`: never repeats, even after the focus is cleared. */
 let mcpServersFocusSeq = 0;
 
+export interface ProjectsPlace {
+  /** The tasks page is shown, in place of the projects. */
+  showTasks: boolean;
+  /** The project open beside the list; none while the list is all there is. */
+  projectId: string | null;
+}
+
 export interface FocusedDocTarget {
   docId: string;
   listKey?: string;
@@ -258,6 +265,8 @@ export interface OdkUiState {
   focusedFileTarget: FocusedFileTarget | null;
   focusedTaskTarget: FocusedTaskTarget | null;
   focusedDocTarget: FocusedDocTarget | null;
+  /** Where the 项目 page is: the project open in it, or the tasks page it leads to. */
+  projectsPlace: ProjectsPlace;
   focusedDossierTab: FocusedDossierTab | null;
   /** The task open in a conversation's side panel, as the link that opened it named it. */
   focusedWorkItem: WorkItemLink | null;
@@ -320,6 +329,7 @@ export interface OdkUiState {
   clearFocusedTask: () => void;
   focusDoc: (docId: string, listKey?: string) => void;
   clearFocusedDoc: () => void;
+  setProjectsPlace: (place: Partial<ProjectsPlace>) => void;
   focusDossierTab: (tab: OdkDossierSubTab) => void;
   clearFocusedDossierTab: () => void;
   setFocusedWorkItem: (link: WorkItemLink | null) => void;
@@ -387,6 +397,7 @@ function createInitialDataState() {
     focusedFileTarget: null as FocusedFileTarget | null,
     focusedTaskTarget: null as FocusedTaskTarget | null,
     focusedDocTarget: null as FocusedDocTarget | null,
+    projectsPlace: { showTasks: false, projectId: null } as ProjectsPlace,
     focusedDossierTab: null as FocusedDossierTab | null,
     focusedWorkItem: null as WorkItemLink | null,
     composerDraftsByThread: {} as Record<string, string>,
@@ -668,6 +679,9 @@ export const useOdkUiStore = create<OdkUiState>((set, get) => ({
 
   clearFocusedDoc: () => set({ focusedDocTarget: null }),
 
+  setProjectsPlace: (place) =>
+    set((state) => ({ projectsPlace: { ...state.projectsPlace, ...place } })),
+
   focusDossierTab: (tab) =>
     set((state) => ({
       focusedDossierTab: {
@@ -758,6 +772,7 @@ export const useOdkUiStore = create<OdkUiState>((set, get) => ({
       focusedFileTarget: null,
       focusedTaskTarget: null,
       focusedDocTarget: null,
+      projectsPlace: { showTasks: false, projectId: null },
       focusedDossierTab: null,
       chatArtifactRequest: null,
       focusedWorkItem: null,
