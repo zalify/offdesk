@@ -1000,6 +1000,28 @@ export function resolveLaunchModelAndEffort(
   return { model: cleanModel, effort: cleanEffort };
 }
 
+/**
+ * What a running structured session is told when its model or effort changes, and the id it then
+ * runs. Antigravity's model ids carry the effort (`gemini-4-neon-high`), so nothing is added to
+ * one that has it, and an effort is put into the id; other engines take `<model>::<effort>`.
+ */
+export function resolveSessionModelSwitch(
+  engine: string | null | undefined,
+  modelId: string,
+  effort?: string | null,
+): { model: string; effort?: string; persisted: string } {
+  const cleanEffort = effort?.trim() || undefined;
+  if (agentStartEngine(engine) === "antigravity" && !modelId.includes("::")) {
+    const model = resolveLaunchModelAndEffort("antigravity", modelId, cleanEffort).model ?? modelId;
+    return { model, persisted: model };
+  }
+  return {
+    model: modelId,
+    effort: cleanEffort,
+    persisted: cleanEffort && !modelId.includes("::") ? `${modelId}::${cleanEffort}` : modelId,
+  };
+}
+
 /** Format `model_id` for a structured `agent_session` (`<model>::<effort>` when both set). */
 export function resolveStructuredLaunchModelId(
   engine: string,

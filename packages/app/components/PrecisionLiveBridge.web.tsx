@@ -285,6 +285,7 @@ import {
 } from "@/lib/hubEventRouter";
 import {
   promoteTaskToCloudList,
+  resolveSessionModelSwitch,
   usePrecisionComposerDrafts,
   usePrecisionHubState,
   usePrecisionRelayStatus,
@@ -5139,10 +5140,12 @@ export function PrecisionLiveBridge({
                         readThreadComposerPrefs(activeStructuredSessionId)
                           .effort ??
                         undefined;
-                      const persisted =
-                        currentEffort && !modelId.includes("::")
-                          ? `${modelId}::${currentEffort}`
-                          : modelId;
+                      const next = resolveSessionModelSwitch(
+                        activeAgentSession?.agent_kind ?? activeThread?.agentKind,
+                        modelId,
+                        currentEffort,
+                      );
+                      const persisted = next.persisted;
                       const deviceId = getDeviceId();
                       const targetMachineId =
                         activeAgentSession?.machine_id ||
@@ -5157,8 +5160,8 @@ export function PrecisionLiveBridge({
                         .then(() =>
                           setAgentSessionModel(
                             activeStructuredSessionId,
-                            modelId,
-                            currentEffort,
+                            next.model,
+                            next.effort,
                             deviceId,
                           ),
                         )
@@ -5237,7 +5240,12 @@ export function PrecisionLiveBridge({
                           ?.models[0]?.id ||
                         "";
                       if (!baseModel) return false;
-                      const persisted = `${baseModel}::${effortId}`;
+                      const next = resolveSessionModelSwitch(
+                        activeAgentSession?.agent_kind ?? activeThread?.agentKind,
+                        baseModel,
+                        effortId,
+                      );
+                      const persisted = next.persisted;
                       const deviceId = getDeviceId();
                       const targetMachineId =
                         activeAgentSession?.machine_id ||
@@ -5252,8 +5260,8 @@ export function PrecisionLiveBridge({
                         .then(() =>
                           setAgentSessionModel(
                             activeStructuredSessionId,
-                            baseModel,
-                            effortId,
+                            next.model,
+                            next.effort,
                             deviceId,
                           ),
                         )
