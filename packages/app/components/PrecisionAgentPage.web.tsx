@@ -143,7 +143,7 @@ export function PrecisionAgentPage({
   const state = agentStateLabel(agent, working, isZh);
   const now = Date.now();
   const space = spaces.find((s) => s.id === agent.spaceId) ?? null;
-  const noSpace = isZh ? "未分组" : "Unassigned";
+  const noSpace = isZh ? "个人" : "Personal";
   const spaceName = (s: UnifiedSpace) =>
     s.kind === "cloud" ? `${s.name}（${isZh ? "云端" : "Cloud"}）` : s.name;
 
@@ -156,7 +156,7 @@ export function PrecisionAgentPage({
       await onMoveToSpace(agent.id, target);
     } catch (err) {
       setMoveError(
-        err instanceof Error ? err.message : isZh ? "没能换空间" : "Couldn't move the agent",
+        err instanceof Error ? err.message : isZh ? "没能换项目" : "Couldn't move it to that project",
       );
     } finally {
       setMoving(false);
@@ -218,7 +218,7 @@ export function PrecisionAgentPage({
               <MenuTrigger
                 render={
                   <DetailProperty
-                    label={isZh ? "空间" : "Space"}
+                    label={isZh ? "所在项目" : "Project"}
                     disabled={moving}
                     data-testid="agent-page-space"
                   />
@@ -238,7 +238,7 @@ export function PrecisionAgentPage({
               </MenuPopup>
             </Menu>
           ) : (
-            <DetailProperty label={isZh ? "空间" : "Space"} disabled>
+            <DetailProperty label={isZh ? "所在项目" : "Project"} disabled>
               <span className="truncate">{space ? spaceName(space) : noSpace}</span>
             </DetailProperty>
           )}

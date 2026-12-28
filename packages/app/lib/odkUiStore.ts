@@ -148,6 +148,10 @@ export interface ProjectsPlace {
   showTasks: boolean;
   /** The project open beside the list; none while the list is all there is. */
   projectId: string | null;
+  /** 全部成员 is open beside the list, in place of a project. */
+  roster: boolean;
+  /** The AI employee whose page is open, from a project's members or from 全部成员. */
+  agentId: string | null;
 }
 
 export interface FocusedDocTarget {
@@ -397,7 +401,7 @@ function createInitialDataState() {
     focusedFileTarget: null as FocusedFileTarget | null,
     focusedTaskTarget: null as FocusedTaskTarget | null,
     focusedDocTarget: null as FocusedDocTarget | null,
-    projectsPlace: { showTasks: false, projectId: null } as ProjectsPlace,
+    projectsPlace: { showTasks: false, projectId: null, roster: false, agentId: null } as ProjectsPlace,
     focusedDossierTab: null as FocusedDossierTab | null,
     focusedWorkItem: null as WorkItemLink | null,
     composerDraftsByThread: {} as Record<string, string>,
@@ -772,7 +776,7 @@ export const useOdkUiStore = create<OdkUiState>((set, get) => ({
       focusedFileTarget: null,
       focusedTaskTarget: null,
       focusedDocTarget: null,
-      projectsPlace: { showTasks: false, projectId: null },
+      projectsPlace: { showTasks: false, projectId: null, roster: false, agentId: null },
       focusedDossierTab: null,
       chatArtifactRequest: null,
       focusedWorkItem: null,
