@@ -80,8 +80,10 @@ import {
 import { useMachineModelUsage } from "@/lib/useMachineModelUsage";
 import { useTaskAiSettings } from "@/lib/taskAiEnrich";
 import { useOdkUiStore } from "@/lib/odkUiStore";
-import { useTaskListSelection } from "@/lib/useTaskListSelection";
+import { ALL_TASK_LISTS, useTaskListSelection } from "@/lib/useTaskListSelection";
 import { personalTaskListId, taskListId } from "@/lib/taskListId";
+import { countOpenTasks, deriveProjects } from "@/lib/projects";
+import { resolveAgentPrimaryThread } from "@/lib/agentThreads";
 
 import { PrecisionDesktopShell } from "./PrecisionDesktopShell.web";
 import { CreateBotGroupDialog } from "./PrecisionBotGroupChat.web";
@@ -131,6 +133,9 @@ const TaskDocStage = lazyComponent(() =>
   import("./TaskDocStage.web").then((m) => ({
     default: m.TaskDocStage,
   })),
+);
+const PrecisionProjectsView = lazyComponent(() =>
+  import("./PrecisionProjectsView.web").then((m) => ({ default: m.PrecisionProjectsView })),
 );
 const CloudMultiListView = lazyComponent(() =>
   import("./CloudMultiListView.web").then((m) => ({
@@ -768,6 +773,26 @@ export function PrecisionWorkbench({
     focusedTask: focusedTaskTarget,
   });
 
+  // 项目: every Space with what belongs to it, put together from what is already here
+  const projectsPlace = useOdkUiStore((s) => s.projectsPlace);
+  const projects = useMemo(
+    () =>
+      deriveProjects({
+        spaces: unifiedSpaces,
+        agents: agents ?? [],
+        threads: threads ?? [],
+        lists: cloudLists ?? [],
+        tasks: cloudTasks ?? [],
+        personalListId,
+        live: threadLiveActivityById,
+      }),
+    [agents, cloudLists, cloudTasks, personalListId, threadLiveActivityById, threads, unifiedSpaces],
+  );
+  const openTaskCount = useMemo(
+    () => countOpenTasks(cloudLists ?? [], cloudTasks ?? [], personalListId),
+    [cloudLists, cloudTasks, personalListId],
+  );
+
   const navFocusSeqRef = useRef(0);
   const lastFocusedTaskSeqRef = useRef(0);
   const lastFocusedDocSeqRef = useRef(0);
@@ -782,6 +807,8 @@ export function PrecisionWorkbench({
     if (!focusedTaskTarget?.seq) return;
     if (focusedTaskTarget.seq !== lastFocusedTaskSeqRef.current) {
       lastFocusedTaskSeqRef.current = focusedTaskTarget.seq;
+      // A task is opened on the tasks page, which 项目 leads to
+      useOdkUiStore.getState().setProjectsPlace({ showTasks: true });
       navFocusSeqRef.current += 1;
       setFocusNavRequest({ nav: "tasks", seq: navFocusSeqRef.current });
     }
@@ -1182,7 +1209,41 @@ export function PrecisionWorkbench({
       activeThread: LocalAgentTaskRecord | null;
       onOpenThread: (threadId: string) => void;
       onNewTask?: () => void;
-    }) => (
+    }) =>
+      !projectsPlace.showTasks ? (
+        <PrecisionProjectsView
+          projects={projects}
+          openTaskCount={openTaskCount}
+          openProjectId={projectsPlace.projectId}
+          onOpenProject={(projectId) => useOdkUiStore.getState().setProjectsPlace({ projectId })}
+          drafts={hubDrafts}
+          threadLiveActivityById={threadLiveActivityById}
+          onShowTasks={(listId) => {
+            handleSelectTaskListId(listId ?? ALL_TASK_LISTS);
+            useOdkUiStore.getState().setProjectsPlace({ showTasks: true });
+          }}
+          onOpenTask={(task) =>
+            useOdkUiStore.getState().focusTask(task.id, taskListId(task, personalListId))
+          }
+          onOpenThread={onOpenThread}
+          onOpenAgentChat={(agent) => {
+            const main = resolveAgentPrimaryThread(agent, threads ?? []);
+            const id = main?.id ?? agent.terminalId;
+            if (id) onOpenThread(id);
+          }}
+          onOpenOutput={(draft) => useOdkUiStore.getState().focusDoc(draft.id)}
+          onNewChat={
+            onNewChat
+              ? () => {
+                  useOdkUiStore.getState().setActiveNav("chat");
+                  onNewChat();
+                }
+              : undefined
+          }
+          onNewTask={onNewTask}
+          onCreateProject={onCreateSpace ? (name) => onCreateSpace({ name }) : undefined}
+        />
+      ) : (
       <div className="flex h-full min-h-0 flex-col">
         {cloudMigrationAuth ? (
           <CloudMigrationBanner
@@ -1202,6 +1263,7 @@ export function PrecisionWorkbench({
             agents={agents}
             selectedListId={selectedTaskListId}
             onSelectListId={handleSelectTaskListId}
+            onBack={() => useOdkUiStore.getState().setProjectsPlace({ showTasks: false })}
             onNewTask={onNewTask}
             focusedTaskId={focusedTask?.taskId ?? null}
             focusedTaskSeq={focusedTask?.seq ?? 0}
@@ -1227,7 +1289,7 @@ export function PrecisionWorkbench({
           />
         </div>
       </div>
-    )),
+      )),
     renderSettings: () => (
       <PrecisionSettingsView
         isZh={isZh}
