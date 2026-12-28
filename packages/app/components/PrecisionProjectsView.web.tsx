@@ -1,8 +1,9 @@
-import { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { useQueries, useQuery } from "@tanstack/react-query";
 import {
   ChartNoAxesColumn,
   ClipboardList,
+  Folder,
   FileText,
   MessageSquare,
   Pencil,
@@ -60,6 +61,9 @@ import { WorkspaceSquareLogo } from "./PrecisionWorkspaceLogo.web";
 type ProjectTab = "chats" | "tasks" | "outputs" | "members";
 
 /** How many of a project's tasks and outputs its page lists before it sends on to their own page. */
+/** The page's width from which 成员 and 资料 stand beside the rest. */
+const ABOUT_BESIDE = 1040;
+
 const PREVIEW_ROWS = 12;
 
 export interface PrecisionProjectsViewProps {
@@ -99,6 +103,10 @@ export interface PrecisionProjectsViewProps {
   projectFolders?: readonly string[];
   /** The computer a new project's new AI employee starts on. */
   newAgentMachineId?: string | null;
+  /** The box at the top of a project's page: what is said there starts a conversation in it. */
+  renderComposer?: (project: { id: string; name: string; spaceId: string | null }) => React.ReactNode;
+  /** The folder a project's conversations start in. */
+  folderOf?: (spaceId: string) => string | null;
   /** Signed in to Offdesk Cloud: a new project's people are invited by email. */
   cloudSignedIn?: boolean;
   /** A project's logo. */
@@ -190,6 +198,8 @@ export function PrecisionProjectsView({
   projectFolders = [],
   newAgentMachineId = null,
   cloudSignedIn = false,
+  renderComposer,
+  folderOf,
   onEditProject,
   onOpenProjectSettings,
 }: PrecisionProjectsViewProps) {
@@ -247,6 +257,8 @@ export function PrecisionProjectsView({
               onOpenOutput={onOpenOutput}
               onNewChat={onNewChat}
               onNewTask={onNewTask}
+              renderComposer={renderComposer}
+              folderOf={folderOf}
             />
           ) : null
         }
@@ -388,6 +400,8 @@ function ProjectPage({
   onOpenOutput,
   onNewChat,
   onNewTask,
+  renderComposer,
+  folderOf,
 }: {
   project: Project;
   tab: ProjectTab;
@@ -407,6 +421,8 @@ function ProjectPage({
   | "onOpenOutput"
   | "onNewChat"
   | "onNewTask"
+  | "renderComposer"
+  | "folderOf"
 >) {
   const isZh = useI18n().locale === "zh-CN";
   const now = Date.now();
@@ -487,160 +503,22 @@ function ProjectPage({
   });
   const rest = project.threads.filter((t) => !active.includes(t));
   const members = project.agents.length + humans.length;
+  const folder = spaceId ? (folderOf?.(spaceId)?.trim() ?? "") : "";
+  const composer = renderComposer?.({ id: project.id, name, spaceId });
+  // With room beside it, who is in the project and what it works on stand in a column of their own
+  const [wide, setWide] = useState(false);
+  const pageRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const el = pageRef.current;
+    if (!el || typeof ResizeObserver === "undefined") return;
+    const watch = new ResizeObserver(([entry]) => setWide(entry.contentRect.width >= ABOUT_BESIDE));
+    watch.observe(el);
+    return () => watch.disconnect();
+  }, []);
+  const shownTab: ProjectTab = wide && tab === "members" ? "chats" : tab;
 
-  return (
+  const about = (
     <>
-      <DetailBar
-        actions={
-          onNewChat ? (
-            <DetailBarButton primary data-testid="project-new-chat" onClick={onNewChat}>
-              <SquarePen />
-              {isZh ? "新对话" : "New chat"}
-            </DetailBarButton>
-          ) : undefined
-        }
-        menu={
-          onNewTask || project.space ? (
-            <DetailBarMenu testId="project-more">
-              {onNewTask ? (
-                <MenuItem onClick={onNewTask} data-testid="project-new-task">
-                  <ClipboardList />
-                  {isZh ? "新建任务" : "New task"}
-                </MenuItem>
-              ) : null}
-              {onOpenProjectPeople && spaceId ? (
-                <MenuItem
-                  onClick={() => onOpenProjectPeople({ id: spaceId, name })}
-                  data-testid="project-invite"
-                >
-                  <UserRoundPlus />
-                  {isZh ? "成员和邀请" : "Members and invites"}
-                </MenuItem>
-              ) : null}
-              {onEditProject && project.space ? (
-                <MenuItem
-                  onClick={() => onEditProject(project.space!.id)}
-                  data-testid="project-edit"
-                >
-                  <Pencil />
-                  {isZh ? "更换图标" : "Change logo"}
-                </MenuItem>
-              ) : null}
-              {onOpenProjectSettings && project.space ? (
-                <MenuItem onClick={onOpenProjectSettings} data-testid="project-settings">
-                  <Settings />
-                  {isZh ? "项目设置" : "Project settings"}
-                </MenuItem>
-              ) : null}
-            </DetailBarMenu>
-          ) : undefined
-        }
-      >
-        <DetailTitle
-          testId="project-title"
-          value={name}
-          meta={projectLine(project, isZh).text}
-          picture={<ProjectPicture project={project} size="sm" />}
-        />
-      </DetailBar>
-      <DetailBody className="gap-4">
-        {/* In line with the sections under it */}
-        <div className="mx-2">
-        <DetailTabs<ProjectTab>
-          label={isZh ? "项目里的内容" : "In this project"}
-          testId="project-tab"
-          value={tab}
-          onChange={setTab}
-          items={[
-            { id: "chats", label: isZh ? "对话" : "Chats", count: project.threads.length },
-            { id: "tasks", label: isZh ? "任务" : "Tasks", count: project.openTaskCount },
-            { id: "outputs", label: isZh ? "产出" : "Outputs", count: outputs.length },
-            { id: "members", label: isZh ? "成员" : "Members", count: members },
-          ]}
-        />
-        </div>
-
-        {tab === "chats" ? (
-          project.threads.length === 0 ? (
-            <ListEmpty testId="project-chats-empty">
-              {isZh ? "这个项目还没有对话" : "No chats in this project yet"}
-            </ListEmpty>
-          ) : (
-            <>
-              {active.length > 0 ? (
-                <ListSection
-                  testId="project-chats-active"
-                  label={isZh ? "进行中" : "In progress"}
-                  count={active.length}
-                >
-                  {active.map(threadRow)}
-                </ListSection>
-              ) : null}
-              {rest.length > 0 ? (
-                <ListSection
-                  testId="project-chats-recent"
-                  label={isZh ? "最近" : "Recent"}
-                  count={rest.length}
-                >
-                  {rest.map(threadRow)}
-                </ListSection>
-              ) : null}
-            </>
-          )
-        ) : null}
-
-        {tab === "tasks" ? (
-          <ListSection
-            testId="project-tasks"
-            label={isZh ? "待办" : "To do"}
-            count={project.openTaskCount}
-            empty={isZh ? "没有待办的任务" : "No tasks to do"}
-            action={
-              <Button
-                variant="ghost"
-                size="xs"
-                data-testid="project-tasks-all"
-                onClick={() => onShowTasks(project.listId)}
-              >
-                {isZh ? "在任务页打开" : "Open in Tasks"}
-              </Button>
-            }
-          >
-            {openTasks.slice(0, PREVIEW_ROWS).map((task) => (
-              <ListRow
-                key={task.id}
-                testId={`project-task-${task.ref}`}
-                icon={<TaskStatusIcon status={task.status} />}
-                title={task.title}
-                meta={[task.ref, task.agentName ?? task.assigneeName].filter(Boolean).join(" · ")}
-                onOpen={() => onOpenTask(task)}
-              />
-            ))}
-          </ListSection>
-        ) : null}
-
-        {tab === "outputs" ? (
-          <ListSection
-            testId="project-outputs"
-            label={isZh ? "最近的产出" : "Recent outputs"}
-            count={outputs.length}
-            empty={isZh ? "这个项目还没有产出" : "No outputs in this project yet"}
-          >
-            {outputs.slice(0, PREVIEW_ROWS).map((draft) => (
-              <ListRow
-                key={draft.id}
-                testId={`project-output-${draft.id}`}
-                icon={<FileText />}
-                title={draft.title || (isZh ? "未命名" : "Untitled")}
-                time={formatThreadActivityAge(draft.updated_at, now, isZh) ?? undefined}
-                onOpen={onOpenOutput ? () => onOpenOutput(draft) : undefined}
-              />
-            ))}
-          </ListSection>
-        ) : null}
-
-        {tab === "members" ? (
-          <>
             {humans.length > 0 ? (
               <ListSection testId="project-people" label={isZh ? "人" : "People"} count={humans.length}>
                 {humans.map((person) => (
@@ -690,9 +568,192 @@ function ProjectPage({
                 );
               })}
             </ListSection>
-          </>
+      {folder ? (
+        <ListSection testId="project-materials" label={isZh ? "资料" : "Materials"}>
+          <ListRow
+            testId="project-folder"
+            icon={<Folder />}
+            title={folder.split("/").filter(Boolean).slice(-1)[0] ?? folder}
+            meta={folder}
+          />
+        </ListSection>
+      ) : null}
+    </>
+  );
+
+  return (
+    <>
+      <DetailBar
+        actions={
+          onNewChat && !composer ? (
+            <DetailBarButton primary data-testid="project-new-chat" onClick={onNewChat}>
+              <SquarePen />
+              {isZh ? "新对话" : "New chat"}
+            </DetailBarButton>
+          ) : undefined
+        }
+        menu={
+          onNewTask || project.space ? (
+            <DetailBarMenu testId="project-more">
+              {onNewTask ? (
+                <MenuItem onClick={onNewTask} data-testid="project-new-task">
+                  <ClipboardList />
+                  {isZh ? "新建任务" : "New task"}
+                </MenuItem>
+              ) : null}
+              {onOpenProjectPeople && spaceId ? (
+                <MenuItem
+                  onClick={() => onOpenProjectPeople({ id: spaceId, name })}
+                  data-testid="project-invite"
+                >
+                  <UserRoundPlus />
+                  {isZh ? "成员和邀请" : "Members and invites"}
+                </MenuItem>
+              ) : null}
+              {onEditProject && project.space ? (
+                <MenuItem
+                  onClick={() => onEditProject(project.space!.id)}
+                  data-testid="project-edit"
+                >
+                  <Pencil />
+                  {isZh ? "更换图标" : "Change logo"}
+                </MenuItem>
+              ) : null}
+              {onOpenProjectSettings && project.space ? (
+                <MenuItem onClick={onOpenProjectSettings} data-testid="project-settings">
+                  <Settings />
+                  {isZh ? "项目设置" : "Project settings"}
+                </MenuItem>
+              ) : null}
+            </DetailBarMenu>
+          ) : undefined
+        }
+      >
+        <DetailTitle
+          testId="project-title"
+          value={name}
+        />
+      </DetailBar>
+      <div ref={pageRef} className="flex min-h-0 flex-1">
+      <DetailBody className="gap-4">
+        <div className="mx-2 flex items-center gap-3" data-testid="project-hero">
+          <ProjectPicture project={project} size="md" />
+          <div className="min-w-0">
+            <h2 className="truncate text-page font-semibold text-foreground">{name}</h2>
+            <p className="truncate text-sub text-muted-foreground">
+              {projectLine(project, isZh).text}
+            </p>
+          </div>
+        </div>
+        {composer}
+        {/* In line with the sections under it */}
+        <div className="mx-2">
+        <DetailTabs<ProjectTab>
+          label={isZh ? "项目里的内容" : "In this project"}
+          testId="project-tab"
+          value={shownTab}
+          onChange={setTab}
+          items={[
+            { id: "chats", label: isZh ? "对话" : "Chats", count: project.threads.length },
+            { id: "tasks", label: isZh ? "任务" : "Tasks", count: project.openTaskCount },
+            { id: "outputs", label: isZh ? "产出" : "Outputs", count: outputs.length },
+            ...(wide
+              ? []
+              : [{ id: "members" as const, label: isZh ? "成员" : "Members", count: members }]),
+          ]}
+        />
+        </div>
+
+        {shownTab === "chats" ? (
+          project.threads.length === 0 ? (
+            <ListEmpty testId="project-chats-empty">
+              {isZh ? "这个项目还没有对话" : "No chats in this project yet"}
+            </ListEmpty>
+          ) : (
+            <>
+              {active.length > 0 ? (
+                <ListSection
+                  testId="project-chats-active"
+                  label={isZh ? "进行中" : "In progress"}
+                  count={active.length}
+                >
+                  {active.map(threadRow)}
+                </ListSection>
+              ) : null}
+              {rest.length > 0 ? (
+                <ListSection
+                  testId="project-chats-recent"
+                  label={isZh ? "最近" : "Recent"}
+                  count={rest.length}
+                >
+                  {rest.map(threadRow)}
+                </ListSection>
+              ) : null}
+            </>
+          )
         ) : null}
+
+        {shownTab === "tasks" ? (
+          <ListSection
+            testId="project-tasks"
+            label={isZh ? "待办" : "To do"}
+            count={project.openTaskCount}
+            empty={isZh ? "没有待办的任务" : "No tasks to do"}
+            action={
+              <Button
+                variant="ghost"
+                size="xs"
+                data-testid="project-tasks-all"
+                onClick={() => onShowTasks(project.listId)}
+              >
+                {isZh ? "在任务页打开" : "Open in Tasks"}
+              </Button>
+            }
+          >
+            {openTasks.slice(0, PREVIEW_ROWS).map((task) => (
+              <ListRow
+                key={task.id}
+                testId={`project-task-${task.ref}`}
+                icon={<TaskStatusIcon status={task.status} />}
+                title={task.title}
+                meta={[task.ref, task.agentName ?? task.assigneeName].filter(Boolean).join(" · ")}
+                onOpen={() => onOpenTask(task)}
+              />
+            ))}
+          </ListSection>
+        ) : null}
+
+        {shownTab === "outputs" ? (
+          <ListSection
+            testId="project-outputs"
+            label={isZh ? "最近的产出" : "Recent outputs"}
+            count={outputs.length}
+            empty={isZh ? "这个项目还没有产出" : "No outputs in this project yet"}
+          >
+            {outputs.slice(0, PREVIEW_ROWS).map((draft) => (
+              <ListRow
+                key={draft.id}
+                testId={`project-output-${draft.id}`}
+                icon={<FileText />}
+                title={draft.title || (isZh ? "未命名" : "Untitled")}
+                time={formatThreadActivityAge(draft.updated_at, now, isZh) ?? undefined}
+                onOpen={onOpenOutput ? () => onOpenOutput(draft) : undefined}
+              />
+            ))}
+          </ListSection>
+        ) : null}
+
+        {shownTab === "members" ? about : null}
       </DetailBody>
+      {wide ? (
+        <aside
+          data-testid="project-about"
+          className="flex w-80 shrink-0 flex-col gap-4 overflow-y-auto overscroll-contain border-l border-border px-2 py-5"
+        >
+          {about}
+        </aside>
+      ) : null}
+      </div>
     </>
   );
 }

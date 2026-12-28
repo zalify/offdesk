@@ -49,7 +49,7 @@ import type { NewChatMachineOption } from "./PrecisionNewAgentDialog.web";
 
 const NO_QUEUED_PROMPTS: readonly ChatQueuedPrompt[] = [];
 /** The message being written, whoever it goes to. */
-const DRAFT_KEY = "new:chat";
+const NEW_CHAT_DRAFT_KEY = "new:chat";
 /** Rows of who it can go to before 更多: two on a phone. */
 const SHOWN_AGENTS = 8;
 
@@ -77,6 +77,7 @@ export function PrecisionNewChatPage({
   spaceId,
   spaceNameById,
   projectFolder,
+  inProject,
   chats,
   machines,
   defaultMachineId,
@@ -84,7 +85,13 @@ export function PrecisionNewChatPage({
   onStartWithAgent,
   isZh,
 }: {
-  place: DetailPlace;
+  /** Where the page stands; not needed `inProject`. */
+  place?: DetailPlace;
+  /**
+   * On a project's page: only the box, with the project's AI employees to pick from (the first
+   * of them picked). `spaceId` is the project's.
+   */
+  inProject?: { id: string; name: string };
   agents: readonly PrecisionAgentMember[];
   /** Its Agents come first. */
   spaceId: string | null;
@@ -101,9 +108,13 @@ export function PrecisionNewChatPage({
   ) => Promise<void>;
   isZh: boolean;
 }) {
+  // A project keeps what was typed on its own page
+  const DRAFT_KEY = inProject ? `new:project:${inProject.id}` : NEW_CHAT_DRAFT_KEY;
   const draft = useOdkUiStore((s) => s.composerDraftsByThread[DRAFT_KEY]) ?? "";
   const setDraft = useOdkUiStore((s) => s.setComposerDraft);
-  const [agentId, setAgentId] = useState<string | null>(null);
+  const [agentId, setAgentId] = useState<string | null>(() =>
+    inProject ? (agents.find((a) => (a.spaceId ?? null) === spaceId)?.id ?? null) : null,
+  );
   const [allShown, setAllShown] = useState(false);
   const [pickedTool, setPickedTool] = useState<NewChatTool | null>(null);
   const [pickedMachine, setPickedMachine] = useState<string | null>(null);
@@ -141,10 +152,11 @@ export function PrecisionNewChatPage({
 
   const sortedAgents = useMemo(
     () => [
-      ...agents.filter((a) => a.spaceId === spaceId),
-      ...agents.filter((a) => a.spaceId !== spaceId),
+      ...agents.filter((a) => (a.spaceId ?? null) === spaceId),
+      // On a project's page only its own are offered
+      ...(inProject ? [] : agents.filter((a) => (a.spaceId ?? null) !== spaceId)),
     ],
-    [agents, spaceId],
+    [agents, inProject, spaceId],
   );
   const agent = agents.find((a) => a.id === agentId) ?? null;
   const folds = !allShown && sortedAgents.length > SHOWN_AGENTS + 1;
@@ -203,29 +215,7 @@ export function PrecisionNewChatPage({
     }
   };
 
-  return (
-    <div
-      data-testid="precision-new-chat"
-      className="flex h-full min-h-0 flex-col bg-surface text-foreground"
-    >
-      <DetailPane {...place}>
-        <DetailBar>
-          <span className="min-w-0 truncate text-[15px] font-semibold text-foreground">
-            {isZh ? "新对话" : "New chat"}
-          </span>
-        </DetailBar>
-      </DetailPane>
-      <ComposerStart
-        title={isZh ? "今天要做什么？" : "What should we work on?"}
-        figure={
-          <AgentFigure
-            key={agent?.id ?? tool}
-            agent={agent}
-            tool={tool}
-            className="rounded-t-[22px] rounded-b-none"
-          />
-        }
-        composer={
+  const composer = (
           <PrecisionChatComposer
             newThread
             threadKey={`new:${agent?.machineId || machineId}`}
@@ -233,11 +223,15 @@ export function PrecisionNewChatPage({
             machineId={agent?.machineId || machineId}
             displayRef={agent?.name ?? ""}
             placeholder={
-              agent
+              inProject
                 ? isZh
-                  ? `给${agent.name}发消息`
-                  : `Message ${agent.name}`
-                : agents.length > 0
+                  ? `在「${inProject.name}」里说点什么，或交代一件事…`
+                  : `Say something in ${inProject.name}, or hand over a job…`
+                : agent
+                  ? isZh
+                    ? `给${agent.name}发消息`
+                    : `Message ${agent.name}`
+                  : agents.length > 0
                   ? isZh
                     ? "直接说，不用选人"
                     : "Just say it, no need to pick anyone"
@@ -288,12 +282,15 @@ export function PrecisionNewChatPage({
             }
             attachNotice={attachNotice}
             onAttachNoticeChange={setAttachNotice}
-            dockClassName="pt-0 sm:pt-0"
-            autoFocus={place.density === "dense"}
+            dockClassName={
+        inProject ? "px-2 pt-0 pb-0 sm:px-2 sm:pt-0 sm:pb-0" : "pt-0 sm:pt-0"
+      }
+            autoFocus={!inProject && place?.density === "dense"}
           />
-        }
-      >
-        {agents.length > 0 ? (
+  );
+  const choices = (
+    <>
+        {sortedAgents.length > 0 ? (
           <ComposerChoices label={isZh ? "交给谁" : "Who gets it"}>
             <ComposerChoice
               testId="new-chat-to-direct"
@@ -328,7 +325,9 @@ export function PrecisionNewChatPage({
             ) : null}
           </ComposerChoices>
         ) : null}
-      </ComposerStart>
+    </>
+  );
+  const folderDialog = (
       <NameDialog
         testId="new-chat-folder"
         title={isZh ? "其他文件夹" : "Another folder"}
@@ -343,6 +342,45 @@ export function PrecisionNewChatPage({
           setNamingFolder(false);
         }}
       />
+  );
+
+  if (inProject) {
+    return (
+      <div data-testid="project-composer" className="flex shrink-0 flex-col text-foreground">
+        {composer}
+        {choices}
+        {folderDialog}
+      </div>
+    );
+  }
+
+  return (
+    <div
+      data-testid="precision-new-chat"
+      className="flex h-full min-h-0 flex-col bg-surface text-foreground"
+    >
+      <DetailPane {...(place ?? { density: "dense" as const })}>
+        <DetailBar>
+          <span className="min-w-0 truncate text-[15px] font-semibold text-foreground">
+            {isZh ? "新对话" : "New chat"}
+          </span>
+        </DetailBar>
+      </DetailPane>
+      <ComposerStart
+        title={isZh ? "今天要做什么？" : "What should we work on?"}
+        figure={
+          <AgentFigure
+            key={agent?.id ?? tool}
+            agent={agent}
+            tool={tool}
+            className="rounded-t-[22px] rounded-b-none"
+          />
+        }
+        composer={composer}
+      >
+        {choices}
+      </ComposerStart>
+      {folderDialog}
     </div>
   );
 }
