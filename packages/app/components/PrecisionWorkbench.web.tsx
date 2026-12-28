@@ -84,6 +84,7 @@ import { ALL_TASK_LISTS, useTaskListSelection } from "@/lib/useTaskListSelection
 import { personalTaskListId, taskListId } from "@/lib/taskListId";
 import { countOpenTasks, deriveProjects } from "@/lib/projects";
 import { resolveAgentPrimaryThread } from "@/lib/agentThreads";
+import { PrecisionAgentPage } from "./PrecisionAgentPage.web";
 
 import { PrecisionDesktopShell } from "./PrecisionDesktopShell.web";
 import { CreateBotGroupDialog } from "./PrecisionBotGroupChat.web";
@@ -1209,13 +1210,55 @@ export function PrecisionWorkbench({
       activeThread: LocalAgentTaskRecord | null;
       onOpenThread: (threadId: string) => void;
       onNewTask?: () => void;
-    }) =>
-      !projectsPlace.showTasks ? (
+    }) => {
+      const projectsAgent = projectsPlace.agentId
+        ? ((agents ?? []).find((agent) => agent.id === projectsPlace.agentId) ?? null)
+        : null;
+      const openAgentChat = (agent: PrecisionAgentMember) => {
+        const main = resolveAgentPrimaryThread(agent, threads ?? []);
+        const id = main?.id ?? agent.terminalId;
+        if (id) onOpenThread(id);
+      };
+      return !projectsPlace.showTasks ? (
         <PrecisionProjectsView
           projects={projects}
           openTaskCount={openTaskCount}
           openProjectId={projectsPlace.projectId}
-          onOpenProject={(projectId) => useOdkUiStore.getState().setProjectsPlace({ projectId })}
+          onOpenProject={(projectId) =>
+            useOdkUiStore.getState().setProjectsPlace({ projectId, roster: false, agentId: null })
+          }
+          rosterOpen={projectsPlace.roster}
+          onOpenRoster={(roster) =>
+            useOdkUiStore.getState().setProjectsPlace({ roster, agentId: null })
+          }
+          onOpenAgent={(agent) => useOdkUiStore.getState().setProjectsPlace({ agentId: agent.id })}
+          onCloseAgent={() => useOdkUiStore.getState().setProjectsPlace({ agentId: null })}
+          onNewAgent={onNewAgent}
+          onOpenProjectPeople={onOpenSpaceMembers}
+          agentPage={
+            projectsAgent ? (
+              <PrecisionAgentPage
+                key={projectsAgent.id}
+                agent={projectsAgent}
+                threads={threads ?? []}
+                threadLiveActivityById={threadLiveActivityById}
+                spaces={unifiedSpaces}
+                onMoveToSpace={onMoveAgentToSpace}
+                onOpenChat={openAgentChat}
+                onOpenThread={(record) => onOpenThread(record.id)}
+                onStartThread={
+                  onStartAgentSession
+                    ? async (agent) => {
+                        const created = await onStartAgentSession(agent);
+                        if (created) onOpenThread(created.id);
+                      }
+                    : undefined
+                }
+                onOpenProfile={setEditingDossierAgent}
+                onNewTask={onNewTask}
+              />
+            ) : null
+          }
           drafts={hubDrafts}
           threadLiveActivityById={threadLiveActivityById}
           onShowTasks={(listId) => {
@@ -1226,11 +1269,7 @@ export function PrecisionWorkbench({
             useOdkUiStore.getState().focusTask(task.id, taskListId(task, personalListId))
           }
           onOpenThread={onOpenThread}
-          onOpenAgentChat={(agent) => {
-            const main = resolveAgentPrimaryThread(agent, threads ?? []);
-            const id = main?.id ?? agent.terminalId;
-            if (id) onOpenThread(id);
-          }}
+          onOpenAgentChat={openAgentChat}
           onOpenOutput={(draft) => useOdkUiStore.getState().focusDoc(draft.id)}
           onNewChat={
             onNewChat
@@ -1289,7 +1328,8 @@ export function PrecisionWorkbench({
           />
         </div>
       </div>
-      )),
+      );
+    }),
     renderSettings: () => (
       <PrecisionSettingsView
         isZh={isZh}

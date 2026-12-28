@@ -4351,7 +4351,7 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
       const properties = page.getByTestId("agent-page-properties");
       await expect(properties).toBeVisible();
       await expect(properties).toContainText("状态");
-      await expect(properties).toContainText("空间");
+      await expect(properties).toContainText("所在项目");
       await expect(page.getByTestId("agent-page-chats")).toBeVisible();
       const open = page.getByTestId("agent-page-open-chat");
       await expect(open).toBeVisible();
@@ -5740,6 +5740,13 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
       findings.push(...(await auditLayout(page, `projects/${screen.name}/chats`)));
       await page.getByTestId("project-tab-members").click();
       await expect(page.getByTestId("project-agent-bot-1")).toContainText("ODK开发");
+      // An AI employee has a page of its own, which leads back to the members
+      await page.getByTestId("project-agent-bot-1").click();
+      await expect(page.getByTestId("agent-page-title")).toContainText("ODK开发");
+      await expect(page.getByTestId("agent-page-properties")).toContainText("所在项目");
+      await shot("agent");
+      await page.getByTestId("detail-back").click();
+      await expect(page.getByTestId("project-agent-bot-1")).toBeVisible();
       // Only this project's AI employees
       await expect(page.getByTestId("project-agent-bot-3")).toHaveCount(0);
       await shot("members");
@@ -5756,6 +5763,19 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
       await page.getByTestId("tasks-list-back").click();
       await expect(page.getByTestId("projects-view")).toBeVisible();
       await expect(page.getByTestId("cloud-multi-list-view")).toHaveCount(0);
+
+      // 全部成员: the AI employees of every project, each with the project it is in
+      if (screen.name === "phone") await page.getByTestId("detail-back").click();
+      await page.getByTestId("projects-all-members").click();
+      await expect(page.getByTestId("roster-title")).toContainText("全部成员");
+      await expect(page.getByTestId("roster-agent-bot-1")).toContainText("ODK");
+      await expect(page.getByTestId("roster-agent-bot-3")).toContainText("Zalify");
+      await shot("roster");
+      findings.push(...(await auditLayout(page, `projects/${screen.name}/roster`)));
+      await page.getByTestId("roster-agent-bot-3").click();
+      await expect(page.getByTestId("agent-page-title")).toContainText("销售");
+      await page.getByTestId("detail-back").click();
+      await expect(page.getByTestId("roster-title")).toBeVisible();
       expect(findings, JSON.stringify(findings, null, 2)).toEqual([]);
       await context.close();
     });

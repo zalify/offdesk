@@ -1,5 +1,5 @@
 import { useMemo, useState } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { useQueries, useQuery } from "@tanstack/react-query";
 import {
   ClipboardList,
   FileText,
@@ -8,6 +8,8 @@ import {
   SquareCheckBig,
   SquarePen,
   UserRound,
+  UserRoundPlus,
+  UsersRound,
 } from "lucide-react";
 import type { CloudTaskItem, LocalAgentTaskRecord } from "@offdesk/shared";
 import {
@@ -16,6 +18,7 @@ import {
   DetailBarButton,
   DetailBarMenu,
   DetailBody,
+  DetailStep,
   DetailTabs,
   DetailTitle,
   ListAvatar,
@@ -59,6 +62,16 @@ export interface PrecisionProjectsViewProps {
   /** The project open beside the list. */
   openProjectId: string | null;
   onOpenProject: (projectId: string | null) => void;
+  /** 全部成员 is open beside the list. */
+  rosterOpen?: boolean;
+  onOpenRoster?: (open: boolean) => void;
+  /** The page of the AI employee picked among the members; `onCloseAgent` leads back to them. */
+  agentPage?: React.ReactNode;
+  onOpenAgent?: (agent: PrecisionAgentMember) => void;
+  onCloseAgent?: () => void;
+  onNewAgent?: () => void;
+  /** A project's people and its invites. */
+  onOpenProjectPeople?: (space: { id: string; name: string }) => void;
   drafts?: readonly DraftInfo[];
   threadLiveActivityById?: ReadonlyMap<string, ThreadLiveActivity>;
   /** The tasks page, on one list or on all of them (`null`). */
@@ -132,6 +145,13 @@ export function PrecisionProjectsView({
   openTaskCount,
   openProjectId,
   onOpenProject,
+  rosterOpen = false,
+  onOpenRoster,
+  agentPage,
+  onOpenAgent,
+  onCloseAgent,
+  onNewAgent,
+  onOpenProjectPeople,
   drafts = [],
   threadLiveActivityById,
   onShowTasks,
@@ -146,6 +166,8 @@ export function PrecisionProjectsView({
   const isZh = useI18n().locale === "zh-CN";
   const [query, setQuery] = useState("");
   const [naming, setNaming] = useState(false);
+  // Kept here: an AI employee's page takes the project's place, and going back shows the same tab
+  const [tabOf, setTabOf] = useState<{ projectId: string; tab: ProjectTab } | null>(null);
   const now = Date.now();
   const needle = query.trim().toLowerCase();
   const shown = needle
@@ -154,6 +176,7 @@ export function PrecisionProjectsView({
       projects.filter((p) => p.space || p.threads.length > 0 || p.openTaskCount > 0);
   const open = projects.find((p) => p.id === openProjectId) ?? null;
   const title = isZh ? "项目" : "Projects";
+  const agentCount = projects.reduce((n, p) => n + p.agents.length, 0);
 
   return (
     <>
@@ -161,18 +184,31 @@ export function PrecisionProjectsView({
         label={title}
         testId="projects-view"
         placeholder={isZh ? "选一个项目，在这里看它的对话、任务和产出" : "Pick a project to see its chats, tasks and outputs"}
-        onCloseDetail={() => onOpenProject(null)}
+        onCloseDetail={() => (rosterOpen ? onOpenRoster?.(false) : onOpenProject(null))}
         detail={
-          open ? (
+          agentPage && onCloseAgent && (open || rosterOpen) ? (
+            <DetailStep onBack={onCloseAgent}>{agentPage}</DetailStep>
+          ) : rosterOpen ? (
+            <Roster
+              projects={projects}
+              threadLiveActivityById={threadLiveActivityById}
+              onOpenAgent={onOpenAgent}
+              onNewAgent={onNewAgent}
+            />
+          ) : open ? (
             <ProjectPage
               key={open.id}
               project={open}
+              tab={tabOf?.projectId === open.id ? tabOf.tab : "chats"}
+              setTab={(tab) => setTabOf({ projectId: open.id, tab })}
               drafts={drafts}
               threadLiveActivityById={threadLiveActivityById}
               onShowTasks={onShowTasks}
               onOpenTask={onOpenTask}
               onOpenThread={onOpenThread}
               onOpenAgentChat={onOpenAgentChat}
+              onOpenAgent={onOpenAgent}
+              onOpenProjectPeople={onOpenProjectPeople}
               onOpenOutput={onOpenOutput}
               onNewChat={onNewChat}
               onNewTask={onNewTask}
@@ -222,6 +258,24 @@ export function PrecisionProjectsView({
                     }
                     onOpen={() => onShowTasks(null)}
                   />
+                  {onOpenRoster ? (
+                    <ListRow
+                      testId="projects-all-members"
+                      picture={
+                        <ListAvatar plain>
+                          <UsersRound />
+                        </ListAvatar>
+                      }
+                      title={isZh ? "全部成员" : "All members"}
+                      meta={
+                        isZh
+                          ? `${agentCount} 个 AI 员工`
+                          : `${agentCount} AI ${agentCount === 1 ? "employee" : "employees"}`
+                      }
+                      active={rosterOpen}
+                      onOpen={() => onOpenRoster(true)}
+                    />
+                  ) : null}
                 </ListRows>
               )}
               {shown.length === 0 ? (
@@ -247,7 +301,7 @@ export function PrecisionProjectsView({
                         time={formatThreadActivityAge(project.lastActiveAt, now, isZh) ?? undefined}
                         meta={line.text}
                         metaTone={line.tone}
-                        active={project.id === openProjectId}
+                        active={!rosterOpen && project.id === openProjectId}
                         onOpen={() => onOpenProject(project.id)}
                       />
                     );
@@ -279,17 +333,23 @@ export function PrecisionProjectsView({
 
 function ProjectPage({
   project,
+  tab,
+  setTab,
   drafts,
   threadLiveActivityById,
   onShowTasks,
   onOpenTask,
   onOpenThread,
   onOpenAgentChat,
+  onOpenAgent,
+  onOpenProjectPeople,
   onOpenOutput,
   onNewChat,
   onNewTask,
 }: {
   project: Project;
+  tab: ProjectTab;
+  setTab: (next: ProjectTab) => void;
   drafts: readonly DraftInfo[];
   threadLiveActivityById?: ReadonlyMap<string, ThreadLiveActivity>;
 } & Pick<
@@ -298,12 +358,13 @@ function ProjectPage({
   | "onOpenTask"
   | "onOpenThread"
   | "onOpenAgentChat"
+  | "onOpenAgent"
+  | "onOpenProjectPeople"
   | "onOpenOutput"
   | "onNewChat"
   | "onNewTask"
 >) {
   const isZh = useI18n().locale === "zh-CN";
-  const [tab, setTab] = useState<ProjectTab>("chats");
   const now = Date.now();
   const name = projectName(project, isZh);
   const spaceId = project.space?.localSpaceId ?? null;
@@ -395,12 +456,23 @@ function ProjectPage({
           ) : undefined
         }
         menu={
-          onNewTask ? (
+          onNewTask || (onOpenProjectPeople && spaceId) ? (
             <DetailBarMenu testId="project-more">
-              <MenuItem onClick={onNewTask} data-testid="project-new-task">
-                <ClipboardList />
-                {isZh ? "新建任务" : "New task"}
-              </MenuItem>
+              {onNewTask ? (
+                <MenuItem onClick={onNewTask} data-testid="project-new-task">
+                  <ClipboardList />
+                  {isZh ? "新建任务" : "New task"}
+                </MenuItem>
+              ) : null}
+              {onOpenProjectPeople && spaceId ? (
+                <MenuItem
+                  onClick={() => onOpenProjectPeople({ id: spaceId, name })}
+                  data-testid="project-people"
+                >
+                  <UserRoundPlus />
+                  {isZh ? "成员和邀请" : "Members and invites"}
+                </MenuItem>
+              ) : null}
             </DetailBarMenu>
           ) : undefined
         }
@@ -548,13 +620,145 @@ function ProjectPage({
                     title={agent.name}
                     meta={agent.role?.trim() || undefined}
                     trailing={<ListState tone={state.tone}>{state.text}</ListState>}
-                    onOpen={onOpenAgentChat ? () => onOpenAgentChat(agent) : undefined}
+                    onOpen={
+                      onOpenAgent
+                        ? () => onOpenAgent(agent)
+                        : onOpenAgentChat
+                          ? () => onOpenAgentChat(agent)
+                          : undefined
+                    }
                   />
                 );
               })}
             </ListSection>
           </>
         ) : null}
+      </DetailBody>
+    </>
+  );
+}
+
+/**
+ * 全部成员: the people and the AI employees of every project in one place, each with the
+ * projects it is in and, for an AI employee, what it is doing now.
+ */
+function Roster({
+  projects,
+  threadLiveActivityById,
+  onOpenAgent,
+  onNewAgent,
+}: {
+  projects: readonly Project[];
+  threadLiveActivityById?: ReadonlyMap<string, ThreadLiveActivity>;
+  onOpenAgent?: (agent: PrecisionAgentMember) => void;
+  onNewAgent?: () => void;
+}) {
+  const isZh = useI18n().locale === "zh-CN";
+  const shared = projects.filter((p) => p.space?.localSpaceId);
+  const answers = useQueries(
+    {
+      queries: shared.map((project) => ({
+        queryKey: ["space-members", project.space!.localSpaceId],
+        queryFn: () => listSpaceMembers(project.space!.localSpaceId!),
+        staleTime: 60_000,
+        retry: false,
+      })),
+    },
+    odkQueryClient,
+  );
+  // One row a person, with every project they are in
+  const people = new Map<string, { person: SpaceMemberInfo; in: string[]; owner: boolean }>();
+  answers.forEach((answer, index) => {
+    const data = answer.data;
+    if (!data?.owner || !Array.isArray(data.members)) return;
+    for (const person of [data.owner, ...data.members]) {
+      const entry = people.get(person.user_id) ?? { person, in: [], owner: false };
+      entry.in.push(shared[index].name);
+      entry.owner = entry.owner || person.role === "owner";
+      people.set(person.user_id, entry);
+    }
+  });
+  const humans = [...people.values()];
+  const employees = projects.flatMap((project) =>
+    project.agents.map((agent) => ({ agent, project })),
+  );
+
+  return (
+    <>
+      <DetailBar
+        actions={
+          onNewAgent ? (
+            <DetailBarButton primary data-testid="roster-new-agent" onClick={onNewAgent}>
+              <Plus />
+              {isZh ? "新建 AI 员工" : "New AI employee"}
+            </DetailBarButton>
+          ) : undefined
+        }
+      >
+        <DetailTitle
+          testId="roster-title"
+          value={isZh ? "全部成员" : "All members"}
+          meta={
+            isZh
+              ? [humans.length ? `${humans.length} 个人` : null, `${employees.length} 个 AI 员工`]
+                  .filter(Boolean)
+                  .join(" · ")
+              : [
+                  humans.length ? `${humans.length} ${humans.length === 1 ? "person" : "people"}` : null,
+                  `${employees.length} AI ${employees.length === 1 ? "employee" : "employees"}`,
+                ]
+                  .filter(Boolean)
+                  .join(" · ")
+          }
+        />
+      </DetailBar>
+      <DetailBody className="gap-4">
+        {humans.length > 0 ? (
+          <ListSection testId="roster-people" label={isZh ? "人" : "People"} count={humans.length}>
+            {humans.map(({ person, in: names, owner }) => (
+              <ListRow
+                key={person.user_id}
+                testId={`roster-person-${person.user_id}`}
+                picture={<ListAvatar size="sm" text={person.display_name} />}
+                title={person.display_name}
+                meta={names.join(isZh ? "、" : ", ")}
+                trailing={
+                  <ListState>{owner ? (isZh ? "所有者" : "Owner") : isZh ? "成员" : "Member"}</ListState>
+                }
+              />
+            ))}
+          </ListSection>
+        ) : null}
+        <ListSection
+          testId="roster-agents"
+          label={isZh ? "AI 员工" : "AI employees"}
+          count={employees.length}
+          empty={
+            isZh
+              ? "还没有 AI 员工。它有自己的名字、职责和记忆，可以长期负责一类事。"
+              : "No AI employees yet. Each has a name, a role and a memory of its own, and can own a kind of work."
+          }
+        >
+          {employees.map(({ agent, project }) => {
+            const working = countAgentWork(agent, threadLiveActivityById);
+            const state = agentStateLabel(agent, working, isZh);
+            return (
+              <ListRow
+                key={agent.id}
+                testId={`roster-agent-${agent.id}`}
+                picture={
+                  <ListAvatar size="sm" working={working > 0}>
+                    <AgentPortrait agent={agent} />
+                  </ListAvatar>
+                }
+                title={agent.name}
+                meta={[projectName(project, isZh), agent.role?.trim()].filter(Boolean).join(" · ")}
+                trailing={<ListState tone={state.tone}>{state.text}</ListState>}
+                onOpen={onOpenAgent ? () => onOpenAgent(agent) : undefined}
+              />
+            );
+          })}
+        </ListSection>
       </DetailBody>
     </>
   );
