@@ -2854,7 +2854,7 @@ export function PrecisionLiveBridge({
         const safeReplyLabel =
           res.ask?.answer_text?.trim() ||
           (res.secret
-            ? `offdesk vault reveal ${res.secret.id.slice(0, 8)}`
+            ? `offdesk vault exec --stdin ${res.secret.id.slice(0, 8)} -- <cmd>`
             : "");
         if (targetThreadId && safeReplyLabel) {
           seedOptimisticTurn(targetThreadId, safeReplyLabel);

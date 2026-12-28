@@ -3730,6 +3730,7 @@ impl SessionActor {
         } else {
             format!("{reason}: {stderr_tail}")
         };
+        let detail = redact_env_secrets(&self.env_vars, detail);
         let _ = self
             .outbound
             .send(MachineToHub::AgentSessionExited {
@@ -3740,6 +3741,7 @@ impl SessionActor {
     }
 
     async fn emit_event(&mut self, event: AgentEvent) {
+        let event = redact_agent_event(&self.env_vars, event);
         self.seq += 1;
         let _ = self
             .outbound
@@ -3766,6 +3768,70 @@ impl SessionActor {
             })
             .await;
         self.checkpoint_daemon().await;
+    }
+}
+
+/// Redact Vault/secret env values injected into an ACP session before emitting
+/// text to the Hub, matching `claude_stream_json.rs` and `codex_app_server.rs`.
+fn redact_env_secrets(env_vars: &HashMap<String, String>, mut text: String) -> String {
+    for (name, secret) in env_vars {
+        if crate::bwrap_sandbox::is_non_secret_sandbox_env(name.as_str()) {
+            continue;
+        }
+        if secret.len() >= 8 && text.contains(secret.as_str()) {
+            text = text.replace(secret.as_str(), &format!("[REDACTED:{name}]"));
+        }
+    }
+    text
+}
+
+fn redact_agent_event(env_vars: &HashMap<String, String>, event: AgentEvent) -> AgentEvent {
+    if env_vars.is_empty() {
+        return event;
+    }
+    match event {
+        AgentEvent::AgentMessageChunk { text } => AgentEvent::AgentMessageChunk {
+            text: redact_env_secrets(env_vars, text),
+        },
+        AgentEvent::ThoughtChunk { text } => AgentEvent::ThoughtChunk {
+            text: redact_env_secrets(env_vars, text),
+        },
+        AgentEvent::ToolCall {
+            tool_call_id,
+            title,
+            kind,
+            status,
+        } => AgentEvent::ToolCall {
+            tool_call_id,
+            title: redact_env_secrets(env_vars, title),
+            kind,
+            status,
+        },
+        AgentEvent::ToolCallUpdate {
+            tool_call_id,
+            status,
+            content,
+        } => AgentEvent::ToolCallUpdate {
+            tool_call_id,
+            status,
+            content: content.map(|c| redact_env_secrets(env_vars, c)),
+        },
+        AgentEvent::Plan { entries_json } => AgentEvent::Plan {
+            entries_json: redact_env_secrets(env_vars, entries_json),
+        },
+        AgentEvent::Question {
+            request_id,
+            prompt,
+            options,
+        } => AgentEvent::Question {
+            request_id,
+            prompt: redact_env_secrets(env_vars, prompt),
+            options,
+        },
+        AgentEvent::Error { message } => AgentEvent::Error {
+            message: redact_env_secrets(env_vars, message),
+        },
+        other => other,
     }
 }
 
@@ -8700,5 +8766,35 @@ for raw in sys.stdin:
         })
         .await;
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn acp_redacts_injected_vault_secrets_and_exempts_session_metadata() {
+        let env_vars = HashMap::from([
+            ("OFFDESK_TERMINAL_ID".to_string(), "term-acp-uuid-12345".to_string()),
+            ("OFFDESK_SESSION".to_string(), "sess-acp-uuid-67890".to_string()),
+            ("DEPLOY_API_KEY".to_string(), "tok_super_secret_token_999".to_string()),
+        ]);
+
+        let event = redact_agent_event(
+            &env_vars,
+            AgentEvent::ToolCallUpdate {
+                tool_call_id: "tc-1".to_string(),
+                status: Some("completed".to_string()),
+                content: Some(
+                    "tid=term-acp-uuid-12345 sid=sess-acp-uuid-67890 key=tok_super_secret_token_999"
+                        .to_string(),
+                ),
+            },
+        );
+        match event {
+            AgentEvent::ToolCallUpdate { content: Some(text), .. } => {
+                assert!(text.contains("term-acp-uuid-12345"), "OFFDESK_TERMINAL_ID must not be redacted: {text}");
+                assert!(text.contains("sess-acp-uuid-67890"), "OFFDESK_SESSION must not be redacted: {text}");
+                assert!(!text.contains("tok_super_secret_token_999"), "Vault secret leaked: {text}");
+                assert!(text.contains("[REDACTED:DEPLOY_API_KEY]"), "expected placeholder: {text}");
+            }
+            other => panic!("unexpected event: {other:?}"),
+        }
     }
 }

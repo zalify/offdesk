@@ -1,8 +1,13 @@
+use std::collections::{BTreeMap, HashMap};
 use std::io::{IsTerminal, Read, Write};
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
 use std::time::{Duration, Instant};
 
+use base64::Engine as _;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
 use crate::client::HubClient;
 use crate::commands::terminal_bots::parse_item_key;
@@ -159,11 +164,600 @@ fn check_bot_reveal_guard(bot_session_id: Option<&str>) -> Result<(), CliError> 
         return Err(CliError::Usage(
             "Security error: `offdesk vault reveal` is blocked inside Bot/Agent sessions \
              ($OFFDESK_BOT_SESSION_ID is set). Bots may not dump raw Vault plaintext to stdout; \
-             use a credentialed action or ask the owner via `offdesk vault request`."
+             use `offdesk vault exec --stdin <id> -- <cmd>`, \
+             `offdesk vault exec --env VAR=<id> -- <cmd>`, \
+             `offdesk vault exec --secret <id> -- <cmd>`, \
+             or ask the owner via `offdesk vault request`."
                 .to_string(),
         ));
     }
     Ok(())
+}
+
+/// Wipe a byte buffer in place using volatile writes so decrypted secrets
+/// don't linger in heap memory after drop.
+fn zeroize_bytes(bytes: &mut [u8]) {
+    for byte in bytes.iter_mut() {
+        // SAFETY: valid, exclusive reference.
+        unsafe { std::ptr::write_volatile(byte, 0) };
+    }
+}
+
+/// Decrypted secret value held in memory and zeroized on drop.
+struct SecretValue(String);
+
+impl SecretValue {
+    fn new(value: String) -> Self {
+        Self(value)
+    }
+
+    fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    fn as_bytes(&self) -> &[u8] {
+        self.0.as_bytes()
+    }
+}
+
+impl std::fmt::Debug for SecretValue {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("[REDACTED]")
+    }
+}
+
+impl Drop for SecretValue {
+    fn drop(&mut self) {
+        // SAFETY: zeroing UTF-8 bytes produces valid all-NUL UTF-8 before drop.
+        unsafe { zeroize_bytes(self.0.as_bytes_mut()) };
+    }
+}
+
+/// RAII private (`0600`) temporary file holding a secret for `--file VAR=ID`.
+/// Overwritten with zeros and unlinked on drop.
+struct TempSecretFile {
+    path: PathBuf,
+    len: usize,
+}
+
+impl TempSecretFile {
+    fn create(bytes: &[u8]) -> Result<Self, CliError> {
+        let dir = std::env::temp_dir();
+        let file_name = format!("offdesk-vault-{}.tmp", uuid::Uuid::new_v4());
+        let path = dir.join(file_name);
+
+        let mut opts = std::fs::OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600);
+        }
+
+        let mut file = opts.open(&path).map_err(|e| {
+            CliError::Config(format!(
+                "failed to create temporary secret file {}: {e}",
+                path.display()
+            ))
+        })?;
+        if let Err(e) = file.write_all(bytes).and_then(|()| file.flush()) {
+            let _ = std::fs::remove_file(&path);
+            return Err(CliError::Config(format!(
+                "failed to write temporary secret file {}: {e}",
+                path.display()
+            )));
+        }
+        Ok(Self {
+            path,
+            len: bytes.len(),
+        })
+    }
+
+    fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
+impl Drop for TempSecretFile {
+    fn drop(&mut self) {
+        if self.len > 0 {
+            if let Ok(mut f) = std::fs::OpenOptions::new().write(true).open(&self.path) {
+                let zeros = vec![0u8; self.len];
+                let _ = f.write_all(&zeros);
+                let _ = f.sync_all();
+            }
+        }
+        let _ = std::fs::remove_file(&self.path);
+    }
+}
+
+const MIN_REDACT_LEN: usize = 4;
+const MIN_BASE64_REDACT_LEN: usize = 8;
+
+/// Chunk-boundary-safe streaming secret redactor for child stdout/stderr.
+struct StreamRedactor {
+    needles: Vec<(Vec<u8>, Vec<u8>)>,
+    max_needle_len: usize,
+    pending: Vec<u8>,
+}
+
+impl StreamRedactor {
+    fn new(entries: impl IntoIterator<Item = (String, String)>) -> Self {
+        let mut needles: Vec<(Vec<u8>, Vec<u8>)> = Vec::new();
+        let mut push_unique = |needle: Vec<u8>, replacement: &[u8]| {
+            if needle.len() < MIN_REDACT_LEN {
+                return;
+            }
+            if !needles.iter().any(|(existing, _)| existing == &needle) {
+                needles.push((needle, replacement.to_vec()));
+            }
+        };
+
+        for (raw_label, value) in entries {
+            let label = raw_label.trim();
+            let label = if label.is_empty() { "secret" } else { label };
+            let replacement = format!("[REDACTED:{label}]").into_bytes();
+
+            push_unique(value.as_bytes().to_vec(), &replacement);
+            let trimmed = value.trim();
+            if trimmed != value {
+                push_unique(trimmed.as_bytes().to_vec(), &replacement);
+            }
+            if value.len() >= MIN_BASE64_REDACT_LEN {
+                let b64 = base64::engine::general_purpose::STANDARD.encode(value.as_bytes());
+                push_unique(b64.into_bytes(), &replacement);
+                let b64_nopad =
+                    base64::engine::general_purpose::STANDARD_NO_PAD.encode(value.as_bytes());
+                push_unique(b64_nopad.into_bytes(), &replacement);
+            }
+            if trimmed != value && trimmed.len() >= MIN_BASE64_REDACT_LEN {
+                let b64 = base64::engine::general_purpose::STANDARD.encode(trimmed.as_bytes());
+                push_unique(b64.into_bytes(), &replacement);
+                let b64_nopad =
+                    base64::engine::general_purpose::STANDARD_NO_PAD.encode(trimmed.as_bytes());
+                push_unique(b64_nopad.into_bytes(), &replacement);
+            }
+        }
+
+        // Longest needles first so full secrets match before shorter substrings.
+        needles.sort_by(|a, b| b.0.len().cmp(&a.0.len()));
+        let max_needle_len = needles.iter().map(|(n, _)| n.len()).max().unwrap_or(0);
+
+        Self {
+            needles,
+            max_needle_len,
+            pending: Vec::new(),
+        }
+    }
+
+    fn push(&mut self, chunk: &[u8]) -> Vec<u8> {
+        if self.needles.is_empty() {
+            return chunk.to_vec();
+        }
+        self.pending.extend_from_slice(chunk);
+        self.drain_ready(false)
+    }
+
+    fn finish(&mut self) -> Vec<u8> {
+        if self.needles.is_empty() {
+            return std::mem::take(&mut self.pending);
+        }
+        self.drain_ready(true)
+    }
+
+    fn drain_ready(&mut self, eof: bool) -> Vec<u8> {
+        let mut out = Vec::with_capacity(self.pending.len());
+        let mut i = 0;
+        let len = self.pending.len();
+        while i < len {
+            if !eof && (len - i) < self.max_needle_len {
+                // Keep a short tail buffer so longer needles (or split secrets) always match completely.
+                break;
+            }
+            if let Some((needle_len, replacement)) = self.match_at(i) {
+                out.extend_from_slice(replacement);
+                i += needle_len;
+            } else {
+                out.push(self.pending[i]);
+                i += 1;
+            }
+        }
+        if i > 0 {
+            zeroize_bytes(&mut self.pending[..i]);
+            self.pending.drain(..i);
+        }
+        out
+    }
+
+    fn match_at(&self, offset: usize) -> Option<(usize, &[u8])> {
+        let slice = &self.pending[offset..];
+        for (needle, replacement) in &self.needles {
+            if slice.starts_with(needle) {
+                return Some((needle.len(), replacement.as_slice()));
+            }
+        }
+        None
+    }
+}
+
+impl Drop for StreamRedactor {
+    fn drop(&mut self) {
+        for (needle, _) in &mut self.needles {
+            zeroize_bytes(needle);
+        }
+        zeroize_bytes(&mut self.pending);
+    }
+}
+
+async fn copy_redacted<R, W>(
+    mut reader: R,
+    mut writer: W,
+    mut redactor: StreamRedactor,
+) -> std::io::Result<()>
+where
+    R: AsyncRead + Unpin,
+    W: AsyncWrite + Unpin,
+{
+    let mut buf = [0u8; 8192];
+    loop {
+        let n = reader.read(&mut buf).await?;
+        if n == 0 {
+            break;
+        }
+        let out = redactor.push(&buf[..n]);
+        zeroize_bytes(&mut buf[..n]);
+        if !out.is_empty() {
+            writer.write_all(&out).await?;
+            writer.flush().await?;
+        }
+    }
+    let tail = redactor.finish();
+    if !tail.is_empty() {
+        writer.write_all(&tail).await?;
+        writer.flush().await?;
+    }
+    Ok(())
+}
+
+#[derive(Debug, Clone)]
+pub struct VaultExecArgs {
+    pub stdin: Option<String>,
+    pub envs: Vec<String>,
+    pub secrets: Vec<String>,
+    pub files: Vec<String>,
+    pub project: Option<String>,
+    pub command: Vec<String>,
+}
+
+fn is_valid_env_var_name(name: &str) -> bool {
+    let mut chars = name.chars();
+    let Some(first) = chars.next() else {
+        return false;
+    };
+    (first.is_ascii_alphabetic() || first == '_')
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+fn parse_env_spec(spec: &str, flag: &str) -> Result<(String, String), CliError> {
+    let Some((var, id)) = spec.split_once('=') else {
+        return Err(CliError::Usage(format!(
+            "{flag} expects VAR=<id-or-prefix>, got \"{spec}\""
+        )));
+    };
+    let var = var.trim();
+    let id = id.trim();
+    if !is_valid_env_var_name(var) {
+        return Err(CliError::Usage(format!(
+            "invalid env var name \"{var}\" in {flag} (must match [A-Za-z_][A-Za-z0-9_]*)"
+        )));
+    }
+    if id.is_empty() {
+        return Err(CliError::Usage(format!(
+            "missing secret id or prefix in {flag} \"{spec}\""
+        )));
+    }
+    Ok((var.to_string(), id.to_string()))
+}
+
+fn select_project_secrets<'a>(
+    all: &'a [VaultSecretSummary],
+    project: &str,
+) -> BTreeMap<String, &'a VaultSecretSummary> {
+    let mut selected = BTreeMap::new();
+    for secret in all {
+        if secret.project_group == "*" {
+            if let Some(env_var) = secret.env_var.as_deref().map(str::trim).filter(|s| !s.is_empty())
+            {
+                selected.insert(env_var.to_string(), secret);
+            }
+        }
+    }
+    for secret in all {
+        if secret.project_group == project {
+            if let Some(env_var) = secret.env_var.as_deref().map(str::trim).filter(|s| !s.is_empty())
+            {
+                selected.insert(env_var.to_string(), secret);
+            }
+        }
+    }
+    selected
+}
+
+struct ExecPlan {
+    command: Vec<String>,
+    env_bindings: BTreeMap<String, SecretValue>,
+    file_bindings: BTreeMap<String, SecretValue>,
+    stdin_secret: Option<SecretValue>,
+    redaction_entries: Vec<(String, String)>,
+}
+
+async fn run_exec_plan<WOut, WErr>(
+    plan: ExecPlan,
+    stdout_writer: WOut,
+    stderr_writer: WErr,
+) -> Result<(), CliError>
+where
+    WOut: AsyncWrite + Unpin + Send + 'static,
+    WErr: AsyncWrite + Unpin + Send + 'static,
+{
+    let Some((program, args)) = plan.command.split_first() else {
+        return Err(CliError::Usage(
+            "command is required after `--` (e.g. `offdesk vault exec --stdin <id> -- gh secret set ...`)"
+                .to_string(),
+        ));
+    };
+
+    // Materialize 0600 temporary files before spawning; RAII guard wipes and deletes them on exit.
+    let mut temp_files: Vec<TempSecretFile> = Vec::with_capacity(plan.file_bindings.len());
+    let mut file_env_paths: Vec<(String, PathBuf)> = Vec::with_capacity(plan.file_bindings.len());
+    for (var, secret) in &plan.file_bindings {
+        let tmp = TempSecretFile::create(secret.as_bytes())?;
+        file_env_paths.push((var.clone(), tmp.path().to_path_buf()));
+        temp_files.push(tmp);
+    }
+
+    let mut cmd = tokio::process::Command::new(program);
+    cmd.args(args)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+
+    if plan.stdin_secret.is_some() {
+        cmd.stdin(Stdio::piped());
+    } else {
+        cmd.stdin(Stdio::inherit());
+    }
+
+    for (var, secret) in &plan.env_bindings {
+        cmd.env(var, secret.as_str());
+    }
+    for (var, path) in &file_env_paths {
+        cmd.env(var, path);
+    }
+
+    let mut child = cmd.spawn().map_err(|e| {
+        if e.kind() == std::io::ErrorKind::NotFound {
+            CliError::Config(format!("command `{program}` was not found on PATH"))
+        } else {
+            CliError::Config(format!("failed to spawn `{program}`: {e}"))
+        }
+    })?;
+
+    let stdin_task = match (plan.stdin_secret, child.stdin.take()) {
+        (Some(secret), Some(mut stdin)) => Some(tokio::spawn(async move {
+            // Write raw secret bytes without adding an extra newline; ignore BrokenPipe
+            // in case the child exits before reading all of stdin.
+            let _ = stdin.write_all(secret.as_bytes()).await;
+            let _ = stdin.shutdown().await;
+            drop(stdin);
+            drop(secret);
+        })),
+        _ => None,
+    };
+
+    let stdout_redactor = StreamRedactor::new(plan.redaction_entries.clone());
+    let stderr_redactor = StreamRedactor::new(plan.redaction_entries);
+
+    let child_stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| CliError::Protocol("missing piped stdout on child process".to_string()))?;
+    let child_stderr = child
+        .stderr
+        .take()
+        .ok_or_else(|| CliError::Protocol("missing piped stderr on child process".to_string()))?;
+
+    let stdout_task = tokio::spawn(copy_redacted(child_stdout, stdout_writer, stdout_redactor));
+    let stderr_task = tokio::spawn(copy_redacted(child_stderr, stderr_writer, stderr_redactor));
+
+    let status = tokio::select! {
+        res = child.wait() => res.map_err(|e| CliError::Config(format!("failed waiting on `{program}`: {e}")))?,
+        _ = tokio::signal::ctrl_c() => {
+            let _ = child.kill().await;
+            let _ = child.wait().await;
+            drop(temp_files);
+            return Err(CliError::ChildExit(130));
+        }
+    };
+
+    if let Some(task) = stdin_task {
+        let _ = task.await;
+    }
+    let _ = stdout_task.await;
+    let _ = stderr_task.await;
+
+    // Explicitly drop RAII temp files (zeroes & deletes) before returning.
+    drop(temp_files);
+
+    if status.success() {
+        Ok(())
+    } else {
+        Err(CliError::ChildExit(status.code().unwrap_or(1)))
+    }
+}
+
+pub async fn exec(client: &HubClient, args: VaultExecArgs) -> Result<(), CliError> {
+    if args.command.is_empty() {
+        return Err(CliError::Usage(
+            "command is required after `--` (e.g. `offdesk vault exec --stdin <id> -- gh secret set ...`)"
+                .to_string(),
+        ));
+    }
+
+    let stdin_ref = args
+        .stdin
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let project_scope = args
+        .project
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    if stdin_ref.is_none()
+        && args.envs.is_empty()
+        && args.secrets.is_empty()
+        && args.files.is_empty()
+        && project_scope.is_none()
+    {
+        return Err(CliError::Usage(
+            "specify at least one secret source: --stdin <id>, --env VAR=<id>, --secret <id>, --file VAR=<id>, or --project <scope>"
+                .to_string(),
+        ));
+    }
+
+    // Parse explicit VAR=ID flags before hitting the Hub so syntax errors fail fast.
+    let mut parsed_envs = Vec::with_capacity(args.envs.len());
+    for spec in &args.envs {
+        parsed_envs.push(parse_env_spec(spec, "--env")?);
+    }
+    let mut parsed_files = Vec::with_capacity(args.files.len());
+    for spec in &args.files {
+        parsed_files.push(parse_env_spec(spec, "--file")?);
+    }
+
+    let all = client.list_vault(None).await?;
+
+    // Resolve all referenced Vault secrets (deduplicating reveal requests by canonical ID).
+    let mut env_targets: BTreeMap<String, VaultSecretSummary> = BTreeMap::new();
+    if let Some(scope) = project_scope {
+        let matched = select_project_secrets(&all, scope);
+        if matched.is_empty()
+            && stdin_ref.is_none()
+            && parsed_envs.is_empty()
+            && args.secrets.is_empty()
+            && parsed_files.is_empty()
+        {
+            return Err(CliError::Usage(format!(
+                "no Vault secrets with an env_var found for project \"{scope}\" (or global `*`)"
+            )));
+        }
+        for (var, summary) in matched {
+            env_targets.insert(var, summary.clone());
+        }
+    }
+
+    for id_or_prefix in &args.secrets {
+        let target = resolve_prefix(id_or_prefix.trim(), &all, |s| s.id.as_str())?;
+        let env_var = target
+            .env_var
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| {
+                CliError::Usage(format!(
+                    "vault secret {} \"{}\" has no env_var configured; use `--env VAR={}` or `--stdin {}` instead",
+                    short_id(&target.id),
+                    target.name,
+                    short_id(&target.id),
+                    short_id(&target.id)
+                ))
+            })?;
+        if !is_valid_env_var_name(env_var) {
+            return Err(CliError::Usage(format!(
+                "vault secret {} has invalid env_var name \"{env_var}\"",
+                short_id(&target.id)
+            )));
+        }
+        env_targets.insert(env_var.to_string(), target.clone());
+    }
+
+    for (var, id_or_prefix) in parsed_envs {
+        let target = resolve_prefix(&id_or_prefix, &all, |s| s.id.as_str())?;
+        env_targets.insert(var, target.clone());
+    }
+
+    let mut file_targets: BTreeMap<String, VaultSecretSummary> = BTreeMap::new();
+    for (var, id_or_prefix) in parsed_files {
+        let target = resolve_prefix(&id_or_prefix, &all, |s| s.id.as_str())?;
+        file_targets.insert(var, target.clone());
+    }
+
+    let stdin_target = match stdin_ref {
+        Some(id_or_prefix) => Some(resolve_prefix(id_or_prefix, &all, |s| s.id.as_str())?.clone()),
+        None => None,
+    };
+
+    // Fetch each unique secret once from the Hub.
+    let mut revealed_cache: HashMap<String, SecretValue> = HashMap::new();
+    let mut all_ids: Vec<String> = Vec::new();
+    for s in env_targets
+        .values()
+        .chain(file_targets.values())
+        .chain(stdin_target.iter())
+    {
+        if !all_ids.contains(&s.id) {
+            all_ids.push(s.id.clone());
+        }
+    }
+    for id in all_ids {
+        let plain = client.reveal_vault(&id).await?;
+        revealed_cache.insert(id, SecretValue::new(plain));
+    }
+
+    let mut redaction_entries: Vec<(String, String)> = Vec::new();
+    let mut env_bindings: BTreeMap<String, SecretValue> = BTreeMap::new();
+    for (var, summary) in env_targets {
+        if let Some(secret) = revealed_cache.get(&summary.id) {
+            redaction_entries.push((var.clone(), secret.as_str().to_string()));
+            env_bindings.insert(var, SecretValue::new(secret.as_str().to_string()));
+        }
+    }
+
+    let mut file_bindings: BTreeMap<String, SecretValue> = BTreeMap::new();
+    for (var, summary) in file_targets {
+        if let Some(secret) = revealed_cache.get(&summary.id) {
+            redaction_entries.push((var.clone(), secret.as_str().to_string()));
+            file_bindings.insert(var, SecretValue::new(secret.as_str().to_string()));
+        }
+    }
+
+    let stdin_secret = stdin_target.and_then(|summary| {
+        revealed_cache.get(&summary.id).map(|secret| {
+            let label = summary
+                .env_var
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(summary.name.as_str())
+                .to_string();
+            redaction_entries.push((label, secret.as_str().to_string()));
+            SecretValue::new(secret.as_str().to_string())
+        })
+    });
+
+    drop(revealed_cache);
+
+    let plan = ExecPlan {
+        command: args.command,
+        env_bindings,
+        file_bindings,
+        stdin_secret,
+        redaction_entries,
+    };
+
+    run_exec_plan(plan, tokio::io::stdout(), tokio::io::stderr()).await
 }
 
 pub async fn reveal(client: &HubClient, id_or_prefix: &str, json: bool) -> Result<(), CliError> {
@@ -488,8 +1082,189 @@ mod tests {
                 assert!(msg.contains("Security error"), "unexpected error: {msg}");
                 assert!(msg.contains("OFFDESK_BOT_SESSION_ID"), "unexpected error: {msg}");
                 assert!(msg.contains("plaintext"), "unexpected error: {msg}");
+                assert!(msg.contains("offdesk vault exec"), "unexpected error: {msg}");
             }
             other => panic!("expected CliError::Usage, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn parse_env_spec_validates_name_and_id() {
+        assert_eq!(
+            parse_env_spec("DEPLOY_API_KEY=a1b2c3d4", "--env").unwrap(),
+            ("DEPLOY_API_KEY".to_string(), "a1b2c3d4".to_string())
+        );
+        assert!(parse_env_spec("NO_EQUALS", "--env").is_err());
+        assert!(parse_env_spec("123BAD=abc", "--env").is_err());
+        assert!(parse_env_spec("GOOD=", "--env").is_err());
+        assert!(parse_env_spec("BAD-NAME=abc", "--file").is_err());
+    }
+
+    #[test]
+    fn select_project_secrets_overrides_global_with_project_scope() {
+        let mk = |id: &str, scope: &str, env: Option<&str>| VaultSecretSummary {
+            id: id.to_string(),
+            name: id.to_string(),
+            category: "api_key".to_string(),
+            project_group: scope.to_string(),
+            env_var: env.map(str::to_string),
+            username: None,
+            masked_preview: "***".to_string(),
+            notes: None,
+            created_at: 0,
+            updated_at: 0,
+        };
+        let all = vec![
+            mk("global-1", "*", Some("SHARED_KEY")),
+            mk("global-2", "*", Some("API_KEY")),
+            mk("proj-1", "myapp", Some("API_KEY")),
+            mk("proj-no-env", "myapp", None),
+            mk("other-1", "otherapp", Some("OTHER_KEY")),
+        ];
+        let picked = select_project_secrets(&all, "myapp");
+        assert_eq!(picked.len(), 2);
+        assert_eq!(picked["SHARED_KEY"].id, "global-1");
+        assert_eq!(picked["API_KEY"].id, "proj-1");
+    }
+
+    #[test]
+    fn stream_redactor_catches_chunk_split_and_base64_and_trimmed_secrets() {
+        let secret = "tok_test_SuperSecretToken987654321";
+        let b64 = base64::engine::general_purpose::STANDARD.encode(secret.as_bytes());
+        let mut r = StreamRedactor::new(vec![(
+            "API_KEY".to_string(),
+            format!("{secret}\n"),
+        )]);
+
+        // Feed byte-by-byte to stress chunk-boundary splitting.
+        let input = format!("prefix {secret} middle {b64} suffix\n");
+        let mut out = Vec::new();
+        for ch in input.as_bytes().chunks(3) {
+            out.extend_from_slice(&r.push(ch));
+        }
+        out.extend_from_slice(&r.finish());
+        let rendered = String::from_utf8(out).unwrap();
+        assert!(!rendered.contains(secret), "raw secret leaked: {rendered}");
+        assert!(!rendered.contains(&b64), "base64 secret leaked: {rendered}");
+        assert_eq!(
+            rendered,
+            "prefix [REDACTED:API_KEY] middle [REDACTED:API_KEY] suffix\n"
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn run_exec_plan_injects_stdin_env_and_temp_file_and_redacts_stdout_stderr() {
+        use std::os::unix::fs::PermissionsExt;
+        use std::sync::{Arc, Mutex};
+
+        #[derive(Clone, Default)]
+        struct SharedBuf(Arc<Mutex<Vec<u8>>>);
+        impl AsyncWrite for SharedBuf {
+            fn poll_write(
+                self: std::pin::Pin<&mut Self>,
+                _cx: &mut std::task::Context<'_>,
+                buf: &[u8],
+            ) -> std::task::Poll<std::io::Result<usize>> {
+                self.0.lock().unwrap().extend_from_slice(buf);
+                std::task::Poll::Ready(Ok(buf.len()))
+            }
+            fn poll_flush(
+                self: std::pin::Pin<&mut Self>,
+                _cx: &mut std::task::Context<'_>,
+            ) -> std::task::Poll<std::io::Result<()>> {
+                std::task::Poll::Ready(Ok(()))
+            }
+            fn poll_shutdown(
+                self: std::pin::Pin<&mut Self>,
+                _cx: &mut std::task::Context<'_>,
+            ) -> std::task::Poll<std::io::Result<()>> {
+                std::task::Poll::Ready(Ok(()))
+            }
+        }
+
+        let env_secret = "env_secret_value_abc123456";
+        let stdin_secret = "stdin_secret_value_xyz987654";
+        let file_secret = "file_secret_value_mnop456789";
+
+        // Child script checks:
+        // 1. $MY_ENV equals expected length (proves env injected) and echoes it to stdout (must be redacted)
+        // 2. stdin matches expected secret (proves raw stdin piped) and echoes it to stderr (must be redacted)
+        // 3. $MY_FILE exists with mode 0600, contains file_secret, and prints its path so we verify cleanup after exit
+        let script = r#"
+import os, stat, sys
+env_val = os.environ["MY_ENV"]
+stdin_val = sys.stdin.read()
+fpath = os.environ["MY_FILE"]
+mode = stat.S_IMODE(os.stat(fpath).st_mode)
+with open(fpath, "r") as f:
+    file_val = f.read()
+assert len(env_val) == 26, len(env_val)
+assert len(stdin_val) == 28, len(stdin_val)
+assert len(file_val) == 28, len(file_val)
+assert mode == 0o600, oct(mode)
+print(f"OUT:{env_val}|FILE:{file_val}|PATH:{fpath}")
+print(f"ERR:{stdin_val}", file=sys.stderr)
+"#;
+
+        let mut env_bindings = BTreeMap::new();
+        env_bindings.insert("MY_ENV".to_string(), SecretValue::new(env_secret.to_string()));
+        let mut file_bindings = BTreeMap::new();
+        file_bindings.insert("MY_FILE".to_string(), SecretValue::new(file_secret.to_string()));
+
+        let plan = ExecPlan {
+            command: vec!["python3".to_string(), "-c".to_string(), script.to_string()],
+            env_bindings,
+            file_bindings,
+            stdin_secret: Some(SecretValue::new(stdin_secret.to_string())),
+            redaction_entries: vec![
+                ("MY_ENV".to_string(), env_secret.to_string()),
+                ("MY_FILE".to_string(), file_secret.to_string()),
+                ("STDIN_KEY".to_string(), stdin_secret.to_string()),
+            ],
+        };
+
+        let out_buf = SharedBuf::default();
+        let err_buf = SharedBuf::default();
+        run_exec_plan(plan, out_buf.clone(), err_buf.clone())
+            .await
+            .unwrap();
+
+        let stdout = String::from_utf8(out_buf.0.lock().unwrap().clone()).unwrap();
+        let stderr = String::from_utf8(err_buf.0.lock().unwrap().clone()).unwrap();
+
+        assert!(!stdout.contains(env_secret), "env secret leaked: {stdout}");
+        assert!(!stdout.contains(file_secret), "file secret leaked: {stdout}");
+        assert!(!stderr.contains(stdin_secret), "stdin secret leaked: {stderr}");
+        assert!(stdout.contains("OUT:[REDACTED:MY_ENV]|FILE:[REDACTED:MY_FILE]|PATH:"), "{stdout}");
+        assert!(stderr.contains("ERR:[REDACTED:STDIN_KEY]"), "{stderr}");
+
+        // Verify temporary secret file was deleted after child exited.
+        let path_str = stdout.split("|PATH:").nth(1).unwrap().trim();
+        assert!(!Path::new(path_str).exists(), "temp file still exists: {path_str}");
+
+        // Also check TempSecretFile permissions directly.
+        let tmp = TempSecretFile::create(b"top-secret-bytes").unwrap();
+        let mode = std::fs::metadata(tmp.path()).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+        let tmp_path = tmp.path().to_path_buf();
+        drop(tmp);
+        assert!(!tmp_path.exists());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn run_exec_plan_propagates_child_exit_code() {
+        let plan = ExecPlan {
+            command: vec!["sh".to_string(), "-c".to_string(), "exit 42".to_string()],
+            env_bindings: BTreeMap::new(),
+            file_bindings: BTreeMap::new(),
+            stdin_secret: None,
+            redaction_entries: vec![],
+        };
+        let err = run_exec_plan(plan, tokio::io::sink(), tokio::io::sink())
+            .await
+            .unwrap_err();
+        assert!(matches!(err, CliError::ChildExit(42)), "got {err:?}");
     }
 }

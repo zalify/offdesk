@@ -209,7 +209,7 @@ describe("formatVaultSavedNotice", () => {
     );
     expect(zhSingle).toContain("Render API Key");
     expect(zhSingle).toContain("$RENDER_API_KEY");
-    expect(zhSingle).toContain("offdesk vault reveal abcdef12");
+    expect(zhSingle).toContain("offdesk vault exec --secret abcdef12 -- <cmd>");
     expect(zhSingle).not.toContain(fakePlaintext);
 
     const enBatch = formatVaultSavedNotice(
@@ -222,14 +222,13 @@ describe("formatVaultSavedNotice", () => {
         {
           id: "9999aaaa-bbbb-cccc-dddd-eeeeffff0000",
           name: "GitHub Token",
-          env_var: "GITHUB_TOKEN",
         },
       ],
       false,
     );
     expect(enBatch).toContain("Saved 2 encrypted secrets");
-    expect(enBatch).toContain("offdesk vault reveal 11112222");
-    expect(enBatch).toContain("offdesk vault reveal 9999aaaa");
+    expect(enBatch).toContain("offdesk vault exec --secret 11112222 -- <cmd>");
+    expect(enBatch).toContain("offdesk vault exec --stdin 9999aaaa -- <cmd>");
     expect(enBatch).not.toContain(fakePlaintext);
   });
 });

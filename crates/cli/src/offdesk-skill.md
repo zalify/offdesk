@@ -165,10 +165,19 @@ offdesk msg post "Deployed staging build"
 ```
 
 ### 9. Encrypted secrets & credentials → `offdesk vault`
-Check saved secrets without asking the user to paste keys into chat (never echo decrypted secrets back into chat logs):
+Use saved secrets without ever exposing decrypted plaintext to stdout or chat logs (`offdesk vault reveal` is blocked inside Bot sessions — always use `offdesk vault exec` or `offdesk vault request`):
 ```bash
 offdesk vault list
-offdesk vault reveal <id-or-prefix>
+# Pipe a secret directly into a command's stdin (e.g. setting CI/GitHub secrets):
+offdesk vault exec --stdin <id-or-prefix> -- gh secret set MY_SECRET --repo org/repo
+# Inject into child env vars (stdout/stderr are automatically redacted):
+offdesk vault exec --env MY_KEY=<id-or-prefix> -- ./deploy.sh
+offdesk vault exec --secret <id-or-prefix> -- ./deploy.sh       # uses secret's configured env_var
+offdesk vault exec --project <scope> -- ./deploy.sh             # all project + global (*) env_vars
+# Expose as a 0600 temp file (auto-wiped & deleted on exit):
+offdesk vault exec --file GOOGLE_APPLICATION_CREDENTIALS=<id-or-prefix> -- gcloud ...
+# Ask the user for a missing secret via an encrypted inline card:
+offdesk vault request --name "API Key" --env MY_API_KEY --wait
 ```
 
 ### 10. Bots: your tasks, asking the user and your dossier → `offdesk bot whoami`, `task`, `ask`, `dossier`, `memory`, `rule`, `soul`

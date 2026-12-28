@@ -40,6 +40,9 @@ pub enum CliError {
     /// `take` was refused because a person operated the page moments ago.
     #[error("{}", user_active_message(*.retry_after_ms))]
     UserActive { retry_after_ms: u64 },
+    /// A wrapped child process (e.g. `offdesk vault exec`) exited with a non-zero code.
+    #[error("command exited with status {0}")]
+    ChildExit(i32),
 }
 
 fn user_active_message(retry_after_ms: u64) -> String {
@@ -69,6 +72,7 @@ impl CliError {
         match self {
             CliError::WaitTimeout => 1,
             CliError::UserInControl { .. } | CliError::UserActive { .. } => 3,
+            CliError::ChildExit(code) => *code,
             _ => 2,
         }
     }
@@ -458,6 +462,28 @@ enum VaultAction {
         /// Machine-readable JSON on stdout
         #[arg(long)]
         json: bool,
+    },
+    /// Run a command with Vault secrets injected via stdin, env vars, or 0600 temp files (stdout/stderr redacted; safe in Bot sessions)
+    #[command(visible_alias = "run")]
+    Exec {
+        /// Pipe a secret's raw value into the child's stdin (secret id or unique prefix)
+        #[arg(long)]
+        stdin: Option<String>,
+        /// Inject a secret into an env var: VAR=<id-or-prefix> (repeatable)
+        #[arg(short = 'e', long = "env", value_name = "VAR=ID")]
+        envs: Vec<String>,
+        /// Inject a secret using its configured Vault env_var (secret id or unique prefix; repeatable)
+        #[arg(short = 's', long = "secret", value_name = "ID")]
+        secrets: Vec<String>,
+        /// Write a secret to a 0600 temp file and expose its path in VAR: VAR=<id-or-prefix> (repeatable; wiped on exit)
+        #[arg(short = 'f', long = "file", value_name = "VAR=ID")]
+        files: Vec<String>,
+        /// Inject all Vault secrets with env_var scoped to this project (plus Global `*`)
+        #[arg(short = 'p', long)]
+        project: Option<String>,
+        /// Command and arguments to run directly (no shell) after `--`
+        #[arg(last = true, required = true, value_name = "COMMAND")]
+        command: Vec<String>,
     },
     /// Delete a secret by id or prefix
     Rm {
@@ -2985,6 +3011,7 @@ async fn cli_main() {
     }
     let code = match run(cli).await {
         Ok(()) => 0,
+        Err(CliError::ChildExit(code)) => code,
         Err(error) => {
             eprintln!("error: {error}");
             error.exit_code()
@@ -3857,6 +3884,27 @@ async fn run(cli: Cli) -> Result<(), CliError> {
                 .await
             }
             VaultAction::Reveal { id, json } => commands::vault::reveal(&hub_client, &id, json).await,
+            VaultAction::Exec {
+                stdin,
+                envs,
+                secrets,
+                files,
+                project,
+                command,
+            } => {
+                commands::vault::exec(
+                    &hub_client,
+                    commands::vault::VaultExecArgs {
+                        stdin,
+                        envs,
+                        secrets,
+                        files,
+                        project,
+                        command,
+                    },
+                )
+                .await
+            }
             VaultAction::Rm { id } => commands::vault::rm(&hub_client, &id).await,
             VaultAction::Request {
                 name,
@@ -5310,6 +5358,56 @@ mod tests {
             _ => panic!("expected vault request"),
         }
         assert!(parse(&["vault", "request"]).is_err(), "--name is required");
+        match parse(&[
+            "vault",
+            "exec",
+            "--stdin",
+            "a1b2c3d4",
+            "--env",
+            "API_KEY=abcd1234",
+            "-s",
+            "ef567890",
+            "--file",
+            "CREDS_FILE=99887766",
+            "--project",
+            "myapp",
+            "--",
+            "gh",
+            "secret",
+            "set",
+            "DEPLOY_API_KEY",
+        ])
+        .unwrap()
+        .command
+        {
+            Commands::Vault {
+                action:
+                    VaultAction::Exec {
+                        stdin,
+                        envs,
+                        secrets,
+                        files,
+                        project,
+                        command,
+                    },
+            } => {
+                assert_eq!(stdin.as_deref(), Some("a1b2c3d4"));
+                assert_eq!(envs, vec!["API_KEY=abcd1234"]);
+                assert_eq!(secrets, vec!["ef567890"]);
+                assert_eq!(files, vec!["CREDS_FILE=99887766"]);
+                assert_eq!(project.as_deref(), Some("myapp"));
+                assert_eq!(command, vec!["gh", "secret", "set", "DEPLOY_API_KEY"]);
+            }
+            _ => panic!("expected vault exec"),
+        }
+        assert!(
+            parse(&["vault", "run", "--stdin", "a1b2c3d4", "--", "cat"]).is_ok(),
+            "`run` alias should parse"
+        );
+        assert!(
+            parse(&["vault", "exec", "--stdin", "a1b2c3d4"]).is_err(),
+            "command after `--` is required"
+        );
     }
 
     #[test]
