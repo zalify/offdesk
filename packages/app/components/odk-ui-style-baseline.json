@@ -408,8 +408,8 @@
     "radius": 3
   },
   "components/odk-ui/sidebar.tsx": {
-    "font-size": 3,
-    "radius": 7
+    "font-size": 2,
+    "radius": 5
   },
   "components/odk-ui/surfaces.tsx": {
     "font-size": 4

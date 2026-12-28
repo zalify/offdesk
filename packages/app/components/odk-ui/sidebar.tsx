@@ -1,5 +1,7 @@
 import * as React from "react";
 import { ChevronDown, PanelLeftClose, PanelLeftOpen, Plus, Settings } from "lucide-react";
+import { Button } from "@/components/ui/button";
+import { Group, GroupSeparator } from "@/components/ui/group";
 import { cn } from "@/lib/cn";
 import { useI18n } from "@/lib/i18n";
 import { ListCount } from "./layout";
@@ -236,18 +238,16 @@ export function AppSidebar<T extends string>({
               <div style={noDragStyle}>{account}</div>
               {create ? (
                 <Named label={create.label} shortcut={create.shortcut}>
-                  <UnstyledAction
+                  <Button
+                    size="icon-lg"
                     data-testid={create.testId}
                     aria-label={create.label}
                     style={noDragStyle}
                     onClick={create.onCreate}
-                    className={cn(
-                      "my-1 flex size-10 shrink-0 items-center justify-center rounded-[10px] bg-primary text-primary-foreground transition-opacity hover:opacity-90",
-                      focusRing,
-                    )}
+                    className="my-1"
                   >
-                    <Plus size={18} strokeWidth={1.9} />
-                  </UnstyledAction>
+                    <Plus />
+                  </Button>
                 </Named>
               ) : null}
               {nav}
@@ -283,43 +283,41 @@ export function AppSidebar<T extends string>({
                 ) : null}
               </div>
               {create ? (
-                <div style={noDragStyle} className="mx-2.5 mb-2 flex h-9 shrink-0 overflow-hidden rounded-[10px] bg-primary text-primary-foreground">
-                  <UnstyledAction
+                // Coss UI's split button: two buttons of a group, with its line between them
+                <Group style={noDragStyle} className="mx-2.5 mb-2 w-auto shrink-0">
+                  <Button
+                    size="lg"
                     data-testid={create.testId}
                     title={create.shortcut ? `${create.label} (${create.shortcut})` : create.label}
                     onClick={create.onCreate}
-                    className={cn(
-                      "flex min-w-0 flex-1 items-center justify-center gap-2 text-[13.5px] font-medium transition-opacity hover:opacity-85 focus-visible:ring-inset",
-                      create.more && "pl-9",
-                      focusRing,
-                    )}
+                    className="min-w-0 flex-1"
                   >
-                    <Plus size={16} strokeWidth={1.9} />
+                    <Plus />
                     {create.label}
-                  </UnstyledAction>
+                  </Button>
                   {create.more ? (
-                    <Menu>
-                      <MenuTrigger
-                        render={
-                          <UnstyledAction
-                            data-testid={create.testId ? `${create.testId}-more` : undefined}
-                            aria-label={create.moreLabel}
-                            title={create.moreLabel}
-                            className={cn(
-                              "flex w-9 shrink-0 items-center justify-center border-l border-primary-foreground/15 transition-opacity hover:opacity-85 focus-visible:ring-inset",
-                              focusRing,
-                            )}
-                          />
-                        }
-                      >
-                        <ChevronDown size={15} strokeWidth={1.9} />
-                      </MenuTrigger>
-                      <MenuPopup align="end" className="w-48">
-                        {create.more}
-                      </MenuPopup>
-                    </Menu>
+                    <>
+                      <GroupSeparator className="bg-primary/72" />
+                      <Menu>
+                        <MenuTrigger
+                          render={
+                            <Button
+                              size="icon-lg"
+                              data-testid={create.testId ? `${create.testId}-more` : undefined}
+                              aria-label={create.moreLabel}
+                              title={create.moreLabel}
+                            />
+                          }
+                        >
+                          <ChevronDown />
+                        </MenuTrigger>
+                        <MenuPopup align="end" className="w-48">
+                          {create.more}
+                        </MenuPopup>
+                      </Menu>
+                    </>
                   ) : null}
-                </div>
+                </Group>
               ) : null}
               {nav}
               <div
