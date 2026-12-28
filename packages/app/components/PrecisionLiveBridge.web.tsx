@@ -78,7 +78,8 @@ import {
   type TerminalBotRuntimeMode,
   type WorkItem,
 } from "@/lib/terminalBotsApi";
-import { changeBotTask } from "@/lib/botTasks";
+import { changeBotTask, itemStatusOfTask } from "@/lib/botTasks";
+import type { TodoInfo } from "@/lib/api";
 import { isClosedMainChat } from "@/lib/agentChats";
 import { resolveBotActiveThreadId } from "@/lib/botRuntimeMode";
 import {
@@ -2413,10 +2414,26 @@ export function PrecisionLiveBridge({
       // 0. One that only a Bot has
       const botItem = existingTodo ? null : (workItems.find((item) => item.id === taskId) ?? null);
       if (botItem) {
+        // The row changes at the tap; the Hub's list then replaces it
+        const itemsKey = odkQueryKeys.hubWorkItems();
+        const putItem = (next: WorkItem) =>
+          setSharedQueryData<WorkItem[]>(
+            itemsKey,
+            (prev) => prev.map((item) => (item.id === taskId ? next : item)),
+            [],
+          );
+        putItem({
+          ...botItem,
+          ...(patch.title !== undefined ? { title: patch.title } : {}),
+          ...(patch.status !== undefined ? { status: itemStatusOfTask[patch.status] } : {}),
+        });
         try {
           await changeBotTask(botItem, patch, isZh);
+        } catch (err) {
+          putItem(botItem);
+          throw err;
         } finally {
-          await odkQueryClient.invalidateQueries({ queryKey: odkQueryKeys.hubWorkItems() });
+          void odkQueryClient.invalidateQueries({ queryKey: itemsKey });
           void odkQueryClient.invalidateQueries({ queryKey: odkQueryKeys.hubWorkItem(taskId) });
         }
         return;
@@ -2506,7 +2523,30 @@ export function PrecisionLiveBridge({
         patch.recurrence !== undefined ||
         patch.tags !== undefined
       ) {
-        await patchTodo(taskId, {
+        // The row changes at the tap; the Hub's answer then replaces it
+        const todosKey = odkQueryKeys.hubTodos();
+        const putTodo = (next: TodoInfo) =>
+          setSharedQueryData<TodoInfo[]>(
+            todosKey,
+            (prev) => prev.map((t) => (t.id === taskId ? next : t)),
+            [],
+          );
+        if (existingTodo) {
+          putTodo({
+            ...existingTodo,
+            ...(patch.title !== undefined ? { title: patch.title } : {}),
+            ...(patch.notes !== undefined ? { notes: patch.notes } : {}),
+            ...(patch.status !== undefined ? { status: patch.status } : {}),
+            ...(patch.startDate !== undefined ? { start_date: patch.startDate } : {}),
+            ...(patch.dueDate !== undefined ? { due_date: patch.dueDate } : {}),
+            ...(patch.recurrence !== undefined ? { recurrence: patch.recurrence } : {}),
+            ...(patch.tags !== undefined ? { tags: patch.tags } : {}),
+            updated_at: Date.now(),
+          });
+        }
+        let saved: TodoInfo;
+        try {
+          saved = await patchTodo(taskId, {
           ...(patch.title !== undefined ? { title: patch.title } : {}),
           ...(patch.notes !== undefined ? { notes: patch.notes } : {}),
           ...(patch.status !== undefined ? { status: patch.status } : {}),
@@ -2516,7 +2556,15 @@ export function PrecisionLiveBridge({
           ...(patch.assigneeId !== undefined ? { assigneeId: patch.assigneeId } : {}),
           ...(patch.moveTo !== undefined ? { moveTo: patch.moveTo } : {}),
           ...(patch.tags !== undefined ? { tags: patch.tags } : {}),
-        });
+          });
+        } catch (err) {
+          if (existingTodo) putTodo(existingTodo);
+          throw err;
+        }
+        if (saved && typeof saved === "object" && saved.id === taskId) putTodo(saved);
+        // What else the change moved (a repeating task's next one) follows by itself
+        void syncFromRealHub({ todos: true });
+        return;
       }
       await syncFromRealHub();
     },
