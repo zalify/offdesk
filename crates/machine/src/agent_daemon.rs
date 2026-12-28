@@ -42,9 +42,10 @@ use tokio::sync::mpsc;
 
 use crate::agent_io::{read_bounded_ndjson_line, BoundedLine, StderrRingBuffer, MAX_NDJSON_LINE_BYTES};
 use crate::daemon_common::{
-    acquire_flock_exclusive_nonblocking, ensure_private_dir, graceful_kill_pgid, now_ms,
-    probe_flock_held, resolve_env_or_offdesk_path, send_sig_pgid, send_sig_pid, send_sigint_pgid,
-    validate_path_within_boundary, validate_safe_session_id, write_file_atomic_durable,
+    acquire_flock_exclusive_nonblocking, ensure_private_dir, graceful_kill_pgid, is_pid_alive,
+    now_ms, probe_flock_held, resolve_env_or_offdesk_path, send_sig_pgid, send_sig_pid,
+    send_sigint_pgid, validate_path_within_boundary, validate_safe_session_id,
+    write_file_atomic_durable,
 };
 
 #[cfg(unix)]
@@ -493,6 +494,24 @@ fn resolve_session_paths(spool_dir: &Path, session_id: &str) -> Result<SessionPa
         meta_path,
         spool_path,
     })
+}
+
+/// Returns `true` if `meta_path` records an active (non-exited) agent process whose
+/// OS PID is still alive (or whose spawn is still in flight with `pid == None`).
+fn session_lock_owner_alive(meta_path: &Path) -> bool {
+    let Ok(raw) = std::fs::read(meta_path) else {
+        return false;
+    };
+    let Ok(meta) = serde_json::from_slice::<AgentRelayMeta>(&raw) else {
+        return false;
+    };
+    if meta.exited.is_some() {
+        return false;
+    }
+    match meta.pid {
+        Some(pid) => is_pid_alive(pid),
+        None => true,
+    }
 }
 
 struct ActiveSubscriber {
@@ -946,17 +965,23 @@ impl AgentDaemonState {
 
             // Ch 22 invariant: probe per-session flock strictly while holding daemon state lock!
             let flock_held = probe_flock_held(&sp.lock_path).unwrap_or(false);
+            let pid_alive = meta.pid.map(is_pid_alive).unwrap_or(true);
             let mut orphan_alive = false;
             if meta.exited.is_none() {
-                if flock_held {
+                if flock_held && pid_alive {
                     // Child survived a previous daemon SIGKILL and still holds its inherited flock!
                     orphan_alive = true;
                     if meta.detached_at_ms.is_none() {
                         meta.detached_at_ms = Some(now);
                     }
                 } else {
-                    // Lock is free -> child died while daemon was down.
-                    meta.exited = Some("process exited while agent-daemon was offline".to_string());
+                    // Lock is free OR recorded agent PID is dead (e.g. a detached grandchild
+                    // inherited the non-CLOEXEC lock fd after the agent exited).
+                    meta.exited = Some(if flock_held {
+                        "process exited while agent-daemon was offline (stale lock fd held by grandchild)".to_string()
+                    } else {
+                        "process exited while agent-daemon was offline".to_string()
+                    });
                     meta.exited_at_ms = Some(now);
                     if meta.detached_at_ms.is_none() {
                         meta.detached_at_ms = Some(now);
@@ -1019,8 +1044,13 @@ impl AgentDaemonState {
                     // Ch 22 invariant: daemon state lock is held across BOTH
                     // reading `exited.is_none()` AND probing the session's `flock`.
                     let held = probe_flock_held(&session.lock_path).unwrap_or(true);
-                    if !held {
-                        let reason = "process exited (session flock released)".to_string();
+                    let pid_alive = session.meta.pid.map(is_pid_alive).unwrap_or(true);
+                    if !held || !pid_alive {
+                        let reason = if !held {
+                            "process exited (session flock released)".to_string()
+                        } else {
+                            "process exited (agent pid no longer alive)".to_string()
+                        };
                         session.meta.exited = Some(reason.clone());
                         session.meta.exited_at_ms = Some(now);
                         if session.meta.detached_at_ms.is_none() && session.subscriber.is_none() {
@@ -1122,9 +1152,11 @@ impl AgentDaemonState {
         }
 
         // Clear any stale spool/meta from a previously exited session with the same ID.
+        let mut prior_owner_alive = false;
         if let Some(old) = inner.sessions.remove(&session_id) {
             if old.orphan_from_prior_daemon && old.meta.exited.is_none() {
                 graceful_kill_pgid(old.meta.pid, old.meta.pgid, 1_000);
+                prior_owner_alive = old.meta.pid.is_some_and(is_pid_alive);
             }
             let _ = std::fs::remove_file(&old.spool.path);
             let _ = std::fs::remove_file(&old.meta_path);
@@ -1136,12 +1168,33 @@ impl AgentDaemonState {
         validate_path_within_boundary(&self.paths.spool_dir, &sp.spool_path)?;
 
         // Step 1 (Ch 22): Acquire exclusive flock BEFORE writing running meta or spawning.
-        let lock_file = acquire_flock_exclusive_nonblocking(&sp.lock_path)?.ok_or_else(|| {
-            format!(
-                "per-session lock {:?} is still held by an active process",
-                sp.lock_path
-            )
-        })?;
+        // If the lock is still held, check whether an active agent process actually owns it:
+        // a detached background grandchild (e.g. `astro preview` / `workerd` / `vite`) can
+        // inherit the non-CLOEXEC flock descriptor and hold the old inode after the agent
+        // exits. When no live agent owns the session, safely rotate the poisoned lock inode
+        // without killing unrelated background servers.
+        let lock_file = match acquire_flock_exclusive_nonblocking(&sp.lock_path)? {
+            Some(file) => file,
+            None => {
+                if prior_owner_alive || session_lock_owner_alive(&sp.meta_path) {
+                    return Err(format!(
+                        "per-session lock {:?} is still held by an active process",
+                        sp.lock_path
+                    ));
+                }
+                tracing::warn!(
+                    "rotating stale per-session lock {:?} held only by leaked grandchild fd",
+                    sp.lock_path
+                );
+                let _ = std::fs::remove_file(&sp.lock_path);
+                acquire_flock_exclusive_nonblocking(&sp.lock_path)?.ok_or_else(|| {
+                    format!(
+                        "per-session lock {:?} is still held by an active process",
+                        sp.lock_path
+                    )
+                })?
+            }
+        };
 
         let incarnation_id = uuid::Uuid::new_v4().to_string();
         let now = now_ms();
@@ -2767,6 +2820,117 @@ if os.environ.get("OFFDESK_TEST_STAY_ALIVE_ON_EOF") == "1":
         assert!(snap2.replayed_lines.iter().any(|l| l.contains("\"chunk\": 3") || l.contains("\"chunk\":3")));
 
         handle2.kill().await.unwrap();
+        daemon.abort();
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn leaked_grandchild_flock_fd_does_not_block_respawn() {
+        let env = TempDaemonEnv::new("leak-lock");
+        let daemon =
+            start_inproc_daemon(&env.paths, SPOOL_RAM_CAP_BYTES, SPOOL_DISK_CAP_BYTES).await;
+        let client = AgentDaemonClient::with_paths(env.paths.clone());
+
+        // Fake agent that spawns a detached background grandchild (inheriting open fds,
+        // just like a background dev server / workerd) and then exits cleanly.
+        let grandchild_pid_file = env.dir.join("grandchild.pid");
+        let script = env.dir.join("leak_agent.py");
+        let code = format!(
+            r#"
+import json, subprocess, sys, time
+pid_file = {pid_file:?}
+child = subprocess.Popen(
+    [sys.executable, "-c", "import time; time.sleep(60)"],
+    stdin=subprocess.DEVNULL,
+    stdout=subprocess.DEVNULL,
+    stderr=subprocess.DEVNULL,
+    start_new_session=True,
+    close_fds=False,
+)
+with open(pid_file, "w") as f:
+    f.write(str(child.pid))
+sys.stdout.write(json.dumps({{"jsonrpc": "2.0", "method": "ready", "params": {{"grandchild": child.pid}}}}) + "\n")
+sys.stdout.flush()
+sys.exit(0)
+"#,
+            pid_file = grandchild_pid_file.to_string_lossy()
+        );
+        std::fs::write(&script, code).unwrap();
+
+        let make_spec = |argv: Vec<String>| AgentSpawnSpec {
+            session_id: "sess-leak".to_string(),
+            agent_kind: "acp".to_string(),
+            cwd: env.dir.to_string_lossy().into_owned(),
+            argv,
+            env: vec![],
+            auto_run: false,
+            acp_session_id: None,
+            current_model_id: None,
+            linked_terminal_id: None,
+            last_hub_seq: 0,
+        };
+
+        // 1. Spawn the leaking agent; wait for it to exit while its detached grandchild stays alive.
+        let (handle1, _snap1, _) = client
+            .spawn_or_attach(
+                make_spec(vec![
+                    "python3".to_string(),
+                    script.to_string_lossy().into_owned(),
+                ]),
+                0,
+            )
+            .await
+            .unwrap();
+        let mut t1 = AgentTransport::Relayed(handle1);
+        let ready = t1.next_line().await.unwrap().unwrap();
+        assert!(ready.contains("grandchild"));
+        // Drain until EOF (agent exited cleanly).
+        while let Some(Ok(_)) = t1.next_line().await {}
+
+        // Confirm the detached grandchild is still alive AND still holds the original lock inode!
+        let gc_pid: u32 = std::fs::read_to_string(&grandchild_pid_file)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        assert!(is_pid_alive(gc_pid), "grandchild {gc_pid} should still be alive");
+        let lock_path = env.paths.spool_dir.join("sess-leak.lock");
+        assert!(
+            probe_flock_held(&lock_path).unwrap(),
+            "grandchild must still hold the leaked flock on old inode"
+        );
+
+        // Wait until daemon records the agent as exited.
+        for _ in 0..80 {
+            let list = client.list_sessions().await.unwrap();
+            let exited = list
+                .iter()
+                .find(|s| s.meta.session_id == "sess-leak")
+                .is_none_or(|s| s.meta.exited.is_some());
+            if exited {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+
+        // 2. Respawning the SAME session_id MUST succeed by rotating the poisoned lock inode
+        //    even though the detached grandchild is still alive!
+        let fake_agent = write_fake_agent_script(&env.dir);
+        let (mut handle2, _snap2, reattached) = client
+            .spawn_or_attach(
+                make_spec(vec![
+                    "python3".to_string(),
+                    fake_agent.to_string_lossy().into_owned(),
+                ]),
+                0,
+            )
+            .await
+            .expect("respawn must rotate stale lock inode instead of failing");
+        assert!(!reattached);
+        assert!(is_pid_alive(gc_pid), "unrelated background grandchild was not killed");
+
+        handle2.kill().await.unwrap();
+        send_sig_pid(gc_pid, true);
         daemon.abort();
     }
 }
