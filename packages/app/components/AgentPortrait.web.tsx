@@ -1,11 +1,14 @@
 import { buildAnimatedAgentAvatarParts } from "@/lib/agentAvatars";
 import { resolveAgentAvatar, useAgentAvatarChoices } from "@/lib/agentAvatarChoice";
 import {
+  resolveBloubAvatar,
   resolveGlassAvatar,
   useAgentAvatarSet,
   type AgentAvatarSetId,
+  type BloubAvatarPick,
 } from "@/lib/agentAvatarSets";
 import { cn } from "@/lib/cn";
+import { AgentBloub, type AgentBloubState } from "./AgentBloub.web";
 import { AgentGlass } from "./AgentGlass.web";
 
 export type AgentPortraitMood = "idle" | "thinking" | "approval" | "static";
@@ -53,6 +56,8 @@ export function AgentPortrait({
   previewImageUrl,
   previewSet,
   previewGlass,
+  previewBloub,
+  interactive,
   className,
 }: {
   agent: AgentPortraitAgent;
@@ -68,6 +73,10 @@ export function AgentPortrait({
   previewSet?: AgentAvatarSetId;
   /** A glass character not saved yet: its id, or `null` for the automatic one. */
   previewGlass?: string | null;
+  /** A Bloub character not saved yet: partial fields, or `null` for the automatic one. */
+  previewBloub?: BloubAvatarPick | null;
+  /** Enables interactive gaze tracking / gestures where supported (e.g. Bloub). */
+  interactive?: boolean;
   className?: string;
 }) {
   const choices = useAgentAvatarChoices();
@@ -82,16 +91,41 @@ export function AgentPortrait({
     previewBg !== undefined ||
     previewImageUrl !== undefined ||
     previewSet !== undefined ||
-    previewGlass !== undefined;
+    previewGlass !== undefined ||
+    previewBloub !== undefined;
   const effectiveMood = resolveAgentPortraitMood(agent, { isPreview, mood });
+  const activeSet = previewSet ?? set.set;
 
-  if ((previewSet ?? set.set) === "glass" && !resolved.isCustomImage) {
+  if (activeSet === "glass" && !resolved.isCustomImage) {
     return (
       <AgentGlass
         def={resolveGlassAvatar(set, agent, previewGlass)}
         state={
           effectiveMood === "thinking" ? "working" : effectiveMood === "approval" ? "asking" : "static"
         }
+        className={className}
+      />
+    );
+  }
+
+  if (activeSet === "bloub" && !resolved.isCustomImage) {
+    const isSleeping =
+      agent.sleepState === "hibernated" || agent.sleepState === "sleeping";
+    const bloubState: AgentBloubState =
+      effectiveMood === "thinking"
+        ? "working"
+        : effectiveMood === "approval"
+          ? "asking"
+          : effectiveMood === "static"
+            ? "static"
+            : isSleeping
+              ? "sleeping"
+              : "idle";
+    return (
+      <AgentBloub
+        def={resolveBloubAvatar(set, agent, previewBloub)}
+        state={bloubState}
+        interactive={interactive}
         className={className}
       />
     );

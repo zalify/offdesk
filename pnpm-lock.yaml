@@ -23,6 +23,9 @@ importers:
       '@base-ui/react':
         specifier: ^1.9.0
         version: 1.9.0(@types/react@19.2.18)(react-dom@19.2.9(react@19.2.9))(react@19.2.9)
+      '@meowsora/bloub-react':
+        specifier: ^3.0.1
+        version: 3.0.1(react@19.2.9)
       '@offdesk/shared':
         specifier: workspace:*
         version: link:../shared
@@ -167,6 +170,14 @@ packages:
 
   '@jridgewell/trace-mapping@0.3.31':
     resolution: {integrity: sha512-zzNR+SdQSDJzc8joaeP8QQoCQr8NuYx2dIIytl1QeBEZHJ9uW6hebsrYgbz8hJwUQao3TWCMtmfV8Nu1twOLAw==}
+
+  '@meowsora/bloub-core@3.0.1':
+    resolution: {integrity: sha512-Pgk8ihNs57HMXMUhlTBk2RMzrXKZVdQG/byY4eLRu3B6JWpIa63V0LTWbwp0no8+IUoyCZQm40iNbOQ6svNG3g==}
+
+  '@meowsora/bloub-react@3.0.1':
+    resolution: {integrity: sha512-NDFwaHNnjtzPwf5XK1AvHSvBlUwyzE1MOwEuFu3TbBfnFUh751tpqnIbEOQ/WSu5AJuEpcl92ugdF56E81TagA==}
+    peerDependencies:
+      react: ^19.0.0
 
   '@napi-rs/canvas-android-arm64@1.2.1':
     resolution: {integrity: sha512-CtM+0Xieqc8jMyIm6sPLbnvDut4/BmSAP+HQnbbwPcw3ZG+bY1NhwndtpOzAPcNbIPyWuiShSF99/Ja7vYeXbw==}
@@ -1220,6 +1231,13 @@ snapshots:
     dependencies:
       '@jridgewell/resolve-uri': 3.1.2
       '@jridgewell/sourcemap-codec': 1.6.0
+
+  '@meowsora/bloub-core@3.0.1': {}
+
+  '@meowsora/bloub-react@3.0.1(react@19.2.9)':
+    dependencies:
+      '@meowsora/bloub-core': 3.0.1
+      react: 19.2.9
 
   '@napi-rs/canvas-android-arm64@1.2.1':
     optional: true

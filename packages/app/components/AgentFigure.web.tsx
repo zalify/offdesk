@@ -1,8 +1,9 @@
 import type { ReactNode } from "react";
 import { buildAnimatedAgentAvatarParts } from "@/lib/agentAvatars";
 import { resolveAgentAvatar, useAgentAvatarChoices } from "@/lib/agentAvatarChoice";
-import { resolveGlassAvatar, useAgentAvatarSet } from "@/lib/agentAvatarSets";
+import { resolveBloubAvatar, resolveGlassAvatar, useAgentAvatarSet } from "@/lib/agentAvatarSets";
 import { cn } from "@/lib/cn";
+import { AgentBloub } from "./AgentBloub.web";
 import { AgentGlass } from "./AgentGlass.web";
 import { WorkingHands, type AgentPortraitAgent } from "./AgentPortrait.web";
 import type { ConversationAgentBrand } from "./PrecisionAgentIcon.web";
@@ -62,6 +63,19 @@ export function AgentFigure({
           def={def}
           state={pose}
           className="absolute inset-x-0 top-1/2 -translate-y-[54%]"
+        />
+      </span>
+    );
+  }
+  if (agent && resolved && set.set === "bloub") {
+    const def = resolveBloubAvatar(set, agent);
+    return (
+      <span data-pose={pose} className={cn(plate, "relative block bg-muted/55")}>
+        <AgentBloub
+          def={def}
+          state={pose}
+          interactive={pose !== "working"}
+          className="size-full bg-transparent"
         />
       </span>
     );
