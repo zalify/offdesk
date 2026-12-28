@@ -2218,7 +2218,12 @@ export function PrecisionChatComposer({
                 onKeyDown={handleKeyDown}
                 onPaste={handlePaste}
                 compact={compact}
-                placeholder={compact && !sleepy ? shortPlaceholder : composerPlaceholder}
+                placeholder={
+                  // A new conversation says what the box is for, also on a phone
+                  compact && !sleepy && !(newThread && placeholder)
+                    ? shortPlaceholder
+                    : composerPlaceholder
+                }
                 aria-label={
                   newThread
                     ? isZh

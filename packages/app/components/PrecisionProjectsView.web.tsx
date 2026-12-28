@@ -64,6 +64,8 @@ type ProjectTab = "chats" | "tasks" | "outputs" | "members";
 /** How many of a project's tasks and outputs its page lists before it sends on to their own page. */
 /** The page's width from which 成员 and 资料 stand beside the rest. */
 const ABOUT_BESIDE = 1040;
+/** Under this width a project's name is said once, in the bar. */
+const NAME_IN_BAR = 640;
 
 const PREVIEW_ROWS = 12;
 
@@ -507,12 +509,15 @@ function ProjectPage({
   const folder = spaceId ? (folderOf?.(spaceId)?.trim() ?? "") : "";
   const composer = renderComposer?.({ id: project.id, name, spaceId });
   // With room beside it, who is in the project and what it works on stand in a column of their own
-  const [wide, setWide] = useState(false);
+  // On a narrow one its name stands in the bar alone, and the tabs are as wide as the lists
+  const [width, setWidth] = useState<number | null>(null);
+  const wide = width !== null && width >= ABOUT_BESIDE;
+  const narrow = width !== null && width < NAME_IN_BAR;
   const pageRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const el = pageRef.current;
     if (!el || typeof ResizeObserver === "undefined") return;
-    const watch = new ResizeObserver(([entry]) => setWide(entry.contentRect.width >= ABOUT_BESIDE));
+    const watch = new ResizeObserver(([entry]) => setWidth(entry.contentRect.width));
     watch.observe(el);
     return () => watch.disconnect();
   }, []);
@@ -634,25 +639,29 @@ function ProjectPage({
         <DetailTitle
           testId="project-title"
           value={name}
+          picture={narrow ? <ProjectPicture project={project} size="sm" /> : undefined}
         />
       </DetailBar>
       <div ref={pageRef} className="flex min-h-0 flex-1">
-      <DetailBody className="gap-4">
-        <div className="mx-2 flex items-center gap-3" data-testid="project-hero">
-          <ProjectPicture project={project} size="md" />
-          <div className="min-w-0">
-            <h2 className="truncate text-page font-semibold text-foreground">{name}</h2>
-            <p className="truncate text-sub text-muted-foreground">
-              {projectLine(project, isZh).text}
-            </p>
+      <DetailBody lists className="gap-4">
+        {narrow ? null : (
+          <div className="mx-2 flex items-center gap-3" data-testid="project-hero">
+            <ProjectPicture project={project} size="md" />
+            <div className="min-w-0">
+              <h2 className="truncate text-page font-semibold text-foreground">{name}</h2>
+              <p className="truncate text-sub text-muted-foreground">
+                {projectLine(project, isZh).text}
+              </p>
+            </div>
           </div>
-        </div>
+        )}
         {composer}
         {/* In line with the sections under it */}
         <div className="mx-2">
         <DetailTabs<ProjectTab>
           label={isZh ? "项目里的内容" : "In this project"}
           testId="project-tab"
+          fill={narrow}
           value={shownTab}
           onChange={setTab}
           items={[

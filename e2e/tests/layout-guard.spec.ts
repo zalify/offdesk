@@ -5854,10 +5854,14 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
     await page.getByTestId("projects-view").getByText("ODK", { exact: true }).first().click();
     const composer = page.getByTestId("project-composer");
     // The project's first AI employee is picked; only the project's own are offered
-    await expect(composer.getByTestId("new-chat-to-bot-1")).toHaveAttribute("aria-checked", "true");
-    await expect(composer.getByTestId("new-chat-to-bot-3")).toHaveCount(0);
+    const who = composer.getByTestId("project-composer-who");
+    await expect(who).toContainText("ODK开发");
+    await who.click();
+    await expect(page.getByTestId("new-chat-to-bot-1")).toBeVisible();
+    await expect(page.getByTestId("new-chat-to-bot-3")).toHaveCount(0);
     // Without one, it starts in a tool
-    await composer.getByTestId("new-chat-to-direct").click();
+    await page.getByTestId("new-chat-to-direct").click();
+    await expect(who).toContainText("直接聊");
     const box = composer.getByTestId("agent-workspace-quick-input");
     await box.fill("看看首页为什么慢");
     await box.press("Enter");
@@ -5909,6 +5913,9 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
       await expect(page.getByTestId("project-tab-chats")).toHaveAttribute("aria-selected", "true");
       // What is said in the box at its top starts a conversation in the project
       await expect(page.getByTestId("project-composer").locator('[data-slot="composer-card"]')).toBeVisible();
+      // Who gets it is chosen inside the box; on a narrow screen the project's name is said once, in the bar
+      await expect(page.getByTestId("project-composer-who")).toBeVisible();
+      await expect(page.getByTestId("project-hero")).toHaveCount(screen.name === "desktop" ? 1 : 0);
       await shot("chats");
       findings.push(...(await auditLayout(page, `projects/${screen.name}/chats`)));
       if (screen.name === "desktop") {

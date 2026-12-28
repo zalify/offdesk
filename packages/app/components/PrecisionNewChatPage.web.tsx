@@ -225,8 +225,8 @@ export function PrecisionNewChatPage({
             placeholder={
               inProject
                 ? isZh
-                  ? `在「${inProject.name}」里说点什么，或交代一件事…`
-                  : `Say something in ${inProject.name}, or hand over a job…`
+                  ? "在这个项目里说点什么，或交代一件事…"
+                  : "Say something in this project, or hand over a job…"
                 : agent
                   ? isZh
                     ? `给${agent.name}发消息`
@@ -260,7 +260,19 @@ export function PrecisionNewChatPage({
                 : { value: tool, options: tools, onChange: (id) => setPickedTool(id as NewChatTool) }
             }
             place={
-              agent ? null : (
+              // Nothing to choose: no foot at all
+              !(inProject && sortedAgents.length > 0) && agent ? null : (
+              <>
+              {inProject && sortedAgents.length > 0 ? (
+                <WhoMenu
+                  agents={sortedAgents}
+                  agent={agent}
+                  tool={tool}
+                  onPick={pick}
+                  isZh={isZh}
+                />
+              ) : null}
+              {agent ? null : (
                 <PlaceMenu
                   cwd={cwd}
                   folders={folders}
@@ -278,10 +290,13 @@ export function PrecisionNewChatPage({
                   onWorktree={setWorktree}
                   isZh={isZh}
                 />
+              )}
+              </>
               )
             }
             attachNotice={attachNotice}
             onAttachNoticeChange={setAttachNotice}
+            contentClassName={inProject ? "max-w-none" : undefined}
             dockClassName={
         inProject ? "px-2 pt-0 pb-0 sm:px-2 sm:pt-0 sm:pb-0" : "pt-0 sm:pt-0"
       }
@@ -348,7 +363,6 @@ export function PrecisionNewChatPage({
     return (
       <div data-testid="project-composer" className="flex shrink-0 flex-col text-foreground">
         {composer}
-        {choices}
         {folderDialog}
       </div>
     );
@@ -382,6 +396,66 @@ export function PrecisionNewChatPage({
       </ComposerStart>
       {folderDialog}
     </div>
+  );
+}
+
+/** Who gets what is said on a project's page: one of its AI employees, or a tool directly. */
+function WhoMenu({
+  agents,
+  agent,
+  tool,
+  onPick,
+  isZh,
+}: {
+  agents: readonly PrecisionAgentMember[];
+  agent: PrecisionAgentMember | null;
+  tool: NewChatTool;
+  onPick: (id: string | null) => void;
+  isZh: boolean;
+}) {
+  const direct = isZh ? "直接聊" : "Just chat";
+  return (
+    <Menu>
+      <MenuTrigger
+        render={
+          <ComposerFootChoice
+            data-testid="project-composer-who"
+            aria-label={isZh ? `交给谁：${agent?.name ?? direct}` : `Who gets it: ${agent?.name ?? direct}`}
+            className="max-w-[150px]"
+          />
+        }
+      >
+        <ListAvatar size="line">
+          {agent ? <AgentPortrait agent={agent} /> : <AgentFigure tool={tool} />}
+        </ListAvatar>
+        <span className="min-w-0 truncate font-medium text-foreground">{agent?.name ?? direct}</span>
+      </MenuTrigger>
+      <MenuPopup align="start" className="max-h-[min(440px,60dvh)] w-[240px] max-w-[calc(100vw-1rem)]">
+        <MenuGroup>
+          <MenuGroupLabel>{isZh ? "交给谁" : "Who gets it"}</MenuGroupLabel>
+          {agents.map((item) => (
+            <MenuItem
+              key={item.id}
+              data-testid={`new-chat-to-${item.id}`}
+              onClick={() => onPick(item.id)}
+            >
+              <ListAvatar size="line">
+                <AgentPortrait agent={item} />
+              </ListAvatar>
+              <span className="min-w-0 flex-1 truncate">{item.name}</span>
+              {item.id === agent?.id ? <Check aria-hidden="true" /> : null}
+            </MenuItem>
+          ))}
+          <MenuItem data-testid="new-chat-to-direct" onClick={() => onPick(null)}>
+            <ListAvatar size="line">
+              <AgentFigure tool={tool} />
+            </ListAvatar>
+            <span className="min-w-0 flex-1 truncate">{direct}</span>
+            {agent ? null : <Check aria-hidden="true" />}
+          </MenuItem>
+        </MenuGroup>
+      </MenuPopup>
+    </Menu>
   );
 }
 
