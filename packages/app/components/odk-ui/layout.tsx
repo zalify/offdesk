@@ -2694,6 +2694,7 @@ export function DetailTabs<Id extends string>({
   items,
   value,
   onChange,
+  fill = false,
 }: {
   /** What they switch, for screen readers. */
   label: string;
@@ -2702,10 +2703,16 @@ export function DetailTabs<Id extends string>({
   items: readonly { id: Id; label: string; count?: number }[];
   value: Id;
   onChange: (next: Id) => void;
+  /** Over a page's lists on a narrow screen: as wide as they are, in equal parts. */
+  fill?: boolean;
 }) {
   return (
     <Tabs value={value} onValueChange={(next) => onChange(next as Id)} className="min-w-0">
-      <TabsList size="sm" aria-label={label} className="max-w-full overflow-x-auto">
+      <TabsList
+        size="sm"
+        aria-label={label}
+        className={cn("max-w-full overflow-x-auto", fill && "w-full [&>[role=tab]]:flex-1")}
+      >
         {items.map((item) => (
           <TabsTab
             key={item.id}
@@ -2972,10 +2979,13 @@ export function DetailSaveState({ state }: { state?: "saving" | "saved" | (strin
 /** Text to read or write, in a column that stays easy to read on a wide screen. */
 export function DetailBody({
   className,
+  lists = false,
   children,
 }: {
   /** For the column: its gaps, or `flex-1` for a field that takes the height. */
   className?: string;
+  /** It holds lists and not text: they keep the inset they have on a list's own page, and get more width. */
+  lists?: boolean;
   children?: React.ReactNode;
 }) {
   const touch = useDetailFrame().density === "touch";
@@ -2983,10 +2993,16 @@ export function DetailBody({
     <div
       className={cn(
         "flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain",
-        touch ? "px-5 py-4" : "px-6 py-5",
+        lists ? (touch ? "px-1 py-3" : "px-4 py-5") : touch ? "px-5 py-4" : "px-6 py-5",
       )}
     >
-      <div className={cn("mx-auto flex w-full max-w-[740px] flex-1 flex-col", className)}>
+      <div
+        className={cn(
+          "mx-auto flex w-full flex-1 flex-col",
+          lists ? "max-w-[860px]" : "max-w-[740px]",
+          className,
+        )}
+      >
         {children}
       </div>
     </div>
