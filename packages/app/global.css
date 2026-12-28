@@ -994,6 +994,14 @@
   animation: odkGlassNod 1.3s ease-in-out infinite;
 }
 
+/* An Agent of the bloub set (AgentBloub): WebGL 2 canvas always fills its parent square cleanly
+   instead of inheriting mountAvatar's fixed inline px dimensions. */
+.odk-bloub > canvas {
+  display: block;
+  width: 100% !important;
+  height: 100% !important;
+}
+
 .odk-glass[data-state="working"] .odk-glass-look {
   will-change: transform;
   animation: odkGlassRead 2.6s ease-in-out infinite;

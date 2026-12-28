@@ -12,6 +12,7 @@
   },
   "dependencies": {
     "@base-ui/react": "^1.9.0",
+    "@meowsora/bloub-react": "^3.0.1",
     "@offdesk/shared": "workspace:*",
     "@tanstack/react-query": "^5.108.7",
     "@tauri-apps/api": "^2.13.0",

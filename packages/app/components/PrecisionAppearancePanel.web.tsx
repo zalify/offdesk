@@ -18,10 +18,14 @@ import type { AccentPreset } from "@/lib/themes";
 import { AGENT_AVATARS } from "@/lib/agentAvatars";
 import {
   AGENT_AVATAR_SETS,
+  BLOUB_MATERIALS,
+  BLOUB_PREVIEW_SAMPLES,
   GLASS_AVATARS,
   saveAgentAvatarSet,
+  saveBloubDefaultMaterial,
   useAgentAvatarSet,
 } from "@/lib/agentAvatarSets";
+import { AgentBloub } from "./AgentBloub.web";
 import { AgentGlass } from "./AgentGlass.web";
 export type PrecisionAppearanceMode = "system" | "light" | "dark";
 export type PrecisionAccentId = AccentPreset;
@@ -140,7 +144,8 @@ export function PrecisionAppearancePanel({
   className,
 }: PrecisionAppearancePanelProps) {
   const { locale, localePreference, setLocalePreference, t } = useI18n();
-  const avatarSet = useAgentAvatarSet().set;
+  const avatarSetChoice = useAgentAvatarSet();
+  const avatarSet = avatarSetChoice.set;
   const { hoverSwitch } = useSidebarHoverPreferences();
 
   return (
@@ -293,7 +298,7 @@ export function PrecisionAppearancePanel({
         <div
           role="radiogroup"
           aria-labelledby="precision-avatar-set-label"
-          className="grid grid-cols-2 gap-2"
+          className="grid grid-cols-1 gap-2 @md:grid-cols-3"
         >
           {AGENT_AVATAR_SETS.map((option) => {
             const selected = avatarSet === option.id;
@@ -313,6 +318,8 @@ export function PrecisionAppearancePanel({
                       <span key={n} className="block size-8 overflow-hidden rounded-lg">
                         {option.id === "glass" ? (
                           <AgentGlass def={GLASS_AVATARS[n]} />
+                        ) : option.id === "bloub" ? (
+                          <AgentBloub def={BLOUB_PREVIEW_SAMPLES[n]!} state="static" />
                         ) : (
                           <img src={AGENT_AVATARS[n].src} alt="" draggable={false} className="block size-full" />
                         )}
@@ -330,6 +337,37 @@ export function PrecisionAppearancePanel({
             );
           })}
         </div>
+        {avatarSet === "bloub" ? (
+          <div className="flex flex-col gap-1.5 pt-0.5">
+            <span className="font-sans text-tiny font-medium text-foreground-muted">
+              {locale === "zh-CN" ? "默认材质（未单独指定材质的智能体）" : "Default finish (for agents without a custom finish)"}
+            </span>
+            <SegmentedControl
+              size="sm"
+              role="radiogroup"
+              aria-label={locale === "zh-CN" ? "默认材质" : "Default finish"}
+              data-testid="avatar-set-bloub-material"
+              className="w-full"
+            >
+              {BLOUB_MATERIALS.map((item) => {
+                const selected = avatarSetChoice.bloubMaterial === item.id;
+                return (
+                  <SegmentedControlItem
+                    key={item.id}
+                    role="radio"
+                    aria-checked={selected}
+                    data-checked={selected ? "" : undefined}
+                    data-testid={`avatar-set-bloub-material-${item.id}`}
+                    onClick={() => void saveBloubDefaultMaterial(item.id)}
+                    className="flex-1"
+                  >
+                    {locale === "zh-CN" ? item.labelZh : item.labelEn}
+                  </SegmentedControlItem>
+                );
+              })}
+            </SegmentedControl>
+          </div>
+        ) : null}
         <span className="font-sans text-xs text-foreground-muted">{t("settings.agentAvatarSetHint")}</span>
       </div>
 

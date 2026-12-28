@@ -1,5 +1,5 @@
 import React, { useRef, useState } from "react";
-import { AlertTriangle, ArrowLeftRight, Check, Crown, ImagePlus, Loader2, X } from "lucide-react";
+import { AlertTriangle, ArrowLeftRight, Check, Crown, ImagePlus, Loader2, Shuffle, X } from "lucide-react";
 import {
   PrecisionArchiveBotDialog,
   type PrecisionArchiveBotDialogProps,
@@ -13,11 +13,20 @@ import {
 import { AGENT_AVATARS, AGENT_AVATAR_BG_COLORS } from "@/lib/agentAvatars";
 import {
   AGENT_AVATAR_SETS,
+  BLOUB_COLORS,
+  BLOUB_EXPRESSIONS,
+  BLOUB_MATERIALS,
+  BLOUB_SHAPES,
   GLASS_AVATARS,
+  bloubColorSwatch,
+  randomBloubAvatarPick,
+  resolveBloubAvatar,
   saveAgentAvatarSet,
+  saveBloubAvatarPick,
   saveGlassAvatarPick,
   useAgentAvatarSet,
   type AgentAvatarSetId,
+  type BloubAvatarPick,
 } from "@/lib/agentAvatarSets";
 import {
   resolveAgentAvatarColorClass,
@@ -38,6 +47,7 @@ import {
   isRuntimeSwitchForceableError,
 } from "@/lib/botErrors";
 import { useI18n } from "@/lib/i18n";
+import { useTheme } from "@/lib/theme";
 import type { UnifiedSpace } from "@/lib/unifiedSpaces";
 import {
   Button,
@@ -62,6 +72,7 @@ import {
   Textarea,
   UnstyledAction,
 } from "@/components/odk-ui";
+import { AgentBloub } from "./AgentBloub.web";
 import { AgentGlass } from "./AgentGlass.web";
 import { AgentPortrait } from "./AgentPortrait.web";
 import { BotDueStatusLine } from "./BotDueStatusLine.web";
@@ -90,6 +101,10 @@ export interface AgentAvatarBadgeProps {
   previewAvatarSet?: AgentAvatarSetId;
   /** Glass character to preview before saving; `null` previews the automatic one. */
   previewGlass?: string | null;
+  /** Bloub character to preview before saving; `null` previews the automatic one. */
+  previewBloub?: BloubAvatarPick | null;
+  /** Enables live interactive portrait preview (e.g. Bloub gaze follow & click gestures). */
+  interactivePreview?: boolean;
   className?: string;
 }
 
@@ -116,6 +131,8 @@ export function AgentAvatarBadge({
   previewAvatarImageUrl,
   previewAvatarSet,
   previewGlass,
+  previewBloub,
+  interactivePreview,
   className,
 }: AgentAvatarBadgeProps) {
   const saved = useAgentAvatarPref(agent.id);
@@ -148,11 +165,14 @@ export function AgentAvatarBadge({
       >
         <AgentPortrait
           agent={agent}
+          mood={interactivePreview ? "idle" : undefined}
           preview={previewAvatar}
           previewBg={previewAvatarBg}
           previewImageUrl={previewAvatarImageUrl}
           previewSet={previewAvatarSet}
           previewGlass={previewGlass}
+          previewBloub={previewBloub}
+          interactive={interactivePreview}
         />
       </span>
     );
@@ -281,7 +301,9 @@ export function PrecisionAgentEditDialog({
   onSwitchRuntime,
 }: PrecisionAgentEditDialogProps) {
   const { locale } = useI18n();
+  const { resolvedTheme } = useTheme();
   const isZh = locale === "zh-CN";
+  const bloubTheme = resolvedTheme === "dark" ? "dark" : "light";
   const savedAvatar = useAgentAvatarPref(agent?.id ?? "");
   const avatarChoices = useAgentAvatarChoices();
   const savedAvatarSet = useAgentAvatarSet();
@@ -304,6 +326,8 @@ export function PrecisionAgentEditDialog({
   const [avatarSet, setAvatarSet] = useState<AgentAvatarSetId>("standin");
   /** The picked glass character; `null` leaves it automatic. */
   const [glassId, setGlassId] = useState<string | null>(null);
+  /** The picked Bloub character fields; `null` leaves it automatic. */
+  const [bloubPick, setBloubPick] = useState<BloubAvatarPick | null>(null);
   const [uploadingAvatar, setUploadingAvatar] = useState(false);
   const avatarFileRef = useRef<HTMLInputElement>(null);
   const [spaceVal, setSpaceVal] = useState<string>(UNASSIGNED_SPACE_VAL);
@@ -338,6 +362,7 @@ export function PrecisionAgentEditDialog({
     setAvatarImageUrl(avatarChoices[agent.id]?.imageUrl ?? null);
     setAvatarSet(savedAvatarSet.set);
     setGlassId(savedAvatarSet.glass[agent.id] ?? null);
+    setBloubPick(savedAvatarSet.bloub[agent.id] ?? null);
     setSpaceVal(agent.spaceId ?? UNASSIGNED_SPACE_VAL);
     setIsManager(Boolean(agent.isManager));
     setKeepAwake(Boolean(agent.keepAwake));
@@ -411,6 +436,12 @@ export function PrecisionAgentEditDialog({
       }
       if ((savedAvatarSet.glass[agent.id] ?? null) !== glassId) {
         await saveGlassAvatarPick(agent.id, glassId);
+      }
+      if (
+        JSON.stringify(savedAvatarSet.bloub[agent.id] ?? null) !==
+        JSON.stringify(bloubPick ?? null)
+      ) {
+        await saveBloubAvatarPick(agent.id, bloubPick);
       }
       if (savedAvatarSet.set !== avatarSet) await saveAgentAvatarSet(avatarSet);
       const prevIsManager = Boolean(agent.isManager);
@@ -533,6 +564,8 @@ export function PrecisionAgentEditDialog({
               previewAvatarImageUrl={avatarImageUrl}
               previewAvatarSet={avatarSet}
               previewGlass={glassId}
+              previewBloub={bloubPick}
+              interactivePreview={avatarSet === "bloub" && !avatarImageUrl && !emoji}
             />
             <div className="min-w-0 flex-1">
               <div className="truncate text-sm font-semibold text-foreground">
@@ -692,7 +725,186 @@ export function PrecisionAgentEditDialog({
             </div>
           ) : null}
 
-          <div className={cn("flex-col gap-1.5", avatarSet === "glass" ? "hidden" : "flex")}>
+          {avatarSet === "bloub" ? (() => {
+            const effectiveBloub = resolveBloubAvatar(
+              savedAvatarSet,
+              { id: agent.id, name: name || agent.name, role },
+              bloubPick,
+            );
+            const isAutoBloub = bloubPick === null && !avatarImageUrl && !emoji;
+            const updateBloub = (patch: Partial<BloubAvatarPick>) => {
+              setBloubPick((prev) => ({ ...(prev ?? {}), ...patch }));
+              setAvatarImageUrl(null);
+              setEmoji(null);
+            };
+            return (
+              <div className="flex flex-col gap-2.5" data-testid="edit-agent-bloub-picker">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-tiny font-medium text-foreground-muted">
+                    {isZh ? "灵动团子形象（点击上方预览可互动）" : "Bloub look (click preview to interact)"}
+                  </span>
+                  <div className="flex items-center gap-1.5">
+                    <Button
+                      type="button"
+                      variant={isAutoBloub ? "secondary" : "outline"}
+                      size="xs"
+                      data-testid="edit-agent-bloub-auto"
+                      onClick={() => {
+                        setBloubPick(null);
+                        setAvatarImageUrl(null);
+                        setEmoji(null);
+                      }}
+                    >
+                      {isZh ? "自动" : "Auto"}
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="xs"
+                      data-testid="edit-agent-bloub-shuffle"
+                      onClick={() => {
+                        setBloubPick(randomBloubAvatarPick());
+                        setAvatarImageUrl(null);
+                        setEmoji(null);
+                      }}
+                      className="gap-1"
+                    >
+                      <Shuffle size={12} />
+                      <span>{isZh ? "随机" : "Shuffle"}</span>
+                    </Button>
+                  </div>
+                </div>
+
+                <div className="flex flex-col gap-1">
+                  <span className="text-tiny font-medium text-foreground-muted">
+                    {isZh ? "材质" : "Material"}
+                  </span>
+                  <SegmentedControl
+                    size="sm"
+                    role="radiogroup"
+                    aria-label={isZh ? "材质" : "Material"}
+                    className="w-full"
+                    data-testid="edit-agent-bloub-material"
+                  >
+                    {BLOUB_MATERIALS.map((item) => {
+                      const selected =
+                        effectiveBloub.material === item.id && !avatarImageUrl && !emoji;
+                      return (
+                        <SegmentedControlItem
+                          key={item.id}
+                          role="radio"
+                          aria-checked={selected}
+                          data-checked={selected ? "" : undefined}
+                          data-testid={`edit-agent-bloub-material-${item.id}`}
+                          onClick={() => updateBloub({ material: item.id })}
+                          className="flex-1"
+                        >
+                          {isZh ? item.labelZh : item.labelEn}
+                        </SegmentedControlItem>
+                      );
+                    })}
+                  </SegmentedControl>
+                </div>
+
+                <div className="flex flex-col gap-1">
+                  <span className="text-tiny font-medium text-foreground-muted">
+                    {isZh ? "造型" : "Shape"}
+                  </span>
+                  <div className="flex flex-wrap gap-1.5" data-testid="edit-agent-bloub-shapes">
+                    {BLOUB_SHAPES.map((item) => {
+                      const selected =
+                        effectiveBloub.shape === item.id && !avatarImageUrl && !emoji;
+                      return (
+                        <UnstyledAction
+                          key={item.id}
+                          onClick={() => updateBloub({ shape: item.id })}
+                          aria-label={isZh ? item.labelZh : item.labelEn}
+                          aria-pressed={selected}
+                          title={isZh ? item.labelZh : item.labelEn}
+                          data-testid={`edit-agent-bloub-shape-${item.id}`}
+                          className={cn(
+                            "size-9 overflow-hidden rounded-lg transition-transform",
+                            selected
+                              ? "ring-2 ring-brand ring-offset-2 ring-offset-background-secondary"
+                              : "opacity-90 hover:scale-105 hover:opacity-100",
+                          )}
+                        >
+                          <AgentBloub
+                            def={{
+                              shape: item.id,
+                              material: effectiveBloub.material,
+                              color: bloubPick?.color ?? item.defaultColor,
+                              expression: effectiveBloub.expression,
+                            }}
+                            state="static"
+                          />
+                        </UnstyledAction>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <div className="flex flex-col gap-1">
+                  <span className="text-tiny font-medium text-foreground-muted">
+                    {isZh ? "配色" : "Color"}
+                  </span>
+                  <div className="flex flex-wrap items-center gap-1.5" data-testid="edit-agent-bloub-colors">
+                    {BLOUB_COLORS.map((item) => {
+                      const selected =
+                        effectiveBloub.color === item.id && !avatarImageUrl && !emoji;
+                      return (
+                        <UnstyledAction
+                          key={item.id}
+                          onClick={() => updateBloub({ color: item.id })}
+                          aria-label={isZh ? item.labelZh : item.labelEn}
+                          aria-pressed={selected}
+                          title={isZh ? item.labelZh : item.labelEn}
+                          data-testid={`edit-agent-bloub-color-${item.id}`}
+                          style={{ backgroundColor: bloubColorSwatch(item.id, bloubTheme) }}
+                          className={cn(
+                            "size-6 rounded-full border border-border-outline transition-transform",
+                            selected
+                              ? "scale-110 ring-2 ring-brand ring-offset-2 ring-offset-background-secondary"
+                              : "hover:scale-110",
+                          )}
+                        />
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <div className="flex flex-col gap-1">
+                  <span className="text-tiny font-medium text-foreground-muted">
+                    {isZh ? "表情" : "Expression"}
+                  </span>
+                  <div className="flex flex-wrap gap-1.5" data-testid="edit-agent-bloub-expressions">
+                    {BLOUB_EXPRESSIONS.map((item) => {
+                      const selected =
+                        effectiveBloub.expression === item.id && !avatarImageUrl && !emoji;
+                      return (
+                        <UnstyledAction
+                          key={item.id}
+                          onClick={() => updateBloub({ expression: item.id })}
+                          aria-pressed={selected}
+                          data-testid={`edit-agent-bloub-expression-${item.id}`}
+                          className={cn(
+                            "flex h-7 items-center justify-center rounded-lg border px-2 text-tiny font-medium transition-colors",
+                            selected
+                              ? "border-brand bg-card text-foreground ring-1 ring-brand/20"
+                              : "border-border-outline bg-surface text-foreground-secondary hover:bg-background-secondary",
+                          )}
+                        >
+                          {isZh ? item.labelZh : item.labelEn}
+                        </UnstyledAction>
+                      );
+                    })}
+                  </div>
+                </div>
+              </div>
+            );
+          })() : null}
+
+          <div className={cn("flex-col gap-1.5", avatarSet !== "standin" ? "hidden" : "flex")}>
             <span className="text-[11px] font-medium text-foreground-muted">
               {isZh ? "头像" : "Avatar"}
             </span>
@@ -742,7 +954,7 @@ export function PrecisionAgentEditDialog({
             </div>
           </div>
 
-          <div className={cn("flex-col gap-1.5", avatarSet === "glass" ? "hidden" : "flex")}>
+          <div className={cn("flex-col gap-1.5", avatarSet !== "standin" ? "hidden" : "flex")}>
             <span className="text-[11px] font-medium text-foreground-muted">
               {isZh ? "底色" : "Background"}
             </span>

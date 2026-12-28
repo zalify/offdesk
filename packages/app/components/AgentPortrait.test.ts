@@ -219,4 +219,47 @@ describe("AgentPortrait SSR rendering", () => {
     );
     expect(own).toContain('data-avatar="custom"');
   });
+
+  it("draws an Agent of the bloub set with SSR fallback and maps status/sleepState cleanly", () => {
+    const bloub = (
+      mood?: "idle" | "thinking" | "approval" | "static",
+      sleepState?: string | null,
+    ) =>
+      renderToStaticMarkup(
+        createElement(AgentPortrait, {
+          agent: { id: "a6", name: "开发助手", status: "idle", sleepState },
+          previewSet: "bloub",
+          mood,
+        }),
+      );
+    const still = bloub();
+    expect(still).toContain('data-avatar="bloub:cloud"');
+    expect(still).toContain('data-bloub-material="flat"');
+    expect(still).toContain('data-bloub-color="blue"');
+    expect(still).toContain('data-state="static"');
+    expect(bloub("thinking")).toContain('data-state="working"');
+    expect(bloub("approval")).toContain('data-state="asking"');
+    expect(bloub("idle", "hibernated")).toContain('data-state="sleeping"');
+
+    const picked = renderToStaticMarkup(
+      createElement(AgentPortrait, {
+        agent: { id: "a6", name: "开发助手" },
+        previewSet: "bloub",
+        previewBloub: { shape: "ghost", material: "sticker", color: "purple", expression: "smile" },
+      }),
+    );
+    expect(picked).toContain('data-avatar="bloub:ghost"');
+    expect(picked).toContain('data-bloub-material="sticker"');
+    expect(picked).toContain('data-bloub-color="purple"');
+    expect(picked).toContain('data-bloub-expression="smile"');
+
+    const own = renderToStaticMarkup(
+      createElement(AgentPortrait, {
+        agent: { id: "a6", name: "开发助手" },
+        previewSet: "bloub",
+        previewImageUrl: SAMPLE_CUSTOM_PNG,
+      }),
+    );
+    expect(own).toContain('data-avatar="custom"');
+  });
 });
