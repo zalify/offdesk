@@ -2185,6 +2185,139 @@ export function usePrecisionHubState({
     [hubBots, hubSnapshot?.terminals, setActiveThreadId, taskRefStore],
   );
 
+  const deleteThreads = useCallback(
+    (
+      records: readonly LocalAgentTaskRecord[],
+      options: {
+        activeThreadId: string | null;
+        fallbackMachineId?: string;
+        clearThreadTranscript: (threadId: string) => void;
+      },
+    ) => {
+      if (records.length === 0) return;
+      if (records.length === 1) {
+        deleteThread(records[0]!, options);
+        return;
+      }
+
+      sessionMutationSeqRef.current += 1;
+      const idsToDelete = new Set<string>();
+      const refsToDelete = new Set<string>();
+      for (const record of records) {
+        idsToDelete.add(record.id);
+        if (record.ref) refsToDelete.add(record.ref);
+        protectedSessionsRef.current.delete(record.id);
+        taskRefStore.remove(record.id);
+        removeLocalAgentSession(record.id);
+        options.clearThreadTranscript(record.id);
+      }
+
+      if (
+        options.activeThreadId &&
+        (idsToDelete.has(options.activeThreadId) ||
+          refsToDelete.has(options.activeThreadId))
+      ) {
+        const remaining = taskRefStore.list();
+        setActiveThreadId(remaining[0]?.id ?? null);
+      }
+
+      const structuredIds = new Set(
+        (hubSnapshot?.agent_sessions ?? []).map((s) => s.id),
+      );
+      const liveTerminalIds = new Set(
+        (hubSnapshot?.terminals ?? []).map((t) => t.id),
+      );
+
+      const matchedBotIds: string[] = [];
+      const structuredOps: Array<{ machineId: string; id: string }> = [];
+      const terminalOps: Array<{ machineId: string; id: string }> = [];
+
+      for (const record of records) {
+        const matchingBot = hubBots.find(
+          (b) =>
+            !b.archived_at &&
+            (b.terminal_id === record.id ||
+              b.structured_session_id === record.id ||
+              Boolean(b.sessions?.some((s) => s.terminal_id === record.id))),
+        );
+        if (matchingBot) matchedBotIds.push(record.id);
+        const targetMachineId =
+          record.machineId ||
+          matchingBot?.machine_id ||
+          options.fallbackMachineId;
+        if (!targetMachineId) continue;
+
+        if (structuredIds.has(record.id)) {
+          structuredOps.push({ machineId: targetMachineId, id: record.id });
+        } else if (
+          record.agentKind === "terminal" ||
+          liveTerminalIds.has(record.id) ||
+          matchingBot
+        ) {
+          terminalOps.push({ machineId: targetMachineId, id: record.id });
+        }
+      }
+
+      if (matchedBotIds.length > 0) {
+        setHubBots((prev) => {
+          let next = prev;
+          for (const id of matchedBotIds) {
+            next = pruneSessionFromBots(next, id);
+          }
+          return next;
+        });
+      }
+
+      if (structuredOps.length > 0 || terminalOps.length > 0) {
+        setHubSnapshot((prev) =>
+          prev
+            ? {
+                ...prev,
+                agent_sessions: (prev.agent_sessions ?? []).filter(
+                  (s) => !idsToDelete.has(s.id),
+                ),
+                terminals: prev.terminals.filter((t) => !idsToDelete.has(t.id)),
+                side_chats: (prev.side_chats ?? []).filter(
+                  (sc) => !idsToDelete.has(sc.terminal_id),
+                ),
+              }
+            : prev,
+        );
+
+        const deviceId = getDeviceId();
+        const uniqueMachines = Array.from(
+          new Set([
+            ...structuredOps.map((op) => op.machineId),
+            ...terminalOps.map((op) => op.machineId),
+          ]),
+        );
+        void (async () => {
+          await Promise.allSettled(
+            uniqueMachines.map((machineId) =>
+              requestControl(machineId, deviceId).catch(() => {}),
+            ),
+          );
+          await Promise.allSettled([
+            ...structuredOps.map((op) =>
+              deleteBotSession(op.machineId, op.id, deviceId).catch(() => {}),
+            ),
+            ...terminalOps.map((op) =>
+              destroyTerminal(op.machineId, op.id, deviceId).catch(() => {}),
+            ),
+          ]);
+        })();
+      }
+    },
+    [
+      deleteThread,
+      hubBots,
+      hubSnapshot?.agent_sessions,
+      hubSnapshot?.terminals,
+      setActiveThreadId,
+      taskRefStore,
+    ],
+  );
+
   const selectAgent = useCallback(
     (agent: PrecisionAgentMember) => {
       useOdkUiStore.getState().setSelectedAgentId(agent.id);
@@ -3077,6 +3210,7 @@ export function usePrecisionHubState({
     protectSessionRecord,
     renameThread,
     deleteThread,
+    deleteThreads,
     selectAgent,
     openAdoptThread,
     submitAdoptThread,

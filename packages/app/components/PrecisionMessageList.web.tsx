@@ -11,6 +11,7 @@ import {
   FolderPlus,
   GitBranch,
   GitFork,
+  ListChecks,
   MessageSquare,
   MessagesSquare,
   Pencil,
@@ -46,6 +47,8 @@ import {
   ListRow,
   ListRows,
   ListSection,
+  ListSelectionBar,
+  ListSelectionFooter,
   MenuPopoverPopup,
   NameDialog,
   NavRow,
@@ -76,6 +79,13 @@ import {
   type InboxFilter,
 } from "@/lib/imInboxFolders";
 import { formatInboxTime, type ImInboxRow } from "@/lib/imInboxModel";
+import {
+  collectVisibleDeletableRows,
+  isRowBatchDeletable,
+  pruneSelection,
+  selectSelectionRange,
+  toggleSelectionId,
+} from "@/lib/inboxMultiSelect";
 import { moveItemInList, resolvePinnedRowKey } from "@/lib/pinnedOrder";
 import { EMPTY_THREAD_FORKS, canBranch, canUnnest, doneThreadIds, type ThreadForkMap } from "@/lib/threadForks";
 import type { ThreadLiveActivity } from "@/lib/threadLiveActivity";
@@ -88,6 +98,7 @@ import {
   runtimeName,
 } from "./PrecisionAgentIcon.web";
 import {
+  PrecisionBatchDeleteChatsDialog,
   PrecisionDeleteChatDialog,
   deleteChatLabel,
   type DeleteChatTarget,
@@ -113,6 +124,8 @@ export interface MessageRowHandlers {
   onAdoptThread?: (record: LocalAgentTaskRecord) => void;
   onHandoffThread?: (record: LocalAgentTaskRecord) => void;
   onDeleteThread?: (record: LocalAgentTaskRecord) => void;
+  /** Atomic batch delete of multiple threads (falls back to calling `onDeleteThread`). */
+  onDeleteThreads?: (records: readonly LocalAgentTaskRecord[]) => void;
 }
 
 export interface PrecisionMessageListProps extends MessageRowHandlers {
@@ -242,6 +255,160 @@ export function PrecisionMessageList({
   >(null);
   const [deletingFolder, setDeletingFolder] = useState<{ id: string; name: string } | null>(null);
   const [deletingChat, setDeletingChat] = useState<DeleteChatTarget | null>(null);
+  const [selectionMode, setSelectionMode] = useState(false);
+  const [selectedRowIds, setSelectedRowIds] = useState<Set<string>>(() => new Set());
+  const [selectionAnchorId, setSelectionAnchorId] = useState<string | null>(null);
+  const [confirmingBatchDelete, setConfirmingBatchDelete] = useState(false);
+
+  const canBatchDelete = Boolean(handlers.onDeleteThreads || handlers.onDeleteThread);
+  const visibleDeletableRows = useMemo(
+    () =>
+      collectVisibleDeletableRows({
+        showPinned,
+        pinnedCollapsed,
+        doneFolded,
+        pins: view.pins,
+        rows: view.rows,
+        done: view.done,
+      }),
+    [showPinned, pinnedCollapsed, doneFolded, view.pins, view.rows, view.done],
+  );
+  const visibleDeletableIds = useMemo(
+    () => visibleDeletableRows.map((r) => r.id),
+    [visibleDeletableRows],
+  );
+  const visibleDeletableById = useMemo(() => {
+    const map = new Map<string, ImInboxRow>();
+    for (const row of visibleDeletableRows) map.set(row.id, row);
+    return map;
+  }, [visibleDeletableRows]);
+  const allDeletableById = useMemo(() => {
+    const map = new Map<string, ImInboxRow>();
+    for (const row of all) {
+      if (isRowBatchDeletable(row)) map.set(row.id, row);
+    }
+    return map;
+  }, [all]);
+
+  // Keep selected IDs in sync with the current space/list so stale selections never linger.
+  useEffect(() => {
+    if (!selectionMode) return;
+    if (!canBatchDelete) {
+      setSelectionMode(false);
+      setSelectedRowIds(new Set());
+      setSelectionAnchorId(null);
+      setConfirmingBatchDelete(false);
+      return;
+    }
+    const validIds = new Set(allDeletableById.keys());
+    setSelectedRowIds((prev) => pruneSelection(prev, validIds));
+  }, [selectionMode, canBatchDelete, allDeletableById]);
+
+  const exitSelectionMode = () => {
+    setSelectionMode(false);
+    setSelectedRowIds(new Set());
+    setSelectionAnchorId(null);
+    setConfirmingBatchDelete(false);
+  };
+
+  const enterSelectionMode = (initialRowId?: string) => {
+    if (!canBatchDelete) return;
+    onHoverLeave?.();
+    setRowActions(null);
+    setSelectionMode(true);
+    if (initialRowId && allDeletableById.has(initialRowId)) {
+      setSelectedRowIds(new Set([initialRowId]));
+      setSelectionAnchorId(initialRowId);
+    } else {
+      setSelectedRowIds(new Set());
+      setSelectionAnchorId(null);
+    }
+  };
+
+  const handleToggleRowSelection = (row: ImInboxRow, shiftKey: boolean) => {
+    if (!isRowBatchDeletable(row)) return;
+    setSelectedRowIds((prev) =>
+      shiftKey
+        ? selectSelectionRange({
+            selected: prev,
+            orderedIds: visibleDeletableIds,
+            anchorId: selectionAnchorId,
+            targetId: row.id,
+          })
+        : toggleSelectionId(prev, row.id),
+    );
+    setSelectionAnchorId(row.id);
+  };
+
+  const selectedTargets = useMemo<DeleteChatTarget[]>(() => {
+    const targets: DeleteChatTarget[] = [];
+    for (const id of selectedRowIds) {
+      const row = allDeletableById.get(id);
+      if (row?.thread) {
+        targets.push({ thread: row.thread, agent: row.agent ?? null });
+      }
+    }
+    return targets;
+  }, [selectedRowIds, allDeletableById]);
+
+  const allVisibleSelected =
+    visibleDeletableIds.length > 0 &&
+    visibleDeletableIds.every((id) => selectedRowIds.has(id));
+
+  const handleToggleSelectAll = () => {
+    if (allVisibleSelected) {
+      setSelectedRowIds(new Set());
+      setSelectionAnchorId(null);
+    } else {
+      setSelectedRowIds(new Set(visibleDeletableIds));
+      setSelectionAnchorId(visibleDeletableIds[visibleDeletableIds.length - 1] ?? null);
+    }
+  };
+
+  const handleConfirmBatchDelete = () => {
+    const records = selectedTargets.map((t) => t.thread);
+    if (records.length === 0) {
+      exitSelectionMode();
+      return;
+    }
+    if (handlers.onDeleteThreads) {
+      handlers.onDeleteThreads(records);
+    } else if (handlers.onDeleteThread) {
+      for (const record of records) {
+        handlers.onDeleteThread(record);
+      }
+    }
+    exitSelectionMode();
+  };
+
+  // Keyboard shortcuts while in selection mode: Escape exits, Cmd/Ctrl+A selects all visible rows.
+  useEffect(() => {
+    if (!selectionMode) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (confirmingBatchDelete) return;
+      if (e.key === "Escape") {
+        e.preventDefault();
+        exitSelectionMode();
+        return;
+      }
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "a") {
+        const target = e.target as HTMLElement | null;
+        if (
+          target &&
+          (target.tagName === "INPUT" ||
+            target.tagName === "TEXTAREA" ||
+            target.isContentEditable)
+        ) {
+          return;
+        }
+        e.preventDefault();
+        setSelectedRowIds(new Set(visibleDeletableIds));
+        setSelectionAnchorId(visibleDeletableIds[visibleDeletableIds.length - 1] ?? null);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [selectionMode, confirmingBatchDelete, visibleDeletableIds]);
 
   const pinnedSet = useMemo(() => new Set(pinnedThreadIds), [pinnedThreadIds]);
   const pinnedKeys = useMemo(
@@ -275,6 +442,14 @@ export function PrecisionMessageList({
   const renderRow = (row: ImInboxRow) => {
     const active = isActive(row);
     const unread = unreadOf(row);
+    const deletable = isRowBatchDeletable(row);
+    const rowSelection = selectionMode
+      ? deletable
+        ? selectedRowIds.has(row.id)
+          ? "checked"
+          : "unchecked"
+        : "disabled"
+      : undefined;
     const cloneSummary =
       row.primary && row.agent ? cloneSummaries.get(row.agent.id) : undefined;
     const fork = !row.primary && row.kind === "thread" ? threadForks.get(row.id) : undefined;
@@ -321,7 +496,7 @@ export function PrecisionMessageList({
           ) : undefined
         }
         action={
-          cloneSummary && cloneSummary.totalClones > 0 && row.agent ? (
+          !selectionMode && cloneSummary && cloneSummary.totalClones > 0 && row.agent ? (
             <BotClonePill
               agent={row.agent}
               summary={cloneSummary}
@@ -334,17 +509,33 @@ export function PrecisionMessageList({
           ) : undefined
         }
         actionOnHover={
-          cloneSummary && cloneSummary.totalClones > 0 ? (
+          !selectionMode && cloneSummary && cloneSummary.totalClones > 0 ? (
             <ClonePillFace summary={cloneSummary} isZh={isZh} />
           ) : undefined
         }
         hint={[row.title, row.subtitle].filter(Boolean).join(" · ")}
         active={active}
         marked={highlightedRowId === row.id || rowActions?.row.id === row.id}
-        onOpen={() => open(row)}
-        onOpenActions={(at) => openActions(row, at)}
-        onHover={onHoverRow && !active ? (buttons) => onHoverRow(row, buttons) : undefined}
-        onHoverEnd={onHoverLeave}
+        selection={rowSelection}
+        onOpen={(event) => {
+          if (selectionMode) {
+            handleToggleRowSelection(row, Boolean(event?.shiftKey));
+            return;
+          }
+          if (canBatchDelete && deletable && event && (event.metaKey || event.ctrlKey)) {
+            event.preventDefault();
+            enterSelectionMode(row.id);
+            return;
+          }
+          open(row);
+        }}
+        onOpenActions={selectionMode ? undefined : (at) => openActions(row, at)}
+        onHover={
+          !selectionMode && onHoverRow && !active
+            ? (buttons) => onHoverRow(row, buttons)
+            : undefined
+        }
+        onHoverEnd={selectionMode ? undefined : onHoverLeave}
       />
     );
   };
@@ -374,6 +565,23 @@ export function PrecisionMessageList({
 
   return (
     <>
+      {selectionMode ? (
+        <ListSelectionBar
+          testId="message-selection-bar"
+          countLabel={
+            isZh
+              ? `已选 ${selectedTargets.length} 项`
+              : `${selectedTargets.length} selected`
+          }
+          allSelected={allVisibleSelected}
+          hasSelectable={visibleDeletableById.size > 0}
+          selectAllLabel={isZh ? "全选" : "Select all"}
+          clearLabel={isZh ? "取消全选" : "Clear"}
+          cancelLabel={isZh ? "取消" : "Cancel"}
+          onToggleSelectAll={handleToggleSelectAll}
+          onCancel={exitSelectionMode}
+        />
+      ) : null}
       <ListBody
         ref={listRef}
         testId="message-list"
@@ -457,6 +665,27 @@ export function PrecisionMessageList({
           </ListSection>
         ) : null}
       </ListBody>
+      {selectionMode ? (
+        <ListSelectionFooter testId="message-selection-footer">
+          <Button
+            variant="destructive"
+            size="sm"
+            fullWidth
+            disabled={selectedTargets.length === 0}
+            data-testid="message-selection-delete"
+            onClick={() => setConfirmingBatchDelete(true)}
+          >
+            <Trash2 />
+            {selectedTargets.length > 0
+              ? isZh
+                ? `删除已选 ${selectedTargets.length} 个对话`
+                : `Delete ${selectedTargets.length} ${selectedTargets.length === 1 ? "chat" : "chats"}`
+              : isZh
+                ? "选择要删除的对话"
+                : "Select chats to delete"}
+          </Button>
+        </ListSelectionFooter>
+      ) : null}
 
       <MessageActions
         target={rowActions}
@@ -485,6 +714,9 @@ export function PrecisionMessageList({
           handlers.onRenameThread ? (thread) => setNaming({ what: "thread", thread }) : undefined
         }
         onDelete={handlers.onDeleteThread ? setDeletingChat : undefined}
+        onStartBatchSelect={
+          canBatchDelete ? (rowId) => enterSelectionMode(rowId) : undefined
+        }
         handlers={handlers}
         clones={
           rowActions?.row.primary && rowActions.row.agent
@@ -590,6 +822,12 @@ export function PrecisionMessageList({
         target={deletingChat}
         onClose={() => setDeletingChat(null)}
         onDelete={handlers.onDeleteThread}
+      />
+      <PrecisionBatchDeleteChatsDialog
+        targets={selectedTargets}
+        open={confirmingBatchDelete}
+        onClose={() => setConfirmingBatchDelete(false)}
+        onConfirm={handleConfirmBatchDelete}
       />
     </>
   );
@@ -997,6 +1235,7 @@ function MessageActions({
   onNewFolder,
   onRename,
   onDelete,
+  onStartBatchSelect,
   handlers,
   clones,
   activeThreadId,
@@ -1018,6 +1257,7 @@ function MessageActions({
   onNewFolder: (rowId: string) => void;
   onRename?: (thread: LocalAgentTaskRecord) => void;
   onDelete?: (target: DeleteChatTarget) => void;
+  onStartBatchSelect?: (rowId: string) => void;
   handlers: MessageRowHandlers;
 }) {
   const { locale } = useI18n();
@@ -1217,17 +1457,28 @@ function MessageActions({
               {isZh ? "交给智能体接管…" : "Hand off to Agent…"}
             </ActionsItem>
           ) : null}
-          {thread && onDelete ? (
+          {thread && (onDelete || onStartBatchSelect) ? (
             <>
               <ActionsDivider />
-              <ActionsItem
-                icon={<Trash2 />}
-                destructive
-                testId="message-delete"
-                onSelect={() => onDelete({ thread, agent })}
-              >
-                {deleteChatLabel(agent !== null, isZh)}
-              </ActionsItem>
+              {onStartBatchSelect ? (
+                <ActionsItem
+                  icon={<ListChecks />}
+                  testId="message-batch-select"
+                  onSelect={() => onStartBatchSelect(row.id)}
+                >
+                  {isZh ? "批量选择" : "Select multiple"}
+                </ActionsItem>
+              ) : null}
+              {onDelete ? (
+                <ActionsItem
+                  icon={<Trash2 />}
+                  destructive
+                  testId="message-delete"
+                  onSelect={() => onDelete({ thread, agent })}
+                >
+                  {deleteChatLabel(agent !== null, isZh)}
+                </ActionsItem>
+              ) : null}
             </>
           ) : null}
         </>

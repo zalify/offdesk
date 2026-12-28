@@ -208,6 +208,8 @@ export interface PrecisionWorkbenchProps {
   onSelectThread?: (record: LocalAgentTaskRecord) => void;
   /** Called when the user deletes a thread from the sidebar context menu. */
   onDeleteThread?: (record: LocalAgentTaskRecord) => void;
+  /** Called when the user batch-deletes selected threads from the sidebar. */
+  onDeleteThreads?: (records: readonly LocalAgentTaskRecord[]) => void;
   /** Called when the user renames a conversation title. */
   onRenameThread?: (record: LocalAgentTaskRecord, nextTitle: string) => void;
   /** Called when the user clicks "+ New chat" in the left sidebar or presses `⌘N`. */
@@ -490,6 +492,7 @@ export function PrecisionWorkbench({
   activeThreadId,
   onSelectThread,
   onDeleteThread,
+  onDeleteThreads,
   onRenameThread,
   onNewChat,
   onNewTerminal,
@@ -1710,6 +1713,7 @@ export function PrecisionWorkbench({
           onUnnestThread={onUnnestThread}
           onHandoffThread={onHandoffThread}
           onDeleteThread={onDeleteThread}
+          onDeleteThreads={onDeleteThreads}
           onRenameThread={onRenameThread}
           onSetAgentGroup={onSetAgentGroup}
           onUpdateBotGroupOrder={onUpdateBotGroupOrder}
@@ -1742,6 +1746,7 @@ export function PrecisionWorkbench({
           onSelectThread?.(record);
         }}
         onDeleteThread={onDeleteThread}
+        onDeleteThreads={onDeleteThreads}
         onRenameThread={onRenameThread}
         onNewChat={onNewChat}
         onNewTerminal={onNewTerminal}

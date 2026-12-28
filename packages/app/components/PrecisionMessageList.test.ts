@@ -384,5 +384,9 @@ describe("PrecisionMessageList", () => {
     at(html, "message-row-term-alpha-review");
     at(html, "clone-review-badge-term-alpha-review");
     expect(html).toContain("待确认");
+
+    // Batch selection chrome is hidden at rest (zero visual clutter until entered)
+    expect(html).not.toContain('data-testid="message-selection-bar"');
+    expect(html).not.toContain('data-testid="message-selection-footer"');
   });
 });
