@@ -359,8 +359,12 @@ export function PrecisionProjectsView({
           folders={projectFolders}
           machineId={newAgentMachineId}
           cloud={cloudSignedIn}
+          canLink={Boolean(onOpenProjectPeople)}
           onCreate={onCreateProject}
-          onCreated={(project) => onOpenProject(project.id)}
+          onCreated={(project, then) => {
+            onOpenProject(project.id);
+            if (then.link) onOpenProjectPeople?.(project);
+          }}
         />
       ) : null}
     </>

@@ -84,10 +84,18 @@ export function PrecisionSpaceMembersDialog({
     setError(null);
     try {
       const membersResp = await listSpaceMembers(spaceId);
+      // A Hub that answers another shape (an older one) is said so, not a crash
+      if (!membersResp?.owner || !Array.isArray(membersResp.members)) {
+        throw new Error(
+          isZh
+            ? "这台 Hub 没有列出成员，更新 Hub 后再试。"
+            : "This Hub didn't list the members. Update it and try again.",
+        );
+      }
       setData(membersResp);
       if (membersResp.is_owner) {
         const invList = await listSpaceInvites(spaceId);
-        setInvites(invList);
+        setInvites(Array.isArray(invList) ? invList : []);
       } else {
         setInvites([]);
       }
@@ -96,7 +104,7 @@ export function PrecisionSpaceMembersDialog({
     } finally {
       setLoading(false);
     }
-  }, [spaceId]);
+  }, [isZh, spaceId]);
 
   useEffect(() => {
     if (!open || !spaceId) return;
@@ -238,7 +246,7 @@ export function PrecisionSpaceMembersDialog({
         </DialogTitle>
         <DialogDescription>
           {isZh
-            ? "受邀同事仅可访问当前 Space 的 Agent、对话、Artifacts 和 Tasks；发送的消息会自动标注发送人名字。"
+            ? "受邀的人只能看到这个项目的 AI 员工、对话、产出和任务；他们发的消息会标上名字。"
             : "Invited members only see Agents, chats, Artifacts, and Tasks inside this Space. Messages automatically show who sent them."}
         </DialogDescription>
       </DialogHeader>
@@ -259,7 +267,7 @@ export function PrecisionSpaceMembersDialog({
               <div className="flex items-center justify-between gap-2">
                 <div className="flex flex-col">
                   <span className="text-[13px] font-medium text-foreground">
-                    {isZh ? "邀请同事加入此 Space" : "Invite colleagues"}
+                    {isZh ? "邀请同事加入这个项目" : "Invite colleagues"}
                   </span>
                   <span className="text-[11.5px] text-foreground-muted">
                     {isZh
@@ -329,7 +337,7 @@ export function PrecisionSpaceMembersDialog({
                     <div className="flex flex-col items-center gap-1.5 py-2">
                       <img
                         src={qrDataUrl}
-                        alt={isZh ? "Space 邀请二维码" : "Space invite QR code"}
+                        alt={isZh ? "项目邀请二维码" : "Space invite QR code"}
                         className="size-44 rounded-lg border border-border-outline bg-white p-1.5"
                       />
                       <span className="text-[11px] text-foreground-muted">
@@ -463,17 +471,17 @@ export function PrecisionSpaceMembersDialog({
                                 confirmDelete({
                                   title: isSelf
                                     ? isZh
-                                      ? "退出这个 Space？"
+                                      ? "退出这个项目？"
                                       : "Leave this Space?"
                                     : isZh
                                       ? `移除「${member.display_name}」？`
                                       : `Remove “${member.display_name}”?`,
                                   description: isSelf
                                     ? isZh
-                                      ? "之后看不到这个 Space 的内容，重新加入需要新的邀请。"
+                                      ? "之后看不到这个项目的内容，重新加入需要新的邀请。"
                                       : "You lose access to this Space, and need a new invite to come back."
                                     : isZh
-                                      ? "对方会失去这个 Space 的访问权限，重新加入需要新的邀请。"
+                                      ? "对方会失去这个项目的访问权限，重新加入需要新的邀请。"
                                       : "They lose access to this Space, and need a new invite to come back.",
                                   action: isSelf ? (isZh ? "退出" : "Leave") : isZh ? "移除" : "Remove",
                                   onDelete: () => handleRemoveMember(member.user_id),

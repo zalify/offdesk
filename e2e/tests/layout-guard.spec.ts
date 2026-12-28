@@ -5663,6 +5663,11 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
         made = route.request().postDataJSON();
         await route.fulfill({ json: { id: "space-new", name: "Acme 独立站", color: "#2563eb", sort_order: 9, created_at: 1, updated_at: 1 } });
       });
+      const me = { user_id: "u1", display_name: "Dev", avatar_url: null, role: "owner", joined_at: 1 };
+      await page.route(/\/api\/spaces\/space-new\/members$/, (route) =>
+        route.fulfill({ json: { space_id: "space-new", is_owner: true, owner: me, members: [] } }),
+      );
+      await page.route(/\/api\/spaces\/space-new\/invites$/, (route) => route.fulfill({ json: [] }));
       await page.route(/\/api\/terminal-bots\/[^/]+$/, async (route) => {
         if (route.request().method() !== "PATCH") return route.fallback();
         moved.push(`${route.request().url().split("/").pop()}:${route.request().postDataJSON().space_id}`);
@@ -5701,8 +5706,10 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
         await email.press("Enter");
         await expect(page.getByTestId("new-project-emails")).toContainText("mia@acme.example");
       } else {
-        await expect(form).toContainText("登录 Offdesk Cloud 后可以按邮箱邀请");
+        await expect(form).toContainText("登录 Offdesk Cloud 后还可以按邮箱邀请");
       }
+      // A link works with or without Cloud: Members and invites opens once the project is made
+      await page.getByTestId("new-project-link").click();
       expect(await auditLayout(page, `${screen.name}/new-project`)).toEqual([]);
       expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(screen.width);
       await shot("filled");
@@ -5713,6 +5720,8 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
       await expect(form).toHaveCount(0);
       expect(made).toMatchObject({ name: "Acme 独立站", default_cwd: "~/workspaces/acme-store" });
       expect(moved).toEqual(["bot-3:space-new"]);
+      await expect(page.getByTestId("space-generate-invite-btn")).toBeVisible();
+      await shot("link");
       await context.close();
     });
   }
