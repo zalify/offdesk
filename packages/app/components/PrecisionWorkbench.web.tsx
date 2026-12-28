@@ -458,7 +458,15 @@ function useViewportSize(): { width: number; height: number } {
   useEffect(() => {
     if (typeof window === "undefined") return;
     const onResize = () =>
-      setSize({ width: window.innerWidth, height: window.innerHeight });
+      setSize((prev) => {
+        const next = { width: window.innerWidth, height: window.innerHeight };
+        // The desktop lays itself out in CSS: only the touch shells read the numbers, so a
+        // window that stays a desktop is not drawn again for every pixel it is dragged
+        return resolveMobileFormFactor(prev.width, prev.height) === "desktop" &&
+          resolveMobileFormFactor(next.width, next.height) === "desktop"
+          ? prev
+          : next;
+      });
     window.addEventListener("resize", onResize);
     return () => window.removeEventListener("resize", onResize);
   }, []);
