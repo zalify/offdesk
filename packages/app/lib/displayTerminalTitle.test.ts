@@ -33,12 +33,12 @@ describe("displayTerminalTitle", () => {
   it("strips noisy CLI flags and keeps the directory basename", () => {
     expect(
       displayTerminalTitle(
-        terminal("agy --dangerously-sk ~/p/webmux", "/home/chareice/projects/webmux"),
+        terminal("agy --dangerously-sk ~/p/webmux", "/home/dev/projects/webmux"),
       ),
     ).toBe("agy · webmux");
     expect(
       displayTerminalTitle(
-        terminal("agy --dangerously-skip-permissions", "/home/chareice/projects/reach"),
+        terminal("agy --dangerously-skip-permissions", "/home/dev/projects/reach"),
       ),
     ).toBe("agy · reach");
     expect(
@@ -49,8 +49,8 @@ describe("displayTerminalTitle", () => {
   });
 
   it("preserves explicit agent conversation titles", () => {
-    expect(displayTerminalTitle(terminal("✳ 嘉顺客户回复", "/home/chareice/projects/reach"))).toBe(
-      "✳ 嘉顺客户回复",
+    expect(displayTerminalTitle(terminal("✳ 示例客户回复", "/home/dev/projects/reach"))).toBe(
+      "✳ 示例客户回复",
     );
     expect(displayTerminalTitle(terminal("agy refactoring sidebar", "/tmp"))).toBe(
       "agy refactoring sidebar",
@@ -60,9 +60,9 @@ describe("displayTerminalTitle", () => {
 
 describe("shortenCwd", () => {
   it("replaces /home/<user> and /Users/<user> with ~", () => {
-    expect(shortenCwd("/home/chareice/projects/webmux")).toBe("~/projects/webmux");
+    expect(shortenCwd("/home/dev/projects/webmux")).toBe("~/projects/webmux");
     expect(shortenCwd("/Users/alice/dev/app")).toBe("~/dev/app");
-    expect(shortenCwd("/home/chareice")).toBe("~");
+    expect(shortenCwd("/home/dev")).toBe("~");
     expect(shortenCwd("/var/log")).toBe("/var/log");
   });
 });

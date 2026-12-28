@@ -1229,13 +1229,13 @@ mod tests {
             assert_eq!(migrated.updated_at, 12345);
         }
 
-        // 2. Create two Spaces: Jiashun (sp-js) and Website Ops (sp-web).
+        // 2. Create two Spaces: Acme (sp-js) and Website Ops (sp-web).
         {
             let conn = state.db.get().unwrap();
-            crate::db::spaces::create_space(&conn, "sp-js", "user-a", "嘉顺服装", None, None, None, 0).unwrap();
+            crate::db::spaces::create_space(&conn, "sp-js", "user-a", "示例业务", None, None, None, 0).unwrap();
             crate::db::spaces::create_space(&conn, "sp-web", "user-a", "建站运营", None, None, None, 1).unwrap();
         }
-        let bot_js = adopt(&state, "t1", "Jiashun Bot").await;
+        let bot_js = adopt(&state, "t1", "Acme Bot").await;
         let bot_web = adopt(&state, "t2", "Web Bot").await;
         let (s, _) = call(&state, Method::PATCH, &format!("/api/terminal-bots/{bot_js}"), None, Some(json!({ "space_id": "sp-js" }))).await;
         assert_eq!(s, StatusCode::OK);
@@ -1259,7 +1259,7 @@ mod tests {
             Method::PUT,
             "/api/spaces/sp-js/team-rules",
             None,
-            Some(json!({ "text": "Jiashun: quote EXW USD with MOQ 200." })),
+            Some(json!({ "text": "Acme: quote EXW USD with MOQ 200." })),
         )
         .await;
         assert_eq!(s, StatusCode::OK, "{js_rules}");
@@ -1275,16 +1275,16 @@ mod tests {
             "sp-web bot version must NOT be bumped by sp-js team_rules change"
         );
         assert!(js_dossier_after["text"].as_str().unwrap().contains("Global: always be concise."));
-        assert!(js_dossier_after["text"].as_str().unwrap().contains("Jiashun: quote EXW USD with MOQ 200."));
-        assert!(!web_dossier_after["text"].as_str().unwrap().contains("Jiashun: quote EXW USD"));
+        assert!(js_dossier_after["text"].as_str().unwrap().contains("Acme: quote EXW USD with MOQ 200."));
+        assert!(!web_dossier_after["text"].as_str().unwrap().contains("Acme: quote EXW USD"));
 
         // GET /api/team-rules?space_id=sp-js & GET /api/spaces/sp-js/team-rules return identical rules.
         let (s, q_get) = call(&state, Method::GET, "/api/team-rules?space_id=sp-js", None, None).await;
         assert_eq!(s, StatusCode::OK);
-        assert_eq!(q_get["text"], "Jiashun: quote EXW USD with MOQ 200.");
+        assert_eq!(q_get["text"], "Acme: quote EXW USD with MOQ 200.");
         let (s, sp_get) = call(&state, Method::GET, "/api/spaces/sp-js/team-rules", None, None).await;
         assert_eq!(s, StatusCode::OK);
-        assert_eq!(sp_get["text"], "Jiashun: quote EXW USD with MOQ 200.");
+        assert_eq!(sp_get["text"], "Acme: quote EXW USD with MOQ 200.");
 
         // PUT /api/team-rules with JSON body { space_id: "sp-web" } works and isolates sp-js.
         let (s, web_rules) = call(
@@ -1305,7 +1305,7 @@ mod tests {
         let (_, moved_dossier) = call(&state, Method::GET, &format!("/api/terminal-bots/{bot_js}/dossier"), None, None).await;
         assert!(moved_dossier["version"].as_i64().unwrap() > js_ver_pre_move);
         assert!(moved_dossier["text"].as_str().unwrap().contains("WebOps: check Core Web Vitals."));
-        assert!(!moved_dossier["text"].as_str().unwrap().contains("Jiashun: quote EXW USD"));
+        assert!(!moved_dossier["text"].as_str().unwrap().contains("Acme: quote EXW USD"));
 
         // Unknown space or other user's space returns 404; bot actor returns 403.
         let (s, _) = call(&state, Method::GET, "/api/spaces/no-such-space/team-rules", None, None).await;

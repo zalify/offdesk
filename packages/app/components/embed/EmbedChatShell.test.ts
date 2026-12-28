@@ -602,15 +602,15 @@ describe("EmbedChatShell ODK-461 collapsed business tool progress & narrow top b
     {
       toolCallId: "tc-1",
       title:
-        "run_command: /home/chareice/.local/bin/offdesk memory search --query acme",
+        "run_command: /home/dev/.local/bin/offdesk memory search --query acme",
       kind: "command",
       status: "completed",
-      content: "RAW_STDOUT_MEMORY_SECRET /home/chareice/.offdesk/memory.db",
+      content: "RAW_STDOUT_MEMORY_SECRET /home/dev/.offdesk/memory.db",
     },
     {
       toolCallId: "tc-2",
       title:
-        "read_file: /home/chareice/.offdesk/embed/t1/u1/customers/c1/uploads/acme-spec.pdf",
+        "read_file: /home/dev/.offdesk/embed/t1/u1/customers/c1/uploads/acme-spec.pdf",
       kind: "tool",
       status: "completed",
       content: "RAW_PDF_EXTRACTED_BYTES",
@@ -628,15 +628,15 @@ describe("EmbedChatShell ODK-461 collapsed business tool progress & narrow top b
     {
       toolCallId: "tc-1",
       title:
-        "run_command: /home/chareice/.local/bin/offdesk memory search --query acme",
+        "run_command: /home/dev/.local/bin/offdesk memory search --query acme",
       kind: "command",
       status: "completed",
-      content: "RAW_STDOUT_MEMORY_SECRET /home/chareice/.offdesk/memory.db",
+      content: "RAW_STDOUT_MEMORY_SECRET /home/dev/.offdesk/memory.db",
     },
     {
       toolCallId: "tc-2",
       title:
-        "read_file: /home/chareice/.offdesk/embed/t1/u1/customers/c1/uploads/acme-spec.pdf",
+        "read_file: /home/dev/.offdesk/embed/t1/u1/customers/c1/uploads/acme-spec.pdf",
       kind: "tool",
       status: "completed",
       content: "RAW_PDF_EXTRACTED_BYTES",
@@ -651,10 +651,10 @@ describe("EmbedChatShell ODK-461 collapsed business tool progress & narrow top b
     {
       toolCallId: "tc-4",
       title:
-        "write_file: /home/chareice/.offdesk/embed/t1/u1/customers/c1/outputs/acme-quote.png",
+        "write_file: /home/dev/.offdesk/embed/t1/u1/customers/c1/outputs/acme-quote.png",
       kind: "tool",
       status: "completed",
-      content: "RAW_WRITE_OK /home/chareice/outputs/acme-quote.png",
+      content: "RAW_WRITE_OK /home/dev/outputs/acme-quote.png",
     },
   ];
 
@@ -670,7 +670,7 @@ describe("EmbedChatShell ODK-461 collapsed business tool progress & narrow top b
     expect(runningHtml).not.toContain('data-testid="embed-tool-progress-steps"');
     expect(runningHtml).not.toContain('data-testid="embed-tool-tech-details"');
     expect(runningHtml).not.toContain("run_command");
-    expect(runningHtml).not.toContain("/home/chareice");
+    expect(runningHtml).not.toContain("/home/dev");
     expect(runningHtml).not.toContain("RAW_STDOUT_MEMORY_SECRET");
     expect(runningHtml).not.toContain("RAW_CURL_TRACE_LINE");
 
@@ -683,7 +683,7 @@ describe("EmbedChatShell ODK-461 collapsed business tool progress & narrow top b
     expect(completedHtml).toContain("已完成 4 个处理步骤");
     expect(completedHtml).not.toContain('data-testid="embed-tool-progress-steps"');
     expect(completedHtml).not.toContain("run_command");
-    expect(completedHtml).not.toContain("/home/chareice");
+    expect(completedHtml).not.toContain("/home/dev");
     expect(completedHtml).not.toContain("RAW_STDOUT_MEMORY_SECRET");
     expect(completedHtml).not.toContain("RAW_WRITE_OK");
 
@@ -691,7 +691,7 @@ describe("EmbedChatShell ODK-461 collapsed business tool progress & narrow top b
       createElement(CollapsibleToolStepsCard, { steps: [completedSteps[0]] }),
     );
     expect(singleCompletedHtml).toContain("已查阅客户档案与历史记录");
-    expect(singleCompletedHtml).not.toContain("/home/chareice");
+    expect(singleCompletedHtml).not.toContain("/home/dev");
   });
 
   it("renders Level-1 semantic Chinese step list without raw logs, and Level-2 reveals raw technical logs on demand", () => {
@@ -715,7 +715,7 @@ describe("EmbedChatShell ODK-461 collapsed business tool progress & narrow top b
     // Level 1 must NEVER leak raw tool names, local paths, or raw stdout
     expect(level1Html).not.toContain('data-testid="embed-tool-tech-details"');
     expect(level1Html).not.toContain("run_command");
-    expect(level1Html).not.toContain("/home/chareice");
+    expect(level1Html).not.toContain("/home/dev");
     expect(level1Html).not.toContain("RAW_STDOUT_MEMORY_SECRET");
     expect(level1Html).not.toContain("RAW_PDF_EXTRACTED_BYTES");
     expect(level1Html).not.toContain("RAW_WRITE_OK");
@@ -988,7 +988,7 @@ describe("EmbedChatShell ODK-485 outputs file:// & local path link interception"
     const md = [
       "已为你生成核价图与报价单：",
       "",
-      "- 图片：[BRB2000-01-Matcha-Latte-Set-核价图.png](file:///home/chareice/Offdesk/shared/bot/customers/c1/outputs/BRB2000-01-Matcha-Latte-Set-核价图.png)",
+      "- 图片：[BRB2000-01-Matcha-Latte-Set-核价图.png](file:///home/dev/Offdesk/shared/bot/customers/c1/outputs/BRB2000-01-Matcha-Latte-Set-核价图.png)",
       "- 文档：[报价明细.pdf](./outputs/报价明细.pdf)",
       "- 外链：[帮助文档](https://example.com/outputs/BRB2000-01-Matcha-Latte-Set-核价图.png)",
     ].join("\n");
@@ -1011,7 +1011,7 @@ describe("EmbedChatShell ODK-485 outputs file:// & local path link interception"
 
     // Host paths & file:// must never be exposed
     expect(html).not.toContain("file://");
-    expect(html).not.toContain("/home/chareice");
+    expect(html).not.toContain("/home/dev");
 
     // External https:// link remains untouched
     expect(html).toContain(

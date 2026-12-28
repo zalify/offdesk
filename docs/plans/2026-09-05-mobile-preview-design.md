@@ -113,7 +113,7 @@ OpenPreviewStream {
 
 若 JavaScript 写死 `http://localhost:8000`、使用另一个 WS 端口或外部 OAuth 固定回调，代理单个端口无法自动修正。第一版支持一个端口、HTTP loopback 上游；本地自签 HTTPS、跨端口编排、任意 TCP、公开分享和自动端口扫描延后。
 
-截图服务只读核验结果：`:3127` 的进程 cwd 是 Tradebase 的 `feat-jiashun-landing-evidence-layout/apps/storefront-jiashun`；该目录安装 Next **15.5.15**。`next.config.ts` 没有 allowedDevOrigins，并设置 `X-Frame-Options: SAMEORIGIN`，因此首选系统浏览器而不是跨域 iframe。
+截图服务只读核验结果：`:3127` 的进程 cwd 是 `feat-storefront-layout/apps/storefront`；该目录安装 Next **15.5.15**。`next.config.ts` 没有 allowedDevOrigins，并设置 `X-Frame-Options: SAMEORIGIN`，因此首选系统浏览器而不是跨域 iframe。
 
 已阅读其实际安装的 `next/dist/server/lib/router-utils/block-cross-site.js`：15.5.15 未设置 allowedDevOrigins 时为 warn 模式；显式设置后为 block 模式。最新 [Next.js allowedDevOrigins 文档](https://nextjs.org/docs/app/api-reference/config/next-config-js/allowedDevOrigins) 描述的是新版默认阻止，不能倒推当前版本行为。实现时按实际版本配置受控预览 hostname/专用域名范围，验证 `/_next/` 资源、Turbopack 热更新与 Server Actions；Host、Origin、X-Forwarded-Host 必须一致。本文未修改 Tradebase 配置或服务。
 

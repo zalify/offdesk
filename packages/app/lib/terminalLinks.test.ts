@@ -366,7 +366,7 @@ describe("findUrlsAcrossRows", () => {
   it("joins the exact user screenshot TUI hanging-indent wrapped URL when tapping either line", () => {
     const rows = makeRows(
       [
-        "   • 网址：https://yogasew-catalog.chareice.",
+        "   • 网址：https://demo-catalog.example.",
         "   workers.dev/",
       ],
       48,
@@ -377,7 +377,7 @@ describe("findUrlsAcrossRows", () => {
     const fromLine1 = findUrlsAcrossRows(read, 1);
 
     expect(fromLine0).toHaveLength(1);
-    expect(fromLine0[0].url).toBe("https://yogasew-catalog.chareice.workers.dev/");
+    expect(fromLine0[0].url).toBe("https://demo-catalog.example.workers.dev/");
     expect(fromLine0[0].segments).toHaveLength(2);
     expect(fromLine0[0].segments[0].row).toBe(0);
     expect(fromLine0[0].segments[1].row).toBe(1);
@@ -385,7 +385,7 @@ describe("findUrlsAcrossRows", () => {
     expect(fromLine0[0].segments[1].start).toBe(3);
 
     expect(fromLine1).toHaveLength(1);
-    expect(fromLine1[0].url).toBe("https://yogasew-catalog.chareice.workers.dev/");
+    expect(fromLine1[0].url).toBe("https://demo-catalog.example.workers.dev/");
   });
 
   it("joins 3-line wrapped GitHub Actions URLs across hanging indents", () => {
@@ -431,7 +431,7 @@ describe("findUrlsAcrossRows", () => {
   it("joins URLs wrapped inside box-bordered TUI frames (│ ... │)", () => {
     const rows = makeRows(
       [
-        "│ https://yogasew-catalog.chareice.  │",
+        "│ https://demo-catalog.example.    │",
         "│ workers.dev/                       │",
       ],
       40,
@@ -439,10 +439,10 @@ describe("findUrlsAcrossRows", () => {
     const read = (r: number) => rows[r];
 
     expect(findUrlsAcrossRows(read, 0)[0].url).toBe(
-      "https://yogasew-catalog.chareice.workers.dev/",
+      "https://demo-catalog.example.workers.dev/",
     );
     expect(findUrlsAcrossRows(read, 1)[0].url).toBe(
-      "https://yogasew-catalog.chareice.workers.dev/",
+      "https://demo-catalog.example.workers.dev/",
     );
   });
 

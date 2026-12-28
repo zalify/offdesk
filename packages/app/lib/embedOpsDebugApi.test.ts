@@ -77,9 +77,9 @@ describe("embedOpsDebugApi REST endpoints", () => {
       botId: "bot-reply",
       mode: "synthetic" as const,
       scenario: {
-        brand: "Jiashun Clothing",
+        brand: "Acme Studio",
         country: "US",
-        stage: "大货装箱后",
+        stage: "售后跟进",
         notes: "客户询问海运散货报价",
       },
     };
@@ -159,7 +159,7 @@ describe("streamDebugEvents SSE client", () => {
     const encoder = new TextEncoder();
     const chunks = [
       'event: embed_event\ndata: {"seq":1,"event":{"type":"user_message","text":"你好"}}\n\n',
-      'event: embed_event\ndata: {"seq":2,"event":{"type":"tool_call","tool_call_id":"tc-1","title":"Bash: jiashun check --sku A1","status":"running"}}\n\n',
+      'event: embed_event\ndata: {"seq":2,"event":{"type":"tool_call","tool_call_id":"tc-1","title":"Bash: policy-check --sku A1","status":"running"}}\n\n',
       'event: embed_event\ndata: {"seq":3,"event":{"type":"agent_message_chunk","text":"装箱完称重核算。"}}\n\n',
       'event: session_status\ndata: {"status":"idle"}\n\n',
     ];
@@ -217,7 +217,7 @@ describe("streamDebugEvents SSE client", () => {
         event: {
           type: "tool_call",
           tool_call_id: "tc-1",
-          title: "Bash: jiashun check --sku A1",
+          title: "Bash: policy-check --sku A1",
           status: "running",
         },
       },
@@ -267,9 +267,9 @@ describe("Debug saved prompts persisted store", () => {
         question: "大货运费提前帮我估个大概价格吧？",
         mode: "synthetic",
         scenario: {
-          brand: "Jiashun Clothing",
+          brand: "Acme Studio",
           country: "US",
-          stage: "大货装箱后",
+          stage: "售后跟进",
         },
         createdAt: 1000,
       },
@@ -305,9 +305,9 @@ describe("Debug saved prompts persisted store", () => {
         question: "大货运费提前帮我估个大概价格吧？",
         mode: "synthetic",
         scenario: {
-          brand: "Jiashun Clothing",
+          brand: "Acme Studio",
           country: "US",
-          stage: "大货装箱后",
+          stage: "售后跟进",
         },
         createdAt: 3000,
       },

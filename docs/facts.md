@@ -655,16 +655,9 @@ terminals — those live only in tmux on the machine.
 - Unit tests: `vitest run` for TypeScript, `cargo test` for Rust.
 - 28 Playwright spec files in `e2e/tests/`.
 
-## 16. Personal/deployment-specific values currently hardcoded
+## 16. Personal/deployment-specific values
 
-These are one person's infrastructure, not product facts. They must not appear
-in the README or on the site.
-
-- `https://webmux.nas.chareice.site` — default server URL in
-  `packages/app/lib/serverUrl.ts`, the Android window URL in
-  `tauri.android.conf.json`, and the default in `mobile-android.yml`.
-- `ssh chareice@nas.chareice.site -p 10220` and NAS paths throughout
-  `docs/deployment/runbook.md`.
+Personal infrastructure hostnames, private SSH endpoints, and deployment-specific paths must not appear in the README, public docs, or on the site. Use `https://hub.example.com` and generic placeholders instead.
 
 ---
 

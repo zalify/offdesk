@@ -30,13 +30,13 @@ webmux read --all [--machine <id>] [--lines N] [--json] [--quiet-ms 500] [--time
 Text mode, one section per terminal, screens trimmed with the existing `trim_trailing_blank_lines` (+ `--lines` slice), sections separated by a blank line, deterministic order (the REST listing order):
 
 ```
-== 54eb98a5 · tab 3 · /home/chareice · 107x59 ==
+== 54eb98a5 · tab 3 · /home/dev · 107x59 ==
 <screen text>
 
-== 3c361a41 · /home/chareice · 107x59 ==
+== 3c361a41 · /home/dev · 107x59 ==
 <screen text>
 
--- 2bf50be0 · /home/chareice/projects/webmux · skipped (unreachable) --
+-- 2bf50be0 · /home/dev/projects/webmux · skipped (unreachable) --
 ```
 
 (Header: `== shortid · group · cwd · COLSxROWS ==`; group omitted when none; skipped entries use the `-- ... --` one-line form.)

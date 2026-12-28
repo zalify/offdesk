@@ -5,7 +5,7 @@ describe("parseSemanticTool", () => {
   it("parses file reads with shortened paths", () => {
     const res = parseSemanticTool({
       kind: "tool",
-      title: "read_file: /home/chareice/projects/webmux/docs/STYLEGUIDE.md",
+      title: "read_file: /home/dev/projects/offdesk/docs/STYLEGUIDE.md",
     });
     expect(res.category).toBe("read");
     expect(res.verb).toBe("Read");

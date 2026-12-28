@@ -10,7 +10,7 @@
 
 **Tech Stack:** React 19, TypeScript, Vite, Vitest, Playwright (E2E in Docker), pnpm workspaces.
 
-**Active worktree:** `/home/chareice/projects/webmux/all-hot-corner` (branch `all-hot-corner`).
+**Active worktree:** `/home/dev/projects/webmux/all-hot-corner` (branch `all-hot-corner`).
 
 ---
 
@@ -114,7 +114,7 @@ Search the file for the old token-by-token to fix any other assertions and remov
 - [ ] **Step 2: Run test, verify failure**
 
 ```bash
-cd /home/chareice/projects/webmux/all-hot-corner
+cd /home/dev/projects/webmux/all-hot-corner
 pnpm test -- mainLayoutReducer 2>&1 | tail -10
 ```
 
@@ -2059,7 +2059,7 @@ Search-and-replace pass; the goal is for the existing e2e suite to compile and p
 - [ ] **Step 1: Catalog all references**
 
 ```bash
-cd /home/chareice/projects/webmux/all-hot-corner
+cd /home/dev/projects/webmux/all-hot-corner
 grep -rn 'workpath-rail\|workpath-overlay\|rail-pill\|rail-machine\|rail-add-bookmark\|rail-open-settings\|overlay-bookmark\|overlay-quick-cmd\|overlay-add-directory\|overlay-remove\|overlay-select-all\|overlay-request-control\|expandNavColumn\|breadcrumb-back\|breadcrumb-sibling\|breadcrumb-menu\|terminal-breadcrumb\|terminal-fit-button' e2e/tests/ 2>&1 | head -80
 ```
 
@@ -2261,7 +2261,7 @@ git commit -m "test(e2e): tab strip behavior + panel toggle persistence"
 - [ ] **Step 1: Confirm no consumers remain**
 
 ```bash
-cd /home/chareice/projects/webmux/all-hot-corner
+cd /home/dev/projects/webmux/all-hot-corner
 grep -rn "WorkpathRail\|WorkpathOverlay\|TerminalBreadcrumb\|workpathTag\|computeWorkpathTags\|RailWorkpath" packages/ 2>&1 | grep -v ".test." | head -10
 ```
 
@@ -2300,7 +2300,7 @@ git commit -m "chore: drop legacy WorkpathRail / WorkpathOverlay / TerminalBread
 - [ ] **Step 1: Full typecheck + unit + e2e**
 
 ```bash
-cd /home/chareice/projects/webmux/all-hot-corner
+cd /home/dev/projects/webmux/all-hot-corner
 pnpm typecheck 2>&1 | tail -5
 pnpm test 2>&1 | tail -10
 docker compose -f e2e/docker-compose.yml down --remove-orphans 2>&1 | tail -3

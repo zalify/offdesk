@@ -94,33 +94,33 @@ describe("simplifyLinksInHtml / renderSafeMarkdownHtml({ simplifyLinks })", () =
 
   it("linkifies inline-code URLs and bare web domains while keeping filenames untouched", () => {
     expect(
-      extractClickableExternalUrl("https://sfw-yingchun-pr-120.chareice.workers.dev/contact/?certificate=gots-tc"),
-    ).toBe("https://sfw-yingchun-pr-120.chareice.workers.dev/contact/?certificate=gots-tc");
-    expect(extractClickableExternalUrl("wa.me/8618825760920")).toBe(
-      "https://wa.me/8618825760920",
+      extractClickableExternalUrl("https://preview-pr-120.example.workers.dev/contact/?ref=demo"),
+    ).toBe("https://preview-pr-120.example.workers.dev/contact/?ref=demo");
+    expect(extractClickableExternalUrl("wa.me/15550100000")).toBe(
+      "https://wa.me/15550100000",
     );
-    expect(extractClickableExternalUrl("yingchunorganic.com")).toBe(
-      "https://yingchunorganic.com",
+    expect(extractClickableExternalUrl("demo-brand.example.com")).toBe(
+      "https://demo-brand.example.com",
     );
-    expect(extractClickableExternalUrl("demo.kitik.ai")).toBe("https://demo.kitik.ai");
+    expect(extractClickableExternalUrl("demo.example.ai")).toBe("https://demo.example.ai");
     // Must not falsely linkify code files or generic tokens
     expect(extractClickableExternalUrl("package.json")).toBeNull();
     expect(extractClickableExternalUrl("logo.ai")).toBeNull();
     expect(extractClickableExternalUrl("index.ts")).toBeNull();
-    expect(extractClickableExternalUrl("sites/yingchun/")).toBeNull();
+    expect(extractClickableExternalUrl("sites/demo/")).toBeNull();
 
     const md =
-      "PR: `https://github.com/yunzhua/site-yingchun/pull/120` 预览 `https://sfw-yingchun-pr-120.chareice.workers.dev/` 正式站 `yingchunorganic.com` WhatsApp `wa.me/8618825760920` 代码 `sites/yingchun/`";
+      "PR: `https://github.com/acme/site-demo/pull/120` 预览 `https://preview-pr-120.example.workers.dev/` 正式站 `demo-brand.example.com` WhatsApp `wa.me/15550100000` 代码 `sites/demo/`";
     const html = renderSafeMarkdownHtml(md, {
       linkifyFilePaths: true,
       simplifyLinks: true,
     });
-    expect(html).toContain('href="https://github.com/yunzhua/site-yingchun/pull/120"');
-    expect(html).toContain('href="https://sfw-yingchun-pr-120.chareice.workers.dev/"');
-    expect(html).toContain('href="https://yingchunorganic.com"');
-    expect(html).toContain('href="https://wa.me/8618825760920"');
+    expect(html).toContain('href="https://github.com/acme/site-demo/pull/120"');
+    expect(html).toContain('href="https://preview-pr-120.example.workers.dev/"');
+    expect(html).toContain('href="https://demo-brand.example.com"');
+    expect(html).toContain('href="https://wa.me/15550100000"');
     // Non-URL code span stays plain code
-    expect(html).toContain("<code>sites/yingchun/</code>");
+    expect(html).toContain("<code>sites/demo/</code>");
   });
 
   it("splits long streaming Markdown into safe blocks without breaking fenced code, lists, or reference links", () => {

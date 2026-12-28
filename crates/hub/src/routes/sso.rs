@@ -474,14 +474,14 @@ mod tests {
             &conn,
             "m-1",
             "owner-1",
-            "9950",
+            "dev-node",
             Some("linux"),
             Some("/home/u"),
         )
         .unwrap();
         conn.execute(
             "INSERT INTO terminal_bots (id, user_id, space_id, terminal_id, machine_id, name, handle, role, engine, created_at, updated_at)
-             VALUES ('bot-1', 'owner-1', NULL, 't-1', 'm-1', '嘉顺业务回复', 'bot-6867', 'sales', 'agy', 1, 1)",
+             VALUES ('bot-1', 'owner-1', NULL, 't-1', 'm-1', '示例业务回复', 'bot-6867', 'sales', 'agy', 1, 1)",
             [],
         )
         .unwrap();
@@ -501,7 +501,7 @@ mod tests {
             router: Arc::new(HubRouter::new()),
             db: pool,
             jwt_secret: "test-secret".to_string(),
-            base_url: "https://webmux.nas.chareice.site".to_string(),
+            base_url: "https://hub.example.com".to_string(),
             dev_mode: false,
             github_client_id: None,
             github_client_secret: None,
@@ -519,7 +519,7 @@ mod tests {
             .register_machine(
                 MachineInfo {
                     id: "m-1".to_string(),
-                    name: "9950".to_string(),
+                    name: "dev-node".to_string(),
                     os: "linux".to_string(),
                     home_dir: "/home/u".to_string(),
                     production: false,

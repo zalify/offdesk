@@ -697,22 +697,22 @@ mod tests {
         );
 
         // 2. Plain-text format with URL and code on same line
-        let plain = "Open https://app.jiashun.com/p/cli-authorize and enter code WXYZ-9876 to continue.";
+        let plain = "Open https://app.example.com/p/cli-authorize and enter code WXYZ-9876 to continue.";
         assert_eq!(
             parse_kitik_device_auth_line(plain),
             Some((
                 "WXYZ-9876".to_string(),
-                "https://app.jiashun.com/p/cli-authorize".to_string()
+                "https://app.example.com/p/cli-authorize".to_string()
             ))
         );
 
         // 3. Plain-text URL with query string carrying the code
-        let plain_query = "Authorize at https://app.jiashun.com/p/cli-authorize?code=Q7K2-M9P4";
+        let plain_query = "Authorize at https://app.example.com/p/cli-authorize?code=Q7K2-M9P4";
         assert_eq!(
             parse_kitik_device_auth_line(plain_query),
             Some((
                 "Q7K2-M9P4".to_string(),
-                "https://app.jiashun.com/p/cli-authorize?code=Q7K2-M9P4".to_string()
+                "https://app.example.com/p/cli-authorize?code=Q7K2-M9P4".to_string()
             ))
         );
 
@@ -772,7 +772,7 @@ mod tests {
         ));
 
         // Context with empty object -> authenticated: false
-        std::fs::write(dir.join("credentials.json"), r#"{"prod-jiashun":{}}"#).unwrap();
+        std::fs::write(dir.join("credentials.json"), r#"{"prod-acme":{}}"#).unwrap();
         let res = check_kitik_auth_status("req-3".into(), &dir_str);
         assert!(matches!(
             res,
@@ -786,7 +786,7 @@ mod tests {
         // Valid populated context -> authenticated: true
         std::fs::write(
             dir.join("credentials.json"),
-            r#"{"prod-jiashun":{"accessToken":"tok_123","serverUrl":"https://kitik.example.com"}}"#,
+            r#"{"prod-acme":{"accessToken":"tok_123","serverUrl":"https://kitik.example.com"}}"#,
         )
         .unwrap();
         let res = check_kitik_auth_status("req-4".into(), &dir_str);

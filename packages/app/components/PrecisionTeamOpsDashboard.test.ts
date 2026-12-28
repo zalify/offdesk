@@ -37,7 +37,7 @@ const SAMPLE_OVERVIEW: EmbedOpsOverviewResponse = {
     {
       externalUserId: "u-mary",
       displayName: "Mary",
-      tenantId: "jiashun",
+      tenantId: "acme",
       activeConcurrency: 1,
       customerCount: 12,
       sessionCount: 18,
@@ -52,7 +52,7 @@ const SAMPLE_OVERVIEW: EmbedOpsOverviewResponse = {
     {
       id: "bot-mother",
       handle: "sales-coach",
-      name: "嘉顺销售教练",
+      name: "销售教练",
       role: "外贸跟单母体",
       spaceId: "space-sales",
       dossierVersion: 12,
@@ -133,7 +133,7 @@ const SAMPLE_GAP: EmbedOpsGapItem = {
 };
 
 const SAMPLE_GAPS: EmbedOpsGapsResponse = {
-  tenantSlug: "jiashun",
+  tenantSlug: "acme",
   scannedMembers: 8,
   warnings: [],
   gaps: [SAMPLE_GAP],
@@ -182,7 +182,7 @@ describe("PrecisionTeamOpsDashboard SSR rendering", () => {
     const html = renderToStaticMarkup(
       createElement(PrecisionTeamOpsDashboard, {
         spaceId: "space-sales",
-        spaceName: "嘉顺外贸",
+        spaceName: "示例业务组",
         isZh: true,
         initialTab: "usage",
         initialData: {
@@ -212,7 +212,7 @@ describe("PrecisionTeamOpsDashboard SSR rendering", () => {
     const html = renderToStaticMarkup(
       createElement(PrecisionTeamOpsDashboard, {
         spaceId: "space-sales",
-        spaceName: "嘉顺外贸",
+        spaceName: "示例业务组",
         isZh: true,
         initialTab: "gaps",
         initialData: {
@@ -234,7 +234,7 @@ describe("PrecisionTeamOpsDashboard SSR rendering", () => {
     const html = renderToStaticMarkup(
       createElement(PrecisionTeamOpsDashboard, {
         spaceId: "space-sales",
-        spaceName: "嘉顺外贸",
+        spaceName: "示例业务组",
         isZh: true,
         initialTab: "rules",
         initialData: {
@@ -248,7 +248,7 @@ describe("PrecisionTeamOpsDashboard SSR rendering", () => {
     );
 
     expect(html).toContain('data-testid="team-ops-panel-rules"');
-    expect(html).toContain("当前 Space：嘉顺外贸");
+    expect(html).toContain("当前 Space：示例业务组");
     expect(html).toContain("所有报价均按 EXW 美元计价。");
   });
 
@@ -256,7 +256,7 @@ describe("PrecisionTeamOpsDashboard SSR rendering", () => {
     const html = renderToStaticMarkup(
       createElement(PrecisionTeamOpsDashboard, {
         spaceId: "space-sales",
-        spaceName: "嘉顺外贸",
+        spaceName: "示例业务组",
         isZh: true,
         initialTab: "debug",
         initialData: {
@@ -292,7 +292,7 @@ describe("PrecisionTeamOpsDashboard SSR rendering", () => {
     const html = renderToStaticMarkup(
       createElement(PrecisionTeamOpsDashboard, {
         spaceId: "space-sales",
-        spaceName: "嘉顺外贸",
+        spaceName: "示例业务组",
         isZh: true,
         initialTab: "improvements",
         initialData: {

@@ -6,14 +6,14 @@ import {
 } from "./precisionChatMarkdown";
 
 const AGENTS = [
-  { id: "bot-jiashun", name: "嘉顺运营", handle: "jiashun" },
-  { id: "bot-jinxuan", name: "金选运营", handle: "jinxuan" },
-  { id: "bot-jiashun-ops", name: "嘉顺总控", handle: "jiashun-ops" },
+  { id: "bot-sales", name: "销售运营", handle: "sales" },
+  { id: "bot-release", name: "发布助手", handle: "release" },
+  { id: "bot-sales-ops", name: "销售总控", handle: "sales-ops" },
 ];
 
 describe("clickable @agent mentions in chat markdown", () => {
   it("parses odk://agent/<id> hrefs", () => {
-    expect(parseAgentHref("odk://agent/bot-jiashun")).toBe("bot-jiashun");
+    expect(parseAgentHref("odk://agent/bot-sales")).toBe("bot-sales");
     expect(parseAgentHref("odk://agent/abc_123")).toBe("abc_123");
     expect(parseAgentHref("odk://draft/abc123")).toBeNull();
     expect(parseAgentHref("https://example.com")).toBeNull();
@@ -21,31 +21,31 @@ describe("clickable @agent mentions in chat markdown", () => {
 
   it("linkifies inline code `@handle` and plain-text @handle mentions", () => {
     const md =
-      "嘉顺运营（`@jiashun`）已完成 `ODK-300`；另一边 `@jinxuan` 正在发布，也可以直接找 @jiashun-ops 或 @嘉顺运营。";
+      "销售运营（`@sales`）已完成 `ODK-300`；另一边 `@release` 正在发布，也可以直接找 @sales-ops 或 @销售运营。";
     const html = renderSafeMarkdownHtml(md, {
       linkifyFilePaths: true,
       knownAgents: AGENTS,
     });
 
     expect(html).toContain(
-      '<a href="odk://agent/bot-jiashun" class="odk-agent-mention" data-agent-id="bot-jiashun" title="嘉顺运营"><code>@jiashun</code></a>',
+      '<a href="odk://agent/bot-sales" class="odk-agent-mention" data-agent-id="bot-sales" title="销售运营"><code>@sales</code></a>',
     );
     expect(html).toContain(
-      '<a href="odk://agent/bot-jinxuan" class="odk-agent-mention" data-agent-id="bot-jinxuan" title="金选运营"><code>@jinxuan</code></a>',
+      '<a href="odk://agent/bot-release" class="odk-agent-mention" data-agent-id="bot-release" title="发布助手"><code>@release</code></a>',
     );
     expect(html).toContain(
-      '<a href="odk://agent/bot-jiashun-ops" class="odk-agent-mention" data-agent-id="bot-jiashun-ops" title="嘉顺总控">@jiashun-ops</a>',
+      '<a href="odk://agent/bot-sales-ops" class="odk-agent-mention" data-agent-id="bot-sales-ops" title="销售总控">@sales-ops</a>',
     );
     expect(html).toContain(
-      '<a href="odk://agent/bot-jiashun" class="odk-agent-mention" data-agent-id="bot-jiashun" title="嘉顺运营">@嘉顺运营</a>',
+      '<a href="odk://agent/bot-sales" class="odk-agent-mention" data-agent-id="bot-sales" title="销售运营">@销售运营</a>',
     );
   });
 
   it("never linkifies email addresses, fenced code blocks, or unknown @mentions", () => {
     const md = [
-      "Contact ops@jiashun.com or @unknown_bot.",
+      "Contact ops@example.com or @unknown_bot.",
       "```",
-      "@jiashun should stay plain in code blocks",
+      "@sales should stay plain in code blocks",
       "```",
     ].join("\n\n");
 
@@ -55,7 +55,7 @@ describe("clickable @agent mentions in chat markdown", () => {
   });
 
   it("leaves already-linked anchors untouched", () => {
-    const raw = '<p><a href="https://example.com">@jiashun</a></p>';
+    const raw = '<p><a href="https://example.com">@sales</a></p>';
     expect(linkifyAgentMentionsInHtml(raw, AGENTS)).toBe(raw);
   });
 });

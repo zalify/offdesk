@@ -38,7 +38,7 @@ describe("embedOutputImages path matching (ODK-457)", () => {
   it("matches absolute, tilde, relative outputs/, file://, and embed API paths", () => {
     expect(
       resolveEmbedOutputName(
-        "/home/chareice/.offdesk/embed/t1/u1/customers/c1/outputs/quote-sheet.png",
+        "/home/dev/.offdesk/embed/t1/u1/customers/c1/outputs/quote-sheet.png",
         SAMPLE_OUTPUTS,
         { sessionId: "sess_1" },
       ),
@@ -245,13 +245,13 @@ describe("embedOutputImages Markdown splitting & HTML inline replacement", () =>
     expect(isEmbedOutputImageFilename("quote.xlsx")).toBe(false);
 
     const md = [
-      "- 核价图：[BRB2000-01-Matcha-Latte-Set-核价图.png](file:///home/chareice/Offdesk/shared/tenant1/customers/c1/outputs/BRB2000-01-Matcha-Latte-Set-核价图.png)",
-      "- 本地路径：[报价图](/home/chareice/.offdesk/embed/t1/outputs/quote-sheet.png)",
+      "- 核价图：[BRB2000-01-Matcha-Latte-Set-核价图.png](file:///home/dev/Offdesk/shared/tenant1/customers/c1/outputs/BRB2000-01-Matcha-Latte-Set-核价图.png)",
+      "- 本地路径：[报价图](/home/dev/.offdesk/embed/t1/outputs/quote-sheet.png)",
       "- 相对路径：[色卡](./outputs/sub/swatch%201.webp)",
       "- API 路径：[核价单](/api/embed/sessions/sess_1/outputs/catalog.pdf)",
       "- 裸文件名：[目录 PDF](catalog.pdf)",
-      "- 表格文档：[报价明细.xlsx](file:///home/chareice/.offdesk/outputs/报价明细.xlsx)",
-      "- 自动链接：<file:///home/chareice/Offdesk/outputs/auto-chart.jpg>",
+      "- 表格文档：[报价明细.xlsx](file:///home/dev/.offdesk/outputs/报价明细.xlsx)",
+      "- 自动链接：<file:///home/dev/Offdesk/outputs/auto-chart.jpg>",
       "- 外部链接：[官网文档](https://example.com/outputs/quote-sheet.png)",
     ].join("\n");
 
@@ -293,7 +293,7 @@ describe("embedOutputImages Markdown splitting & HTML inline replacement", () =>
 
     // Host paths & file:// URIs must NEVER leak into href, title, or autolink text
     expect(replaced).not.toContain("file://");
-    expect(replaced).not.toContain("/home/chareice");
+    expect(replaced).not.toContain("/home/dev");
     expect(replaced).not.toContain("/api/embed/sessions/sess_1/outputs/");
     expect(replaced).toContain(">auto-chart.jpg</a>");
     expect(replaced).toContain('href="#embed-output"');
@@ -306,7 +306,7 @@ describe("embedOutputImages Markdown splitting & HTML inline replacement", () =>
 
     // Preformatted code blocks containing <a> tags are never mutated
     const withPre =
-      '<pre><code><a href="file:///home/chareice/outputs/quote-sheet.png">raw</a></code></pre>';
+      '<pre><code><a href="file:///home/dev/outputs/quote-sheet.png">raw</a></code></pre>';
     expect(replaceEmbedOutputLinksInHtml(withPre, matcher)).toBe(withPre);
   });
 });

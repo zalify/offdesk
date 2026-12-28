@@ -775,7 +775,7 @@ describe("IM data hygiene (raw CLI/path titles & real latest message previews)",
       }),
       makeAgent("bot-3", "外贸助理", {
         terminalId: "t-real",
-        role: "专职伽顺服饰与 YogaSew 外贸跟单",
+        role: "专职品牌客服与订单跟单",
       }),
     ];
 
@@ -939,7 +939,7 @@ describe("IM data hygiene (raw CLI/path titles & real latest message previews)",
     const agents: PrecisionAgentMember[] = [
       makeAgent("b-asst", "webmux 开发", {
         terminalId: "t-asst",
-        role: "专职伽顺服饰与 YogaSew...",
+        role: "专职品牌客服与订单跟单...",
         lastText: "已完成 Feishu 壳体数据清洗并跑通测试",
         lastRole: "assistant",
         lastAt: 9_000,
@@ -947,7 +947,7 @@ describe("IM data hygiene (raw CLI/path titles & real latest message previews)",
       }),
       makeAgent("b-user", "外贸助理", {
         terminalId: "t-user",
-        role: "专职伽顺服饰与 YogaSew...",
+        role: "专职品牌客服与订单跟单...",
         lastText: "催一下 JJ 的尾款什么时候打",
         lastRole: "user",
         lastAt: 10_000,
@@ -1008,7 +1008,7 @@ describe("IM data hygiene (raw CLI/path titles & real latest message previews)",
 
     const asstRow = rows.find((r) => r.id === "t-asst")!;
     expect(asstRow.preview).toBe("已完成 Feishu 壳体数据清洗并跑通测试");
-    expect(asstRow.preview).not.toContain("专职伽顺服饰");
+    expect(asstRow.preview).not.toContain("专职品牌客服");
     expect(asstRow.lastActivityMs).toBe(9_000);
 
     const userRow = rows.find((r) => r.id === "t-user")!;

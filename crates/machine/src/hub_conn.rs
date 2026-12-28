@@ -3853,8 +3853,8 @@ mod tests {
     #[test]
     fn hub_ws_url_to_http_base_handles_ws_http_queries_and_prefixes() {
         assert_eq!(
-            hub_ws_url_to_http_base("wss://webmux.nas.chareice.site/ws/machine").as_deref(),
-            Some("https://webmux.nas.chareice.site")
+            hub_ws_url_to_http_base("wss://hub.example.com/ws/machine").as_deref(),
+            Some("https://hub.example.com")
         );
         assert_eq!(
             hub_ws_url_to_http_base("ws://127.0.0.1:4317/ws/machine?foo=bar").as_deref(),
@@ -3865,8 +3865,8 @@ mod tests {
             Some("http://127.0.0.1:4317")
         );
         assert_eq!(
-            hub_ws_url_to_http_base("https://webmux.nas.chareice.site/ws/machine/").as_deref(),
-            Some("https://webmux.nas.chareice.site")
+            hub_ws_url_to_http_base("https://hub.example.com/ws/machine/").as_deref(),
+            Some("https://hub.example.com")
         );
         assert_eq!(
             hub_ws_url_to_http_base("http://127.0.0.1:4317/").as_deref(),
@@ -3896,11 +3896,11 @@ mod tests {
         inject_sandbox_api_url(
             &mut env,
             true,
-            "wss://webmux.nas.chareice.site/ws/machine?v=1",
+            "wss://hub.example.com/ws/machine?v=1",
         );
         assert_eq!(
             env.get("OFFDESK_SANDBOX_API_URL").map(String::as_str),
-            Some("https://webmux.nas.chareice.site")
+            Some("https://hub.example.com")
         );
         // Must NEVER add any host/machine/node auth token
         assert_eq!(env.len(), 1);
