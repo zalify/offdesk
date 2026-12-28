@@ -1254,8 +1254,8 @@ function Chip({
         "rounded-lg text-sub",
         touch ? "h-9 px-3 @max-[380px]:px-2.5" : "h-7 px-2.5",
         on
-          ? "bg-foreground text-background"
-          : "text-muted-foreground hover:bg-frame hover:text-foreground",
+          ? "border border-foreground bg-foreground text-background"
+          : "border border-transparent text-muted-foreground hover:bg-frame hover:text-foreground",
         onOpenActions && "select-none [-webkit-touch-callout:none]",
       )}
     >
