@@ -269,7 +269,7 @@ export function PrecisionMessageList({
         <Badge
           variant="warning"
           size="sm"
-          data-testid={`message-row-review-${row.id}`}
+          data-testid={`clone-review-badge-${row.id}`}
           className="shrink-0"
         >
           {isZh ? "待确认" : "Review"}
@@ -278,7 +278,7 @@ export function PrecisionMessageList({
         <Badge
           variant="secondary"
           size="sm"
-          data-testid={`message-row-branch-${row.id}`}
+          data-testid={`clone-branch-badge-${row.id}`}
           className="shrink-0"
         >
           {isZh ? "↳ 支线" : "↳ Branch"}
@@ -647,7 +647,7 @@ function BotClonePill({
           <span
             role="button"
             tabIndex={0}
-            data-testid={`message-row-clones-${agent.id}`}
+            data-testid={`bot-clones-pill-${agent.id}`}
             aria-label={title}
             title={title}
             onClick={(e) => e.stopPropagation()}

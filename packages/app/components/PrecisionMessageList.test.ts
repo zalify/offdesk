@@ -373,16 +373,16 @@ describe("PrecisionMessageList", () => {
     });
 
     // Main Bot row gets a clickable `2 分身` pill (and Bot without clones gets none)
-    at(html, "message-row-clones-bot-alpha");
+    at(html, "bot-clones-pill-bot-alpha");
     expect(html).toContain("2 分身");
-    expect(html).not.toContain('data-testid="message-row-clones-bot-gamma"');
+    expect(html).not.toContain('data-testid="bot-clones-pill-bot-gamma"');
 
     // Clones stay first-class rows in the flat list with clear branch / review badges
     at(html, "message-row-term-alpha-branch");
-    at(html, "message-row-branch-term-alpha-branch");
+    at(html, "clone-branch-badge-term-alpha-branch");
     expect(html).toContain("↳ 支线");
     at(html, "message-row-term-alpha-review");
-    at(html, "message-row-review-term-alpha-review");
+    at(html, "clone-review-badge-term-alpha-review");
     expect(html).toContain("待确认");
   });
 });
