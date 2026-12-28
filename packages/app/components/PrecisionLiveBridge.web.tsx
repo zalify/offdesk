@@ -65,11 +65,11 @@ import {
   registerSideChat,
   removeSideChat,
   setSideChatState,
-  startAgentRun,
   switchBotModel,
   switchBotRuntime,
   switchBotRuntimeMode,
   switchTerminalRuntime,
+  upgradeTerminalToStructured,
   reloadTerminal,
   listWorkItems,
   type RestartBotOptions,
@@ -2198,17 +2198,16 @@ export function PrecisionLiveBridge({
     const role = isZh
       ? "负责分析任务截图、梳理需求与生成结构化任务描述的本机 PM 智能体"
       : "Local PM agent for analyzing task screenshots and drafting structured task specs";
-    const started = await startAgentRun({
-      machine_id: targetMachine.id,
-      agent: "claude",
+    const session = await createBotSession(targetMachine.id, {
+      agent_kind: "claude",
       cwd,
-      label: name,
+      title: name,
+      auto_run: true,
       device_id: deviceId,
       bot: true,
-      permission_mode: "auto",
     });
     const createdBot = await adoptTerminalBot({
-      terminal_id: started.terminal.id,
+      terminal_id: session.id,
       name,
       role,
     });
@@ -3711,46 +3710,35 @@ export function PrecisionLiveBridge({
           // Best-effort control lease
         }
         const cwd = thread.cwd || recentCwds[0] || "~";
-        const started = await startAgentRun({
-          machine_id: targetMachineId,
-          agent: options.agent,
+        const session = await createBotSession(targetMachineId, {
+          agent_kind: options.agent,
           cwd,
-          label: nextTitle,
-          prompt: handoff.prompt,
+          title: nextTitle,
+          auto_run: true,
           device_id: deviceId,
-          permission_mode: "auto",
         });
-        const term = started.terminal;
-        const run = started.run;
         const switchRecord =
-          taskRefStore.getBySessionId(term.id) ??
+          taskRefStore.getBySessionId(session.id) ??
           taskRefStore.allocate({
-            sessionId: term.id,
+            sessionId: session.id,
             title: nextTitle,
-            cwd: term.cwd || cwd,
-            machineId: term.machine_id || targetMachineId,
+            cwd: session.cwd || cwd,
+            machineId: session.machine_id || targetMachineId,
             agentKind: options.agent,
             status: "in-progress",
           });
         protectSessionRecord(switchRecord);
-        setHubSnapshot((prev) =>
-          prev
-            ? {
-                ...prev,
-                terminals: [
-                  term,
-                  ...(prev.terminals ?? []).filter((t) => t.id !== term.id),
-                ],
-                agent_runs: [
-                  run,
-                  ...(prev.agent_runs ?? []).filter((r) => r.id !== run.id),
-                ],
-              }
-            : prev,
-        );
-        seedOptimisticTurn(term.id, handoff.prompt);
-        setActiveThreadId(term.id);
-        forkChildId = term.id;
+        patchLocalAgentSessions((prevSessions) => [
+          session,
+          ...prevSessions.filter((s) => s.id !== session.id),
+        ]);
+        seedOptimisticTurn(session.id, handoff.prompt);
+        void promptBotSession(targetMachineId, session.id, {
+          text: handoff.prompt,
+          device_id: deviceId,
+        }).catch(() => {});
+        setActiveThreadId(session.id);
+        forkChildId = session.id;
       }
 
       // Nest the continuation under the conversation it came from (Hub settings,
@@ -4398,6 +4386,85 @@ export function PrecisionLiveBridge({
     }
   }, [hubSnapshot?.terminals, quickTerminal.terminalId]);
 
+  const handleUpgradeTerminalToStructured = useCallback(
+    async (
+      record: LocalAgentTaskRecord,
+      opts: { carryContext: boolean; force?: boolean },
+    ) => {
+      const machineId =
+        record.machineId || primaryMachine?.id || hubChat.hubStatus.machineId;
+      if (!machineId) {
+        throw new Error(isZh ? "未找到可用机器" : "No available machine");
+      }
+      const res = await upgradeTerminalToStructured(machineId, record.id, {
+        carry_context: opts.carryContext,
+        force: opts.force,
+      });
+      const nextSession = res.session;
+      const upgradedRecord =
+        taskRefStore.getBySessionId(nextSession.id) ??
+        taskRefStore.allocate({
+          sessionId: nextSession.id,
+          title: nextSession.title || record.title,
+          cwd: nextSession.cwd || record.cwd,
+          machineId: nextSession.machine_id || machineId,
+          agentKind: nextSession.agent_kind || record.agentKind,
+          status: "in-progress",
+        });
+      protectSessionRecord(upgradedRecord);
+      setHubSnapshot((prev) =>
+        prev
+          ? {
+              ...prev,
+              terminals: (prev.terminals ?? []).filter(
+                (t) => t.id !== record.id,
+              ),
+              agent_sessions: [
+                nextSession,
+                ...(prev.agent_sessions ?? []).filter(
+                  (s) => s.id !== nextSession.id,
+                ),
+              ],
+            }
+          : prev,
+      );
+      const existingFork = threadForkLinks.get(record.id);
+      if (existingFork && nextSession.id !== record.id) {
+        void saveThreadForkLink(nextSession.id, {
+          ...existingFork,
+          at: existingFork.at || Date.now(),
+        }).catch(() => {});
+        void removeThreadForkLink(record.id).catch(() => {});
+      }
+      setActiveThreadId(nextSession.id);
+      void syncFromRealHub();
+      showNotice(
+        res.resumed_session_ref
+          ? isZh
+            ? "已升级为 Native Structured（无 PTY），并恢复原会话上下文"
+            : "Upgraded to Native Structured (No PTY) with resumed history"
+          : res.carried_messages > 0
+            ? isZh
+              ? `已升级为 Native Structured（带入 ${res.carried_messages} 条上下文）`
+              : `Upgraded to Native Structured (${res.carried_messages} context turns carried)`
+            : isZh
+              ? "已升级为 Native Structured（无 PTY）"
+              : "Upgraded to Native Structured (No PTY)",
+      );
+    },
+    [
+      hubChat.hubStatus.machineId,
+      isZh,
+      primaryMachine?.id,
+      protectSessionRecord,
+      setActiveThreadId,
+      setHubSnapshot,
+      syncFromRealHub,
+      taskRefStore,
+      threadForkLinks,
+    ],
+  );
+
   const handleOpenSessionTerminal = useCallback(
     async (record: LocalAgentTaskRecord) => {
       if (openingTerminalSessionId === record.id) return;
@@ -4821,6 +4888,18 @@ export function PrecisionLiveBridge({
             }
             onHandoffThread={setHandoffTargetThread}
             onSwitchThreadRuntime={setSwitchRuntimeThread}
+            onUpgradeToStructured={
+              activeThread &&
+              !isStructuredActiveThread &&
+              threadHasTerminal(activeThread) &&
+              !terminalThreadIds.has(activeThread.id) &&
+              (activeThread.agentKind === "claude" ||
+                activeThread.agentKind === "codex" ||
+                activeThread.agentKind === "antigravity" ||
+                Boolean(activeAgent))
+                ? handleUpgradeTerminalToStructured
+                : undefined
+            }
             onReloadThread={handleReloadThread}
             reloadAvailabilityFor={reloadAvailabilityFor}
             browserCount={effectiveChatBrowsers.length}

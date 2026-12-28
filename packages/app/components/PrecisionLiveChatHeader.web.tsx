@@ -33,6 +33,7 @@ import {
 } from "./PrecisionDeleteChatDialog.web";
 import {
   Button,
+  Checkbox,
   DetailBar,
   DetailBarAction,
   DetailBarMenu,
@@ -71,6 +72,11 @@ export interface PrecisionLiveChatHeaderProps {
   onHandoffThread?: (record: LocalAgentTaskRecord) => void;
   /** Opens the temporary conversation-scoped runtime switcher (without changing Agent default). */
   onSwitchThreadRuntime?: (record: LocalAgentTaskRecord) => void;
+  /** Upgrade a legacy PTY AI conversation (Bot clone, side chat, or standalone) to Native Structured mode. */
+  onUpgradeToStructured?: (
+    record: LocalAgentTaskRecord,
+    opts: { carryContext: boolean; force?: boolean },
+  ) => Promise<void> | void;
   /** 重载对话: restart the agent on the same session so its MCP servers load again (OFF-197). */
   onReloadThread?: (record: LocalAgentTaskRecord) => void;
   /** Whether 重载对话 shows for a conversation, and why it's disabled. */
@@ -235,6 +241,158 @@ export function OpenSessionTerminalDialog({
   );
 }
 
+export interface UpgradeToStructuredDialogProps {
+  target: LocalAgentTaskRecord | null;
+  isZh: boolean;
+  onClose: () => void;
+  onConfirm: (
+    record: LocalAgentTaskRecord,
+    opts: { carryContext: boolean; force?: boolean },
+  ) => Promise<void> | void;
+}
+
+/**
+ * Confirmation dialog for upgrading a legacy PTY AI conversation (Bot clone, side chat,
+ * or standalone PTY chat) into Native Structured mode (No PTY) while preserving history.
+ */
+export function UpgradeToStructuredDialog({
+  target,
+  isZh,
+  onClose,
+  onConfirm,
+}: UpgradeToStructuredDialogProps) {
+  const [carryContext, setCarryContext] = useState(true);
+  const [submitting, setSubmitting] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [busyConflict, setBusyConflict] = useState(false);
+
+  const handleClose = () => {
+    if (submitting) return;
+    setError(null);
+    setBusyConflict(false);
+    setCarryContext(true);
+    onClose();
+  };
+
+  const runUpgrade = async (force: boolean) => {
+    if (!target || submitting) return;
+    setSubmitting(true);
+    setError(null);
+    try {
+      await onConfirm(target, { carryContext, force });
+      setBusyConflict(false);
+      setCarryContext(true);
+      onClose();
+    } catch (err) {
+      const msg =
+        err instanceof Error
+          ? err.message
+          : isZh
+            ? "升级失败，请稍后重试"
+            : "Upgrade failed; please retry";
+      setError(msg);
+      setBusyConflict(
+        /busy|conflict|409|force/i.test(msg),
+      );
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  return (
+    <Dialog
+      open={Boolean(target)}
+      onOpenChange={(open) => {
+        if (!open) handleClose();
+      }}
+      data-testid="upgrade-to-structured-dialog"
+      maxWidth="sm"
+    >
+      <DialogHeader>
+        <DialogTitle>
+          {isZh ? "升级为 Structured（无 PTY）？" : "Upgrade to Native Structured?"}
+        </DialogTitle>
+        <DialogDescription>
+          {isZh
+            ? "将关闭当前旧 PTY 终端并在原生 Structured 模式中恢复本对话（保留历史上下文、分身归属和支线关系），支持原生插队、断线自愈和更干净的事件流。"
+            : "This closes the legacy PTY terminal and resumes this conversation natively in Structured mode (preserving history, clone tab, and side-chat nesting) with native steer and cleaner event streaming."}
+        </DialogDescription>
+      </DialogHeader>
+      <DialogBody className="flex flex-col gap-3">
+        <label className="flex cursor-pointer items-center gap-2 text-xs text-foreground">
+          <Checkbox
+            checked={carryContext}
+            onCheckedChange={(checked) => setCarryContext(Boolean(checked))}
+            disabled={submitting}
+            data-testid="upgrade-to-structured-carry-context"
+          />
+          <span>
+            {isZh
+              ? "保留并自动恢复当前对话上下文"
+              : "Preserve and resume conversation context"}
+          </span>
+        </label>
+        {error ? (
+          <p
+            role="alert"
+            data-testid="upgrade-to-structured-error"
+            className="m-0 text-xs text-destructive"
+          >
+            {error}
+          </p>
+        ) : null}
+      </DialogBody>
+      <DialogFooter>
+        <Button
+          variant="outline"
+          size="sm"
+          disabled={submitting}
+          data-testid="upgrade-to-structured-cancel"
+          onClick={handleClose}
+        >
+          {isZh ? "取消" : "Cancel"}
+        </Button>
+        {busyConflict ? (
+          <Button
+            variant="destructive"
+            size="sm"
+            disabled={submitting}
+            data-testid="upgrade-to-structured-force-confirm"
+            onClick={() => void runUpgrade(true)}
+          >
+            {submitting
+              ? isZh
+                ? "正在强制升级…"
+                : "Upgrading…"
+              : isZh
+                ? "强制立即升级"
+                : "Force upgrade"}
+          </Button>
+        ) : (
+          <Button
+            variant="primary"
+            size="sm"
+            disabled={submitting || !target}
+            data-testid="upgrade-to-structured-confirm"
+            onClick={() => void runUpgrade(false)}
+          >
+            <Sparkles size={13} />
+            <span>
+              {submitting
+                ? isZh
+                  ? "正在升级…"
+                  : "Upgrading…"
+                : isZh
+                  ? "升级为 Structured"
+                  : "Upgrade now"}
+            </span>
+          </Button>
+        )}
+      </DialogFooter>
+    </Dialog>
+  );
+}
+
 /**
  * The chat's one header row, on every end: its title, which opens everything about
  * the conversation, and on the right only what is used all the time. The rest is in ⋯.
@@ -253,6 +411,7 @@ export function PrecisionLiveChatHeader({
   onAdoptThread,
   onHandoffThread,
   onSwitchThreadRuntime,
+  onUpgradeToStructured,
   onReloadThread,
   reloadAvailabilityFor,
   onBranchThread,
@@ -280,6 +439,8 @@ export function PrecisionLiveChatHeader({
   const phone = Boolean(place.onBack);
   const [deleting, setDeleting] = useState<DeleteChatTarget | null>(null);
   const [confirmOpenTerminal, setConfirmOpenTerminal] =
+    useState<LocalAgentTaskRecord | null>(null);
+  const [confirmUpgradeStructured, setConfirmUpgradeStructured] =
     useState<LocalAgentTaskRecord | null>(null);
 
   const canAdopt = !activeAgent && Boolean(onAdoptThread);
@@ -465,6 +626,11 @@ export function PrecisionLiveChatHeader({
                     thread={activeThread}
                     isZh={isZh}
                     onSwitchThreadRuntime={onSwitchThreadRuntime}
+                    onUpgradeToStructured={
+                      onUpgradeToStructured
+                        ? (record) => setConfirmUpgradeStructured(record)
+                        : undefined
+                    }
                     onReloadThread={onReloadThread}
                     reloadAvailabilityFor={reloadAvailabilityFor}
                     onBranchThread={onBranchThread}
@@ -554,6 +720,12 @@ export function PrecisionLiveChatHeader({
           setConfirmOpenTerminal(null);
           void onOpenSessionTerminal?.(record);
         }}
+      />
+      <UpgradeToStructuredDialog
+        target={confirmUpgradeStructured}
+        isZh={isZh}
+        onClose={() => setConfirmUpgradeStructured(null)}
+        onConfirm={(record, opts) => onUpgradeToStructured?.(record, opts)}
       />
     </>
   );

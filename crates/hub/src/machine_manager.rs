@@ -20,7 +20,9 @@ pub use bot_hibernation::{
     BotRuntimeInfo, HibernateError, RestartBotRequest, SwitchBotModelRequest,
     SwitchRuntimeError, SwitchRuntimeRequest, SwitchTerminalRuntimeRequest, WakeError,
 };
-pub use structured_bots::{StructuredModeError, SwitchRuntimeModeRequest};
+pub use structured_bots::{
+    StructuredModeError, SwitchRuntimeModeRequest, UpgradeTerminalToStructuredRequest,
+};
 pub(crate) use structured_bots::{
     build_structured_session_env_vars, build_structured_session_system_prompt,
     is_structured_session_inactive,

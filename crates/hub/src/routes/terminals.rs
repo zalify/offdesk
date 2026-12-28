@@ -1775,6 +1775,82 @@ async fn switch_terminal_runtime(
     }
 }
 
+#[derive(Deserialize)]
+struct UpgradeTerminalToStructuredBody {
+    #[serde(default = "default_true")]
+    carry_context: bool,
+    #[serde(default)]
+    force: bool,
+}
+
+#[derive(Serialize)]
+struct UpgradeTerminalToStructuredResponse {
+    session: offdesk_protocol::AgentSessionInfo,
+    old_terminal_id: String,
+    carried_messages: usize,
+    resumed_session_ref: Option<String>,
+}
+
+/// Owner-triggered one-click upgrade of ANY legacy PTY AI conversation (Bot clone,
+/// side chat, standalone PTY chat, or Bot primary terminal) to Native Structured mode.
+async fn upgrade_terminal_to_structured(
+    Path((machine_id, terminal_id)): Path<(String, String)>,
+    State(state): State<AppState>,
+    auth_user: AuthUser,
+    headers: axum::http::HeaderMap,
+    Json(body): Json<UpgradeTerminalToStructuredBody>,
+) -> impl IntoResponse {
+    if let Err((status, msg)) = super::dispatcher::require_owner(
+        &state,
+        &auth_user,
+        &headers,
+        "仅限用户本人升级对话运行模式",
+    ) {
+        return (status, msg).into_response();
+    }
+    match state
+        .manager
+        .upgrade_terminal_to_structured(
+            &auth_user.user_id,
+            &machine_id,
+            &terminal_id,
+            crate::machine_manager::UpgradeTerminalToStructuredRequest {
+                carry_context: body.carry_context,
+                force: body.force,
+            },
+            None,
+        )
+        .await
+    {
+        Ok(outcome) => {
+            crate::db::hot_cache::invalidate_terminal_bots(&state, &auth_user.user_id);
+            Json(UpgradeTerminalToStructuredResponse {
+                session: outcome.session,
+                old_terminal_id: outcome.old_terminal_id,
+                carried_messages: outcome.carried_messages,
+                resumed_session_ref: outcome.resumed_session_ref,
+            })
+            .into_response()
+        }
+        Err(crate::machine_manager::StructuredModeError::NotFound(m)) => {
+            (StatusCode::NOT_FOUND, Json(serde_json::json!({ "error": m }))).into_response()
+        }
+        Err(crate::machine_manager::StructuredModeError::BadRequest(m)) => (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": m })),
+        )
+            .into_response(),
+        Err(crate::machine_manager::StructuredModeError::Conflict(m)) => {
+            (StatusCode::CONFLICT, Json(serde_json::json!({ "error": m }))).into_response()
+        }
+        Err(crate::machine_manager::StructuredModeError::Internal(m)) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": m })),
+        )
+            .into_response(),
+    }
+}
+
 #[derive(Serialize)]
 struct ReloadTerminalResponse {
     terminal_id: String,
@@ -1860,6 +1936,10 @@ pub fn router() -> Router<AppState> {
         .route(
             "/api/machines/{machine_id}/terminals/{terminal_id}/switch-runtime",
             post(switch_terminal_runtime),
+        )
+        .route(
+            "/api/machines/{machine_id}/terminals/{terminal_id}/upgrade-structured",
+            post(upgrade_terminal_to_structured),
         )
         .route(
             "/api/machines/{machine_id}/terminals/{terminal_id}/reload",

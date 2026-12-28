@@ -50,6 +50,20 @@ pub struct SwitchRuntimeModeOutcome {
     pub resumed_session_ref: Option<String>,
 }
 
+#[derive(Debug, Clone)]
+pub struct UpgradeTerminalToStructuredRequest {
+    pub carry_context: bool,
+    pub force: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct UpgradeTerminalToStructuredOutcome {
+    pub session: offdesk_protocol::AgentSessionInfo,
+    pub old_terminal_id: String,
+    pub carried_messages: usize,
+    pub resumed_session_ref: Option<String>,
+}
+
 /// Session statuses indicating the underlying structured driver process is no longer live
 /// on the node (idle release, exit, node disconnect, or runtime error) and should be
 /// transparently auto-resumed on the next prompt or delivery.
@@ -1953,6 +1967,548 @@ impl MachineManager {
         })
     }
 
+    /// Upgrade ANY legacy PTY AI conversation (a Bot's clone in `terminal_bot_sessions`,
+    /// a `side_chats` branch, a standalone Claude/Codex/Antigravity PTY, or a Bot's
+    /// primary terminal) into a Native Structured `agent_sessions` row without PTY.
+    /// Preserves native CLI session resume (`acp_session_id`) or carries recent turns,
+    /// rewires `terminal_bot_sessions` and `side_chats` atomically, and destroys the
+    /// legacy PTY so no ghost terminal remains.
+    pub async fn upgrade_terminal_to_structured(
+        &self,
+        user_id: &str,
+        machine_id: &str,
+        terminal_id: &str,
+        req: UpgradeTerminalToStructuredRequest,
+        vault_key_override: Option<[u8; 32]>,
+    ) -> Result<UpgradeTerminalToStructuredOutcome, StructuredModeError> {
+        if !self.user_can_access_machine(user_id, machine_id).await {
+            return Err(StructuredModeError::NotFound("Machine not found".into()));
+        }
+
+        // 1. Idempotent if `terminal_id` is already a structured `agent_sessions` row.
+        let existing_structured = {
+            let conn = self
+                .db
+                .get()
+                .map_err(|e| StructuredModeError::Internal(e.to_string()))?;
+            agent_sessions::find_session(&conn, terminal_id)
+                .map_err(|e| StructuredModeError::Internal(e.to_string()))?
+                .filter(|s| s.user_id == user_id && s.machine_id == machine_id)
+        };
+        if let Some(existing) = existing_structured {
+            let live = self
+                .ensure_structured_session_running(user_id, &existing.id, vault_key_override)
+                .await?;
+            let resumed = live.acp_session_id.clone();
+            return Ok(UpgradeTerminalToStructuredOutcome {
+                session: row_to_info(&live),
+                old_terminal_id: terminal_id.to_string(),
+                carried_messages: 0,
+                resumed_session_ref: resumed,
+            });
+        }
+
+        // 2. Inspect owning Bot, `terminal_sessions` row, and latest `agent_runs`.
+        let (term_session, latest_run, bot_owner) = {
+            let conn = self
+                .db
+                .get()
+                .map_err(|e| StructuredModeError::Internal(e.to_string()))?;
+            let ts = terminal_sessions::find_by_id(&conn, terminal_id)
+                .map_err(|e| StructuredModeError::Internal(e.to_string()))?;
+            let run = agent_runs::latest_for_terminal(&conn, terminal_id)
+                .ok()
+                .flatten();
+            let bot = terminal_bots::find_active_bot_by_terminal(&conn, terminal_id)
+                .ok()
+                .flatten()
+                .filter(|b| b.user_id == user_id);
+            (ts, run, bot)
+        };
+
+        // 3. If this terminal is a Bot's primary terminal, delegate to `switch_bot_runtime_mode`.
+        if let Some(ref bot) = bot_owner {
+            if bot.terminal_id == terminal_id {
+                let outcome = self
+                    .switch_bot_runtime_mode(
+                        user_id,
+                        &bot.id,
+                        SwitchRuntimeModeRequest {
+                            mode: "structured".to_string(),
+                            carry_context: req.carry_context,
+                            force: req.force,
+                            wake: Some(true),
+                        },
+                        vault_key_override,
+                    )
+                    .await?;
+                let sid = outcome.structured_session_id.ok_or_else(|| {
+                    StructuredModeError::Internal(
+                        "switch_bot_runtime_mode returned no structured_session_id".into(),
+                    )
+                })?;
+                let session = {
+                    let conn = self
+                        .db
+                        .get()
+                        .map_err(|e| StructuredModeError::Internal(e.to_string()))?;
+                    agent_sessions::find_session(&conn, &sid)
+                        .map_err(|e| StructuredModeError::Internal(e.to_string()))?
+                        .map(|r| row_to_info(&r))
+                        .ok_or_else(|| {
+                            StructuredModeError::Internal(
+                                "structured session missing after mode switch".into(),
+                            )
+                        })?
+                };
+                return Ok(UpgradeTerminalToStructuredOutcome {
+                    session,
+                    old_terminal_id: terminal_id.to_string(),
+                    carried_messages: 0,
+                    resumed_session_ref: outcome.resumed_session_ref,
+                });
+            }
+        }
+
+        // 4. Verify machine online & terminal exists.
+        let (online, supports_hibernate, live_term, machine_home) = {
+            let machines = self.machines.lock().await;
+            match machines.get(machine_id) {
+                None => (false, false, None, None),
+                Some(conn) => (
+                    true,
+                    conn.capabilities
+                        .iter()
+                        .any(|c| c == TERMINAL_HIBERNATE_CAPABILITY),
+                    conn.terminals.get(terminal_id).cloned(),
+                    (!conn.info.home_dir.trim().is_empty()).then(|| conn.info.home_dir.clone()),
+                ),
+            }
+        };
+        if !online {
+            return Err(StructuredModeError::Conflict(
+                "Target machine is offline".into(),
+            ));
+        }
+        if live_term.is_none() && term_session.is_none() {
+            return Err(StructuredModeError::NotFound("Terminal not found".into()));
+        }
+        if let Some(ref ts) = term_session {
+            if ts.machine_id != machine_id {
+                return Err(StructuredModeError::NotFound("Terminal not found".into()));
+            }
+        }
+
+        // 5. Busy guard when `!req.force`.
+        if !req.force {
+            let busy = latest_run.as_ref().is_some_and(|r| {
+                r.ended_at.is_none()
+                    && matches!(r.status, AgentRunStatus::Working | AgentRunStatus::Waiting)
+            });
+            if busy {
+                return Err(StructuredModeError::Conflict(
+                    "Conversation is currently busy; wait until idle or pass force: true".into(),
+                ));
+            }
+        }
+
+        // 6. Infer AI engine (Claude / Codex / Antigravity); reject plain shells.
+        let inferred_engine = latest_run
+            .as_ref()
+            .filter(|r| r.ended_at.is_none() && r.agent != RunAgent::Other)
+            .map(|r| r.agent.as_str().to_string())
+            .or_else(|| {
+                latest_run
+                    .as_ref()
+                    .filter(|r| r.agent != RunAgent::Other)
+                    .map(|r| r.agent.as_str().to_string())
+            })
+            .or_else(|| {
+                term_session
+                    .as_ref()
+                    .and_then(|ts| ts.resume_json.as_deref())
+                    .and_then(|raw| serde_json::from_str::<BotResumeSnapshot>(raw).ok())
+                    .and_then(|snap| snap.agent)
+                    .filter(|a| *a != RunAgent::Other)
+                    .map(|a| a.as_str().to_string())
+            })
+            .or_else(|| {
+                bot_owner
+                    .as_ref()
+                    .and_then(|b| b.engine.clone())
+                    .filter(|e| !e.trim().is_empty())
+            })
+            .or_else(|| {
+                let candidate = live_term
+                    .as_ref()
+                    .map(|t| t.title.as_str())
+                    .or_else(|| term_session.as_ref().map(|ts| ts.title.as_str()))
+                    .unwrap_or("")
+                    .to_ascii_lowercase();
+                if candidate.contains("claude") {
+                    Some("claude".to_string())
+                } else if candidate.contains("codex") {
+                    Some("codex".to_string())
+                } else if candidate.contains("antigravity") || candidate.contains("agy") {
+                    Some("antigravity".to_string())
+                } else {
+                    None
+                }
+            });
+        let agent_kind = engine_to_agent_kind(inferred_engine.as_deref())
+            .map_err(StructuredModeError::BadRequest)?;
+        let run_agent = agent_kind_to_run_agent(agent_kind).unwrap_or(RunAgent::Other);
+
+        // 7. Best-effort probe transcript BEFORE closing the PTY to capture live model &
+        //    fallback handoff messages if no native CLI session ref is recorded.
+        let is_live = live_term.is_some();
+        let (probed_model, fallback_handoff) = if is_live {
+            match tokio::time::timeout(
+                MODEL_PROBE_BUDGET,
+                self.terminal_transcript(user_id, machine_id, terminal_id, None, None, 40),
+            )
+            .await
+            {
+                Ok(Ok(conv)) if conv.found => {
+                    let model = conv.usage.and_then(|u| u.model);
+                    let handoff = if req.carry_context {
+                        super::bot_hibernation::format_runtime_handoff_context(
+                            &conv.messages,
+                            Some(run_agent),
+                            run_agent,
+                        )
+                    } else {
+                        None
+                    };
+                    (model, handoff)
+                }
+                _ => (None, None),
+            }
+        } else {
+            (None, None)
+        };
+
+        // 8. Gracefully hibernate (captures `agent_session_ref` + `resume_json`) or destroy old PTY.
+        if is_live {
+            if supports_hibernate && live_term.as_ref().is_some_and(|t| t.reachable) {
+                if let Err(err) = self.hibernate_raw_terminal(machine_id, terminal_id).await {
+                    if !req.force {
+                        return Err(match err {
+                            HibernateError::NotFound(m) => StructuredModeError::NotFound(m),
+                            HibernateError::Conflict(m) => StructuredModeError::Conflict(m),
+                            HibernateError::Internal(m) => StructuredModeError::Internal(m),
+                        });
+                    }
+                    tracing::warn!(
+                        terminal_id = %terminal_id,
+                        "hibernate_raw_terminal failed during forced PTY->structured upgrade: {:?}",
+                        err
+                    );
+                    let _ = self
+                        .send_to_machine(
+                            machine_id,
+                            HubToMachine::DestroyTerminal {
+                                terminal_id: terminal_id.to_string(),
+                            },
+                        )
+                        .await;
+                }
+            } else {
+                let _ = self
+                    .send_to_machine(
+                        machine_id,
+                        HubToMachine::DestroyTerminal {
+                            terminal_id: terminal_id.to_string(),
+                        },
+                    )
+                    .await;
+            }
+            // Remove from in-memory live terminal map so UI snapshot drops the old PTY right away.
+            let removed = {
+                let mut machines = self.machines.lock().await;
+                machines
+                    .get_mut(machine_id)
+                    .and_then(|conn| conn.terminals.remove(terminal_id))
+                    .is_some()
+            };
+            if removed {
+                self.send_event(
+                    Some(user_id.to_string()),
+                    BrowserEvent::TerminalDestroyed {
+                        machine_id: machine_id.to_string(),
+                        terminal_id: terminal_id.to_string(),
+                    },
+                );
+            }
+        }
+        self.end_terminal_runs_cleanly(Some(user_id.to_string()), terminal_id);
+        self.agents_here.lock().unwrap().remove(terminal_id);
+
+        let vault_key = self.effective_vault_key(vault_key_override);
+
+        // 9. Re-read fresh `terminal_sessions` row (populated by `TerminalHibernated`) and
+        //    create the new Native Structured `agent_sessions` row.
+        let new_sid = uuid::Uuid::new_v4().to_string();
+        let (cwd, model_id, resumed_session_ref, env_vars, system_prompt_extra) = {
+            let conn = self
+                .db
+                .get()
+                .map_err(|e| StructuredModeError::Internal(e.to_string()))?;
+            let fresh_ts = terminal_sessions::find_by_id(&conn, terminal_id)
+                .ok()
+                .flatten();
+            let parsed_snap = fresh_ts
+                .as_ref()
+                .and_then(|ts| ts.resume_json.as_deref())
+                .and_then(|raw| serde_json::from_str::<BotResumeSnapshot>(raw).ok());
+            let cwd = live_term
+                .as_ref()
+                .map(|t| t.cwd.clone())
+                .filter(|c| !c.trim().is_empty())
+                .or_else(|| {
+                    fresh_ts
+                        .as_ref()
+                        .map(|ts| ts.cwd.clone())
+                        .filter(|c| !c.trim().is_empty())
+                })
+                .or_else(|| {
+                    parsed_snap
+                        .as_ref()
+                        .map(|s| s.cwd.clone())
+                        .filter(|c| !c.trim().is_empty())
+                })
+                .or(machine_home)
+                .unwrap_or_else(|| "~".to_string());
+            let title = fresh_ts
+                .as_ref()
+                .and_then(|ts| ts.custom_title.as_deref())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .or_else(|| {
+                    live_term
+                        .as_ref()
+                        .map(|t| t.title.trim().to_string())
+                        .filter(|s| !s.is_empty())
+                })
+                .or_else(|| {
+                    fresh_ts
+                        .as_ref()
+                        .map(|ts| ts.title.trim().to_string())
+                        .filter(|s| !s.is_empty())
+                })
+                .or_else(|| bot_owner.as_ref().map(|b| b.name.clone()))
+                .unwrap_or_else(|| title_from_cwd(&cwd));
+            let workspace_group_id = fresh_ts
+                .as_ref()
+                .and_then(|ts| ts.workspace_group_id.clone());
+
+            // Never inherit `bot.agent_session_ref` (that belongs to the Bot's main chat);
+            // only resume the clone/terminal's own captured native session ref.
+            let captured_ref = fresh_ts
+                .as_ref()
+                .and_then(|ts| ts.agent_session_ref.as_deref())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .or_else(|| {
+                    parsed_snap
+                        .as_ref()
+                        .and_then(|snap| extract_session_ref_from_argv(&snap.argv, snap.agent))
+                });
+            let resumed_ref = if req.carry_context { captured_ref } else { None };
+            let model_id = probed_model.or_else(|| {
+                parsed_snap
+                    .as_ref()
+                    .and_then(|snap| extract_model_from_argv(&snap.argv))
+            });
+
+            agent_sessions::insert_session(
+                &conn,
+                &new_sid,
+                user_id,
+                machine_id,
+                agent_kind,
+                &cwd,
+                &title,
+                AgentSessionStatus::Starting,
+                true,
+                workspace_group_id.as_deref(),
+                model_id.as_deref(),
+            )
+            .map_err(|e| StructuredModeError::Internal(e.to_string()))?;
+
+            if let Some(ref acp_ref) = resumed_ref {
+                agent_sessions::apply_update(
+                    &conn,
+                    &new_sid,
+                    None,
+                    None,
+                    Some(acp_ref),
+                    None,
+                    None,
+                )
+                .map_err(|e| StructuredModeError::Internal(e.to_string()))?;
+            }
+
+            if let Some(ref bot) = bot_owner {
+                let _ = bot_items::update_bot_profile(
+                    &conn,
+                    user_id,
+                    &new_sid,
+                    bot_items::BotProfilePatch {
+                        handle: None,
+                        space_id: bot.space_id.as_deref().map(Some),
+                        persistent: Some(true),
+                    },
+                );
+            }
+
+            let env_vars = build_structured_session_env_vars(
+                &conn,
+                user_id,
+                &cwd,
+                &new_sid,
+                vault_key,
+                Some(&new_sid),
+            );
+            let session_row = agent_sessions::find_session(&conn, &new_sid)
+                .map_err(|e| StructuredModeError::Internal(e.to_string()))?
+                .ok_or_else(|| {
+                    StructuredModeError::Internal("newly created agent_session missing".into())
+                })?;
+            let system_prompt_extra = build_structured_session_system_prompt(
+                &conn,
+                user_id,
+                &session_row,
+                bot_owner.as_ref(),
+            );
+            (cwd, model_id, resumed_ref, env_vars, system_prompt_extra)
+        };
+
+        // 10. Start the structured driver process on the machine.
+        {
+            let lock = self.structured_session_lock(&new_sid);
+            let _guard = lock.lock().await;
+            if let Err(err) = self
+                .send_to_machine(
+                    machine_id,
+                    HubToMachine::AgentSessionStart {
+                        session_id: new_sid.clone(),
+                        agent_kind,
+                        cwd,
+                        auto_run: true,
+                        resume_acp_session_id: resumed_session_ref.clone(),
+                        model_id,
+                        initial_seq: None,
+                        env_vars,
+                        system_prompt_extra,
+                        sandbox: None,
+                    },
+                )
+                .await
+            {
+                if let Ok(conn) = self.db.get() {
+                    let _ = agent_sessions::delete_session(&conn, &new_sid);
+                }
+                return Err(StructuredModeError::Conflict(err));
+            }
+        }
+
+        // 11. Rewire `terminal_bot_sessions` & `side_chats` to `new_sid` and mark old PTY destroyed.
+        let (session_info, rewired_bot_id, rewired_self_side, rewired_child_sides) = {
+            let conn = self
+                .db
+                .get()
+                .map_err(|e| StructuredModeError::Internal(e.to_string()))?;
+            let rewired_bot_id =
+                terminal_bots::rewire_session_terminal_id(&conn, terminal_id, &new_sid)
+                    .map_err(|e| StructuredModeError::Internal(e.to_string()))?;
+            let (self_side, child_sides) =
+                crate::db::side_chats::rewire_terminal_id(&conn, user_id, terminal_id, &new_sid)
+                    .map_err(|e| StructuredModeError::Internal(e.to_string()))?;
+            let _ = terminal_sessions::mark_destroyed(&conn, terminal_id);
+            let info = agent_sessions::find_session(&conn, &new_sid)
+                .map_err(|e| StructuredModeError::Internal(e.to_string()))?
+                .map(|r| row_to_info(&r))
+                .ok_or_else(|| {
+                    StructuredModeError::Internal("newly created agent_session missing".into())
+                })?;
+            (info, rewired_bot_id, self_side, child_sides)
+        };
+
+        self.publish_agent_session_created(user_id, session_info.clone());
+
+        if let Some(self_side) = rewired_self_side {
+            self.send_event(
+                Some(user_id.to_string()),
+                BrowserEvent::SideChatUpdated {
+                    terminal_id: terminal_id.to_string(),
+                    side_chat: None,
+                },
+            );
+            self.send_event(
+                Some(user_id.to_string()),
+                BrowserEvent::SideChatUpdated {
+                    terminal_id: new_sid.clone(),
+                    side_chat: Some(self_side),
+                },
+            );
+        }
+        for child in rewired_child_sides {
+            self.send_event(
+                Some(user_id.to_string()),
+                BrowserEvent::SideChatUpdated {
+                    terminal_id: child.terminal_id.clone(),
+                    side_chat: Some(child),
+                },
+            );
+        }
+        if let Some(bot_id) = rewired_bot_id {
+            self.send_event(
+                Some(user_id.to_string()),
+                BrowserEvent::TerminalBotsChanged {
+                    bot_id,
+                    action: "session_upgraded_structured".to_string(),
+                },
+            );
+        }
+
+        // 12. If no native session ref was available to resume, deliver fallback handoff turns.
+        let carried_messages = if resumed_session_ref.is_none() {
+            if let Some((handoff_text, count)) = fallback_handoff {
+                if self
+                    .send_to_machine(
+                        machine_id,
+                        HubToMachine::AgentSessionPrompt {
+                            session_id: new_sid.clone(),
+                            text: handoff_text.clone(),
+                            system_prompt_delta: None,
+                        },
+                    )
+                    .await
+                    .is_ok()
+                {
+                    self.persist_and_broadcast_user_message(user_id, &new_sid, &handoff_text);
+                    count
+                } else {
+                    0
+                }
+            } else {
+                0
+            }
+        } else {
+            0
+        };
+
+        Ok(UpgradeTerminalToStructuredOutcome {
+            session: session_info,
+            old_terminal_id: terminal_id.to_string(),
+            carried_messages,
+            resumed_session_ref,
+        })
+    }
+
     async fn switch_bot_to_pty(
         &self,
         user_id: &str,
@@ -3693,5 +4249,140 @@ mod tests {
             ts.agent_session_ref, None,
             "terminal_sessions.agent_session_ref must be cleared when carry_context=false"
         );
+    }
+
+    #[tokio::test]
+    async fn upgrade_terminal_to_structured_migrates_pty_bot_clone_and_rewires_side_chat() {
+        let pool = test_pool();
+        let manager = Arc::new(MachineManager::new(pool.clone()));
+        let (_conn_id, mut rx) = manager
+            .register_machine(
+                MachineInfo {
+                    id: "machine-1".into(),
+                    name: "devbox".into(),
+                    os: "linux".into(),
+                    home_dir: "/home/alice".into(),
+                    production: false,
+                },
+                Some("user-1".into()),
+            )
+            .await;
+
+        let bot_id = {
+            let conn = pool.get().unwrap();
+            terminal_sessions::insert(
+                &conn, "term-main", "machine-1", "Main Bot", "/work/repo", 120, 36,
+            )
+            .unwrap();
+            let bot = terminal_bots::adopt_terminal(
+                &conn,
+                "user-1",
+                &terminal_bots::AdoptRequest {
+                    terminal_id: "term-main",
+                    name: "Dev Bot",
+                    role: None,
+                    handle: Some("devbot"),
+                    space_id: None,
+                    is_manager: false,
+                },
+            )
+            .unwrap();
+            terminal_bots::set_structured_runtime(&conn, &bot.id, "antigravity", "sess-main", false)
+                .unwrap();
+
+            // Legacy PTY clone attached to the already-structured Bot + registered as a side chat.
+            terminal_sessions::insert(
+                &conn,
+                "term-clone-pty",
+                "machine-1",
+                "Feature Clone",
+                "/work/repo",
+                120,
+                36,
+            )
+            .unwrap();
+            conn.execute(
+                "UPDATE terminal_sessions
+                 SET agent_session_ref = 'agy-conv-clone-42',
+                     resume_json = ?1
+                 WHERE id = 'term-clone-pty'",
+                rusqlite::params![
+                    r#"{"agent":"antigravity","argv":["agy","--conversation","agy-conv-clone-42"],"cwd":"/work/repo","cols":120,"rows":36,"bot":true,"manager":false}"#,
+                ],
+            )
+            .unwrap();
+            terminal_bots::attach_session(&conn, "user-1", &bot.id, "term-clone-pty", Some("T-99"))
+                .unwrap();
+            crate::db::side_chats::register(&conn, "user-1", "term-clone-pty", "sess-main")
+                .unwrap();
+            bot.id
+        };
+
+        let outcome = manager
+            .upgrade_terminal_to_structured(
+                "user-1",
+                "machine-1",
+                "term-clone-pty",
+                UpgradeTerminalToStructuredRequest {
+                    carry_context: true,
+                    force: false,
+                },
+                None,
+            )
+            .await
+            .expect("upgrade PTY clone to structured succeeds");
+
+        assert_eq!(outcome.old_terminal_id, "term-clone-pty");
+        assert_eq!(
+            outcome.resumed_session_ref.as_deref(),
+            Some("agy-conv-clone-42")
+        );
+        assert_eq!(outcome.session.agent_kind, AgentKind::Antigravity);
+        assert_eq!(outcome.session.title, "Feature Clone");
+
+        match rx.recv().await {
+            Some(HubToMachine::AgentSessionStart {
+                session_id,
+                agent_kind,
+                resume_acp_session_id,
+                ..
+            }) => {
+                assert_eq!(session_id, outcome.session.id);
+                assert_eq!(agent_kind, AgentKind::Antigravity);
+                assert_eq!(
+                    resume_acp_session_id.as_deref(),
+                    Some("agy-conv-clone-42")
+                );
+            }
+            other => panic!("expected AgentSessionStart, got {other:?}"),
+        }
+
+        let conn = pool.get().unwrap();
+        // Old PTY marked destroyed so zero ghost remains
+        let old_ts = terminal_sessions::find_by_id(&conn, "term-clone-pty")
+            .unwrap()
+            .unwrap();
+        assert!(old_ts.destroyed_at.is_some());
+
+        // `terminal_bot_sessions` rewired to new structured session id with task_ref preserved
+        let rewired_task_ref: Option<String> = conn
+            .query_row(
+                "SELECT task_ref FROM terminal_bot_sessions WHERE bot_id = ?1 AND terminal_id = ?2",
+                rusqlite::params![bot_id, outcome.session.id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(rewired_task_ref.as_deref(), Some("T-99"));
+
+        // `side_chats` rewired to new structured session id
+        assert!(
+            crate::db::side_chats::find(&conn, "user-1", "term-clone-pty")
+                .unwrap()
+                .is_none()
+        );
+        let side = crate::db::side_chats::find(&conn, "user-1", &outcome.session.id)
+            .unwrap()
+            .expect("rewired side chat");
+        assert_eq!(side.parent_terminal_id, "sess-main");
     }
 }

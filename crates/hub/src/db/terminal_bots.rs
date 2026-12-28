@@ -717,22 +717,70 @@ pub fn adopt_terminal(
     }
     let name = clean_name(req.name)?;
     let role = clean_role(req.role.unwrap_or(""))?;
-    let (machine_id, destroyed, hibernated) = terminal_for_user(conn, user_id, terminal_id)?
-        .ok_or_else(|| BotError::NotFound("terminal not found".into()))?;
-    if destroyed {
-        return Err(BotError::Invalid("terminal is destroyed".into()));
-    }
-    if hibernated {
-        return Err(BotError::Conflict(
-            "terminal is hibernated; start or use a live terminal instead".into(),
-        ));
-    }
-    if find_bot_for_terminal(conn, user_id, terminal_id)?.is_some()
-        || terminal_has_active_bot(conn, terminal_id)?
-    {
-        return Err(BotError::Conflict("terminal is already a bot".into()));
-    }
-    let space_id = resolve_bot_space(conn, user_id, terminal_id, req.space_id)?;
+    let structured_sess = match terminal_for_user(conn, user_id, terminal_id)? {
+        Some((machine_id, destroyed, hibernated)) => {
+            if destroyed {
+                return Err(BotError::Invalid("terminal is destroyed".into()));
+            }
+            if hibernated {
+                return Err(BotError::Conflict(
+                    "terminal is hibernated; start or use a live terminal instead".into(),
+                ));
+            }
+            if find_bot_for_terminal(conn, user_id, terminal_id)?.is_some()
+                || terminal_has_active_bot(conn, terminal_id)?
+            {
+                return Err(BotError::Conflict("terminal is already a bot".into()));
+            }
+            Err(machine_id)
+        }
+        None => {
+            let sess = super::agent_sessions::find_session(conn, terminal_id)?
+                .filter(|s| s.user_id == user_id)
+                .ok_or_else(|| BotError::NotFound("terminal not found".into()))?;
+            if find_active_bot_by_structured_session(conn, &sess.id)?.is_some()
+                || find_active_bot_by_terminal(conn, &sess.id)?.is_some()
+            {
+                return Err(BotError::Conflict("terminal is already a bot".into()));
+            }
+            Ok(sess)
+        }
+    };
+
+    let (machine_id, structured_session_id, runtime_mode, engine, stored_terminal_id, default_space_id) =
+        match structured_sess {
+            Ok(sess) => {
+                let eng = (!sess.agent_kind.trim().is_empty()).then(|| sess.agent_kind.clone());
+                let space = sess.space_id.clone();
+                (
+                    sess.machine_id,
+                    Some(sess.id),
+                    "structured",
+                    eng,
+                    String::new(),
+                    space,
+                )
+            }
+            Err(mid) => {
+                let eng = agent_runs::latest_for_terminal(conn, terminal_id)?
+                    .map(|r| r.agent.as_str().to_string());
+                (mid, None, "pty", eng, terminal_id.to_string(), None)
+            }
+        };
+
+    let space_id = if structured_session_id.is_some() {
+        match req.space_id.map(str::trim).filter(|s| !s.is_empty()) {
+            Some(sid) => {
+                if super::spaces::get_space(conn, user_id, sid)?.is_none() {
+                    return Err(BotError::NotFound("space not found".into()));
+                }
+                Some(sid.to_string())
+            }
+            None => default_space_id,
+        }
+    } else {
+        resolve_bot_space(conn, user_id, terminal_id, req.space_id)?
+    };
     let handle = match req.handle.map(str::trim).filter(|h| !h.is_empty()) {
         Some(h) => {
             let h = normalize_explicit_handle(h)?;
@@ -743,8 +791,6 @@ pub fn adopt_terminal(
         }
         None => free_derived_handle(conn, user_id, &name)?,
     };
-    // Engine as last detected by the node; none until an agent has run in the terminal.
-    let engine = agent_runs::latest_for_terminal(conn, terminal_id)?.map(|r| r.agent.as_str().to_string());
     let id = uuid::Uuid::new_v4().to_string();
     let now = now_ms();
     let tx = conn.unchecked_transaction()?;
@@ -754,9 +800,23 @@ pub fn adopt_terminal(
     tx.execute(
         "INSERT INTO terminal_bots
             (id, user_id, space_id, terminal_id, machine_id, name, handle, role, engine,
-             created_at, updated_at, is_manager)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?10, ?11)",
-        params![id, user_id, space_id, terminal_id, machine_id, name, handle, role, engine, now, req.is_manager],
+             runtime_mode, structured_session_id, created_at, updated_at, is_manager)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?12, ?13)",
+        params![
+            id,
+            user_id,
+            space_id,
+            stored_terminal_id,
+            machine_id,
+            name,
+            handle,
+            role,
+            engine,
+            runtime_mode,
+            structured_session_id,
+            now,
+            req.is_manager
+        ],
     )
     .map_err(|e| match e {
         rusqlite::Error::SqliteFailure(f, _) if f.code == rusqlite::ErrorCode::ConstraintViolation => {
@@ -765,14 +825,31 @@ pub fn adopt_terminal(
         other => BotError::Db(other),
     })?;
     tx.commit()?;
-    // A Claude started for a Bot (agent run with `bot: true`) has the dossier through its
-    // own hooks: no typed notice for it.
-    if agent_runs::latest_is_hooked_claude_bot(conn, terminal_id)? {
+    if let Some(ref sid) = structured_session_id {
+        let _ = super::bot_items::update_bot_profile(
+            conn,
+            user_id,
+            sid,
+            super::bot_items::BotProfilePatch {
+                handle: Some(Some(handle.as_str())),
+                space_id: space_id.as_deref().map(Some),
+                persistent: Some(true),
+            },
+        );
+        conn.execute(
+            "UPDATE terminal_bots SET dossier_notices = 0 WHERE id = ?1",
+            params![id],
+        )?;
+    } else if agent_runs::latest_is_hooked_claude_bot(conn, terminal_id)? {
+        // A Claude started for a Bot (agent run with `bot: true`) has the dossier through its
+        // own hooks: no typed notice for it.
         conn.execute("UPDATE terminal_bots SET dossier_notices = 0 WHERE id = ?1", params![id])?;
     }
     let bot = get_bot(conn, user_id, &id)?.ok_or_else(|| BotError::NotFound("bot not found".into()))?;
     // Any other adopted terminal gets no hook injection: queue the one-line dossier notice.
-    super::bot_dossier::ensure_notice(conn, &bot)?;
+    if structured_session_id.is_none() {
+        super::bot_dossier::ensure_notice(conn, &bot)?;
+    }
     Ok(bot)
 }
 
@@ -1565,6 +1642,39 @@ pub fn attach_session(
         scope_key,
         scope_label,
     })
+}
+
+/// Rewire a secondary Bot session link (`terminal_bot_sessions.terminal_id`) from
+/// `old_terminal_id` to `new_terminal_id` when upgrading a legacy PTY clone to a Native
+/// Structured `agent_sessions` row, preserving `bot_id`, `task_ref`, `scope_key`,
+/// `binding_version`, and `created_at`. Returns the owning `bot_id` if a row was updated.
+pub fn rewire_session_terminal_id(
+    conn: &Connection,
+    old_terminal_id: &str,
+    new_terminal_id: &str,
+) -> rusqlite::Result<Option<String>> {
+    let old_tid = old_terminal_id.trim();
+    let new_tid = new_terminal_id.trim();
+    if old_tid.is_empty() || new_tid.is_empty() || old_tid == new_tid {
+        return Ok(None);
+    }
+    let bot_id: Option<String> = conn
+        .query_row(
+            "SELECT bot_id FROM terminal_bot_sessions WHERE terminal_id = ?1",
+            params![old_tid],
+            |r| r.get(0),
+        )
+        .optional()?;
+    let Some(bot_id) = bot_id else {
+        return Ok(None);
+    };
+    conn.execute(
+        "UPDATE terminal_bot_sessions
+         SET terminal_id = ?2
+         WHERE terminal_id = ?1",
+        params![old_tid, new_tid],
+    )?;
+    Ok(Some(bot_id))
 }
 
 /// Detach a session from `terminal_bot_sessions` AND decouple `terminal_bots.terminal_id`

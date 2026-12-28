@@ -268,4 +268,13 @@ describe("Clone-as-Entity actions in chat header", () => {
       expect(attrs).toMatch(/title="[^"]+"/);
     }
   });
+
+  it("offers one-click Upgrade to Native Structured in the chat menu for legacy PTY AI sessions", () => {
+    expect(MENU_SRC).toContain('data-testid="precision-chat-menu-upgrade-structured"');
+    expect(MENU_SRC).toContain("升级为 Structured（无 PTY）");
+    expect(SRC).toContain("UpgradeToStructuredDialog");
+    expect(SRC).toContain('data-testid="upgrade-to-structured-dialog"');
+    expect(SRC).toContain('data-testid="upgrade-to-structured-confirm"');
+    expect(SRC).toContain('data-testid="upgrade-to-structured-force-confirm"');
+  });
 });
