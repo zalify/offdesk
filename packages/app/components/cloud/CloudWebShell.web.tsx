@@ -203,6 +203,10 @@ export function CloudWebShell() {
   const [dialogTitle, setDialogTitle] = useState("");
   const [dialogBody, setDialogBody] = useState("");
   const [dialogBusy, setDialogBusy] = useState(false);
+  // Up here with the other hooks: below the early returns (signed out, no access yet) it
+  // ran only on some renders, and getting access crashed the page (React error 310).
+  /** Left with the way back: what was typed is there again the next time. */
+  const leftCreateKind = useRef<"task" | "doc" | null>(null);
 
   const initialAuthMode = useMemo<"sign-in" | "sign-up">(() => {
     if (typeof window !== "undefined" && window.location.pathname === "/sign-up") {
@@ -627,8 +631,6 @@ export function CloudWebShell() {
     if (!isWorkspaceRoute) navigate("/");
   };
 
-  /** Left with the way back: what was typed is there again the next time. */
-  const leftCreateKind = useRef<"task" | "doc" | null>(null);
   const openCreateDialog = (kind: "task" | "doc") => {
     if (leftCreateKind.current !== kind) {
       setDialogTitle("");
