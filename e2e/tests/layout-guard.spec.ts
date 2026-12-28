@@ -273,7 +273,6 @@ async function setupApiMocks(page: Page, extraDrafts: Record<string, unknown>[] 
         settings: {
           locale: "zh",
           "thread.fork.term-10": JSON.stringify({ parentId: "term-2", agent: "codex" }),
-          ...AVATAR_SET,
         },
       });
     }
@@ -345,13 +344,6 @@ async function setupApiMocks(page: Page, extraDrafts: Record<string, unknown>[] 
   });
 }
 
-/**
- * `LAYOUT_AVATAR_SET=glass` runs the suite with every Agent drawn in the glass set, so the same
- * measurements and screenshots cover both sets of portraits.
- */
-const AVATAR_SET: Record<string, string> =
-  process.env.LAYOUT_AVATAR_SET === "glass" ? { "agent.avatarSet": JSON.stringify({ set: "glass" }) } : {};
-
 /** The first-use feedback hint opens 2.5s after load and closes any open menu; mark it as seen. */
 async function hideFeedbackHint(page: Page, more: Record<string, string> = {}) {
   await page.route("**/api/settings", (route) =>
@@ -359,7 +351,7 @@ async function hideFeedbackHint(page: Page, more: Record<string, string> = {}) {
       ? route.fulfill({
           status: 200,
           contentType: "application/json",
-          body: JSON.stringify({ settings: { locale: "zh", "ui.feedbackHintSeen": "1", ...AVATAR_SET, ...more } }),
+          body: JSON.stringify({ settings: { locale: "zh", "ui.feedbackHintSeen": "1", ...more } }),
         })
       : route.fallback(),
   );
@@ -632,7 +624,6 @@ async function setupCloudMocks(page: Page, delayMs: (teamId: string | null) => n
           "cloud.config": JSON.stringify({ baseUrl: "https://cloud.test", token: "t" }),
           // The first-use hint opens by itself after a few seconds and takes the focus
           "ui.feedbackHintSeen": "1",
-          ...AVATAR_SET,
         },
       }),
     }),
@@ -1461,7 +1452,7 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
     { name: "phone", width: 360, height: 740, touch: true },
     { name: "desktop", width: 1280, height: 800, touch: false },
   ]) {
-    test(`Agents are drawn in the set of portraits picked in Settings, on ${screen.name}`, async ({ browser }) => {
+    test(`Agents are drawn as their characters, picked in their profile, on ${screen.name}`, async ({ browser }) => {
       const context = await browser.newContext({
         viewport: { width: screen.width, height: screen.height },
         hasTouch: screen.touch,
@@ -1488,55 +1479,54 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
       };
       await page.goto(`${baseUrl}/?token=layout-guard`, { waitUntil: "networkidle" });
       const row = page.locator('[data-testid="message-row-term-2"]');
-      await expect(row.locator("[data-avatar]").first()).not.toHaveAttribute("data-avatar", /^glass:/);
+      // In the list an Agent is its character, square, and drawn: the canvas, or where there is
+      // no WebGL 2 the plain shape
+      const who = row.locator('[data-avatar^="bloub:"]').first();
+      await expect(who).toBeVisible();
+      const picture = (await who.boundingBox())!;
+      expect(Math.abs(picture.width - picture.height)).toBeLessThanOrEqual(1);
+      const drawn = (await who.locator("canvas, svg").first().boundingBox())!;
+      expect(Math.abs(drawn.width - picture.width)).toBeLessThanOrEqual(1);
+      expect(Math.abs(drawn.height - picture.height)).toBeLessThanOrEqual(1);
+      expect(await auditLayout(page, `${screen.name}/avatar-list`)).toEqual([]);
+      await shot("list");
 
-      // Settings › this device: the set changes for every Agent at once, and is kept in the Hub
+      // Settings › this device: the finish of every character without one of its own, kept in the Hub
       await page.locator('[data-testid="precision-org-space-trigger"]').click();
       await page.locator('[data-testid="precision-nav-settings"]').click();
       const device = page.locator('[data-testid="precision-settings-nav-device"]').first();
       if (await device.isVisible().catch(() => false)) await device.click();
-      const glassCard = page.getByTestId("avatar-set-card-glass");
-      await glassCard.scrollIntoViewIfNeeded();
-      await glassCard.click();
-      await expect(glassCard).toHaveAttribute("aria-checked", "true");
-      await expect.poll(() => settings["agent.avatarSet"]).toBe(JSON.stringify({ set: "glass" }));
-      expect(await auditLayout(page, `${screen.name}/avatar-set`)).toEqual([]);
+      await expect(page.locator('[data-testid^="avatar-set-card-"]')).toHaveCount(0);
+      const plush = page.getByTestId("avatar-set-bloub-material-plush");
+      await plush.scrollIntoViewIfNeeded();
+      await plush.click();
+      await expect(plush).toHaveAttribute("aria-checked", "true");
+      await expect.poll(() => settings["agent.avatarSet"]).toBe(JSON.stringify({ bloubMaterial: "plush" }));
+      await expect(page.getByTestId("avatar-finish-samples").locator('[data-bloub-material="plush"]')).toHaveCount(3);
+      expect(await auditLayout(page, `${screen.name}/avatar-finish`)).toEqual([]);
       await shot("settings");
 
+      // An Agent's own character is picked in its profile; nothing is saved until Save
       await page.goto(`${baseUrl}/?token=layout-guard`, { waitUntil: "networkidle" });
-      const glass = row.locator('[data-avatar^="glass:"]').first();
-      await expect(glass).toBeVisible();
-      // The bar the glass sits behind is inside the picture, and the picture is square
-      const picture = (await glass.boundingBox())!;
-      const desk = (await glass.locator(".odk-glass-desk").boundingBox())!;
-      expect(Math.abs(picture.width - picture.height)).toBeLessThanOrEqual(1);
-      expect(desk.x).toBeGreaterThanOrEqual(picture.x);
-      expect(desk.y + desk.height).toBeLessThanOrEqual(picture.y + picture.height);
-      expect(await auditLayout(page, `${screen.name}/avatar-set-list`)).toEqual([]);
-      await shot("list");
-
-      // An Agent's own character is picked in its profile, among the ones of the set in use
+      await expect(row.locator('[data-bloub-material="plush"]').first()).toBeVisible();
       await page.route(/\/api\/terminal-bots\/[^/]+\/routines/, (route) => route.fulfill({ json: [] }));
       await row.locator("button").first().click();
       await page.locator('[data-testid="precision-header-more-menu"]').click();
       await page.locator('[data-testid="precision-header-agent-settings-item"]').click();
       await page.locator('[data-testid="bot-drawer-edit-profile"]').click();
-      const picker = page.getByTestId("edit-agent-glass-picker");
-      await expect(picker).toBeVisible();
-      await expect(page.getByTestId("edit-agent-avatar-picker")).toBeHidden();
-      await page.getByTestId("edit-agent-glass-clover-violet").click();
-      await expect(page.getByTestId("edit-agent-glass-clover-violet")).toHaveAttribute("aria-pressed", "true");
+      await expect(page.getByTestId("edit-agent-bloub-picker")).toBeVisible();
+      await expect(page.getByTestId("edit-agent-avatar-picker")).toHaveCount(0);
+      await expect(page.getByTestId("edit-agent-avatar-set")).toHaveCount(0);
+      const ghost = page.getByTestId("edit-agent-bloub-shape-ghost");
+      await ghost.click();
+      await expect(ghost).toHaveAttribute("aria-pressed", "true");
+      expect(await auditLayout(page, `${screen.name}/avatar-profile`)).toEqual([]);
       await shot("profile");
-      // The other set's own choices are one tap away, and nothing is saved until Save
-      await page.getByTestId("edit-agent-avatar-set-standin").click();
-      await expect(page.getByTestId("edit-agent-avatar-picker")).toBeVisible();
-      await expect(picker).toBeHidden();
-      expect(settings["agent.avatarSet"]).toBe(JSON.stringify({ set: "glass" }));
-      await page.getByTestId("edit-agent-avatar-set-glass").click();
+      expect(settings["agent.avatarSet"]).toBe(JSON.stringify({ bloubMaterial: "plush" }));
       await page.getByTestId("edit-agent-save-btn").click();
       await expect
         .poll(() => settings["agent.avatarSet"])
-        .toBe(JSON.stringify({ set: "glass", picks: { "bot-1": "clover-violet" } }));
+        .toBe(JSON.stringify({ bloub: { "bot-1": { shape: "ghost" } }, bloubMaterial: "plush" }));
 
       await context.close();
     });
@@ -4598,7 +4588,7 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
         "cloud.config": JSON.stringify({ baseUrl: "https://cloud.test", token: "t" }),
         "pinned.threads": JSON.stringify(["term-9"]),
         "thread.fork.term-10": JSON.stringify({ parentId: "term-2", agent: "codex" }),
-        "agent.avatars": JSON.stringify(Object.fromEntries(bots.map((b) => [b.id, { bg: "#123456" }]))),
+        "agent.avatarSet": JSON.stringify({ bloub: Object.fromEntries(bots.map((b) => [b.id, { color: "pink" }])) }),
       });
       await page.route(/\/api\/bot-groups(\?|$)/, (route) =>
         route.fulfill({
@@ -4621,7 +4611,7 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
         const look = () => {
           const rows = [...document.querySelectorAll<HTMLElement>('[data-testid^="message-row-"][role="listitem"]')];
           const list = rows
-            .map((r) => `${r.innerText.replace(/\s+/g, " ").replace(/\d+ 分钟/, "分钟")} ${r.querySelector("[data-avatar-bg]")?.getAttribute("data-avatar-bg") ?? ""}`)
+            .map((r) => `${r.innerText.replace(/\s+/g, " ").replace(/\d+ 分钟/, "分钟")} ${r.querySelector("[data-bloub-color]")?.getAttribute("data-bloub-color") ?? ""}`)
             .join("\n");
           if (rows.length > 0 && seen.lists.at(-1) !== list) seen.lists.push(list);
           const tile = document.querySelector<HTMLElement>('[data-testid="precision-org-space-trigger"] > span')?.innerText;
@@ -4660,8 +4650,8 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
         const { lists, tiles } = await seen();
         expect(lists, `${slow}`).toHaveLength(1);
         expect(lists[0]).toContain("发布小组");
-        // The portraits too: the colour picked for them, or in the glass set the glass itself
-        expect(lists[0]).toContain(AVATAR_SET["agent.avatarSet"] ? "#A6C6E9" : "#123456");
+        // The portraits too: the colour picked for them
+        expect(lists[0]).toContain("pink");
         expect(tiles, `${slow}`).toEqual(["D"]);
         await page.unroute(slow, wait);
       }

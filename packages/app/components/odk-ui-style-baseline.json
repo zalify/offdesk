@@ -90,7 +90,7 @@
     "font-size": 2
   },
   "components/PrecisionAgentDialogs.web.tsx": {
-    "font-size": 30
+    "font-size": 27
   },
   "components/PrecisionAgentDossierPanel.web.tsx": {
     "font-size": 19,
