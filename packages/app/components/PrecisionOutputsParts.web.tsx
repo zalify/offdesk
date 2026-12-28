@@ -2,7 +2,7 @@ import type { ReactNode } from "react";
 import { FileText, Hash, Lightbulb, Loader2, MessageSquare, Plus, Presentation, Table2 } from "lucide-react";
 import { useI18n } from "@/lib/i18n";
 import { CREATABLE_OPEN_ARTIFACT_TYPES, type OpenArtifactType } from "@/lib/openArtifactsApi";
-import type { OutputItem, OutputsFilter } from "@/lib/outputsList";
+import { outputKindColour, type OutputItem, type OutputsFilter } from "@/lib/outputsList";
 import {
   Button,
   DetailBarAction,
@@ -64,10 +64,10 @@ export function OutputPicture({
   icon: OutputItem["icon"];
   maker: OutputMaker | null;
   /** `xs` on a card. */
-  size?: "xs" | "sm";
+  size?: "line" | "xs" | "sm";
 }) {
   return (
-    <ListAvatar size={size} plain={!maker?.agent}>
+    <ListAvatar size={size} plain={!maker?.agent} tint={!maker?.agent && !maker?.tool ? outputKindColour(icon) : undefined}>
       {maker?.agent ? (
         <AgentPortrait agent={maker.agent} mood="static" />
       ) : maker?.tool ? (

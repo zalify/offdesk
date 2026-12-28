@@ -162,9 +162,10 @@ describe("outputRowMeta", () => {
     expect(outputRowMeta(one({ memos: [draft("a")] }), null, now, true)).toBe("你 · 刚刚");
     expect(outputRowMeta(one({ docs: [{ ...draft("a"), origin: "cloud" }] }), null, now, false)).toBe("Doc · now");
   });
-  it("leaves out who on a card, where the picture says it", () => {
+  it("says what it is on a card, and leaves out who, whose picture is there", () => {
     const item = one({ docs: [draft("a", { source_terminal_id: "t1", updated_at: now - 20 * 60_000 })] });
-    expect(outputCardMeta(item, now, true)).toBe("20 分钟");
+    expect(outputCardMeta(item, now, true)).toBe("文档 · 20 分钟");
+    expect(outputCardMeta(one({ memos: [draft("a")] }), now, true)).toBe("刚刚");
     expect(outputCardMeta(one({ tables: [table("a")] }), now, true)).toBe("3 行 · 刚刚");
   });
   it("counts a table's rows", () => {

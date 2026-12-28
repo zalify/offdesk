@@ -1,31 +1,15 @@
 import type { CSSProperties, ReactNode } from "react";
-import { resolveAgentAvatar, useAgentAvatarChoices } from "@/lib/agentAvatarChoice";
-import { resolveGlassAvatar, useAgentAvatarSet } from "@/lib/agentAvatarSets";
 import { cn } from "@/lib/cn";
-import type { OutputItem } from "@/lib/outputsList";
-import type { AgentPortraitAgent } from "./AgentPortrait.web";
+import { outputKindColour, type OutputItem } from "@/lib/outputsList";
 
 const PAPER = "absolute inset-x-[13%] top-[15%] -bottom-1 overflow-hidden rounded-t-md bg-white px-[8cqw] pt-[7cqw] text-[#111318] shadow-[0_4px_14px_-8px_#0006]";
 
 /**
  * What an output looks like, before it is opened: its own first words on a page or a note, or the
- * shape of its kind, on a plate in the colour of the Agent that made it.
+ * shape of its kind, on a plate in the colour of its kind.
  */
-export function OutputCover({
-  item,
-  agent,
-}: {
-  item: OutputItem;
-  agent?: AgentPortraitAgent | null;
-}) {
-  const choices = useAgentAvatarChoices();
-  const set = useAgentAvatarSet();
-  const colour = !agent
-    ? "#B9BCC4"
-    : set.set === "glass"
-      ? resolveGlassAvatar(set, agent).tint
-      : resolveAgentAvatar(choices, agent).bg;
-  const plate = { "--c": colour } as CSSProperties;
+export function OutputCover({ item }: { item: OutputItem }) {
+  const plate = { "--c": outputKindColour(item.icon) } as CSSProperties;
   const text = item.excerpt?.trim();
 
   if (item.icon === "memo") {
@@ -50,7 +34,7 @@ export function OutputCover({
   return (
     <Plate
       style={plate}
-      className="bg-[color-mix(in_oklab,var(--c)_46%,white)] dark:bg-[color-mix(in_oklab,var(--c)_38%,#1b1c20)]"
+      className="bg-[color-mix(in_oklab,var(--c)_16%,white)] dark:bg-[color-mix(in_oklab,var(--c)_30%,#1b1c20)]"
     >
       <span className={PAPER}>{paper(item, text)}</span>
     </Plate>

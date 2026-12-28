@@ -2199,8 +2199,9 @@ export function PrecisionDocsCanvasWorkspace({
                       <ListTile
                         key={item.key}
                         testId={`output-row-${item.key}`}
-                        cover={<OutputCover item={item} agent={maker?.agent} />}
-                        picture={<OutputPicture size="xs" icon={item.icon} maker={maker} />}
+                        cover={<OutputCover item={item} />}
+                        picture={<OutputPicture size="xs" icon={item.icon} maker={null} />}
+                        by={maker ? <OutputPicture size="line" icon={item.icon} maker={maker} /> : undefined}
                         title={
                           // Its cover already reads what it says
                           item.kind === "memo" && item.untitled
