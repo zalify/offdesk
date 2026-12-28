@@ -1,6 +1,7 @@
 import { useMemo, useState } from "react";
 import { useQueries, useQuery } from "@tanstack/react-query";
 import {
+  ChartNoAxesColumn,
   ClipboardList,
   FileText,
   MessageSquare,
@@ -46,7 +47,11 @@ import type { ThreadLiveActivity } from "@/lib/threadLiveActivity";
 import { AgentPortrait } from "./AgentPortrait.web";
 import { cleanConversationTitle } from "./PrecisionAgentIcon.web";
 import { agentStateLabel } from "./PrecisionAgentPage.web";
-import { countAgentWork } from "./PrecisionAgentList.web";
+import {
+  countAgentWork,
+  PrecisionAgentList,
+  type AgentRowHandlers,
+} from "./PrecisionAgentList.web";
 import type { PrecisionAgentMember } from "./PrecisionDesktopShell.web";
 import { TaskStatusIcon } from "./PrecisionTaskListParts.web";
 import { PrecisionCreateSpaceDialog } from "./PrecisionCreateSpaceDialog.web";
@@ -72,6 +77,11 @@ export interface PrecisionProjectsViewProps {
   onOpenAgent?: (agent: PrecisionAgentMember) => void;
   onCloseAgent?: () => void;
   onNewAgent?: () => void;
+  /** 运营看板, in place of the roster. */
+  onOpenOps?: () => void;
+  /** What can be done with an AI employee from its row in the roster. */
+  agentActions?: AgentRowHandlers;
+  archivedAgents?: readonly PrecisionAgentMember[];
   /** A project's people and its invites. */
   onOpenProjectPeople?: (space: { id: string; name: string }) => void;
   drafts?: readonly DraftInfo[];
@@ -160,6 +170,9 @@ export function PrecisionProjectsView({
   onOpenAgent,
   onCloseAgent,
   onNewAgent,
+  onOpenOps,
+  agentActions,
+  archivedAgents,
   onOpenProjectPeople,
   drafts = [],
   threadLiveActivityById,
@@ -205,6 +218,9 @@ export function PrecisionProjectsView({
               threadLiveActivityById={threadLiveActivityById}
               onOpenAgent={onOpenAgent}
               onNewAgent={onNewAgent}
+              onOpenOps={onOpenOps}
+              agentActions={agentActions}
+              archivedAgents={archivedAgents}
             />
           ) : open ? (
             <ProjectPage
@@ -664,19 +680,25 @@ function ProjectPage({
 }
 
 /**
- * 全部成员: the people and the AI employees of every project in one place, each with the
- * projects it is in and, for an AI employee, what it is doing now.
+ * 全部成员: the people and the AI employees of every project in one place. The AI employees
+ * are the same list as ever (their actions, the archived ones), in sections by project.
  */
 function Roster({
   projects,
   threadLiveActivityById,
   onOpenAgent,
   onNewAgent,
+  onOpenOps,
+  agentActions,
+  archivedAgents,
 }: {
   projects: readonly Project[];
   threadLiveActivityById?: ReadonlyMap<string, ThreadLiveActivity>;
   onOpenAgent?: (agent: PrecisionAgentMember) => void;
   onNewAgent?: () => void;
+  onOpenOps?: () => void;
+  agentActions?: AgentRowHandlers;
+  archivedAgents?: readonly PrecisionAgentMember[];
 }) {
   const isZh = useI18n().locale === "zh-CN";
   const shared = projects.filter((p) => p.space?.localSpaceId);
@@ -704,9 +726,15 @@ function Roster({
     }
   });
   const humans = [...people.values()];
-  const employees = projects.flatMap((project) =>
-    project.agents.map((agent) => ({ agent, project })),
+  // A section a project: the list groups by `group`, so each one is named after its project
+  const employees = useMemo(
+    () =>
+      projects.flatMap((project) =>
+        project.agents.map((agent) => ({ ...agent, group: projectName(project, isZh) })),
+      ),
+    [isZh, projects],
   );
+  const order = useMemo(() => projects.map((p) => projectName(p, isZh)), [isZh, projects]);
 
   return (
     <>
@@ -717,6 +745,16 @@ function Roster({
               <Plus />
               {isZh ? "新建 AI 员工" : "New AI employee"}
             </DetailBarButton>
+          ) : undefined
+        }
+        menu={
+          onOpenOps ? (
+            <DetailBarMenu testId="roster-more">
+              <MenuItem onClick={onOpenOps} data-testid="agents-ops">
+                <ChartNoAxesColumn />
+                {isZh ? "运营看板" : "Ops"}
+              </MenuItem>
+            </DetailBarMenu>
           ) : undefined
         }
       >
@@ -737,54 +775,35 @@ function Roster({
           }
         />
       </DetailBar>
-      <DetailBody className="gap-4">
+      <div className="mx-auto flex min-h-0 w-full max-w-3xl flex-1 flex-col">
         {humans.length > 0 ? (
-          <ListSection testId="roster-people" label={isZh ? "人" : "People"} count={humans.length}>
-            {humans.map(({ person, in: names, owner }) => (
-              <ListRow
-                key={person.user_id}
-                testId={`roster-person-${person.user_id}`}
-                picture={<ListAvatar size="sm" text={person.display_name} />}
-                title={person.display_name}
-                meta={names.join(isZh ? "、" : ", ")}
-                trailing={
-                  <ListState>{owner ? (isZh ? "所有者" : "Owner") : isZh ? "成员" : "Member"}</ListState>
-                }
-              />
-            ))}
-          </ListSection>
+          <div className="shrink-0 pt-2">
+            <ListSection testId="roster-people" label={isZh ? "人" : "People"} count={humans.length}>
+              {humans.map(({ person, in: names, owner }) => (
+                <ListRow
+                  key={person.user_id}
+                  testId={`roster-person-${person.user_id}`}
+                  picture={<ListAvatar size="sm" text={person.display_name} />}
+                  title={person.display_name}
+                  meta={names.join(isZh ? "、" : ", ")}
+                  trailing={
+                    <ListState>{owner ? (isZh ? "所有者" : "Owner") : isZh ? "成员" : "Member"}</ListState>
+                  }
+                />
+              ))}
+            </ListSection>
+          </div>
         ) : null}
-        <ListSection
-          testId="roster-agents"
-          label={isZh ? "AI 员工" : "AI employees"}
-          count={employees.length}
-          empty={
-            isZh
-              ? "还没有 AI 员工。它有自己的名字、职责和记忆，可以长期负责一类事。"
-              : "No AI employees yet. Each has a name, a role and a memory of its own, and can own a kind of work."
-          }
-        >
-          {employees.map(({ agent, project }) => {
-            const working = countAgentWork(agent, threadLiveActivityById);
-            const state = agentStateLabel(agent, working, isZh);
-            return (
-              <ListRow
-                key={agent.id}
-                testId={`roster-agent-${agent.id}`}
-                picture={
-                  <ListAvatar size="sm" working={working > 0}>
-                    <AgentPortrait agent={agent} />
-                  </ListAvatar>
-                }
-                title={agent.name}
-                meta={[projectName(project, isZh), agent.role?.trim()].filter(Boolean).join(" · ")}
-                trailing={<ListState tone={state.tone}>{state.text}</ListState>}
-                onOpen={onOpenAgent ? () => onOpenAgent(agent) : undefined}
-              />
-            );
-          })}
-        </ListSection>
-      </DetailBody>
+        <PrecisionAgentList
+          {...agentActions}
+          agents={employees}
+          archivedAgents={archivedAgents}
+          groupOrder={order}
+          threadLiveActivityById={threadLiveActivityById}
+          onSelectAgent={(agent) => onOpenAgent?.(agent)}
+          onNewAgent={onNewAgent}
+        />
+      </div>
     </>
   );
 }

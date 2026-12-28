@@ -232,8 +232,17 @@ async function showTasksPage(page: Page) {
   await expect(tasks).toBeVisible();
 }
 
+/** 全部成员 in 项目: every AI employee, in sections by project. */
 async function openAgentList(page: Page) {
-  await page.getByTestId("messages-agents").click();
+  await page.getByTestId("precision-nav-tasks").click();
+  await page.getByTestId("projects-all-members").click();
+  await expect(page.getByTestId("agent-list")).toBeVisible();
+}
+
+/** 运营看板, from the roster's menu. */
+async function openOps(page: Page) {
+  await page.getByTestId("roster-more").click();
+  await page.getByTestId("agents-ops").click();
 }
 
 async function setupApiMocks(page: Page, extraDrafts: Record<string, unknown>[] = []) {
@@ -1009,6 +1018,7 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
     await openAgentList(page);
     await page.waitForTimeout(400);
     allFindings.push(...(await auditLayout(page, "phone/agents")));
+    await page.getByTestId("detail-back").click();
     for (const id of ["precision-nav-tasks", "precision-nav-files"]) {
       await page.locator(`[data-testid="${id}"]`).click();
       // 项目 loads its page on first use: its list is there before it is measured
@@ -3230,9 +3240,10 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
     // 2. Switch left master pane to Agents — stays 2-pane with live Chat on the right
     await openAgentList(page);
     await expect(page.locator('[data-testid="agent-list"]')).toBeVisible();
-    await expect(detailPane).toBeVisible();
     expect(await auditLayout(page, "foldable-redesign/agents-master-detail")).toEqual([]);
     await shot("foldable-redesign-agents");
+    await page.getByTestId("precision-nav-chat").click();
+    await expect(detailPane).toBeVisible();
 
     // 3. Focus mode: collapse left pane to full-width Chat, then restore
     await toggleBtn.click();
@@ -3334,6 +3345,7 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
         await openAgentList(page);
         await expect(page.locator('[data-testid="agent-list"]')).toContainText("ODK开发");
         await audit("agents");
+        if (screen.name === "phone") await page.getByTestId("detail-back").click();
 
         for (const id of ["tasks", "docs", "files"]) {
           await page.locator(`[data-testid="precision-nav-${id}"]`).click();
@@ -3816,7 +3828,8 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
     await expect(page.getByTestId("agent-page-properties")).toBeVisible();
     allFindings.push(...(await auditLayout(page, "desktop/agent-page")));
     await shot("desktop-agent-page");
-    await page.getByTestId("agents-ops").click();
+    await page.getByTestId("detail-back").click();
+    await openOps(page);
     await expect(page.getByTestId("agent-ops")).toBeVisible();
     await page.waitForTimeout(400);
     allFindings.push(...(await auditLayout(page, "desktop/agent-ops")));
@@ -4293,32 +4306,25 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
       await expect(open).toBeVisible();
       // The old panel listed every agent a second time beside the list
       await expect(page.locator('[data-testid^="pixel-office-"]')).toHaveCount(0);
-      // Nothing reaches past the screen, and the bar is as tall as the list's
+      // Nothing reaches past the screen, once the page has slid in
+      await page.waitForTimeout(450);
       expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(device.viewport.width);
       const box = (await properties.boundingBox())!;
       expect(box.x).toBeGreaterThanOrEqual(0);
       expect(box.x + box.width).toBeLessThanOrEqual(device.viewport.width);
-      if (name !== "phone") {
-        // The list stays beside it, with the agent marked
-        await expect(rows.first()).toBeVisible();
-        // Its bar ends on the line the list's header ends on
-        const bar = (await page.getByTestId("detail-bar").filter({ has: title }).boundingBox())!;
-        const header = (await page.getByTestId("messages-list-header").boundingBox())!;
-        expect(Math.abs(bar.y + bar.height - (header.y + header.height))).toBeLessThanOrEqual(1);
-      }
       if (process.env.LAYOUT_SHOTS) {
         await page.screenshot({ path: path.join(process.env.LAYOUT_SHOTS, `agent-page-${name}.png`) });
       }
 
-      // 运营看板 takes the page's place
-      if (name === "phone") await page.getByTestId("detail-back").click();
-      await page.getByTestId("agents-ops").click();
+      // 运营看板 is in the roster's menu, and opens where an AI employee's page does
+      await page.getByTestId("detail-back").click();
+      await openOps(page);
       await expect(page.getByTestId("agent-ops-title")).toContainText("运营看板");
       if (process.env.LAYOUT_SHOTS) {
         await page.waitForTimeout(500);
         await page.screenshot({ path: path.join(process.env.LAYOUT_SHOTS, `agent-ops-${name}.png`) });
       }
-      if (name === "phone") await page.getByTestId("detail-back").click();
+      await page.getByTestId("detail-back").click();
 
       // 进入对话 leads to its conversation
       await rows.first().click();
@@ -5704,11 +5710,12 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
       if (screen.name === "phone") await page.getByTestId("detail-back").click();
       await page.getByTestId("projects-all-members").click();
       await expect(page.getByTestId("roster-title")).toContainText("全部成员");
-      await expect(page.getByTestId("roster-agent-bot-1")).toContainText("ODK");
-      await expect(page.getByTestId("roster-agent-bot-3")).toContainText("Zalify");
+      // A section a project, each with its AI employees
+      await expect(page.getByTestId("agent-group-ODK").getByTestId("agent-row-bot-1")).toBeVisible();
+      await expect(page.getByTestId("agent-group-Zalify").getByTestId("agent-row-bot-3")).toBeVisible();
       await shot("roster");
       findings.push(...(await auditLayout(page, `projects/${screen.name}/roster`)));
-      await page.getByTestId("roster-agent-bot-3").click();
+      await page.getByTestId("agent-row-bot-3").click();
       await expect(page.getByTestId("agent-page-title")).toContainText("销售");
       await page.getByTestId("detail-back").click();
       await expect(page.getByTestId("roster-title")).toBeVisible();

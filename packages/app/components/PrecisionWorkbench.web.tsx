@@ -84,7 +84,10 @@ import { ALL_TASK_LISTS, useTaskListSelection } from "@/lib/useTaskListSelection
 import { personalTaskListId, taskListId } from "@/lib/taskListId";
 import { countOpenTasks, deriveProjects } from "@/lib/projects";
 import { resolveAgentPrimaryThread } from "@/lib/agentThreads";
-import { PrecisionAgentPage } from "./PrecisionAgentPage.web";
+import { PrecisionAgentOpsPane, PrecisionAgentPage } from "./PrecisionAgentPage.web";
+
+/** In `projectsPlace.agentId`: 运营看板 is open where an AI employee's page would be. */
+const ROSTER_OPS = "__ops__";
 
 import { PrecisionDesktopShell } from "./PrecisionDesktopShell.web";
 import { CreateBotGroupDialog } from "./PrecisionBotGroupChat.web";
@@ -1238,9 +1241,30 @@ export function PrecisionWorkbench({
           onOpenAgent={(agent) => useOdkUiStore.getState().setProjectsPlace({ agentId: agent.id })}
           onCloseAgent={() => useOdkUiStore.getState().setProjectsPlace({ agentId: null })}
           onNewAgent={onNewAgent}
+          onOpenOps={() => useOdkUiStore.getState().setProjectsPlace({ agentId: ROSTER_OPS })}
+          agentActions={{
+            onStartAgentThread: onStartAgentSession
+              ? async (agent) => {
+                  const created = await onStartAgentSession(agent);
+                  if (created) onOpenThread(created.id);
+                }
+              : undefined,
+            onOpenAgentProfile: setEditingDossierAgent,
+            onArchiveAgent,
+            onLoadArchivedAgents,
+            onRestoreAgent,
+          }}
+          archivedAgents={archivedAgents}
           onOpenProjectPeople={onOpenSpaceMembers}
           agentPage={
-            projectsAgent ? (
+            projectsPlace.agentId === ROSTER_OPS ? (
+              <PrecisionAgentOpsPane
+                spaceId={null}
+                spaceName={orgName?.trim() || (isZh ? "全部项目" : "All projects")}
+                agents={agents ?? []}
+                onOpenChat={openAgentChat}
+              />
+            ) : projectsAgent ? (
               <PrecisionAgentPage
                 key={projectsAgent.id}
                 agent={projectsAgent}

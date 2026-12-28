@@ -38,7 +38,7 @@ export function countCloudOrgs(
 
 /**
  * The top-level name over the Spaces. With the org layer it is the org's; without it
- * the person's own name (signed in), else a plain "My Spaces".
+ * the person's own name (signed in), else a plain "My Offdesk".
  */
 export function topLevelName(params: {
   orgLayer: boolean;
@@ -49,7 +49,7 @@ export function topLevelName(params: {
   if (params.orgLayer) return params.orgName;
   const user = params.userName?.trim();
   if (user) return user;
-  return params.isZh ? "我的 Space" : "My Spaces";
+  return params.isZh ? "我的 Offdesk" : "My Offdesk";
 }
 
 export interface SpaceSwitcherCopy {

@@ -38,8 +38,8 @@ describe("org layer", () => {
 
   it("names the top level after the person, not an org, with one org", () => {
     expect(topLevelName({ orgLayer: false, orgName: "Zalify", userName: "Ryan", isZh: true })).toBe("Ryan");
-    expect(topLevelName({ orgLayer: false, orgName: "Zalify", userName: null, isZh: true })).toBe("我的 Space");
-    expect(topLevelName({ orgLayer: false, orgName: "Zalify", userName: " ", isZh: false })).toBe("My Spaces");
+    expect(topLevelName({ orgLayer: false, orgName: "Zalify", userName: null, isZh: true })).toBe("我的 Offdesk");
+    expect(topLevelName({ orgLayer: false, orgName: "Zalify", userName: " ", isZh: false })).toBe("My Offdesk");
     expect(topLevelName({ orgLayer: true, orgName: "Zalify", userName: "Ryan", isZh: true })).toBe("Zalify");
   });
 
