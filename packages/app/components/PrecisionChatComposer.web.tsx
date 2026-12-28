@@ -284,6 +284,11 @@ export interface PrecisionChatComposerProps {
     body: string,
   ) => Promise<void> | void;
   /**
+   * Optional compact 1-line docked strip resting at the top of the `ComposerCard` tray
+   * (e.g. live Swarm board strip or idle background work bar).
+   */
+  topStrip?: React.ReactNode;
+  /**
    * Who is at it, first in the box: a `PrecisionChatSeat`. It gets the button that stops the turn,
    * when there is one to stop.
    */
@@ -393,6 +398,7 @@ export function PrecisionChatComposer({
   onSteerQueuedPrompt,
   onRemoveQueuedPrompt,
   onInterrupt,
+  topStrip,
   renderSeat,
   ask,
   composerValue,
@@ -1795,6 +1801,7 @@ export function PrecisionChatComposer({
           <ComposerCard
             ref={cardRef}
             compact={compact}
+            strip={topStrip}
             seat={seat}
             foot={
               // A chat's one row on a phone stays one row; a new chat always says where and how

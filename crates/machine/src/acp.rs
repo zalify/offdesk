@@ -255,6 +255,7 @@ struct InTurnBackgroundCall {
     started_monotonic: tokio::time::Instant,
     started_at_ms: i64,
     kind: &'static str,
+    explicit_background: bool,
     label: String,
 }
 
@@ -265,15 +266,17 @@ fn acp_now_epoch_ms() -> i64 {
         .unwrap_or(0)
 }
 
-fn classify_in_turn_background_call(title: &str, kind: Option<&str>) -> (&'static str, String) {
+fn classify_in_turn_background_call(title: &str, kind: Option<&str>) -> (&'static str, bool, String) {
     let lower = title.to_ascii_lowercase();
-    let item_kind = if lower.contains("invoke_subagent") {
-        "subagent"
+    let (item_kind, explicit_background) = if lower.contains("invoke_subagent") {
+        ("subagent", true)
     } else if lower.contains("schedule") {
-        "timer"
+        ("timer", true)
+    } else if lower.contains("run_workflow") {
+        ("task", true)
     } else {
         let _ = kind;
-        "task"
+        ("task", false)
     };
     let collapsed = title.split_whitespace().collect::<Vec<_>>().join(" ");
     let label = if collapsed.is_empty() {
@@ -285,7 +288,7 @@ fn classify_in_turn_background_call(title: &str, kind: Option<&str>) -> (&'stati
     } else {
         collapsed
     };
-    (item_kind, label)
+    (item_kind, explicit_background, label)
 }
 
 /// Maximum number of agent session messages buffered in memory while the
@@ -2441,7 +2444,7 @@ impl SessionActor {
                         if self.agent_kind == AgentKind::Antigravity
                             && is_backgroundable_tool_call(title, kind.as_deref())
                         {
-                            let (bg_kind, label) =
+                            let (bg_kind, explicit_background, label) =
                                 classify_in_turn_background_call(title, kind.as_deref());
                             self.in_turn_background_calls
                                 .entry(tool_call_id.clone())
@@ -2449,6 +2452,7 @@ impl SessionActor {
                                     started_monotonic: tokio::time::Instant::now(),
                                     started_at_ms: acp_now_epoch_ms(),
                                     kind: bg_kind,
+                                    explicit_background,
                                     label,
                                 });
                             bg_work_touched = true;
@@ -3294,8 +3298,16 @@ impl SessionActor {
             .unwrap_or_default();
         let seen_ids: std::collections::HashSet<String> =
             items.iter().map(|i| i.id.clone()).collect();
+        let turn_active = self.has_pending_prompt() || self.autonomous_working;
         for (tool_call_id, call) in &self.in_turn_background_calls {
             if seen_ids.contains(tool_call_id) {
+                continue;
+            }
+            // Ordinary foreground `run_command`/`execute` calls are already shown in
+            // the tool-call group and composer seat; only emit them as BackgroundWork
+            // when they are explicitly asynchronous (`invoke_subagent`, `schedule`,
+            // `run_workflow`) or outlive the turn without completing (`!turn_active`).
+            if !call.explicit_background && turn_active {
                 continue;
             }
             items.push(BackgroundWorkItem {
@@ -3308,7 +3320,10 @@ impl SessionActor {
             });
         }
         items.sort_by(|a, b| a.id.cmp(&b.id).then_with(|| a.kind.cmp(&b.kind)));
-        self.bg_has_active.store(!items.is_empty(), Ordering::Release);
+        self.bg_has_active.store(
+            !items.is_empty() || !self.in_turn_background_calls.is_empty(),
+            Ordering::Release,
+        );
         items
     }
 
@@ -3493,6 +3508,9 @@ impl SessionActor {
         }
         self.active_tool_calls.clear();
         self.autonomous_working = false;
+        if self.agent_kind == AgentKind::Antigravity {
+            self.sync_background_work().await;
+        }
         if let Some(notice) = self.provisional_failure_notice.take() {
             self.commit_provisional_failure_notice(notice).await;
             return;
@@ -7737,7 +7755,46 @@ for raw in sys.stdin:
         })
     elif method == "session/prompt":
         text = params["prompt"][0]["text"]
-        if text == "start-bg-exec":
+        if text == "sync-exec":
+            send({
+                "jsonrpc": "2.0",
+                "method": "session/update",
+                "params": {
+                    "sessionId": sid,
+                    "update": {
+                        "sessionUpdate": "tool_call",
+                        "toolCallId": "exec-sync-1",
+                        "title": "run_command: echo hi",
+                        "kind": "execute",
+                        "status": "in_progress",
+                    },
+                },
+            })
+            send({
+                "jsonrpc": "2.0",
+                "method": "session/update",
+                "params": {
+                    "sessionId": sid,
+                    "update": {
+                        "sessionUpdate": "tool_call_update",
+                        "toolCallId": "exec-sync-1",
+                        "status": "completed",
+                    },
+                },
+            })
+            send({
+                "jsonrpc": "2.0",
+                "method": "session/update",
+                "params": {
+                    "sessionId": sid,
+                    "update": {
+                        "sessionUpdate": "agent_message_chunk",
+                        "content": {"type": "text", "text": f"pid={pid} sync-ok"},
+                    },
+                },
+            })
+            send({"jsonrpc": "2.0", "id": mid, "result": {"stopReason": "end_turn"}})
+        elif text == "start-bg-exec":
             send({
                 "jsonrpc": "2.0",
                 "method": "session/update",
@@ -7853,6 +7910,17 @@ for raw in sys.stdin:
             )
             .await;
         collect_until(&mut rx, session_ready).await;
+
+        // 0. A normal synchronous `run_command` that starts and completes within the turn
+        //    must NOT emit bogus BackgroundWork UI cards (it is already shown in the tool group & seat).
+        manager.prompt("agy-reopen-cancel", "sync-exec".to_string(), None).await;
+        let msgs0 = collect_until(&mut rx, is_turn_ended).await;
+        assert!(
+            !events_of(&msgs0)
+                .iter()
+                .any(|(_, ev)| matches!(ev, AgentEvent::BackgroundWork { items } if !items.is_empty())),
+            "synchronous in-turn run_command must not emit non-empty BackgroundWork: {msgs0:?}"
+        );
 
         // 1. Start an unclosed background `execute` tool call; sleep past 80ms idle timeout -> MUST stay on same PID!
         manager.prompt("agy-reopen-cancel", "start-bg-exec".to_string(), None).await;

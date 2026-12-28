@@ -32,6 +32,42 @@ export const ComposerDock = React.forwardRef<
 ComposerDock.displayName = "ComposerDock";
 
 /**
+ * One compact interactive row resting at the top of the `ComposerCard` tray — used for live
+ * Swarm board updates or idle background work without floating a second card above the composer.
+ */
+export function ComposerTrayStrip({
+  testId,
+  withSeat = false,
+  onClick,
+  "aria-label": ariaLabel,
+  className,
+  children,
+}: {
+  testId?: string;
+  /** True when a `ComposerSeat` sits directly beneath this strip inside the same tray. */
+  withSeat?: boolean;
+  onClick: () => void;
+  "aria-label": string;
+  className?: string;
+  children: React.ReactNode;
+}): React.ReactElement {
+  return (
+    <UnstyledAction
+      data-testid={testId}
+      onClick={onClick}
+      aria-label={ariaLabel}
+      className={cn(
+        "group flex h-8 w-full min-w-0 items-center gap-2 rounded-lg px-2.5 text-left text-xs text-muted-foreground transition-colors hover:bg-foreground/5 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+        withSeat && "rounded-b-none border-b border-border/60",
+        className,
+      )}
+    >
+      {children}
+    </UnstyledAction>
+  );
+}
+
+/**
  * Who the chat is with, in the `ComposerCard`'s `seat` while there is something to say: an
  * `AgentFigure` standing on the box, what it is doing, and what can be done about it, in one row
  * on the tray.
@@ -280,6 +316,8 @@ export interface ComposerCardProps extends React.HTMLAttributes<HTMLDivElement> 
   dragging?: boolean;
   /** Around a `ComposerField` of one row (an empty box on a phone). */
   compact?: boolean;
+  /** On the tray, above the seat: a compact `ComposerTrayStrip`. */
+  strip?: React.ReactNode;
   /** On the tray, over the box: a `ComposerSeat`. */
   seat?: React.ReactNode;
   /**
@@ -297,6 +335,7 @@ export interface ComposerCardProps extends React.HTMLAttributes<HTMLDivElement> 
 export function ComposerCard({
   dragging = false,
   compact = false,
+  strip,
   seat,
   foot,
   className,
@@ -312,6 +351,7 @@ export function ComposerCard({
       className={cn("@container/composer min-w-0 gap-1", className)}
       {...props}
     >
+      {strip}
       {seat}
       <CardPanel
         data-slot="composer-panel"

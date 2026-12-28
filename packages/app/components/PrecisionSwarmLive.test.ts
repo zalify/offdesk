@@ -4,6 +4,8 @@ import { describe, expect, it } from "vitest";
 import { Sheet } from "@/components/odk-ui";
 import {
   BackgroundWorkDrawerContent,
+  BackgroundWorkPopoverContent,
+  PrecisionBackgroundWorkTrigger,
   SwarmBoardDrawerContent,
   SwarmLiveTicker,
   collectSwarmBoardFilterAgents,
@@ -174,7 +176,7 @@ describe("PrecisionSwarmLive (Live Ticker + Swarm Board & Background Work Drawer
     ).toEqual([1, 2]);
   });
 
-  it("renders the 2-line SwarmLiveTicker with title, latest #seq board post, active worker elapsed, and counts", () => {
+  it("renders the compact 1-line docked SwarmLiveTicker with title, latest #seq board post, and counts", () => {
     expect(hasSwarmTickerContent(members, overview)).toBe(true);
     expect(hasSwarmTickerContent([], null)).toBe(false);
 
@@ -182,6 +184,7 @@ describe("PrecisionSwarmLive (Live Ticker + Swarm Board & Background Work Drawer
       createElement(SwarmLiveTicker, {
         members,
         overview,
+        withSeat: true,
         isZh: false,
         onOpenBoard: () => {},
         nowMs: now,
@@ -189,16 +192,12 @@ describe("PrecisionSwarmLive (Live Ticker + Swarm Board & Background Work Drawer
     );
 
     expect(html).toContain('data-testid="swarm-live-ticker"');
-    expect(html).toContain('data-testid="swarm-ticker-line-1"');
     expect(html).toContain("Swarm(Swarm UX)");
     expect(html).toContain("#3");
     expect(html).toContain("ux-builder:");
     expect(html).toContain("Building ticker + drawer now.");
-    expect(html).toContain('data-testid="swarm-ticker-line-2"');
-    expect(html).toContain("backend-rust");
-    expect(html).toContain("cargo test -p offdesk-hub");
-    expect(html).toContain("42s");
     expect(html).toContain("2 working · 1 waiting");
+    expect(html).toContain("border-b");
   });
 
   it("renders SwarmBoardDrawerContent with Goal, Threads progress, member filter pills, @mention highlighting, and Roster", () => {
@@ -253,15 +252,52 @@ describe("PrecisionSwarmLive (Live Ticker + Swarm Board & Background Work Drawer
     expect(rosterHtml).toContain("等待中");
   });
 
-  it("renders unified BackgroundWork ticker & drawer cleanly for Claude Code / Codex / Antigravity background work", () => {
+  it("renders unified BackgroundWork seat trigger, popover, docked strip, and drawer cleanly", () => {
     expect(hasBackgroundWorkContent(bgItems)).toBe(true);
     expect(summarizeBackgroundWorkKinds(bgItems, false)).toBe(
-      "2 subagents · 1 bg task · 1 cron",
+      "2 subagents · 1 background task · 1 cron",
     );
     expect(summarizeBackgroundWorkStatuses(bgItems, false)).toBe(
       "3 running · 1 idle",
     );
 
+    // Compact trigger embedded inside PrecisionChatSeat while working
+    const seatTriggerHtml = renderToStaticMarkup(
+      createElement(PrecisionBackgroundWorkTrigger, {
+        items: bgItems,
+        isZh: false,
+        onOpenDrawer: () => {},
+        nowMs: now,
+      }),
+    );
+    expect(seatTriggerHtml).toContain('data-testid="chat-bg-work-trigger"');
+    expect(seatTriggerHtml).toContain("4 background tasks");
+
+    const singleKindTriggerHtml = renderToStaticMarkup(
+      createElement(PrecisionBackgroundWorkTrigger, {
+        items: bgItems.slice(0, 2),
+        isZh: false,
+        onOpenDrawer: () => {},
+        nowMs: now,
+      }),
+    );
+    expect(singleKindTriggerHtml).toContain("2 subagents");
+
+    const popoverHtml = renderToStaticMarkup(
+      createElement(BackgroundWorkPopoverContent, {
+        items: bgItems,
+        isZh: false,
+        nowMs: now,
+        onOpenDrawer: () => {},
+      }),
+    );
+    expect(popoverHtml).toContain('data-testid="chat-bg-work-popover"');
+    expect(popoverHtml).toContain("3 running · 1 idle");
+    expect(popoverHtml).toContain("pnpm test");
+    expect(popoverHtml).toContain("Audit auth routes");
+    expect(popoverHtml).toContain('data-testid="chat-bg-work-open-drawer"');
+
+    // Compact 1-line docked strip when main turn is idle; anchors on longest-running task (`pnpm test`, 1m 5s)
     const tickerHtml = renderToStaticMarkup(
       createElement(SwarmLiveTicker, {
         members: [],
@@ -273,9 +309,33 @@ describe("PrecisionSwarmLive (Live Ticker + Swarm Board & Background Work Drawer
       }),
     );
     expect(tickerHtml).toContain('data-testid="background-work-ticker"');
-    expect(tickerHtml).toContain("2 subagents · 1 bg task · 1 cron");
-    expect(tickerHtml).toContain("3 running · 1 idle");
-    expect(tickerHtml).toContain("Check SQL indexes");
+    expect(tickerHtml).toContain("2 subagents · 1 background task · 1 cron");
+    expect(tickerHtml).toContain("pnpm test");
+    expect(tickerHtml).toContain("1m 5s");
+    expect(tickerHtml).not.toContain("BG Task");
+
+    // Suppresses distracting `0s` on brand-new items
+    const zeroSecHtml = renderToStaticMarkup(
+      createElement(SwarmLiveTicker, {
+        members: [],
+        overview: null,
+        backgroundWork: [
+          {
+            id: "fresh-1",
+            kind: "task",
+            label: "Building bundle",
+            status: "running",
+            started_at_ms: now,
+          },
+        ],
+        isZh: false,
+        onOpenBoard: () => {},
+        nowMs: now,
+      }),
+    );
+    expect(zeroSecHtml).toContain("1 background task");
+    expect(zeroSecHtml).toContain("Building bundle");
+    expect(zeroSecHtml).not.toContain('data-testid="background-work-ticker-elapsed"');
 
     const drawerHtml = renderToStaticMarkup(
       createElement(
