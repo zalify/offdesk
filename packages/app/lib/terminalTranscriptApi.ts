@@ -598,8 +598,10 @@ export function mergeTranscriptMessages(
   incoming: TerminalTranscriptMessage[],
   maxMessages = 400,
 ): TerminalTranscriptMessage[] {
-  return withoutEventLogCopies(
-    mergeById(existing, withoutEventLogCopies(incoming, existing), maxMessages),
+  return pruneStaleHubErrorMessages(
+    withoutEventLogCopies(
+      mergeById(existing, withoutEventLogCopies(incoming, existing), maxMessages),
+    ),
   );
 }
 
@@ -702,6 +704,44 @@ function mergeById(
   }
 
   return combined.length > maxMessages ? combined.slice(-maxMessages) : combined;
+}
+
+/**
+ * Drop Hub-synthesized interruption/error notices (`hub-error-<seq>`) once a
+ * newer real turn/message has arrived after them. Because `hub-error-*` IDs do
+ * not carry byte offsets, leaving a superseded notice in `existing` would pin
+ * it to the bottom of the list even after later turns succeed.
+ */
+function pruneStaleHubErrorMessages(
+  messages: TerminalTranscriptMessage[],
+): TerminalTranscriptMessage[] {
+  if (!messages.some((m) => m.id.startsWith("hub-error-"))) {
+    return messages;
+  }
+  let latestRealAtMs = 0;
+  let lastCanonicalRealIndex = -1;
+  for (let i = 0; i < messages.length; i++) {
+    const m = messages[i];
+    if (m.id.startsWith("hub-error-")) continue;
+    if (!isLocalPlaceholderMessageId(m.id)) {
+      lastCanonicalRealIndex = i;
+    }
+    if (typeof m.at_ms === "number" && m.at_ms > latestRealAtMs) {
+      latestRealAtMs = m.at_ms;
+    }
+  }
+  return messages.filter((m, idx) => {
+    if (!m.id.startsWith("hub-error-")) return true;
+    // Superseded by a newer timestamped message (e.g. 07:38 error vs 09:29 prompt)
+    if (typeof m.at_ms === "number" && m.at_ms > 0 && latestRealAtMs > m.at_ms + 2_000) {
+      return false;
+    }
+    // Or a canonical (non-placeholder) real message already exists strictly after it
+    if (lastCanonicalRealIndex > idx) {
+      return false;
+    }
+    return true;
+  });
 }
 
 /** How many messages of a conversation are kept, besides the older ones someone loads. */

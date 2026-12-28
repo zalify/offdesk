@@ -435,10 +435,24 @@ impl MachineManager {
     /// IMPORTANT: Dossier notices NEVER wake a hibernated Bot!
     pub async fn attempt_dossier_notice_delivery(&self, notice: &bot_dossier::NoticeRow) -> bool {
         let structured_target = self.db.get().ok().and_then(|conn| {
+            // If this notice explicitly targets a structured sub-session (`agent_sessions.id`),
+            // deliver directly to that session instead of funneling into the primary Bot.
+            if let Ok(Some(sess)) =
+                crate::db::agent_sessions::find_session(&conn, &notice.terminal_id)
+            {
+                if sess.user_id == notice.user_id {
+                    let is_live =
+                        !crate::machine_manager::is_structured_session_inactive(&sess.status);
+                    return Some((sess.machine_id, sess.id, is_live));
+                }
+            }
             let bot = terminal_bots::get_bot(&conn, &notice.user_id, &notice.bot_id)
                 .ok()
                 .flatten()?;
-            if bot.runtime_mode != "structured" {
+            // Only map the Bot's PRIMARY legacy terminal to `bot.structured_session_id`.
+            // Secondary / hibernated PTY sub-sessions must not funnel duplicate notices into
+            // the main structured chat.
+            if bot.terminal_id != notice.terminal_id || bot.runtime_mode != "structured" {
                 return None;
             }
             let sid = bot.structured_session_id.filter(|s| !s.trim().is_empty())?;
@@ -2861,6 +2875,100 @@ mod tests {
                 assert!(text.contains("用方案A"), "{text}");
             }
             other => panic!("expected AgentSessionPrompt to clone_sid (never main_sid), got {other:?}"),
+        }
+        assert!(f.rx.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn dossier_notice_for_secondary_session_never_funnels_into_primary_structured_bot() {
+        let mut f = fixture(Some(RunAgent::Claude), false).await;
+        let main_sid = "sess-notice-main";
+        let clone_sid = "sess-notice-clone";
+        let sub_pty = "t-notice-sub-hibernated";
+
+        let bot_id = {
+            let conn = f.manager.db.get().unwrap();
+            let probe = crate::db::terminal_bots::find_bot_for_terminal(&conn, "u1", "t1")
+                .unwrap()
+                .unwrap();
+            for (sid, title) in [(main_sid, "Main"), (clone_sid, "Clone")] {
+                crate::db::agent_sessions::insert_session(
+                    &conn,
+                    sid,
+                    "u1",
+                    "m1",
+                    offdesk_protocol::AgentKind::Claude,
+                    "/work",
+                    title,
+                    offdesk_protocol::AgentSessionStatus::Idle,
+                    true,
+                    None,
+                    None,
+                )
+                .unwrap();
+            }
+            crate::db::terminal_bots::set_structured_runtime(
+                &conn,
+                &probe.id,
+                "claude",
+                main_sid,
+                false,
+            )
+            .unwrap();
+            crate::db::terminal_bots::attach_session(&conn, "u1", &probe.id, clone_sid, None)
+                .unwrap();
+
+            crate::db::terminal_sessions::insert(&conn, sub_pty, "m1", "Sub", "/work", 80, 24)
+                .unwrap();
+            crate::db::terminal_sessions::mark_hibernated(
+                &conn,
+                sub_pty,
+                1_700_000_000_000,
+                "/work",
+                80,
+                24,
+            )
+            .unwrap();
+            crate::db::terminal_bots::attach_session(&conn, "u1", &probe.id, sub_pty, None)
+                .unwrap();
+
+            conn.execute(
+                "INSERT INTO bot_dossier_notices (id, user_id, bot_id, version, status, created_at, status_at)
+                 VALUES ('n-sub-pty', 'u1', ?1, 2, 'pending', 1, 1),
+                        ('n-clone', 'u1', ?1, 2, 'pending', 1, 1)",
+                rusqlite::params![&probe.id],
+            )
+            .unwrap();
+            probe.id
+        };
+
+        // 1. Secondary hibernated PTY notice must stay pending and NEVER funnel into `main_sid`.
+        let sub_notice = bot_dossier::NoticeRow {
+            id: "n-sub-pty".into(),
+            user_id: "u1".into(),
+            bot_id: bot_id.clone(),
+            bot_name: "Probe".into(),
+            terminal_id: sub_pty.into(),
+            version: 2,
+        };
+        assert!(!f.manager.attempt_dossier_notice_delivery(&sub_notice).await);
+        assert!(f.rx.try_recv().is_err(), "hibernated sub-session notice must not hit main_sid");
+
+        // 2. Secondary structured clone notice delivers directly to `clone_sid`, never `main_sid`.
+        let clone_notice = bot_dossier::NoticeRow {
+            id: "n-clone".into(),
+            user_id: "u1".into(),
+            bot_id,
+            bot_name: "Probe".into(),
+            terminal_id: clone_sid.into(),
+            version: 2,
+        };
+        assert!(f.manager.attempt_dossier_notice_delivery(&clone_notice).await);
+        match f.rx.try_recv().expect("AgentSessionPrompt to clone_sid") {
+            HubToMachine::AgentSessionPrompt { session_id, .. } => {
+                assert_eq!(session_id, clone_sid);
+            }
+            other => panic!("expected AgentSessionPrompt to clone_sid, got {other:?}"),
         }
         assert!(f.rx.try_recv().is_err());
     }
