@@ -116,7 +116,7 @@ export function PrecisionWorkspaceEditDialogs({
           >
             <DialogHeader>
               <DialogTitle>
-                {isZh ? `空间 Logo · ${space.name}` : `Space logo · ${space.name}`}
+                {isZh ? `项目图标 · ${space.name}` : `Project logo · ${space.name}`}
               </DialogTitle>
             </DialogHeader>
             <DialogBody className="flex flex-col gap-3">

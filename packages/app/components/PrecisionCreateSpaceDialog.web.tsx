@@ -23,7 +23,7 @@ const SPACE_COLOR_SWATCHES = [
   "#0891b2",
 ] as const;
 
-/** 新建空间: a name and a color. */
+/** 新建项目 (a Space): a name and a color. */
 export function PrecisionCreateSpaceDialog({
   open,
   onOpenChange,
@@ -59,7 +59,7 @@ export function PrecisionCreateSpaceDialog({
       if (created?.id) onCreated?.(created.id);
     } catch (err) {
       setError(
-        err instanceof Error ? err.message : isZh ? "创建空间失败" : "Failed to create space",
+        err instanceof Error ? err.message : isZh ? "没能创建项目" : "Couldn't create the project",
       );
     } finally {
       setCreating(false);
@@ -70,7 +70,7 @@ export function PrecisionCreateSpaceDialog({
     <Dialog open={open} onOpenChange={onOpenChange} maxWidth="sm">
       <form className="flex min-h-0 flex-1 flex-col" onSubmit={submit}>
         <DialogHeader>
-          <DialogTitle>{isZh ? "新建空间" : "New space"}</DialogTitle>
+          <DialogTitle>{isZh ? "新建项目" : "New project"}</DialogTitle>
         </DialogHeader>
         <DialogBody className="flex flex-col gap-3">
           <Input
@@ -80,7 +80,7 @@ export function PrecisionCreateSpaceDialog({
               if (e.key === "Enter" && isImeComposingEvent(e)) e.preventDefault();
             }}
             placeholder={isZh ? "例如：产品 / 增长" : "e.g. Product / Growth"}
-            aria-label={isZh ? "空间名称" : "Space name"}
+            aria-label={isZh ? "项目名称" : "Project name"}
             autoFocus
             data-testid="precision-new-space-input"
           />

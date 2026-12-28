@@ -605,11 +605,9 @@ export function PrecisionWorkbench({
   );
   const stageWorkItems = stageWorkItemsQuery.data;
 
-  const activeGroupSpaceId = useMemo(() => {
-    if (activeSpaceId === ORG_OVERVIEW_SCOPE_ID) return null;
-    const found = unifiedSpaces.find((sp) => sp.id === activeSpaceId);
-    return found?.localSpaceId ?? null;
-  }, [activeSpaceId, unifiedSpaces]);
+  // Messages, agents and outputs show every project's: `activeSpaceId` is only the project
+  // open in 项目, which new tasks go to and whose settings are shown
+  const activeGroupSpaceId: string | null = null;
 
   const botGroupsQuery = useQuery<BotGroupSummary[], Error>(
     {
@@ -635,8 +633,8 @@ export function PrecisionWorkbench({
 
   const scopedGroupAgents = useMemo(
     () =>
-      filterAgentsByUnifiedScope(agents ?? [], activeSpaceId, unifiedSpaces),
-    [activeSpaceId, agents, unifiedSpaces],
+      filterAgentsByUnifiedScope(agents ?? [], ORG_OVERVIEW_SCOPE_ID, unifiedSpaces),
+    [agents, unifiedSpaces],
   );
 
   const [selectedBotGroupId, setSelectedBotGroupId] = useState<string | null>(
@@ -1057,11 +1055,7 @@ export function PrecisionWorkbench({
               activeMachineId={
                 activeThread?.machineId ?? filesMachines?.[0]?.id ?? null
               }
-              activeSpaceId={
-                activeSpaceId && activeSpaceId !== ORG_OVERVIEW_SCOPE_ID
-                  ? activeSpaceId
-                  : null
-              }
+              activeSpaceId={null}
               defaultProject={(surface ?? "stage") === "nav" ? "~" : activeThread?.cwd || "~"}
               activeTaskRef={
                 activeThread?.cloudBinding?.cloudRef ?? activeThread?.ref ?? "ODK"
@@ -1206,10 +1200,12 @@ export function PrecisionWorkbench({
     renderMultiList: wrapLazySlot(({
       onOpenThread,
       onNewTask,
+      onEditProject,
     }: {
       activeThread: LocalAgentTaskRecord | null;
       onOpenThread: (threadId: string) => void;
       onNewTask?: () => void;
+      onEditProject?: (spaceId: string) => void;
     }) => {
       const projectsAgent = projectsPlace.agentId
         ? ((agents ?? []).find((agent) => agent.id === projectsPlace.agentId) ?? null)
@@ -1224,9 +1220,17 @@ export function PrecisionWorkbench({
           projects={projects}
           openTaskCount={openTaskCount}
           openProjectId={projectsPlace.projectId}
-          onOpenProject={(projectId) =>
-            useOdkUiStore.getState().setProjectsPlace({ projectId, roster: false, agentId: null })
-          }
+          onOpenProject={(projectId) => {
+            useOdkUiStore.getState().setProjectsPlace({ projectId, roster: false, agentId: null });
+            // The project that is open is the one new tasks go to and settings are about
+            const space = unifiedSpaces.find((sp) => sp.id === projectId);
+            handleSelectSpace(space ? space.id : ORG_OVERVIEW_SCOPE_ID);
+          }}
+          onEditProject={onEditProject}
+          onOpenProjectSettings={() => {
+            navFocusSeqRef.current += 1;
+            setFocusNavRequest({ nav: "settings", seq: navFocusSeqRef.current });
+          }}
           rosterOpen={projectsPlace.roster}
           onOpenRoster={(roster) =>
             useOdkUiStore.getState().setProjectsPlace({ roster, agentId: null })
@@ -1280,7 +1284,7 @@ export function PrecisionWorkbench({
               : undefined
           }
           onNewTask={onNewTask}
-          onCreateProject={onCreateSpace ? (name) => onCreateSpace({ name }) : undefined}
+          onCreateProject={onCreateSpace}
         />
       ) : (
       <div className="flex h-full min-h-0 flex-col">
@@ -1801,8 +1805,7 @@ export function PrecisionWorkbench({
           onRemoveOrgLogo={onRemoveOrgLogo}
           onUploadSpaceLogo={onUploadSpaceLogo}
           onRemoveSpaceLogo={onRemoveSpaceLogo}
-          activeSpaceId={activeSpaceId}
-          onSelectSpace={onSelectSpace ? handleSelectSpace : undefined}
+          activeSpaceId={ORG_OVERVIEW_SCOPE_ID}
           onCreateSpace={onCreateSpace}
           onMoveAgentToSpace={onMoveAgentToSpace}
           cloudSignedIn={cloudSignedIn}
@@ -1879,8 +1882,7 @@ export function PrecisionWorkbench({
         onRemoveOrgLogo={onRemoveOrgLogo}
         onUploadSpaceLogo={onUploadSpaceLogo}
         onRemoveSpaceLogo={onRemoveSpaceLogo}
-        activeSpaceId={activeSpaceId}
-        onSelectSpace={onSelectSpace ? handleSelectSpace : undefined}
+        activeSpaceId={ORG_OVERVIEW_SCOPE_ID}
         onCreateSpace={onCreateSpace}
         onOpenSpaceMembers={onOpenSpaceMembers}
         hideStageTerminal={true}

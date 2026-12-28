@@ -4,6 +4,8 @@ import {
   ClipboardList,
   FileText,
   MessageSquare,
+  Pencil,
+  Settings,
   Plus,
   SquareCheckBig,
   SquarePen,
@@ -32,7 +34,6 @@ import {
   ListSection,
   ListState,
   MenuItem,
-  NameDialog,
 } from "@/components/odk-ui";
 import type { DraftInfo } from "@/lib/api";
 import { useI18n } from "@/lib/i18n";
@@ -48,6 +49,7 @@ import { agentStateLabel } from "./PrecisionAgentPage.web";
 import { countAgentWork } from "./PrecisionAgentList.web";
 import type { PrecisionAgentMember } from "./PrecisionDesktopShell.web";
 import { TaskStatusIcon } from "./PrecisionTaskListParts.web";
+import { PrecisionCreateSpaceDialog } from "./PrecisionCreateSpaceDialog.web";
 import { WorkspaceSquareLogo } from "./PrecisionWorkspaceLogo.web";
 
 type ProjectTab = "chats" | "tasks" | "outputs" | "members";
@@ -82,7 +84,14 @@ export interface PrecisionProjectsViewProps {
   onOpenOutput?: (draft: DraftInfo) => void;
   onNewChat?: () => void;
   onNewTask?: () => void;
-  onCreateProject?: (name: string) => Promise<unknown> | void;
+  onCreateProject?: (input: {
+    name: string;
+    color?: string;
+  }) => Promise<{ id: string } | void> | void;
+  /** A project's logo. */
+  onEditProject?: (spaceId: string) => void;
+  /** The settings of the project that is open. */
+  onOpenProjectSettings?: () => void;
 }
 
 function projectName(project: Project, isZh: boolean): string {
@@ -162,6 +171,8 @@ export function PrecisionProjectsView({
   onNewChat,
   onNewTask,
   onCreateProject,
+  onEditProject,
+  onOpenProjectSettings,
 }: PrecisionProjectsViewProps) {
   const isZh = useI18n().locale === "zh-CN";
   const [query, setQuery] = useState("");
@@ -209,6 +220,8 @@ export function PrecisionProjectsView({
               onOpenAgentChat={onOpenAgentChat}
               onOpenAgent={onOpenAgent}
               onOpenProjectPeople={onOpenProjectPeople}
+              onEditProject={onEditProject}
+              onOpenProjectSettings={onOpenProjectSettings}
               onOpenOutput={onOpenOutput}
               onNewChat={onNewChat}
               onNewTask={onNewTask}
@@ -313,18 +326,11 @@ export function PrecisionProjectsView({
         }
       />
       {onCreateProject ? (
-        <NameDialog
-          testId="project-name"
-          title={isZh ? "新建项目" : "New project"}
-          label={isZh ? "项目名称" : "Project name"}
-          placeholder={isZh ? "例如：Acme 独立站" : "For example: Acme store"}
-          action={isZh ? "创建" : "Create"}
+        <PrecisionCreateSpaceDialog
           open={naming}
-          onClose={() => setNaming(false)}
-          onSubmit={(name) => {
-            setNaming(false);
-            void onCreateProject(name);
-          }}
+          onOpenChange={setNaming}
+          onCreate={onCreateProject}
+          onCreated={onOpenProject}
         />
       ) : null}
     </>
@@ -343,6 +349,8 @@ function ProjectPage({
   onOpenAgentChat,
   onOpenAgent,
   onOpenProjectPeople,
+  onEditProject,
+  onOpenProjectSettings,
   onOpenOutput,
   onNewChat,
   onNewTask,
@@ -360,6 +368,8 @@ function ProjectPage({
   | "onOpenAgentChat"
   | "onOpenAgent"
   | "onOpenProjectPeople"
+  | "onEditProject"
+  | "onOpenProjectSettings"
   | "onOpenOutput"
   | "onNewChat"
   | "onNewTask"
@@ -456,7 +466,7 @@ function ProjectPage({
           ) : undefined
         }
         menu={
-          onNewTask || (onOpenProjectPeople && spaceId) ? (
+          onNewTask || project.space ? (
             <DetailBarMenu testId="project-more">
               {onNewTask ? (
                 <MenuItem onClick={onNewTask} data-testid="project-new-task">
@@ -467,10 +477,25 @@ function ProjectPage({
               {onOpenProjectPeople && spaceId ? (
                 <MenuItem
                   onClick={() => onOpenProjectPeople({ id: spaceId, name })}
-                  data-testid="project-people"
+                  data-testid="project-invite"
                 >
                   <UserRoundPlus />
                   {isZh ? "成员和邀请" : "Members and invites"}
+                </MenuItem>
+              ) : null}
+              {onEditProject && project.space ? (
+                <MenuItem
+                  onClick={() => onEditProject(project.space!.id)}
+                  data-testid="project-edit"
+                >
+                  <Pencil />
+                  {isZh ? "更换图标" : "Change logo"}
+                </MenuItem>
+              ) : null}
+              {onOpenProjectSettings && project.space ? (
+                <MenuItem onClick={onOpenProjectSettings} data-testid="project-settings">
+                  <Settings />
+                  {isZh ? "项目设置" : "Project settings"}
                 </MenuItem>
               ) : null}
             </DetailBarMenu>

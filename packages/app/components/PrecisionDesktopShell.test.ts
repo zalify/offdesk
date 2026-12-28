@@ -477,7 +477,7 @@ describe("Agent-owned thread title & owner badge visibility", () => {
     expect(html).not.toContain('data-testid="precision-header-agent-name"');
   });
 
-  it("shows the logo of the organization, or of the space being looked at, in the rail", () => {
+  it("shows the logo of the organization in the rail", () => {
     const orgDataUrl = "data:image/webp;base64,UklGRh4AAABXRUJQVlA4TBEAAAAvAAAAAAfQ//73v/+BiOh/AAA=";
     const spaceUrl = "https://offdesk.so/api/logos/team/team-1/0123456789abcdef.webp";
 
@@ -511,38 +511,8 @@ describe("Agent-owned thread title & owner badge visibility", () => {
     );
     expect(orgHtml).toContain('data-testid="workspace-square-logo-org"');
     expect(orgHtml).toContain(orgDataUrl);
-
-    const spaceHtml = renderToStaticMarkup(
-      createElement(I18nProvider, {
-        initialPreference: "zh-CN",
-        children: createElement(PrecisionDesktopShell, {
-          activeNav: "tasks",
-          threads: [],
-          orgName: "Acme",
-          orgLogo: orgDataUrl,
-          activeSpaceId: "cloud:team-1",
-          onSelectSpace: () => {},
-          unifiedSpaces: [
-            {
-              id: "cloud:team-1",
-              name: "Videos",
-              kind: "cloud",
-              color: "#2563eb",
-              logo: spaceUrl,
-              localSpaceId: null,
-              cloudListId: "team-1",
-              cloudListKey: "VID",
-              orgId: "org_1",
-              orgName: "Acme",
-              orgSlug: "acme",
-              openTaskCount: 5,
-            },
-          ],
-        }),
-      }),
-    );
-    expect(spaceHtml).toContain('data-testid="workspace-square-logo-space"');
-    expect(spaceHtml).toContain(spaceUrl);
+    // A project's logo is on its own page, not on the avatar
+    expect(orgHtml).not.toContain('data-testid="workspace-square-logo-space"');
   });
 });
 
