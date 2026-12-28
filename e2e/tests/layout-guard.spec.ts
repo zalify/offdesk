@@ -4268,6 +4268,53 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
     await context.close();
   });
 
+  test("A local task's status changes at the tap, before the Hub answers, and goes back if it fails", async ({ browser }) => {
+    const context = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, locale: "zh-CN" });
+    const page = await context.newPage();
+    await setupApiMocks(page);
+    const todo = { id: "todo-9", title: "本机任务", notes: "", status: "not-started", due_date: null, tags: [], created_at: 1, updated_at: 1 };
+    let answer: (() => void) | null = null;
+    let fail = false;
+    let lists = 0;
+    await page.route(/\/api\/todos(\/todo-9)?(\?|$)/, async (route) => {
+      const one = route.request().method() === "PATCH";
+      if (!one) lists += 1;
+      if (one) {
+        const body = route.request().postDataJSON();
+        await new Promise<void>((done) => (answer = done));
+        if (fail) return route.fulfill({ status: 500, contentType: "application/json", body: "{}" });
+        Object.assign(todo, body);
+      }
+      return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(one ? todo : [todo]) });
+    });
+    await page.goto(`${baseUrl}/?token=layout-guard`, { waitUntil: "domcontentloaded" });
+    await page.locator('[data-testid="precision-nav-tasks"]').click();
+    const status = (label: string) => page.getByRole("button", { name: `状态：${label}` });
+    await status("未开始").click();
+    await page.getByRole("menuitem", { name: "已完成" }).click();
+    // The Hub hasn't answered yet: the row is already among the done ones, which are folded
+    await expect(status("未开始")).toHaveCount(0);
+    await page.getByText("已完成", { exact: true }).click();
+    await expect(status("已完成")).toBeVisible();
+    expect(answer).not.toBeNull();
+    const before = lists;
+    answer!();
+    await expect.poll(() => lists).toBeGreaterThan(before);
+    await expect(status("已完成")).toBeVisible();
+
+    // One the Hub refuses goes back to what it was, and says so
+    fail = true;
+    answer = null;
+    await status("已完成").click();
+    await page.getByRole("menuitem", { name: "进行中" }).click();
+    await expect(status("进行中")).toBeVisible();
+    await expect.poll(() => answer).not.toBeNull();
+    answer!();
+    await expect(status("已完成")).toBeVisible();
+    await expect(page.getByTestId("offdesk-notice")).toBeVisible();
+    await context.close();
+  });
+
   for (const screen of [
     { name: "desktop", viewport: { width: 1280, height: 800 } },
     { name: "foldable", viewport: { width: 820, height: 900 }, isMobile: true, hasTouch: true },

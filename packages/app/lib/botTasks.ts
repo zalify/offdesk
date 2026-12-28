@@ -31,7 +31,7 @@ export function taskStatusOfItem(status: WorkItemStatus): CloudTaskStatus {
   }
 }
 
-const itemStatusOfTask: Record<CloudTaskStatus, WorkItemStatus> = {
+export const itemStatusOfTask: Record<CloudTaskStatus, WorkItemStatus> = {
   "not-started": "planned",
   "in-progress": "working",
   "in-review": "review",
