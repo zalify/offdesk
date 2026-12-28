@@ -226,6 +226,8 @@ export interface PrecisionMobileShellProps {
     activeThread: LocalAgentTaskRecord | null;
     onOpenThread: (threadId: string) => void;
     onNewTask?: () => void;
+    /** A project's name and logo. */
+    onEditProject?: (spaceId: string) => void;
   }) => ReactNode;
   renderSettings?: (ctx: { onClose: () => void }) => ReactNode;
   /** Imperative one-shot request to switch the active mobile primary view (e.g., jumping to Tasks after creating a task). */
@@ -943,22 +945,12 @@ export function PrecisionMobileShell({
       orgName={orgName}
       orgNameLoading={orgNameLoading}
       orgLogo={orgLogo}
-      unifiedSpaces={unifiedSpaces}
-      activeSpaceId={activeOfficeSpaceId}
-      onSelectSpace={handleSelectOfficeSpace}
-      onCreateSpace={onCreateSpace}
       onEditOrg={
         switcherCopy.orgHeading && (onRenameOrg || onUploadOrgLogo)
           ? () => setEditingWorkspace({ kind: "org" })
           : undefined
       }
-      onEditSpace={
-        onUploadSpaceLogo
-          ? (space) => setEditingWorkspace({ kind: "space", id: space.id })
-          : undefined
-      }
-      allAgents={agents}
-      connection={connection}
+            connection={connection}
       onOpenConnection={onRelayClick}
       onOpenSettings={() => handleSelectNav("settings")}
       open={phoneSpaceSwitcherOpen}
@@ -1410,6 +1402,9 @@ export function PrecisionMobileShell({
         >
           {activeNav === "tasks"
             ? renderMultiList?.({
+              onEditProject: onUploadSpaceLogo
+                ? (id) => setEditingWorkspace({ kind: "space", id })
+                : undefined,
                 activeThread,
                 onNewTask,
                 onOpenThread: (id) => {
@@ -1658,6 +1653,9 @@ export function PrecisionMobileShell({
                 <PageFrameProvider frame={phoneFrame}>
                   {activeNav === "tasks"
                     ? renderMultiList?.({
+                      onEditProject: onUploadSpaceLogo
+                        ? (id) => setEditingWorkspace({ kind: "space", id })
+                        : undefined,
                         activeThread,
                         onNewTask,
                         onOpenThread: (id) => {

@@ -1,20 +1,14 @@
-import React, { useMemo, useState } from "react";
+import React, { useState } from "react";
 import {
-  Check,
   ChevronDown,
   MessageSquareWarning,
   Pencil,
-  Plus,
   RefreshCw,
   Settings,
-  Users,
 } from "lucide-react";
 import {
   ActionSheet,
-  Badge,
-  Button,
   IconButton,
-  ListCount,
   MenuPopoverPopup,
   Popover,
   PopoverTrigger,
@@ -26,11 +20,8 @@ import { cn } from "@/lib/cn";
 import { useCloudInvitations } from "@/lib/cloudInvitations";
 import { openFeedback } from "@/lib/feedbackOpen";
 import { useI18n } from "@/lib/i18n";
-import { ORG_OVERVIEW_SCOPE_ID, type UnifiedSpace } from "@/lib/unifiedSpaces";
 import { useUiUpdateAction } from "@/lib/useUiUpdateAction";
-import { PrecisionCreateSpaceDialog } from "./PrecisionCreateSpaceDialog.web";
 import { WorkspaceSquareLogo } from "./PrecisionWorkspaceLogo.web";
-import type { PrecisionAgentMember } from "./PrecisionDesktopShell.web";
 
 export interface PrecisionAccountMenuProps {
   /**
@@ -43,33 +34,17 @@ export interface PrecisionAccountMenuProps {
   /** Not known yet: the tile stays empty rather than show a stand-in's initial. */
   orgNameLoading?: boolean;
   orgLogo?: string | null;
-  unifiedSpaces: readonly UnifiedSpace[];
-  activeSpaceId?: string | null;
-  onSelectSpace?: (spaceId: string) => void;
-  onCreateSpace?: (input: {
-    name: string;
-    color?: string;
-  }) => Promise<{ id: string } | void> | void;
-  onOpenSpaceMembers?: (space: { id: string; name: string }) => void;
-  /** Rename / logo of the org, offered on 全部空间 while it is the one shown. */
+  /** Rename / logo of the organization. */
   onEditOrg?: () => void;
-  /** Logo of a space, offered on the space while it is the one shown. */
-  onEditSpace?: (space: UnifiedSpace) => void;
-  /** Every agent, to say which other spaces have something new. */
-  allAgents: readonly PrecisionAgentMember[];
   /** The computer these conversations run on; missing while there is none. */
   connection?: { machineName: string; online: boolean } | null;
   onOpenConnection?: () => void;
-  /** Missing: spaces only, no 设置 and 问题反馈. */
+  /** Missing: no 设置 and 问题反馈. */
   onOpenSettings?: () => void;
   open?: boolean;
   onOpenChange?: (open: boolean) => void;
   /** Keeps the sheet clear of the home indicator (Android pads natively). */
   safeArea?: boolean;
-}
-
-function needsAttention(agent: PrecisionAgentMember): boolean {
-  return agent.unread || agent.status === "waiting" || (agent.waitingCount ?? 0) > 0;
 }
 
 /**
@@ -96,22 +71,15 @@ export function shouldShowAccountMenuOtaAction(
 }
 
 /**
- * The avatar at the top left: which space is shown, the connected computer, settings and
- * feedback. Everything that isn't daily work lives behind it.
+ * The avatar at the top left: the organization, the connected computer, settings and feedback.
+ * Everything that isn't daily work lives behind it. Projects have a page of their own.
  */
 export function PrecisionAccountMenu({
   variant,
   orgName,
   orgNameLoading = false,
   orgLogo,
-  unifiedSpaces,
-  activeSpaceId,
-  onSelectSpace,
-  onCreateSpace,
-  onOpenSpaceMembers,
   onEditOrg,
-  onEditSpace,
-  allAgents,
   connection,
   onOpenConnection,
   onOpenSettings,
@@ -127,29 +95,11 @@ export function PrecisionAccountMenu({
     setInnerOpen(next);
     onOpenChange?.(next);
   };
-  const [creatingSpace, setCreatingSpace] = useState(false);
   const uiUpdate = useUiUpdateAction(isZh);
   const invited = useCloudInvitations().length > 0 && Boolean(onOpenSettings);
   const touch = variant === "sheet";
 
-  const activeSpace = useMemo(
-    () =>
-      activeSpaceId === ORG_OVERVIEW_SCOPE_ID
-        ? null
-        : (unifiedSpaces.find((sp) => sp.id === activeSpaceId) ?? null),
-    [activeSpaceId, unifiedSpaces],
-  );
-  const allSpacesLabel = isZh ? "全部空间" : "All spaces";
   const orgLabel = orgName?.trim() || "Offdesk";
-  const shownName = activeSpace?.name ?? allSpacesLabel;
-
-  const unreadIn = (sp: UnifiedSpace): number =>
-    allAgents.filter(
-      (a) =>
-        needsAttention(a) &&
-        Boolean(a.spaceId) &&
-        (a.spaceId === sp.id || a.spaceId === sp.localSpaceId || a.spaceId === sp.cloudListId),
-    ).length;
 
   /** Close first, so a dialog this opens isn't under the menu. */
   const pick = (run: (() => void) | undefined) => () => {
@@ -159,13 +109,12 @@ export function PrecisionAccountMenu({
 
   const tile = (
     <WorkspaceSquareLogo
-      kind={activeSpace ? "space" : "org"}
-      name={activeSpace?.name ?? orgLabel}
-      logo={activeSpace ? activeSpace.logo : orgLogo}
-      color={activeSpace?.color}
+      kind="org"
+      name={orgLabel}
+      logo={orgLogo}
       size="md"
       initial
-      loading={!activeSpace && orgNameLoading}
+      loading={orgNameLoading}
       className={cn(
         (variant === "rail" || variant === "named") && "size-8 text-[13px]",
         (variant === "sheet" || variant === "popover") && "size-[30px] text-[13px]",
@@ -176,11 +125,8 @@ export function PrecisionAccountMenu({
   const trigger = (
     <UnstyledAction
       data-testid="precision-org-space-trigger"
-      data-space={shownName}
-      aria-label={
-        isZh ? `空间和设置，当前：${shownName}` : `Spaces and settings, showing ${shownName}`
-      }
-      title={shownName}
+      aria-label={isZh ? `${orgLabel}：电脑和设置` : `${orgLabel}: computer and settings`}
+      title={orgLabel}
       onClick={touch ? () => setOpen(true) : undefined}
       className={cn(
         "relative flex h-10 shrink-0 items-center rounded-xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
@@ -193,7 +139,7 @@ export function PrecisionAccountMenu({
       {variant === "named" ? (
         <>
           <span className="min-w-0 flex-1 truncate text-sm font-semibold text-foreground">
-            {shownName}
+            {orgLabel}
           </span>
           <ChevronDown size={15} strokeWidth={1.9} className="shrink-0 text-muted-foreground" />
         </>
@@ -223,12 +169,7 @@ export function PrecisionAccountMenu({
   const logoClass = touch ? "size-[26px] text-[12px]" : "size-[22px] text-[11px]";
   const iconSlot = cn("flex shrink-0 items-center justify-center", touch ? "size-[26px]" : "size-[22px]");
   const iconSize = touch ? 18 : 15;
-  const check = (
-    <Check size={touch ? 17 : 14} strokeWidth={2} className="shrink-0 text-muted-foreground" />
-  );
   const sideButton = cn("shrink-0 text-muted-foreground", touch && "mr-1");
-
-  const createSpace = pick(() => setCreatingSpace(true));
 
   const places = (
     <>
@@ -255,17 +196,11 @@ export function PrecisionAccountMenu({
       ) : null}
 
       <div className="flex w-full min-w-0 items-center">
-        <UnstyledAction
-          onClick={pick(() => onSelectSpace?.(ORG_OVERVIEW_SCOPE_ID))}
-          data-testid="precision-org-overview-option"
-          aria-pressed={!activeSpace}
-          className={rowClass}
-        >
+        <div data-testid="precision-menu-org" className={cn(rowClass, "hover:bg-transparent")}>
           <WorkspaceSquareLogo kind="org" name={orgLabel} logo={orgLogo} className={logoClass} />
-          <span className="min-w-0 flex-1 truncate">{allSpacesLabel}</span>
-          {!activeSpace ? check : null}
-        </UnstyledAction>
-        {!activeSpace && onEditOrg ? (
+          <span className="min-w-0 flex-1 truncate font-medium">{orgLabel}</span>
+        </div>
+        {onEditOrg ? (
           <IconButton
             variant="ghost"
             size={touch ? "icon-lg" : "icon-xs"}
@@ -277,68 +212,6 @@ export function PrecisionAccountMenu({
             <Pencil size={iconSize - 3} strokeWidth={1.8} />
           </IconButton>
         ) : null}
-      </div>
-      <div
-        className={cn(
-          "flex w-full flex-col",
-          // On the phone the sheet scrolls everything above its footer
-          !touch && "max-h-[290px] overflow-y-auto overscroll-contain",
-        )}
-      >
-        {unifiedSpaces.map((sp) => {
-          const selected = activeSpace?.id === sp.id;
-          return (
-            <div key={sp.id} className="flex w-full min-w-0 shrink-0 items-center">
-              <UnstyledAction
-                onClick={pick(() => onSelectSpace?.(sp.id))}
-                data-testid={`precision-space-option-${sp.id}`}
-                aria-pressed={selected}
-                className={rowClass}
-              >
-                <WorkspaceSquareLogo
-                  kind="space"
-                  name={sp.name}
-                  logo={sp.logo}
-                  color={sp.color}
-                  initial
-                  className={logoClass}
-                />
-                <span className="min-w-0 flex-1 truncate">{sp.name}</span>
-                {sp.role === "member" ? (
-                  <Badge variant="secondary" size="sm">
-                    {isZh ? "受邀" : "Shared"}
-                  </Badge>
-                ) : null}
-                {selected ? check : <ListCount count={unreadIn(sp)} />}
-              </UnstyledAction>
-              {selected && onOpenSpaceMembers && sp.localSpaceId ? (
-                <IconButton
-                  variant="ghost"
-                  size={touch ? "icon-lg" : "icon-xs"}
-                  data-testid={`precision-space-members-${sp.id}`}
-                  aria-label={isZh ? `管理 ${sp.name} 成员` : `Manage ${sp.name} members`}
-                  title={isZh ? "成员和邀请" : "Members and invites"}
-                  onClick={pick(() => onOpenSpaceMembers({ id: sp.localSpaceId!, name: sp.name }))}
-                  className={sideButton}
-                >
-                  <Users size={iconSize - 2} strokeWidth={1.8} />
-                </IconButton>
-              ) : null}
-              {selected && onEditSpace ? (
-                <IconButton
-                  variant="ghost"
-                  size={touch ? "icon-lg" : "icon-xs"}
-                  data-testid={`precision-space-edit-${sp.id}`}
-                  aria-label={isZh ? `修改 ${sp.name} 的 Logo` : `Edit ${sp.name} logo`}
-                  onClick={pick(() => onEditSpace(sp))}
-                  className={sideButton}
-                >
-                  <Pencil size={iconSize - 3} strokeWidth={1.8} />
-                </IconButton>
-              ) : null}
-            </div>
-          );
-        })}
       </div>
     </>
   );
@@ -417,27 +290,8 @@ export function PrecisionAccountMenu({
             onOpenChange={setOpen}
             safeArea={safeArea}
             data-testid="precision-org-space-popover"
-            aria-label={isZh ? "空间和设置" : "Spaces and settings"}
-            footer={
-              onCreateSpace || settingsRows ? (
-                <>
-                  {onCreateSpace ? (
-                    <Button
-                      variant="primary"
-                      size="xl"
-                      fullWidth
-                      onClick={createSpace}
-                      data-testid="precision-switcher-new-space"
-                      className="mb-1.5"
-                    >
-                      <Plus strokeWidth={2} />
-                      {isZh ? "新建空间" : "New space"}
-                    </Button>
-                  ) : null}
-                  {settingsRows}
-                </>
-              ) : undefined
-            }
+            aria-label={isZh ? "电脑和设置" : "Computer and settings"}
+            footer={settingsRows ?? undefined}
           >
             {places}
           </ActionSheet>
@@ -453,18 +307,6 @@ export function PrecisionAccountMenu({
             data-testid="precision-org-space-popover"
           >
             {places}
-            {onCreateSpace ? (
-              <UnstyledAction
-                onClick={createSpace}
-                data-testid="precision-switcher-new-space"
-                className={cn(rowClass, "text-foreground-secondary")}
-              >
-                <span className={iconSlot}>
-                  <Plus size={iconSize} strokeWidth={1.8} />
-                </span>
-                <span>{isZh ? "新建空间" : "New space"}</span>
-              </UnstyledAction>
-            ) : null}
             {settingsRows ? (
               <>
                 <Separator className="my-1.5" />
@@ -474,14 +316,6 @@ export function PrecisionAccountMenu({
           </MenuPopoverPopup>
         </Popover>
       )}
-      {onCreateSpace ? (
-        <PrecisionCreateSpaceDialog
-          open={creatingSpace}
-          onOpenChange={setCreatingSpace}
-          onCreate={onCreateSpace}
-          onCreated={onSelectSpace}
-        />
-      ) : null}
     </>
   );
 }

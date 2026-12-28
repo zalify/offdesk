@@ -649,6 +649,8 @@ export interface PrecisionDesktopShellProps {
     activeThread: LocalAgentTaskRecord | null;
     onOpenThread: (threadId: string) => void;
     onNewTask?: () => void;
+    /** A project's name and logo. */
+    onEditProject?: (spaceId: string) => void;
   }) => ReactNode;
   renderSettings?: (ctx: { onClose: () => void }) => ReactNode;
 
@@ -1801,23 +1803,12 @@ export function PrecisionDesktopShell({
       orgName={orgName}
       orgNameLoading={orgNameLoading}
       orgLogo={orgLogo}
-      unifiedSpaces={unifiedSpaces}
-      activeSpaceId={activeOfficeSpaceId}
-      onSelectSpace={onSelectSpace ? handleSelectOfficeSpace : undefined}
-      onCreateSpace={onCreateSpace}
-      onOpenSpaceMembers={onOpenSpaceMembers}
       onEditOrg={
         orgLayer && (onRenameOrg || onUploadOrgLogo)
           ? () => setEditingWorkspace({ kind: "org" })
           : undefined
       }
-      onEditSpace={
-        onUploadSpaceLogo
-          ? (space) => setEditingWorkspace({ kind: "space", id: space.id })
-          : undefined
-      }
-      allAgents={agents}
-      connection={connection}
+            connection={connection}
       onOpenConnection={onRelayClick}
       onOpenSettings={() => handleSelectNav("settings")}
     />
@@ -2347,6 +2338,9 @@ export function PrecisionDesktopShell({
               {activeNav === "tasks" ? (
                 renderMultiList ? (
                   renderMultiList({
+                    onEditProject: onUploadSpaceLogo
+                      ? (id) => setEditingWorkspace({ kind: "space", id })
+                      : undefined,
                     activeThread,
                     onOpenThread: handleOpenThreadById,
                     onNewTask,

@@ -1606,6 +1606,10 @@ export function PrecisionLiveBridge({
     const pending = takePendingJoinedSpaceId();
     if (pending) {
       setActiveSpaceId(pending);
+      // Straight to the project that was joined
+      const ui = useOdkUiStore.getState();
+      ui.setProjectsPlace({ showTasks: false, projectId: pending, roster: false, agentId: null });
+      ui.setActiveNav("tasks");
       return;
     }
     if (

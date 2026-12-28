@@ -1011,6 +1011,8 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
     allFindings.push(...(await auditLayout(page, "phone/agents")));
     for (const id of ["precision-nav-tasks", "precision-nav-files"]) {
       await page.locator(`[data-testid="${id}"]`).click();
+      // 项目 loads its page on first use: its list is there before it is measured
+      if (id === "precision-nav-tasks") await expect(page.getByTestId("projects-list")).toBeVisible();
       await page.waitForTimeout(400);
       allFindings.push(...(await auditLayout(page, `phone/${id}`)));
     }
@@ -2046,22 +2048,20 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
     ["foldable", { width: 840, height: 900 }],
     ["desktop", { width: 1440, height: 900 }],
   ] as const) {
-    test(`The account menu's pencil opens the space's logo on ${device}`, async ({ browser }) => {
+    test(`A project's menu opens its logo on ${device}`, async ({ browser }) => {
       const context = await browser.newContext({ viewport, locale: "zh-CN", hasTouch: device !== "desktop" });
       const page = await context.newPage();
       await setupApiMocks(page);
       await hideFeedbackHint(page);
       await page.goto(`${baseUrl}/?token=layout-guard`, { waitUntil: "networkidle" });
-      const trigger = page.locator('[data-testid="precision-org-space-trigger"]').first();
-      await trigger.click();
-      await page.locator('[data-testid="precision-space-option-sp-odk"]').click();
-      await expect(page.locator('[data-testid="precision-space-option-sp-odk"]')).toBeHidden();
-      await trigger.click();
-      await page.locator('[data-testid="precision-space-edit-sp-odk"]').click();
+      await page.getByTestId("precision-nav-tasks").click();
+      await page.getByTestId("project-row-sp-odk").click();
+      await page.getByTestId("project-more").click();
+      await page.getByTestId("project-edit").click();
       const dialog = page.locator('[data-testid="precision-edit-space-dialog"]');
       await expect(dialog).toBeVisible();
-      await expect(dialog).toContainText("空间 Logo · ODK");
-      await expect(page.locator('[data-testid="precision-space-option-sp-odk"]')).toBeHidden();
+      await expect(dialog).toContainText("项目图标 · ODK");
+      await expect(page.getByTestId("project-edit")).toBeHidden();
       await page.waitForTimeout(300);
       if (process.env.LAYOUT_SHOTS) {
         await page.screenshot({ path: path.join(process.env.LAYOUT_SHOTS, `space-logo-${device}.png`) });
@@ -2108,87 +2108,68 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
     await context.close();
   });
 
-  for (const count of [2, 8, 20]) {
-    test(`The account menu keeps one inset and one column of icons with ${count} Spaces`, async ({ browser }) => {
-      const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, locale: "zh-CN", deviceScaleFactor: 2 });
-      const page = await context.newPage();
-      await setupApiMocks(page);
-      const base = buildMockFixture().spaces[0];
-      const spaces = Array.from({ length: count }, (_, i) => ({ ...base, id: `space-menu-${i}`, name: `Space ${i + 1}` }));
-      await page.route("**/api/spaces", (route) => route.fulfill({ json: spaces }));
-      await page.route("**/api/bootstrap", (route) =>
-        route.fulfill({ json: { ...buildMockFixture().bootstrap, spaces } }),
-      );
-      await hideFeedbackHint(page);
-      await page.goto(`${baseUrl}/?token=layout-guard`, { waitUntil: "networkidle" });
-      await page.locator('[data-testid="precision-sidebar"] [data-testid="precision-org-space-trigger"]').click();
-      const menu = page.locator('[data-testid="precision-org-space-popover"]');
-      await expect(menu).toBeVisible();
-      await expect(menu.locator('[data-testid^="precision-space-option-"]')).toHaveCount(count);
-      await page.waitForTimeout(300);
-      if (process.env.LAYOUT_SHOTS) {
-        await menu.screenshot({ path: path.join(process.env.LAYOUT_SHOTS, `space-menu-${count}.png`) });
-      }
+  test("The account menu keeps one inset and one column of icons, and lists no Spaces", async ({ browser }) => {
+    const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, locale: "zh-CN", deviceScaleFactor: 2 });
+    const page = await context.newPage();
+    await setupApiMocks(page);
+    await hideFeedbackHint(page);
+    await page.goto(`${baseUrl}/?token=layout-guard`, { waitUntil: "networkidle" });
+    await page.locator('[data-testid="precision-sidebar"] [data-testid="precision-org-space-trigger"]').click();
+    const menu = page.locator('[data-testid="precision-org-space-popover"]');
+    await expect(menu).toBeVisible();
+    // Projects have a page of their own
+    await expect(menu.locator('[data-testid^="precision-space-option-"]')).toHaveCount(0);
+    await expect(menu.getByTestId("precision-switcher-new-space")).toHaveCount(0);
+    await page.waitForTimeout(300);
+    if (process.env.LAYOUT_SHOTS) {
+      await menu.screenshot({ path: path.join(process.env.LAYOUT_SHOTS, "account-menu.png") });
+    }
 
-      const m = await menu.evaluate((el) => {
-        const box = el.getBoundingClientRect();
-        const rect = (node: Element) => {
-          const r = node.getBoundingClientRect();
-          return { left: r.left - box.left, right: box.right - r.right, top: r.top - box.top, bottom: box.bottom - r.bottom, height: r.height };
-        };
-        const status = el.querySelector('[data-testid="precision-relay-pill"]')!;
-        const all = el.querySelector('[data-testid="precision-org-overview-option"]')!;
-        const create = el.querySelector('[data-testid="precision-switcher-new-space"]')!;
-        const options = [...el.querySelectorAll('[data-testid^="precision-space-option-"]')];
-        const list = options[0].parentElement!.parentElement!;
-        const settings = el.querySelector('[data-testid="precision-nav-settings"]')!;
-        const feedback = el.querySelector('[data-testid="precision-nav-feedback"]')!;
-        const rows = [status, all, ...options.map((o) => o.parentElement!), create, settings, feedback].map(rect);
-        const icon = (row: Element) => rect(row.querySelector("span")!).left;
-        const label = (row: Element, text: string) => {
-          const node = [...row.querySelectorAll("span")].find((s) => s.childElementCount === 0 && s.textContent === text)!;
-          return rect(node).left;
-        };
-        return {
-          rows,
-          icons: [status, all, ...options, create, settings, feedback].map(icon),
-          labels: [label(all, "全部空间"), ...options.map((o, i) => label(o, `Space ${i + 1}`)), label(create, "新建空间"), label(settings, "设置"), label(feedback, "问题反馈")],
-          separators: [...el.querySelectorAll('[data-slot="separator"]')].map((sep) => {
-            const s = sep.getBoundingClientRect();
-            return [
-              s.top - sep.previousElementSibling!.getBoundingClientRect().bottom,
-              sep.nextElementSibling!.getBoundingClientRect().top - s.bottom,
-            ];
-          }),
-          list: { overflowX: list.scrollWidth - list.clientWidth, scrolls: list.scrollHeight > list.clientHeight },
-        };
-      });
-      const same = (values: number[]) => Math.max(...values) - Math.min(...values);
-      // 6px inside the 1px border, all around, and nothing on top of it
-      expect(m.rows[0].top).toBeCloseTo(7, 0);
-      expect(m.rows[0].left).toBeCloseTo(7, 0);
-      expect(m.rows[0].right).toBeCloseTo(7, 0);
-      expect(m.rows.at(-1)!.bottom).toBeCloseTo(7, 0);
-      expect(same(m.rows.map((r) => r.left))).toBeLessThan(0.5);
-      expect(same(m.rows.map((r) => r.height))).toBeLessThan(0.5);
-      expect(same(m.icons)).toBeLessThan(0.5);
-      expect(same(m.labels)).toBeLessThan(0.5);
-      expect(m.separators).toHaveLength(1);
-      expect(same(m.separators.flat())).toBeLessThan(0.5);
-      expect(m.list.overflowX).toBe(0);
-      expect(m.list.scrolls).toBe(count > 8);
-      await context.close();
+    const m = await menu.evaluate((el) => {
+      const box = el.getBoundingClientRect();
+      const rect = (node: Element) => {
+        const r = node.getBoundingClientRect();
+        return { left: r.left - box.left, right: box.right - r.right, top: r.top - box.top, bottom: box.bottom - r.bottom, height: r.height };
+      };
+      const status = el.querySelector('[data-testid="precision-relay-pill"]')!;
+      const org = el.querySelector('[data-testid="precision-menu-org"]')!;
+      const settings = el.querySelector('[data-testid="precision-nav-settings"]')!;
+      const feedback = el.querySelector('[data-testid="precision-nav-feedback"]')!;
+      const icon = (row: Element) => rect(row.querySelector("span")!).left;
+      return {
+        rows: [status, org.parentElement!, settings, feedback].map(rect),
+        icons: [status, org, settings, feedback].map(icon),
+        separators: [...el.querySelectorAll('[data-slot="separator"]')].map((sep) => {
+          const s = sep.getBoundingClientRect();
+          return [
+            s.top - sep.previousElementSibling!.getBoundingClientRect().bottom,
+            sep.nextElementSibling!.getBoundingClientRect().top - s.bottom,
+          ];
+        }),
+      };
     });
-  }
+    const same = (values: number[]) => Math.max(...values) - Math.min(...values);
+    // 6px inside the 1px border, all around, and nothing on top of it
+    expect(m.rows[0].top).toBeCloseTo(7, 0);
+    expect(m.rows[0].left).toBeCloseTo(7, 0);
+    expect(m.rows[0].right).toBeCloseTo(7, 0);
+    expect(m.rows.at(-1)!.bottom).toBeCloseTo(7, 0);
+    expect(same(m.rows.map((r) => r.left))).toBeLessThan(0.5);
+    expect(same(m.rows.map((r) => r.height))).toBeLessThan(0.5);
+    expect(same(m.icons)).toBeLessThan(0.5);
+    expect(m.separators).toHaveLength(1);
+    expect(same(m.separators.flat())).toBeLessThan(0.5);
+    await context.close();
+  });
 
-  // OFF-232: with many Spaces, settings used to scroll out of the phone's sheet
+  // The phone's account sheet: every row a finger wide, clear of the home indicator
   for (const screen of [
     { name: "small iPhone", width: 320, height: 568, inset: 0, scheme: "light" },
     { name: "iPhone", width: 390, height: 844, inset: 34, scheme: "light" },
     { name: "iPhone", width: 390, height: 844, inset: 34, scheme: "dark" },
     { name: "iPhone on its side", width: 667, height: 375, inset: 21, scheme: "light" },
   ] as const) {
-    test(`The phone's Space sheet scrolls only its Spaces, above a fixed footer: ${screen.name}, ${screen.scheme}`, async ({ browser }) => {
+    test(`The phone's account sheet keeps its rows above the home indicator: ${screen.name}, ${screen.scheme}`, async ({ browser }) => {
       const context = await browser.newContext({
         viewport: { width: screen.width, height: screen.height },
         locale: "zh-CN",
@@ -2201,20 +2182,15 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
       const cdp = await context.newCDPSession(page);
       await cdp.send("Emulation.setSafeAreaInsetsOverride", { insets: { bottom: screen.inset } });
       await setupApiMocks(page);
-      const base = buildMockFixture().spaces[0];
-      const spaces = Array.from({ length: 20 }, (_, i) => ({ ...base, id: `space-menu-${i}`, name: `Space ${i + 1}` }));
-      await page.route("**/api/spaces", (route) => route.fulfill({ json: spaces }));
-      await page.route("**/api/bootstrap", (route) =>
-        route.fulfill({ json: { ...buildMockFixture().bootstrap, spaces } }),
-      );
       await hideFeedbackHint(page);
       await page.goto(`${baseUrl}/?token=layout-guard`, { waitUntil: "networkidle" });
       await page.locator('[data-testid="precision-org-space-trigger"]').first().click();
       const sheet = page.locator('[data-testid="precision-org-space-popover"]');
-      await expect(sheet.locator('[data-testid^="precision-space-option-"]')).toHaveCount(20);
+      await expect(sheet.getByTestId("precision-menu-org")).toBeVisible();
+      await expect(sheet.locator('[data-testid^="precision-space-option-"]')).toHaveCount(0);
       // Slid all the way in: a busy machine takes longer than the animation says
       await page.waitForTimeout(300);
-      const top = async () => (await sheet.getByTestId("precision-switcher-new-space").boundingBox())!.y;
+      const top = async () => (await sheet.getByTestId("precision-nav-settings").boundingBox())!.y;
       await expect
         .poll(async () => {
           const before = await top();
@@ -2230,53 +2206,14 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
       };
       await shot("top");
 
-      const fixed = ["precision-switcher-new-space", "precision-menu-ota", "precision-nav-settings", "precision-nav-feedback"];
-      const tops = async () => {
-        const boxes = await Promise.all(fixed.map((id) => sheet.getByTestId(id).boundingBox()));
-        for (const box of boxes) {
-          expect(box!.height).toBeGreaterThanOrEqual(40);
-          expect(box!.y + box!.height).toBeLessThanOrEqual(screen.height - screen.inset);
-        }
-        return boxes.map((box) => box!.y);
-      };
-      const before = await tops();
-      const list = sheet.locator('[data-slot="action-sheet-items"]');
-      const room = await list.evaluate((el) => ({ shown: el.clientHeight, all: el.scrollHeight }));
-      expect(room.all).toBeGreaterThan(room.shown);
-      // The connection, 全部空间 and at least one Space, so it can be seen that there are more
-      expect(room.shown).toBeGreaterThanOrEqual(3 * 46);
-      const last = sheet.getByTestId("precision-space-option-space-menu-19");
-      await expect(last).not.toBeInViewport();
-      await list.evaluate((el) => el.scrollTo(0, el.scrollHeight));
-      await expect(last).toBeInViewport({ ratio: 0.9 });
-      expect(await tops()).toEqual(before);
-      await shot("end");
+      for (const id of ["precision-menu-org", "precision-menu-ota", "precision-nav-settings", "precision-nav-feedback"]) {
+        const box = (await sheet.getByTestId(id).boundingBox())!;
+        expect(box.height).toBeGreaterThanOrEqual(40);
+        expect(box.y + box.height).toBeLessThanOrEqual(screen.height - screen.inset);
+      }
       expect(await auditLayout(page, `space-sheet-${screen.width}`)).toEqual([]);
-
-      // Filled with the primary color, and readable on it
-      const contrast = await sheet.getByTestId("precision-switcher-new-space").evaluate((el) => {
-        const ctx = document.createElement("canvas").getContext("2d", { willReadFrequently: true })!;
-        const luminance = (color: string) => {
-          ctx.clearRect(0, 0, 1, 1);
-          ctx.fillStyle = color;
-          ctx.fillRect(0, 0, 1, 1);
-          const [r, g, b, a] = ctx.getImageData(0, 0, 1, 1).data;
-          if (a < 255) return Number.NaN;
-          const lin = [r, g, b].map((v) => (v / 255 <= 0.04045 ? v / 255 / 12.92 : ((v / 255 + 0.055) / 1.055) ** 2.4));
-          return 0.2126 * lin[0] + 0.7152 * lin[1] + 0.0722 * lin[2];
-        };
-        const ratio = (a: number, b: number) => (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
-        const style = getComputedStyle(el);
-        const fill = luminance(style.backgroundColor);
-        const popup = luminance(getComputedStyle(el.closest('[data-slot="drawer-popup"]')!).backgroundColor);
-        return { text: ratio(luminance(style.color), fill), sheet: ratio(fill, popup) };
-      });
-      expect(contrast.text).toBeGreaterThanOrEqual(4.5);
-      expect(contrast.sheet).toBeGreaterThanOrEqual(3);
-
-      await sheet.getByTestId("precision-switcher-new-space").click();
+      await sheet.getByTestId("precision-nav-settings").click();
       await expect(sheet).toHaveCount(0);
-      await expect(page.getByRole("dialog").getByText("新建空间", { exact: true })).toBeVisible();
       await context.close();
     });
   }
@@ -2312,15 +2249,14 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
       await expect(popover).toHaveCount(0);
       await trigger.click();
       await expect(popover).toBeVisible();
-      await popover.getByText("Videos", { exact: true }).hover();
+      await popover.getByTestId("precision-nav-settings").hover();
       await dwell();
-      await expect(popover.locator('[data-testid="precision-org-overview-option"]')).toHaveAttribute("aria-pressed", "true");
+      await expect(popover).toBeVisible();
       if (process.env.LAYOUT_SHOTS) {
         await page.screenshot({ path: path.join(process.env.LAYOUT_SHOTS, `hover-setting-${setting ?? "unset"}.png`) });
       }
-      await popover.getByText("Videos", { exact: true }).click();
+      await page.keyboard.press("Escape");
       await expect(popover).toHaveCount(0);
-      await expect(trigger).toHaveAttribute("title", /Videos/);
       await context.close();
     });
   }
@@ -3958,16 +3894,14 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
     await page.locator('[data-testid="precision-nav-tasks"]').click();
     await showTasksPage(page);
 
-    const space = page.locator('[data-testid="precision-sidebar"] [data-testid="precision-org-space-trigger"]');
     const title = page.getByTestId("tasks-list-menu");
     const spaces: Record<string, string> = { Mogiu: "MOG", Offdesk: "OFF", Videos: "VID" };
     const row = (name: string) => ({ click: () => pickTaskList(page, spaces[name] ?? name) });
     const refs = async () => [
       ...new Set((await page.locator('[data-testid="cloud-multi-list-view"]').innerText()).match(/\b(MOG|OFF|VID|RYA)-\d+\b/g)),
     ];
-    /** The switcher, the list and the open task all belong to `name`. */
+    /** The list and the open task both belong to `name`. */
     const expectSpace = async (name: string) => {
-      await expect(space).toHaveAttribute("aria-label", new RegExp(name));
       await expect(title).toHaveText(name);
       await expect(page.getByText(`${name} 任务 1`, { exact: true }).first()).toBeVisible();
       await expect
@@ -3993,10 +3927,12 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
     await row("Offdesk").click();
     await expectSpace("Offdesk");
 
-    // From the Space switcher
+    // From the project's own page
     const pick = async (name: string) => {
-      await space.click();
-      await page.locator('[data-testid="precision-org-space-popover"]').getByText(name, { exact: true }).click();
+      await page.getByTestId("tasks-list-back").click();
+      await page.getByTestId("projects-rows").getByText(name, { exact: true }).click();
+      await page.getByTestId("project-tab-tasks").click();
+      await page.getByTestId("project-tasks-all").click();
     };
     await pick("Mogiu");
     await expectSpace("Mogiu");
