@@ -5774,6 +5774,75 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
     await context.close();
   });
 
+  test("A project's member is given AI employees to use, in a folder of their own", async ({ browser }) => {
+    const context = await browser.newContext({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true, locale: "zh-CN" });
+    const page = await context.newPage();
+    await setupApiMocks(page);
+    await setupCloudMocks(page);
+    // The ODK Space and the team of the same name on Cloud are one project
+    await page.route("https://cloud.test/api/teams", async (route) => {
+      if (route.request().method() !== "GET") return route.fallback();
+      const org = { id: "org-1", name: "Zalify", slug: "zalify", logo: null };
+      await route.fulfill({ json: { teams: [{ id: "team-odk", name: "ODK", slug: "odk", key: "ODK", org }] } });
+    });
+    await page.route("https://cloud.test/api/teams/team-odk/members", (route) =>
+      route.fulfill({
+        json: {
+          members: [
+            { id: "m1", userId: "cu1", name: "Dev", role: "owner" },
+            { id: "m2", userId: "cu2", name: "小林", role: "member" },
+          ],
+        },
+      }),
+    );
+    const shares: Record<string, unknown>[] = [];
+    await page.route(/\/api\/bot-shares$/, (route) => route.fulfill({ json: shares }));
+    await page.route(/\/api\/terminal-bots\/[^/]+\/shares$/, async (route) => {
+      if (route.request().method() !== "POST") return route.fulfill({ json: [] });
+      const botId = /terminal-bots\/([^/]+)\/shares/.exec(route.request().url())![1];
+      const share = {
+        id: `share-${shares.length + 1}`, bot_id: botId, mcp_servers: {}, network_domains: [], instructions: null,
+        state: "active", created_at: 1, updated_at: 1, folder: "", usage: null, ...route.request().postDataJSON(),
+      };
+      shares.push(share);
+      await route.fulfill({ json: share });
+    });
+    await page.goto(`${baseUrl}/?token=layout-guard`, { waitUntil: "networkidle" });
+    const shot = async (label: string) => {
+      await page.waitForTimeout(350);
+      if (process.env.LAYOUT_SHOTS) {
+        await page.screenshot({ path: path.join(process.env.LAYOUT_SHOTS, `member-agent-access-${label}.png`) });
+      }
+    };
+    await page.getByTestId("precision-nav-tasks").click();
+    await page.getByTestId("project-row-sp-odk").click();
+    await page.getByTestId("project-tab-members").click();
+    // Everyone but you, off until you say otherwise
+    const row = page.getByTestId("project-agent-access-cu2");
+    await expect(row).toContainText("小林");
+    await expect(row).toContainText("不能用");
+    await expect(page.getByTestId("project-agent-access-cu1")).toHaveCount(0);
+    await shot("members");
+    expect(await auditLayout(page, "phone/member-agent-access/members")).toEqual([]);
+
+    await row.click();
+    const save = page.getByTestId("member-agent-access-submit");
+    await expect(save).toBeDisabled();
+    await page.getByTestId("member-agent-access-on").click();
+    // On needs at least one AI employee
+    await expect(save).toBeDisabled();
+    await page.getByTestId("member-agent-access-agent-bot-1").click();
+    await expect(page.getByTestId("member-agent-access-monthly")).toHaveValue("20");
+    await shot("form");
+    expect(await auditLayout(page, "phone/member-agent-access/form")).toEqual([]);
+    await save.click();
+    await expect(page.getByTestId("member-agent-access")).toHaveCount(0);
+    expect(shares).toHaveLength(1);
+    expect(shares[0]).toMatchObject({ bot_id: "bot-1", member_id: "cu2", member_name: "小林", tools: [], monthly_usd: 20 });
+    await expect(row).toContainText("可用 1 个");
+    await context.close();
+  });
+
   test("What is said in the box on a project's page starts a conversation and opens it", async ({ browser }) => {
     const context = await browser.newContext({ viewport: { width: 1280, height: 800 }, locale: "zh-CN" });
     const page = await context.newPage();

@@ -211,11 +211,6 @@ function MemberAgentAccessForm({
     <FormPage
       open={open}
       title={isZh ? `${name} · 用我的 AI 员工` : `${name} · use of my AI employees`}
-      description={
-        isZh
-          ? "用的是你这台电脑和你的订阅。你能看到 TA 和 AI 员工的全部对话，TA 那边会有提示。"
-          : "It runs on this computer and your subscription. You can read their conversations with the AI employees, and they are told so."
-      }
       submitLabel={saving ? (isZh ? "保存中…" : "Saving…") : isZh ? "保存" : "Save"}
       submitShort={isZh ? "保存" : "Save"}
       canSubmit={canSubmit}
@@ -225,6 +220,14 @@ function MemberAgentAccessForm({
       failure={failure}
       testId="member-agent-access"
     >
+      <FormField
+        label={isZh ? "能不能用" : "Access"}
+        hint={
+          isZh
+            ? "用的是你这台电脑和你的订阅。你能看到 TA 和 AI 员工的全部对话，TA 那边会有提示。"
+            : "It runs on this computer and your subscription. You can read their conversations with the AI employees, and they are told so."
+        }
+      >
       <SegmentedControl size="sm" aria-label={isZh ? "能不能用" : "Access"} className="w-full">
         <SegmentedControlItem
           aria-pressed={!on}
@@ -243,6 +246,7 @@ function MemberAgentAccessForm({
           {isZh ? "隔离使用" : "In a folder of their own"}
         </SegmentedControlItem>
       </SegmentedControl>
+      </FormField>
 
       {on ? (
         <>
