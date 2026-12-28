@@ -408,6 +408,7 @@ struct AcpSessionHandle {
     cmd_tx: mpsc::Sender<SessionCommand>,
     ended: Arc<AtomicBool>,
     linked_terminal_id: Option<String>,
+    cwd: String,
 }
 
 /// Registry of live agent sessions. Lives across Hub WebSocket reconnects so
@@ -672,6 +673,7 @@ impl AcpManager {
             crate::headless_agent::resolve_direct_binary(&self.overrides, agent_kind)
         };
         if let Some(binary) = direct_binary {
+            let handle_cwd = cwd.clone();
             let handle = match agent_kind {
                 AgentKind::Claude => {
                     crate::claude_stream_json::spawn_claude_stream_json_session_with_daemon(
@@ -726,6 +728,7 @@ impl AcpManager {
                     cmd_tx: handle.cmd_tx,
                     ended: handle.ended,
                     linked_terminal_id,
+                    cwd: handle_cwd,
                 },
             );
             return;
@@ -833,6 +836,7 @@ impl AcpManager {
         #[cfg(not(test))]
         let resume_retry_delay = RESUME_RETRY_DELAY;
 
+        let handle_cwd = cwd.clone();
         let actor = SessionActor {
             session_id: session_id.clone(),
             agent_kind,
@@ -910,6 +914,7 @@ impl AcpManager {
                 cmd_tx,
                 ended,
                 linked_terminal_id,
+                cwd: handle_cwd,
             },
         );
     }
@@ -919,7 +924,51 @@ impl AcpManager {
         session_id: &str,
         text: String,
         system_prompt_delta: Option<String>,
+        checkpoint_key: Option<String>,
     ) {
+        if let Some(key) = checkpoint_key.filter(|k| !k.trim().is_empty()) {
+            let cwd = {
+                let map = self.sessions.lock().unwrap();
+                map.get(session_id)
+                    .filter(|h| !h.ended.load(Ordering::Acquire) && !h.cwd.is_empty())
+                    .map(|h| h.cwd.clone())
+            };
+            if let Some(cwd) = cwd {
+                let sid = session_id.to_string();
+                let key_clone = key.clone();
+                match tokio::time::timeout(
+                    Duration::from_secs(5),
+                    tokio::task::spawn_blocking(move || {
+                        crate::git_checkpoint::capture_turn_checkpoint(&cwd, &sid, &key_clone)
+                    }),
+                )
+                .await
+                {
+                    Ok(Ok(Ok(_))) => {}
+                    Ok(Ok(Err(err))) => {
+                        tracing::warn!(
+                            session_id = %session_id,
+                            checkpoint_key = %key,
+                            "git checkpoint capture failed (continuing prompt): {err}"
+                        );
+                    }
+                    Ok(Err(join_err)) => {
+                        tracing::warn!(
+                            session_id = %session_id,
+                            checkpoint_key = %key,
+                            "git checkpoint capture task failed (continuing prompt): {join_err}"
+                        );
+                    }
+                    Err(_) => {
+                        tracing::warn!(
+                            session_id = %session_id,
+                            checkpoint_key = %key,
+                            "git checkpoint capture timed out after 5s (continuing prompt)"
+                        );
+                    }
+                }
+            }
+        }
         self.send_command(
             session_id,
             SessionCommand::Prompt {
@@ -963,6 +1012,22 @@ impl AcpManager {
         let handle = self.sessions.lock().unwrap().remove(session_id);
         if let Some(handle) = handle {
             let _ = handle.cmd_tx.send(SessionCommand::Kill).await;
+        }
+    }
+
+    /// Terminate the agent process and wait briefly (up to `timeout`) for the
+    /// session actor to finish exiting so no child process races with file
+    /// restore or transcript forking during structured rewind.
+    pub async fn kill_and_wait(&self, session_id: &str, timeout: Duration) {
+        let handle = self.sessions.lock().unwrap().remove(session_id);
+        let Some(handle) = handle else {
+            return;
+        };
+        let ended = handle.ended.clone();
+        let _ = handle.cmd_tx.send(SessionCommand::Kill).await;
+        let deadline = tokio::time::Instant::now() + timeout;
+        while !ended.load(Ordering::Acquire) && tokio::time::Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(10)).await;
         }
     }
 
@@ -1048,6 +1113,7 @@ impl AcpManager {
                 }
             }
 
+            let recovered_cwd = snapshot.meta.cwd.clone();
             let handle = match snapshot.meta.agent_kind.as_str() {
                 "claude_stream_json" => {
                     let h = crate::claude_stream_json::reattach_claude_stream_json_session(
@@ -1060,6 +1126,7 @@ impl AcpManager {
                         cmd_tx: h.cmd_tx,
                         ended: h.ended,
                         linked_terminal_id,
+                        cwd: recovered_cwd,
                     }
                 }
                 "codex_app_server" => {
@@ -1073,6 +1140,7 @@ impl AcpManager {
                         cmd_tx: h.cmd_tx,
                         ended: h.ended,
                         linked_terminal_id,
+                        cwd: recovered_cwd,
                     }
                 }
                 _ => self.spawn_reattached_acp_actor(
@@ -1160,6 +1228,7 @@ impl AcpManager {
             AgentSessionStatus::Idle
         };
 
+        let handle_cwd = meta.cwd.clone();
         let actor = SessionActor {
             session_id: meta.session_id.clone(),
             agent_kind,
@@ -1238,6 +1307,7 @@ impl AcpManager {
             cmd_tx,
             ended,
             linked_terminal_id,
+            cwd: handle_cwd,
         }
     }
 
@@ -4522,7 +4592,7 @@ mod tests {
             } if id == "fake-session-1"
         )));
 
-        manager.prompt("s-basic", "hello world".to_string(), None).await;
+        manager.prompt("s-basic", "hello world".to_string(), None, None).await;
         // TurnEnded is followed by the trailing Idle status update; collect
         // through it so the statuses are complete.
         let mut saw_turn_end = false;
@@ -4589,7 +4659,7 @@ mod tests {
         };
         start_and_wait_ready(&manager, &mut rx, "s-auto", true, None).await;
 
-        manager.prompt("s-auto", "do it".to_string(), None).await;
+        manager.prompt("s-auto", "do it".to_string(), None, None).await;
         let msgs = collect_until(&mut rx, is_turn_ended).await;
 
         assert!(
@@ -4625,7 +4695,7 @@ mod tests {
                 None,
             )
             .await;
-        manager.prompt("s-queued", "hello early".to_string(), None).await;
+        manager.prompt("s-queued", "hello early".to_string(), None, None).await;
         let msgs = collect_until(&mut rx, is_turn_ended).await;
 
         let events = events_of(&msgs);
@@ -4650,7 +4720,7 @@ mod tests {
         };
         start_and_wait_ready(&manager, &mut rx, "s-ask", false, None).await;
 
-        manager.prompt("s-ask", "may I?".to_string(), None).await;
+        manager.prompt("s-ask", "may I?".to_string(), None, None).await;
         // The Asked status update trails the Question event; collect through
         // it so both are captured.
         let mut saw_question = false;
@@ -4736,7 +4806,7 @@ mod tests {
         start_and_wait_ready(&manager, &mut rx, "s-die", false, None).await;
 
         // The fake agent hard-exits on this prompt without responding.
-        manager.prompt("s-die", "die".to_string(), None).await;
+        manager.prompt("s-die", "die".to_string(), None, None).await;
         let msgs = collect_until(&mut rx, |msg| {
             matches!(msg, MachineToHub::AgentSessionExited { .. })
         })
@@ -4761,7 +4831,7 @@ mod tests {
         };
         start_and_wait_ready(&manager, &mut rx, "s-kill", false, None).await;
 
-        manager.prompt("s-kill", "hi".to_string(), None).await;
+        manager.prompt("s-kill", "hi".to_string(), None, None).await;
         collect_until(&mut rx, is_turn_ended).await;
 
         manager.kill("s-kill").await;
@@ -4807,7 +4877,7 @@ mod tests {
         )));
 
         // The fallback session is fully usable.
-        manager.prompt("s-resume", "still here".to_string(), None).await;
+        manager.prompt("s-resume", "still here".to_string(), None, None).await;
         let msgs = collect_until(&mut rx, is_turn_ended).await;
         assert!(events_of(&msgs).iter().any(
             |(_, event)| matches!(event, AgentEvent::AgentMessageChunk { text } if text == "echo: still here")
@@ -4910,7 +4980,7 @@ mod tests {
             )
             .await;
         manager
-            .prompt("s-create-model", "on the new model".to_string(), None)
+            .prompt("s-create-model", "on the new model".to_string(), None, None)
             .await;
         let msgs = collect_until(&mut rx, is_turn_ended).await;
 
@@ -4967,7 +5037,7 @@ mod tests {
         );
 
         // And the session keeps working on the new model.
-        manager.prompt("s-switch", "still alive".to_string(), None).await;
+        manager.prompt("s-switch", "still alive".to_string(), None, None).await;
         let msgs = collect_until(&mut rx, is_turn_ended).await;
         assert!(events_of(&msgs).iter().any(
             |(_, event)| matches!(event, AgentEvent::AgentMessageChunk { text } if text == "echo: still alive")
@@ -5041,7 +5111,7 @@ mod tests {
         )));
 
         // The session itself is unaffected.
-        manager.prompt("s-no-models", "ping".to_string(), None).await;
+        manager.prompt("s-no-models", "ping".to_string(), None, None).await;
         let msgs = collect_until(&mut rx, is_turn_ended).await;
         assert!(events_of(&msgs).iter().any(
             |(_, event)| matches!(event, AgentEvent::AgentMessageChunk { text } if text == "echo: ping")
@@ -5060,6 +5130,7 @@ mod tests {
                 cmd_tx,
                 ended: Arc::new(AtomicBool::new(false)),
                 linked_terminal_id: Some("term-bot-1".to_string()),
+                cwd: String::new(),
             },
         );
         assert!(manager.has_terminal_or_session("s-keep"));
@@ -5473,7 +5544,7 @@ for raw in sys.stdin:
             )
             .await;
 
-        manager.prompt("agy-warm", "turn one".to_string(), None).await;
+        manager.prompt("agy-warm", "turn one".to_string(), None, None).await;
         let msgs1 = collect_until(&mut rx, is_turn_ended).await;
         let reply1 = events_of(&msgs1)
             .into_iter()
@@ -5487,7 +5558,7 @@ for raw in sys.stdin:
             "unexpected turn 1 reply: {reply1}"
         );
 
-        manager.prompt("agy-warm", "turn two".to_string(), None).await;
+        manager.prompt("agy-warm", "turn two".to_string(), None, None).await;
         let msgs2 = collect_until(&mut rx, is_turn_ended).await;
         let reply2 = events_of(&msgs2)
             .into_iter()
@@ -5632,7 +5703,7 @@ for raw in sys.stdin:
         assert!(init_msgs.iter().any(session_ready));
 
         // Turn 1 on warm process #1.
-        manager.prompt("agy-swarm", "turn 1".to_string(), None).await;
+        manager.prompt("agy-swarm", "turn 1".to_string(), None, None).await;
         let msgs1 = collect_until(&mut rx, is_turn_ended).await;
         let reply1 = events_of(&msgs1)
             .into_iter()
@@ -5647,7 +5718,7 @@ for raw in sys.stdin:
         tokio::time::sleep(Duration::from_millis(200)).await;
 
         // Turn 2 must STILL run on the exact same process (Swarm blocked idle auto-release!).
-        manager.prompt("agy-swarm", "turn 2".to_string(), None).await;
+        manager.prompt("agy-swarm", "turn 2".to_string(), None, None).await;
         let msgs2 = collect_until(&mut rx, is_turn_ended).await;
         let reply2 = events_of(&msgs2)
             .into_iter()
@@ -5704,7 +5775,7 @@ for raw in sys.stdin:
 
         // Turn 3 must transparently respawn child #2, call `session/resume`,
         // re-apply `gemini-3.1-pro-high` via `session/set_model`, and run `session/prompt`!
-        manager.prompt("agy-swarm", "turn 3 after idle".to_string(), None).await;
+        manager.prompt("agy-swarm", "turn 3 after idle".to_string(), None, None).await;
         let msgs3 = collect_until(&mut rx, is_turn_ended).await;
         let reply3 = events_of(&msgs3)
             .into_iter()
@@ -5792,7 +5863,7 @@ for raw in sys.stdin:
             )
             .await;
 
-        manager.prompt("agy-sys", "hello".to_string(), None).await;
+        manager.prompt("agy-sys", "hello".to_string(), None, None).await;
         let msgs1 = collect_until(&mut rx, is_turn_ended).await;
         // Echoed UserMessage stays clean.
         assert!(events_of(&msgs1).iter().any(|(_, ev)| matches!(
@@ -5810,7 +5881,7 @@ for raw in sys.stdin:
         assert!(reply1.contains("FIRST_TURN_SYSTEM_CONTEXT") && reply1.contains("hello"));
 
         // Second turn does NOT repeat system_prompt_extra.
-        manager.prompt("agy-sys", "second".to_string(), None).await;
+        manager.prompt("agy-sys", "second".to_string(), None, None).await;
         let msgs2 = collect_until(&mut rx, is_turn_ended).await;
         let reply2 = events_of(&msgs2)
             .into_iter()
@@ -5896,7 +5967,7 @@ for raw in sys.stdin:
         collect_until(&mut rx, session_ready).await;
 
         // Turn 1 starts on child #1.
-        manager.prompt("agy-cron", "turn 1".to_string(), None).await;
+        manager.prompt("agy-cron", "turn 1".to_string(), None, None).await;
         let msgs1 = collect_until(&mut rx, is_turn_ended).await;
         let pid1 = events_of(&msgs1)
             .into_iter()
@@ -5930,7 +6001,7 @@ for raw in sys.stdin:
 
         // Wait well past the 70ms idle timeout: child #1 MUST remain alive!
         tokio::time::sleep(Duration::from_millis(220)).await;
-        manager.prompt("agy-cron", "turn 2".to_string(), None).await;
+        manager.prompt("agy-cron", "turn 2".to_string(), None, None).await;
         let msgs2 = collect_until(&mut rx, is_turn_ended).await;
         let pid2 = events_of(&msgs2)
             .into_iter()
@@ -5964,7 +6035,7 @@ for raw in sys.stdin:
         }
 
         tokio::time::sleep(Duration::from_millis(220)).await;
-        manager.prompt("agy-cron", "turn 3".to_string(), None).await;
+        manager.prompt("agy-cron", "turn 3".to_string(), None, None).await;
         let msgs3 = collect_until(&mut rx, is_turn_ended).await;
         let pid3 = events_of(&msgs3)
             .into_iter()
@@ -6025,8 +6096,8 @@ for raw in sys.stdin:
 
         // Fire two prompts back-to-back without awaiting the first turn.
         // Non-Antigravity ACP engines serialize prompts single-flight.
-        manager.prompt("kimi-queue", "first prompt".to_string(), None).await;
-        manager.prompt("kimi-queue", "second prompt".to_string(), None).await;
+        manager.prompt("kimi-queue", "first prompt".to_string(), None, None).await;
+        manager.prompt("kimi-queue", "second prompt".to_string(), None, None).await;
 
         let msgs1 = collect_until(&mut rx, is_turn_ended).await;
         let msgs2 = collect_until(&mut rx, is_turn_ended).await;
@@ -6213,7 +6284,7 @@ for raw in sys.stdin:
             .await;
         collect_until(&mut rx, session_ready).await;
 
-        manager.prompt("agy-settle", "arm cron".to_string(), None).await;
+        manager.prompt("agy-settle", "arm cron".to_string(), None, None).await;
         collect_until(&mut rx, |m| {
             matches!(
                 m,
@@ -6554,8 +6625,8 @@ for raw in sys.stdin:
             .await;
         collect_until(&mut rx, session_ready).await;
 
-        manager.prompt("agy-steer", "first".to_string(), None).await;
-        manager.prompt("agy-steer", "steer second".to_string(), None).await;
+        manager.prompt("agy-steer", "first".to_string(), None, None).await;
+        manager.prompt("agy-steer", "steer second".to_string(), None, None).await;
 
         let mut saw_turn_end = false;
         let msgs = collect_until(&mut rx, |m| {
@@ -6708,7 +6779,7 @@ for raw in sys.stdin:
         collect_until(&mut rx, session_ready).await;
 
         // Turn 1: RETRY_NOTICE filtered; provisional warning flushed on subsequent output.
-        manager.prompt("agy-notice", "recover".to_string(), None).await;
+        manager.prompt("agy-notice", "recover".to_string(), None, None).await;
         let msgs1 = collect_until(&mut rx, is_turn_ended).await;
         let evs1 = events_of(&msgs1);
         assert!(
@@ -6724,7 +6795,7 @@ for raw in sys.stdin:
         assert!(evs1.iter().any(|(_, ev)| matches!(ev, AgentEvent::TurnEnded { stop_reason } if stop_reason == "end_turn")));
 
         // Turn 2: trailing provisional warning commits as Error + TurnEnded("error").
-        manager.prompt("agy-notice", "fatal".to_string(), None).await;
+        manager.prompt("agy-notice", "fatal".to_string(), None, None).await;
         let msgs2 = collect_until(&mut rx, is_turn_ended).await;
         let evs2 = events_of(&msgs2);
         assert!(
@@ -6927,7 +6998,7 @@ for raw in sys.stdin:
         collect_until(&mut rx, session_ready).await;
 
         // 1. Trigger lost/rebuildable error -> recycles child keeping `conv-1`.
-        manager.prompt("agy-recover", "trigger-lost".to_string(), None).await;
+        manager.prompt("agy-recover", "trigger-lost".to_string(), None, None).await;
         let lost_msgs = collect_until(&mut rx, is_turn_ended).await;
         assert!(events_of(&lost_msgs).iter().any(|(_, ev)| matches!(
             ev,
@@ -6935,7 +7006,7 @@ for raw in sys.stdin:
         )));
 
         // 2. Next prompt respawns, hits transient CatalogNotReady once, retries resume, and keeps `conv-1`!
-        manager.prompt("agy-recover", "after-lost".to_string(), None).await;
+        manager.prompt("agy-recover", "after-lost".to_string(), None, None).await;
         let resumed_msgs = collect_until(&mut rx, is_turn_ended).await;
         let resumed_reply = events_of(&resumed_msgs)
             .into_iter()
@@ -6950,7 +7021,7 @@ for raw in sys.stdin:
         );
 
         // 3. Trigger poisoned media budget error -> clears session id and recycles child.
-        manager.prompt("agy-recover", "trigger-poison".to_string(), None).await;
+        manager.prompt("agy-recover", "trigger-poison".to_string(), None, None).await;
         let poison_msgs = collect_until(&mut rx, is_turn_ended).await;
         assert!(events_of(&poison_msgs).iter().any(|(_, ev)| matches!(
             ev,
@@ -6958,7 +7029,7 @@ for raw in sys.stdin:
         )));
 
         // 4. Next prompt starts a brand-new conversation (`conv-2`) via `session/new`.
-        manager.prompt("agy-recover", "after-poison".to_string(), None).await;
+        manager.prompt("agy-recover", "after-poison".to_string(), None, None).await;
         let fresh_msgs = collect_until(&mut rx, is_turn_ended).await;
         let fresh_reply = events_of(&fresh_msgs)
             .into_iter()
@@ -7121,7 +7192,7 @@ for raw in sys.stdin:
         collect_until(&mut rx, session_ready).await;
 
         // 1. Bare /logout is blocked locally without hitting the child process.
-        manager.prompt("agy-guard", "/logout".to_string(), None).await;
+        manager.prompt("agy-guard", "/logout".to_string(), None, None).await;
         let logout_msgs = collect_until(&mut rx, |m| {
             matches!(
                 m,
@@ -7142,7 +7213,7 @@ for raw in sys.stdin:
         )));
 
         // 2. Prompt triggers both a normal permission (auto-approved) and an interaction_ question (must park!).
-        manager.prompt("agy-guard", "ask me".to_string(), None).await;
+        manager.prompt("agy-guard", "ask me".to_string(), None, None).await;
         let q_msgs = collect_until(&mut rx, |m| {
             matches!(
                 m,
@@ -7371,7 +7442,7 @@ for raw in sys.stdin:
                 None,
             )
             .await;
-        manager.prompt("agy-wd", "after-model-timeout".to_string(), None).await;
+        manager.prompt("agy-wd", "after-model-timeout".to_string(), None, None).await;
 
         let mut saw_end = false;
         let msgs1 = collect_until(&mut rx, |m| {
@@ -7416,7 +7487,7 @@ for raw in sys.stdin:
         }
 
         // Send a prompt that hangs even after Cancel -> CancelTimeout force-recycles child keeping sessionId!
-        manager.prompt("agy-wd", "hang-on-cancel".to_string(), None).await;
+        manager.prompt("agy-wd", "hang-on-cancel".to_string(), None, None).await;
         collect_until(&mut rx, |m| {
             matches!(
                 m,
@@ -7447,7 +7518,7 @@ for raw in sys.stdin:
         )));
 
         // Next prompt transparently respawns a new PID and resumes cleanly!
-        manager.prompt("agy-wd", "resumed-ok".to_string(), None).await;
+        manager.prompt("agy-wd", "resumed-ok".to_string(), None, None).await;
         let msgs2 = collect_until(&mut rx, is_turn_ended).await;
         let reply2 = events_of(&msgs2)
             .into_iter()
@@ -7682,7 +7753,7 @@ for raw in sys.stdin:
         collect_until(&mut rx, session_ready).await;
 
         // 1. Mid-session -32000 triggers authenticate and transparently replays prompt.
-        manager.prompt("agy-auth-sig", "need-mid-auth".to_string(), None).await;
+        manager.prompt("agy-auth-sig", "need-mid-auth".to_string(), None, None).await;
         let auth_msgs = collect_until(&mut rx, is_turn_ended).await;
         assert!(
             events_of(&auth_msgs).iter().any(|(_, ev)| matches!(
@@ -7694,15 +7765,15 @@ for raw in sys.stdin:
         );
 
         // 2. First Corrupted thought signature on fresh session recycles & KEEPS sig-conv-1 for resume.
-        manager.prompt("agy-auth-sig", "corrupt-sig".to_string(), None).await;
+        manager.prompt("agy-auth-sig", "corrupt-sig".to_string(), None, None).await;
         collect_until(&mut rx, is_turn_ended).await;
 
         // 3. Second prompt resumes sig-conv-1 (was_resumed_session=true) and hits Corrupted thought signature again -> poisoned!
-        manager.prompt("agy-auth-sig", "corrupt-sig".to_string(), None).await;
+        manager.prompt("agy-auth-sig", "corrupt-sig".to_string(), None, None).await;
         collect_until(&mut rx, is_turn_ended).await;
 
         // 4. Third prompt must start a fresh session (sig-conv-2)!
-        manager.prompt("agy-auth-sig", "after-poison-sig".to_string(), None).await;
+        manager.prompt("agy-auth-sig", "after-poison-sig".to_string(), None, None).await;
         let fresh_msgs = collect_until(&mut rx, is_turn_ended).await;
         assert!(
             events_of(&fresh_msgs).iter().any(|(_, ev)| matches!(
@@ -7979,7 +8050,7 @@ for raw in sys.stdin:
 
         // 0. A normal synchronous `run_command` that starts and completes within the turn
         //    must NOT emit bogus BackgroundWork UI cards (it is already shown in the tool group & seat).
-        manager.prompt("agy-reopen-cancel", "sync-exec".to_string(), None).await;
+        manager.prompt("agy-reopen-cancel", "sync-exec".to_string(), None, None).await;
         let msgs0 = collect_until(&mut rx, is_turn_ended).await;
         assert!(
             !events_of(&msgs0)
@@ -7989,7 +8060,7 @@ for raw in sys.stdin:
         );
 
         // 1. Start an unclosed background `execute` tool call; sleep past 80ms idle timeout -> MUST stay on same PID!
-        manager.prompt("agy-reopen-cancel", "start-bg-exec".to_string(), None).await;
+        manager.prompt("agy-reopen-cancel", "start-bg-exec".to_string(), None, None).await;
         let msgs1 = collect_until(&mut rx, is_turn_ended).await;
         assert!(
             events_of(&msgs1).iter().any(|(_, ev)| matches!(
@@ -8010,7 +8081,7 @@ for raw in sys.stdin:
             .expect("pid1");
 
         tokio::time::sleep(Duration::from_millis(200)).await;
-        manager.prompt("agy-reopen-cancel", "finish-bg-exec".to_string(), None).await;
+        manager.prompt("agy-reopen-cancel", "finish-bg-exec".to_string(), None, None).await;
         let msgs2 = collect_until(&mut rx, is_turn_ended).await;
         assert!(
             events_of(&msgs2).iter().any(|(_, ev)| matches!(
@@ -8031,7 +8102,7 @@ for raw in sys.stdin:
         assert_eq!(pid1, pid2, "in_turn_background_calls must block idle auto-release");
 
         // 2. Test STOP_GRACE: cancel an active turn; trailing autonomous update must NOT bounce to Working!
-        manager.prompt("agy-reopen-cancel", "cancellable-turn".to_string(), None).await;
+        manager.prompt("agy-reopen-cancel", "cancellable-turn".to_string(), None, None).await;
         collect_until(&mut rx, |m| {
             matches!(
                 m,
@@ -8075,7 +8146,7 @@ for raw in sys.stdin:
         // 3. Let child #1 idle-release, then prompt + Cancel immediately during reopening!
         tokio::time::sleep(Duration::from_millis(180)).await;
         manager
-            .prompt("agy-reopen-cancel", "should-be-pruned".to_string(), None)
+            .prompt("agy-reopen-cancel", "should-be-pruned".to_string(), None, None)
             .await;
         tokio::time::sleep(Duration::from_millis(40)).await;
         manager.cancel("agy-reopen-cancel").await;
@@ -8260,7 +8331,7 @@ for raw in sys.stdin:
 
         // Trigger a prompt that parks a question and immediately hits lost-session recycle_child ->
         // recycle_child must emit QuestionResolved("q-recycle-1") so no orphan card remains!
-        manager.prompt("agy-qcancel", "lose-with-question".to_string(), None).await;
+        manager.prompt("agy-qcancel", "lose-with-question".to_string(), None, None).await;
         let rec_msgs = collect_until(&mut rx, is_turn_ended).await;
         assert!(
             events_of(&rec_msgs).iter().any(|(_, ev)| matches!(
@@ -8450,7 +8521,7 @@ for raw in sys.stdin:
         })
         .await;
 
-        mgr1.prompt("e2e-sess-1", "run multi-step task".to_string(), None)
+        mgr1.prompt("e2e-sess-1", "run multi-step task".to_string(), None, None)
             .await;
 
         let before_msgs = collect_until(&mut hub_rx1, |m| {

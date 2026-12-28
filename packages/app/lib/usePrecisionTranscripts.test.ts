@@ -6,6 +6,7 @@ import {
   FULL_TRANSCRIPT_LIMIT,
   STALE_SWARM_MEMBER_MS,
   appendOptimisticUserMessage,
+  applyAgentSessionRewound,
   applyStructuredSessionEvent,
   classifySteerError,
   computeBotEventsTailFromSeq,
@@ -1411,5 +1412,55 @@ describe("Wave 3 state-machine resilience", () => {
     expect(extractPendingStructuredQuestionsFromEvents(events2, NOW)).toMatchObject([
       { requestId: "q-catchup", prompt: "Catchup question?" },
     ]);
+  });
+
+  it("drops messages at/after cutBeforeSeq and trailing live placeholders in applyAgentSessionRewound", () => {
+    const msgs: TerminalTranscriptMessage[] = [
+      { id: "seq-1", role: "user", text: "turn 1", at_ms: NOW - 5_000 },
+      { id: "seq-2", role: "agent", text: "reply 1", at_ms: NOW - 4_000 },
+      { id: "seq-5", role: "user", text: "turn 2", at_ms: NOW - 3_000 },
+      { id: "live-tool-tc-1", role: "tool", tool_name: "bash", text: "ls", at_ms: NOW - 2_000 },
+      { id: "live-agent-turn-6", role: "agent", text: "reply 2", at_ms: NOW - 1_000 },
+      { id: "optimistic-99", role: "user", text: "queued", at_ms: NOW },
+    ];
+
+    expect(applyAgentSessionRewound(msgs, 5).map((m) => m.id)).toEqual([
+      "seq-1",
+      "seq-2",
+    ]);
+
+    // Preserves live-seq-* and live-agent-turn-* messages strictly before cutBeforeSeq
+    const liveOnly: TerminalTranscriptMessage[] = [
+      { id: "live-seq-1", role: "user", text: "first", at_ms: NOW - 4_000 },
+      { id: "live-agent-turn-2", role: "agent", text: "ok", at_ms: NOW - 3_000 },
+      { id: "live-seq-4", role: "user", text: "second", at_ms: NOW - 2_000 },
+      { id: "live-tool-seq-5", role: "tool", tool_name: "edit", text: "edit", at_ms: NOW - 1_000 },
+      { id: "live-tool-opaque", role: "tool", tool_name: "bash", text: "run", at_ms: NOW },
+    ];
+    expect(applyAgentSessionRewound(liveOnly, 4).map((m) => m.id)).toEqual([
+      "live-seq-1",
+      "live-agent-turn-2",
+    ]);
+
+    // Drops trailing un-sequenced live-* / optimistic-* placeholders even when cutBeforeSeq is past the last kept seq
+    const withTrailingLive: TerminalTranscriptMessage[] = [
+      { id: "seq-1", role: "user", text: "first", at_ms: NOW - 3_000 },
+      { id: "seq-2", role: "agent", text: "reply", at_ms: NOW - 2_000 },
+      { id: "live-tool-after", role: "tool", tool_name: "bash", text: "stale", at_ms: NOW - 1_000 },
+    ];
+    expect(applyAgentSessionRewound(withTrailingLive, 3).map((m) => m.id)).toEqual([
+      "seq-1",
+      "seq-2",
+    ]);
+
+    // Rewinding to seq 1 empties the transcript cleanly
+    expect(applyAgentSessionRewound(msgs, 1)).toEqual([]);
+
+    // No-op when all messages are strictly before cutBeforeSeq with no trailing placeholders
+    const keptOnly: TerminalTranscriptMessage[] = [
+      { id: "seq-1", role: "user", text: "first", at_ms: NOW - 2_000 },
+      { id: "seq-2", role: "agent", text: "reply", at_ms: NOW - 1_000 },
+    ];
+    expect(applyAgentSessionRewound(keptOnly, 10)).toBe(keptOnly);
   });
 });

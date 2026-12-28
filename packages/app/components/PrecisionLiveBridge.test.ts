@@ -15,6 +15,7 @@ import {
 import {
   bindCloudTaskToLocalSession,
   createLocalSessionRecord,
+  formatRewindCheckpointUnavailableReason,
   isTerminalBackedThread,
   promoteLocalSessionToCloud,
   resolveRelayStatus,
@@ -296,5 +297,28 @@ describe("shouldAdvanceHubSnapshotFetchedAt", () => {
         localPatchedSessions: localPatched,
       }),
     ).toBe(true);
+  });
+});
+
+describe("formatRewindCheckpointUnavailableReason", () => {
+  it("maps every backend checkpoint unavailable reason to clear zh/en messages", () => {
+    for (const reason of [
+      "not_git_repo",
+      "git_locked",
+      "no_checkpoint",
+      "legacy_pty",
+      "node_too_old",
+      "offline",
+      "unknown_reason",
+      null,
+    ]) {
+      const zh = formatRewindCheckpointUnavailableReason(reason, true);
+      const en = formatRewindCheckpointUnavailableReason(reason, false);
+      expect(zh.length).toBeGreaterThan(5);
+      expect(en.length).toBeGreaterThan(5);
+    }
+    expect(formatRewindCheckpointUnavailableReason("not_git_repo", true)).toContain("Git");
+    expect(formatRewindCheckpointUnavailableReason("git_locked", false)).toContain("locked");
+    expect(formatRewindCheckpointUnavailableReason("node_too_old", false)).toContain("old");
   });
 });

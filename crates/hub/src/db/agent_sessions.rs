@@ -523,6 +523,183 @@ pub fn last_event_seq(conn: &Connection, id: &str) -> rusqlite::Result<Option<u6
     }
 }
 
+/// Return the next turn's pre-turn workspace checkpoint key (`"turn-<N>"`),
+/// where `<N>` is the number of `user_message` events currently recorded for
+/// `session_id` (i.e. `turn-0` before the first user turn, `turn-1` before the
+/// second, etc.).
+pub fn next_turn_checkpoint_key(conn: &Connection, session_id: &str) -> rusqlite::Result<String> {
+    let count: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM agent_session_events
+         WHERE session_id = ?1
+           AND json_extract(event_json, '$.type') = 'user_message'",
+        params![session_id],
+        |row| row.get(0),
+    )?;
+    Ok(format!("turn-{}", count.max(0)))
+}
+
+/// Target cut point resolved for rewinding a structured agent session to just
+/// before a specific user turn.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StructuredRewindTarget {
+    pub target_seq: u64,
+    pub kept_user_turns: u32,
+    pub text: String,
+}
+
+fn parse_user_message_seq(message_id: &str) -> Option<u64> {
+    let trimmed = message_id.trim();
+    for prefix in ["live-seq-", "seq-"] {
+        if let Some(rest) = trimmed.strip_prefix(prefix) {
+            if let Ok(seq) = rest.parse::<u64>() {
+                return Some(seq);
+            }
+        }
+    }
+    None
+}
+
+fn normalize_rewind_text(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Locate the user turn to cut before when rewinding a structured session.
+///
+/// Matches by exact `seq` parsed from `message_id` (`"seq-<N>"` or
+/// `"live-seq-<N>"`) first when `text` is empty or matches after collapsing
+/// whitespace; otherwise falls back to the latest `user_message` whose
+/// whitespace-collapsed text matches `text`.
+pub fn find_user_turn_cut_target(
+    conn: &Connection,
+    session_id: &str,
+    message_id: &str,
+    text: &str,
+) -> rusqlite::Result<Option<StructuredRewindTarget>> {
+    let mut stmt = conn.prepare(
+        "SELECT seq, event_json FROM agent_session_events
+         WHERE session_id = ?1
+           AND json_extract(event_json, '$.type') = 'user_message'
+         ORDER BY seq ASC",
+    )?;
+    let rows = stmt
+        .query_map(params![session_id], |row| {
+            Ok((row.get::<_, i64>(0)?.max(0) as u64, row.get::<_, String>(1)?))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+
+    let mut user_turns: Vec<(u64, String)> = Vec::with_capacity(rows.len());
+    for (seq, raw) in rows {
+        let extracted = serde_json::from_str::<offdesk_protocol::AgentEvent>(&raw)
+            .ok()
+            .and_then(|ev| match ev {
+                offdesk_protocol::AgentEvent::UserMessage { text } => Some(text),
+                _ => None,
+            })
+            .or_else(|| {
+                serde_json::from_str::<serde_json::Value>(&raw)
+                    .ok()
+                    .and_then(|v| v.get("text").and_then(|t| t.as_str()).map(str::to_string))
+            })
+            .unwrap_or_default();
+        user_turns.push((seq, extracted));
+    }
+
+    let wanted_seq = parse_user_message_seq(message_id);
+    let norm_wanted = normalize_rewind_text(text);
+
+    if let Some(seq) = wanted_seq {
+        if let Some((idx, (row_seq, row_text))) = user_turns
+            .iter()
+            .enumerate()
+            .find(|(_, (row_seq, _))| *row_seq == seq)
+        {
+            if norm_wanted.is_empty() || normalize_rewind_text(row_text) == norm_wanted {
+                return Ok(Some(StructuredRewindTarget {
+                    target_seq: *row_seq,
+                    kept_user_turns: idx as u32,
+                    text: row_text.clone(),
+                }));
+            }
+        }
+    }
+
+    if !norm_wanted.is_empty() {
+        if let Some((idx, (row_seq, row_text))) = user_turns
+            .iter()
+            .enumerate()
+            .rev()
+            .find(|(_, (_, row_text))| normalize_rewind_text(row_text) == norm_wanted)
+        {
+            return Ok(Some(StructuredRewindTarget {
+                target_seq: *row_seq,
+                kept_user_turns: idx as u32,
+                text: row_text.clone(),
+            }));
+        }
+    }
+
+    Ok(None)
+}
+
+/// Atomically truncate durable structured session events and recorded decisions
+/// at/after `cut_before_seq`, bind the rewound `acp_session_id` (or `None` for
+/// Portable Rewind / turn-0 rewind), mark the session `disconnected`, and reset
+/// incarnation watermarks (`last_machine_seq`, `provider_session_cursor_seq`)
+/// while strictly preserving monotonic `last_event_seq`.
+pub fn apply_structured_rewind_tx(
+    conn: &Connection,
+    session_id: &str,
+    cut_before_seq: u64,
+    new_acp_session_id: Option<&str>,
+) -> rusqlite::Result<Option<AgentSessionRow>> {
+    let tx = WriteTx::begin(conn)?;
+    let exists: Option<i64> = tx
+        .query_row(
+            "SELECT 1 FROM agent_sessions WHERE id = ?1",
+            params![session_id],
+            |row| row.get(0),
+        )
+        .optional()?;
+    if exists.is_none() {
+        return Ok(None);
+    }
+
+    tx.execute(
+        "DELETE FROM agent_session_events WHERE session_id = ?1 AND seq >= ?2",
+        params![session_id, cut_before_seq as i64],
+    )?;
+    tx.execute(
+        "DELETE FROM session_decisions WHERE session_id = ?1 AND source_seq >= ?2",
+        params![session_id, cut_before_seq as i64],
+    )?;
+
+    let normalized_acp = new_acp_session_id
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    tx.execute(
+        "UPDATE agent_sessions
+         SET acp_session_id = ?1,
+             status = 'disconnected',
+             last_machine_seq = 0,
+             provider_session_cursor_seq = 0,
+             updated_at = ?2
+         WHERE id = ?3",
+        params![normalized_acp, now_ms(), session_id],
+    )?;
+
+    let updated = {
+        let mut stmt =
+            tx.prepare(&format!("SELECT {COLUMNS} FROM agent_sessions WHERE id = ?1"))?;
+        let mut rows = stmt.query_map(params![session_id], map_row)?;
+        match rows.next() {
+            Some(row) => Some(row?),
+            None => None,
+        }
+    };
+    tx.commit()?;
+    Ok(updated)
+}
+
 /// Deletes the session together with its events, decisions, and seen markers.
 pub fn delete_session(conn: &Connection, id: &str) -> rusqlite::Result<()> {
     conn.execute(
@@ -2534,5 +2711,274 @@ mod tests {
         assert_eq!(latest[0].status, "completed");
         assert_eq!(latest[1].id, "cron-1");
         assert_eq!(latest[1].kind, "cron");
+    }
+
+    #[test]
+    fn next_turn_checkpoint_key_counts_user_messages() {
+        let conn = test_db();
+        insert_test_session(&conn, "s-cp");
+
+        assert_eq!(next_turn_checkpoint_key(&conn, "s-cp").unwrap(), "turn-0");
+
+        append_event_tx(
+            &conn,
+            "s-cp",
+            None,
+            "user_message",
+            r#"{"type":"user_message","text":"first"}"#,
+            None,
+        )
+        .unwrap();
+        append_event_tx(
+            &conn,
+            "s-cp",
+            None,
+            "agent_message_chunk",
+            r#"{"type":"agent_message_chunk","text":"reply-1"}"#,
+            None,
+        )
+        .unwrap();
+        assert_eq!(next_turn_checkpoint_key(&conn, "s-cp").unwrap(), "turn-1");
+
+        append_event_tx(
+            &conn,
+            "s-cp",
+            None,
+            "user_message",
+            r#"{"type":"user_message","text":"second"}"#,
+            None,
+        )
+        .unwrap();
+        assert_eq!(next_turn_checkpoint_key(&conn, "s-cp").unwrap(), "turn-2");
+    }
+
+    #[test]
+    fn find_user_turn_cut_target_matches_seq_live_seq_text_fallback_and_duplicates() {
+        let conn = test_db();
+        insert_test_session(&conn, "s-cut");
+
+        let s1 = append_event_tx(
+            &conn,
+            "s-cut",
+            None,
+            "user_message",
+            r#"{"type":"user_message","text":"fix   the\nlogin"}"#,
+            None,
+        )
+        .unwrap()
+        .unwrap();
+        append_event_tx(
+            &conn,
+            "s-cut",
+            None,
+            "agent_message_chunk",
+            r#"{"type":"agent_message_chunk","text":"done 1"}"#,
+            None,
+        )
+        .unwrap();
+        let s2 = append_event_tx(
+            &conn,
+            "s-cut",
+            None,
+            "user_message",
+            r#"{"type":"user_message","text":"add tests"}"#,
+            None,
+        )
+        .unwrap()
+        .unwrap();
+        let s3 = append_event_tx(
+            &conn,
+            "s-cut",
+            None,
+            "user_message",
+            r#"{"type":"user_message","text":"fix the login"}"#,
+            None,
+        )
+        .unwrap()
+        .unwrap();
+
+        // Exact seq-<N> with normalized whitespace text matches first duplicate.
+        let t1 = find_user_turn_cut_target(&conn, "s-cut", &format!("seq-{s1}"), "fix the login")
+            .unwrap()
+            .expect("match seq-1");
+        assert_eq!(t1.target_seq, s1);
+        assert_eq!(t1.kept_user_turns, 0);
+        assert_eq!(t1.text, "fix   the\nlogin");
+
+        // live-seq-<N> with empty text matches exact seq.
+        let t2 = find_user_turn_cut_target(&conn, "s-cut", &format!("live-seq-{s2}"), "")
+            .unwrap()
+            .expect("match live-seq");
+        assert_eq!(t2.target_seq, s2);
+        assert_eq!(t2.kept_user_turns, 1);
+        assert_eq!(t2.text, "add tests");
+
+        // Non-seq message_id (e.g. native transcript offset id) falls back to latest matching text.
+        let t3 = find_user_turn_cut_target(&conn, "s-cut", "1200:0", "  fix   the   login ")
+            .unwrap()
+            .expect("fallback to latest duplicate");
+        assert_eq!(t3.target_seq, s3);
+        assert_eq!(t3.kept_user_turns, 2);
+
+        // Exact seq with mismatched text falls back to matching text.
+        let t4 = find_user_turn_cut_target(&conn, "s-cut", &format!("seq-{s1}"), "add tests")
+            .unwrap()
+            .expect("fallback when seq text mismatches");
+        assert_eq!(t4.target_seq, s2);
+        assert_eq!(t4.kept_user_turns, 1);
+
+        // Non-existent text / seq returns None.
+        assert_eq!(
+            find_user_turn_cut_target(&conn, "s-cut", "999:0", "never existed").unwrap(),
+            None
+        );
+        assert_eq!(
+            find_user_turn_cut_target(&conn, "s-cut", "seq-999", "").unwrap(),
+            None
+        );
+    }
+
+    #[test]
+    fn apply_structured_rewind_tx_truncates_events_decisions_and_preserves_monotonic_seq() {
+        let conn = test_db();
+        insert_test_session(&conn, "s-rew");
+        apply_update(
+            &conn,
+            "s-rew",
+            Some(AgentSessionStatus::Idle),
+            None,
+            Some("acp-old"),
+            None,
+            None,
+        )
+        .unwrap();
+        update_provider_session_cursor(&conn, "s-rew", Some("acp-old"), 5).unwrap();
+
+        let seq1 = append_event_tx(
+            &conn,
+            "s-rew",
+            Some(1),
+            "user_message",
+            r#"{"type":"user_message","text":"turn 0 prompt"}"#,
+            None,
+        )
+        .unwrap()
+        .unwrap();
+        append_event_tx(
+            &conn,
+            "s-rew",
+            Some(2),
+            "agent_message_chunk",
+            r#"{"type":"agent_message_chunk","text":"turn 0 reply"}"#,
+            None,
+        )
+        .unwrap();
+        append_event_tx(
+            &conn,
+            "s-rew",
+            Some(3),
+            "turn_ended",
+            r#"{"type":"turn_ended","stop_reason":"end_turn"}"#,
+            Some("idle"),
+        )
+        .unwrap();
+        record_session_decision(&conn, "s-rew", "Keep decision 1", "Early constraint", "", 2)
+            .unwrap();
+
+        let seq_turn1 = append_event_tx(
+            &conn,
+            "s-rew",
+            Some(4),
+            "user_message",
+            r#"{"type":"user_message","text":"turn 1 bad prompt"}"#,
+            None,
+        )
+        .unwrap()
+        .unwrap();
+        append_event_tx(
+            &conn,
+            "s-rew",
+            Some(5),
+            "agent_message_chunk",
+            r#"{"type":"agent_message_chunk","text":"turn 1 bad reply"}"#,
+            None,
+        )
+        .unwrap();
+        record_session_decision(
+            &conn,
+            "s-rew",
+            "Discard decision 2",
+            "Made during rewound turn",
+            "",
+            seq_turn1 as i64,
+        )
+        .unwrap();
+
+        let before = find_session(&conn, "s-rew").unwrap().unwrap();
+        assert_eq!(before.last_event_seq, 5);
+        assert_eq!(before.last_machine_seq, 5);
+
+        // Portable rewind to before turn 1 (keeps turn 0 only, acp_session_id -> None).
+        let updated = apply_structured_rewind_tx(&conn, "s-rew", seq_turn1, None)
+            .unwrap()
+            .expect("session exists");
+        assert_eq!(updated.status, "disconnected");
+        assert_eq!(updated.acp_session_id, None);
+        assert_eq!(updated.last_machine_seq, 0);
+        assert_eq!(updated.provider_session_cursor_seq, 0);
+        assert_eq!(
+            updated.last_event_seq, 5,
+            "last_event_seq MUST stay strictly monotonic"
+        );
+
+        let surviving_events = events_page(&conn, "s-rew", 0, 100).unwrap();
+        assert_eq!(surviving_events.len(), 3);
+        assert!(surviving_events.iter().all(|(seq, _)| *seq < seq_turn1));
+
+        let surviving_decisions = list_session_decisions(&conn, "s-rew", 10).unwrap();
+        assert_eq!(surviving_decisions.len(), 1);
+        assert_eq!(surviving_decisions[0].decided, "Keep decision 1");
+
+        // Lost-session replay context includes ONLY surviving turn 0 and decision 1.
+        let (replay_ctx, watermark) = build_lost_session_replay_context(&conn, "s-rew", 4096)
+            .unwrap()
+            .expect("kept turn produces replay context");
+        assert_eq!(watermark, 3);
+        assert!(replay_ctx.contains("turn 0 prompt"));
+        assert!(replay_ctx.contains("turn 0 reply"));
+        assert!(replay_ctx.contains("Keep decision 1"));
+        assert!(!replay_ctx.contains("turn 1 bad prompt"));
+        assert!(!replay_ctx.contains("turn 1 bad reply"));
+        assert!(!replay_ctx.contains("Discard decision 2"));
+
+        // Next appended event gets seq = 6 (> old last_event_seq = 5).
+        let next_seq = append_event_tx(
+            &conn,
+            "s-rew",
+            Some(1),
+            "user_message",
+            r#"{"type":"user_message","text":"retry turn 1"}"#,
+            None,
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(next_seq, 6);
+
+        // Rewind to turn 0 (cut_before_seq = seq1): all events and decisions gone -> replay is None.
+        let updated0 = apply_structured_rewind_tx(&conn, "s-rew", seq1, None)
+            .unwrap()
+            .expect("session exists");
+        assert_eq!(updated0.last_event_seq, 6);
+        assert!(events_page(&conn, "s-rew", 0, 100).unwrap().is_empty());
+        assert!(list_session_decisions(&conn, "s-rew", 10).unwrap().is_empty());
+        assert_eq!(
+            build_lost_session_replay_context(&conn, "s-rew", 4096).unwrap(),
+            None
+        );
+
+        // Non-existent session returns Ok(None).
+        assert!(apply_structured_rewind_tx(&conn, "missing", 1, None)
+            .unwrap()
+            .is_none());
     }
 }

@@ -29,6 +29,7 @@ import {
   steerTerminalPrompt,
   type QueuedPromptInfo,
   type TerminalQueueSnapshot,
+  type TerminalRewindResult,
 } from "@/lib/promptQueueApi";
 import {
   answerBotSession,
@@ -746,6 +747,61 @@ export interface PendingStructuredQuestion {
   prompt: string;
   options: PendingStructuredQuestionOption[];
   receivedAtMs: number;
+}
+
+/**
+ * Extracts a numeric structured event sequence from canonical or live structured
+ * transcript message IDs (`seq-<N>`, `live-seq-<N>`, `live-agent-turn-<N>`,
+ * `live-tool-seq-<N>`).
+ */
+function parseStructuredMessageSeq(id: string): number | null {
+  const match = /^(?:seq|live-seq|live-agent-turn|live-tool-seq)-(\d+)$/.exec(id);
+  if (!match) return null;
+  const seq = Number(match[1]);
+  return Number.isFinite(seq) ? seq : null;
+}
+
+/**
+ * Pure reducer for `agent_session_rewound` WS frames:
+ * drops every message whose structured seq (`seq-<N>`, `live-seq-<N>`,
+ * `live-agent-turn-<N>`, `live-tool-seq-<N>`) is `>= cutBeforeSeq`, plus any
+ * `live-*` / `optimistic-*` placeholders after the cut point or trailing at the tail.
+ */
+export function applyAgentSessionRewound(
+  messages: readonly TerminalTranscriptMessage[],
+  cutBeforeSeq: number,
+): TerminalTranscriptMessage[] {
+  if (!Number.isFinite(cutBeforeSeq) || messages.length === 0) {
+    return messages as TerminalTranscriptMessage[];
+  }
+  const kept: TerminalTranscriptMessage[] = [];
+  let cutReached = false;
+  for (const msg of messages) {
+    const seq = parseStructuredMessageSeq(msg.id);
+    if (seq !== null) {
+      if (seq >= cutBeforeSeq) {
+        cutReached = true;
+        continue;
+      }
+      kept.push(msg);
+      continue;
+    }
+    if (cutReached && isLocalPlaceholderMessageId(msg.id)) {
+      continue;
+    }
+    kept.push(msg);
+  }
+  while (
+    kept.length > 0 &&
+    parseStructuredMessageSeq(kept[kept.length - 1].id) === null &&
+    isLocalPlaceholderMessageId(kept[kept.length - 1].id)
+  ) {
+    kept.pop();
+  }
+  if (kept.length === messages.length) {
+    return messages as TerminalTranscriptMessage[];
+  }
+  return kept;
 }
 
 /**
@@ -3876,6 +3932,119 @@ export function usePrecisionTranscripts({
         return;
       }
 
+      if (ev.type === "agent_session_rewound") {
+        const sessionId = ev.session_id;
+        if (!sessionId) return;
+        const cutBeforeSeq = ev.cut_before_seq;
+        const lastEventSeq = ev.last_event_seq;
+        if (typeof lastEventSeq === "number" && Number.isFinite(lastEventSeq)) {
+          const prevSeq = lastBotEventSeqByThreadRef.current[sessionId] ?? 0;
+          lastBotEventSeqByThreadRef.current[sessionId] = Math.max(
+            prevSeq,
+            lastEventSeq,
+          );
+        }
+        const pendingFollowup = turnEndedPollTimersRef.current[sessionId];
+        if (pendingFollowup !== undefined) {
+          window.clearTimeout(pendingFollowup);
+          delete turnEndedPollTimersRef.current[sessionId];
+        }
+        setThreadReconciling(sessionId, false);
+        delete readToRef.current[sessionId];
+        fullHistoryFetchedRef.current.delete(sessionId);
+        delete getActiveOptimisticMap()[sessionId];
+        clearUnconfirmedWatchdog(sessionId);
+        void deleteCachedTranscript(sessionId);
+        persistOptimisticTurn(sessionId, null);
+
+        setTranscriptsByThread((prev) => {
+          const existing = prev[sessionId];
+          if (!existing) return prev;
+          const next = applyAgentSessionRewound(existing, cutBeforeSeq);
+          const last = next[next.length - 1];
+          if (last) {
+            transcriptTailRef.current[sessionId] = last.id;
+          } else {
+            delete transcriptTailRef.current[sessionId];
+          }
+          if (next === existing) return prev;
+          return { ...prev, [sessionId]: next };
+        });
+        setBackgroundTailByThread((prev) => {
+          const existing = prev[sessionId];
+          if (!existing) return prev;
+          const next = applyAgentSessionRewound(existing, cutBeforeSeq);
+          if (next === existing) return prev;
+          return { ...prev, [sessionId]: next };
+        });
+        setPendingStructuredQuestionsByThread((prev) => {
+          if (!(sessionId in prev)) return prev;
+          const next = { ...prev };
+          delete next[sessionId];
+          return next;
+        });
+        delete backgroundWorkUpdatedAtByThreadRef.current[sessionId];
+        setBackgroundWorkByThread((prev) => {
+          if (!(sessionId in prev)) return prev;
+          const next = { ...prev };
+          delete next[sessionId];
+          return next;
+        });
+        setBackgroundWorkUpdatedAtByThread((prev) => {
+          if (!(sessionId in prev)) return prev;
+          const next = { ...prev };
+          delete next[sessionId];
+          return next;
+        });
+        setPendingTurnSinceByThread((prev) => {
+          if (!(sessionId in prev)) return prev;
+          const next = { ...prev };
+          delete next[sessionId];
+          return next;
+        });
+        setUnconfirmedTextByThread((prev) => {
+          if (!(sessionId in prev)) return prev;
+          const next = { ...prev };
+          delete next[sessionId];
+          return next;
+        });
+        setQueuedByThread((prev) => {
+          if (!(sessionId in prev)) return prev;
+          const next = { ...prev };
+          delete next[sessionId];
+          return next;
+        });
+        setStructuredStatusByThread((prev) => {
+          const cur = prev[sessionId];
+          if (cur?.status === "idle") return prev;
+          return {
+            ...prev,
+            [sessionId]: { status: "idle", updatedAtMs: now },
+          };
+        });
+
+        const active = activeThreadRef.current;
+        const extraMatch = extraVisibleEntriesRef.current.find(
+          (e) => e.thread.id === sessionId,
+        );
+        const targetThread: LocalAgentTaskRecord | null =
+          active?.id === sessionId ? active : extraMatch?.thread ?? null;
+        if (targetThread) {
+          const machineOverride =
+            targetThread.machineId ||
+            hubSnapshotRef.current?.agent_sessions?.find(
+              (s) => s.id === sessionId,
+            )?.machine_id ||
+            findBotMachineIdForThread(hubBotsRef.current, sessionId) ||
+            undefined;
+          void pollActiveTranscript(targetThread, {
+            initial: false,
+            machineIdOverride: machineOverride,
+          });
+        }
+        return;
+      }
+
       if (ev.type !== "agent_session_event") return;
       const sessionId = ev.session_id;
       if (!sessionId || !ev.event || typeof ev.event !== "object") return;
@@ -4879,23 +5048,31 @@ export function usePrecisionTranscripts({
       thread: LocalAgentTaskRecord,
       message: TerminalTranscriptMessage,
       options?: { revertFiles?: boolean },
-    ): Promise<{ ok: true } | { ok: false; error: string } | null> => {
+    ): Promise<
+      | { ok: true; filesRestored?: boolean; portable?: boolean }
+      | { ok: false; error: string }
+      | null
+    > => {
       const machineId =
         thread.machineId ||
         (hubSnapshotRef.current?.terminals ?? []).find((t) => t.id === thread.id)
           ?.machine_id ||
+        (hubSnapshotRef.current?.agent_sessions ?? []).find(
+          (s) => s.id === thread.id,
+        )?.machine_id ||
         findBotMachineIdForThread(hubBotsRef.current, thread.id);
       if (recallingMessageIdByThread[thread.id]) return null;
       setRecallingMessageIdByThread((prev) => ({
         ...prev,
         [thread.id]: message.id,
       }));
+      let rewindResult: TerminalRewindResult;
       try {
         const deviceId = getDeviceId();
         if (machineId) {
           await requestControl(machineId, deviceId).catch(() => {});
         }
-        await rewindTerminalMessage(
+        rewindResult = await rewindTerminalMessage(
           thread.id,
           message.id,
           message.text,
@@ -4929,10 +5106,44 @@ export function usePrecisionTranscripts({
         }
         return { ...prev, [thread.id]: kept };
       });
+      setBackgroundTailByThread((prev) => {
+        const current = prev[thread.id];
+        if (!current) return prev;
+        const index = current.findIndex((m) => m.id === message.id);
+        if (index < 0) return prev;
+        return { ...prev, [thread.id]: current.slice(0, index) };
+      });
       delete readToRef.current[thread.id];
       fullHistoryFetchedRef.current.delete(thread.id);
+      delete getActiveOptimisticMap()[thread.id];
+      clearUnconfirmedWatchdog(thread.id);
       void deleteCachedTranscript(thread.id);
       persistOptimisticTurn(thread.id, null);
+      delete backgroundWorkUpdatedAtByThreadRef.current[thread.id];
+      setBackgroundWorkByThread((prev) => {
+        if (!(thread.id in prev)) return prev;
+        const next = { ...prev };
+        delete next[thread.id];
+        return next;
+      });
+      setBackgroundWorkUpdatedAtByThread((prev) => {
+        if (!(thread.id in prev)) return prev;
+        const next = { ...prev };
+        delete next[thread.id];
+        return next;
+      });
+      setPendingStructuredQuestionsByThread((prev) => {
+        if (!(thread.id in prev)) return prev;
+        const next = { ...prev };
+        delete next[thread.id];
+        return next;
+      });
+      setQueuedByThread((prev) => {
+        if (!(thread.id in prev)) return prev;
+        const next = { ...prev };
+        delete next[thread.id];
+        return next;
+      });
       setPendingTurnSinceByThread((prev) => {
         if (!(thread.id in prev)) return prev;
         const next = { ...prev };
@@ -4950,9 +5161,13 @@ export function usePrecisionTranscripts({
       window.setTimeout(() => {
         void pollActiveTranscript(thread, { initial: false });
       }, 2500);
-      return { ok: true };
+      return {
+        ok: true,
+        filesRestored: rewindResult.files_restored,
+        portable: rewindResult.portable,
+      };
     },
-    [pollActiveTranscript, recallingMessageIdByThread],
+    [clearUnconfirmedWatchdog, pollActiveTranscript, recallingMessageIdByThread],
   );
 
   const submitQuestions = useCallback(

@@ -775,14 +775,16 @@ async fn reply_needs_you(
                 .to_string();
             let uid = auth_user.user_id;
             let sid = session_id.clone();
-            let machine_id = db_blocking(&state, move |conn| {
+            let (machine_id, checkpoint_key) = db_blocking(&state, move |conn| {
                 let sessions =
                     db::agent_sessions::find_sessions_by_user(conn, &uid).map_err(db_err)?;
-                sessions
+                let machine_id = sessions
                     .into_iter()
                     .find(|s| s.id == sid)
                     .map(|s| s.machine_id)
-                    .ok_or_else(|| err(StatusCode::NOT_FOUND, "Bot session not found"))
+                    .ok_or_else(|| err(StatusCode::NOT_FOUND, "Bot session not found"))?;
+                let checkpoint_key = db::agent_sessions::next_turn_checkpoint_key(conn, &sid).ok();
+                Ok((machine_id, checkpoint_key))
             })
             .await?;
             state
@@ -793,6 +795,7 @@ async fn reply_needs_you(
                         session_id,
                         text,
                         system_prompt_delta: None,
+                        checkpoint_key,
                     },
                 )
                 .await

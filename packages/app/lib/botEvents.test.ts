@@ -8,12 +8,22 @@ import {
 } from "./botEvents";
 
 describe("botEvents", () => {
-  it("recognizes all four agent_session BrowserEvent variants", () => {
+  it("recognizes all five agent_session BrowserEvent variants", () => {
     expect(isBotSyncEvent({ type: "agent_session_created", session: {} })).toBe(true);
     expect(isBotSyncEvent({ type: "agent_session_updated", session: {} })).toBe(true);
     expect(isBotSyncEvent({ type: "agent_session_destroyed", session_id: "s1" })).toBe(true);
     expect(
       isBotSyncEvent({ type: "agent_session_event", session_id: "s1", seq: 1, event: {} }),
+    ).toBe(true);
+    expect(
+      isBotSyncEvent({
+        type: "agent_session_rewound",
+        session_id: "s1",
+        cut_before_seq: 5,
+        last_event_seq: 9,
+        files_restored: true,
+        portable: false,
+      }),
     ).toBe(true);
     expect(isBotSyncEvent({ type: "draft_updated" })).toBe(false);
     expect(isBotSyncEvent(null)).toBe(false);

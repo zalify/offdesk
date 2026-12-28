@@ -718,6 +718,12 @@ async fn dispatch_prompt_for_session(
         dispatch_session_resume(state, &access.owner_user_id, &machine_id, &session_id, false)
             .await?;
     }
+    let sid_for_cp = session_id.clone();
+    let checkpoint_key = db_blocking(state, move |conn| {
+        agent_sessions::next_turn_checkpoint_key(conn, &sid_for_cp).map_err(db_error)
+    })
+    .await
+    .ok();
     state
         .manager
         .send_to_machine(
@@ -726,6 +732,7 @@ async fn dispatch_prompt_for_session(
                 session_id,
                 text: prompt_text,
                 system_prompt_delta: None,
+                checkpoint_key,
             },
         )
         .await

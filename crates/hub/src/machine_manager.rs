@@ -8,7 +8,7 @@ mod agent_rewind;
 mod agent_runs;
 mod bot_skills;
 mod mcp_servers;
-pub use agent_rewind::{RewindError, RewindOutcome};
+pub use agent_rewind::{RewindCheckpointAvailability, RewindError, RewindOutcome};
 pub use bot_skills::BotSkillsRpcError;
 pub use mcp_servers::McpServersError;
 mod bot_hibernation;
@@ -245,6 +245,17 @@ pub enum PendingResult {
     Consult(ConsultReply),
     /// Node's reply to `HubToMachine::RewindAgent`.
     AgentRewound(RewindOutcome),
+    /// Node's reply to `HubToMachine::CheckRewindCheckpoint`.
+    RewindCheckpointStatus {
+        available: bool,
+        reason: Option<String>,
+    },
+    /// Node's reply to `HubToMachine::RewindStructuredSession`.
+    StructuredSessionRewound {
+        new_provider_session_id: Option<String>,
+        portable: bool,
+        files_restored: bool,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -1547,6 +1558,11 @@ impl MachineManager {
                     },
                 );
             }
+            let checkpoint_key = self
+                .db
+                .get()
+                .ok()
+                .and_then(|conn| crate::db::agent_sessions::next_turn_checkpoint_key(&conn, &bot.id).ok());
             if self
                 .send_to_machine(
                     &bot.machine_id,
@@ -1554,6 +1570,7 @@ impl MachineManager {
                         session_id: bot.id.clone(),
                         text: prompt,
                         system_prompt_delta: None,
+                        checkpoint_key,
                     },
                 )
                 .await
@@ -4414,12 +4431,41 @@ impl MachineManager {
                         agent,
                         session_id,
                         resume_argv,
+                        files_restored: false,
+                        portable: false,
                     })));
                 }
             }
             MachineToHub::AgentRewindError { request_id, error } => {
                 if let Some(tx) = self.pending.lock().await.remove(&request_id) {
                     let _ = tx.send(Err(error));
+                }
+            }
+            MachineToHub::RewindCheckpointStatus {
+                request_id,
+                available,
+                reason,
+            } => {
+                if let Some(tx) = self.pending.lock().await.remove(&request_id) {
+                    let _ = tx.send(Ok(PendingResult::RewindCheckpointStatus {
+                        available,
+                        reason,
+                    }));
+                }
+            }
+            MachineToHub::StructuredSessionRewound {
+                request_id,
+                new_provider_session_id,
+                portable,
+                files_restored,
+                ..
+            } => {
+                if let Some(tx) = self.pending.lock().await.remove(&request_id) {
+                    let _ = tx.send(Ok(PendingResult::StructuredSessionRewound {
+                        new_provider_session_id,
+                        portable,
+                        files_restored,
+                    }));
                 }
             }
             MachineToHub::TaskDraftResult {
@@ -6235,7 +6281,8 @@ impl MachineManager {
                 .unwrap_or_default()
             }
             BrowserEvent::AgentSessionEvent { session_id, .. }
-            | BrowserEvent::AgentSessionDestroyed { session_id } => {
+            | BrowserEvent::AgentSessionDestroyed { session_id }
+            | BrowserEvent::AgentSessionRewound { session_id, .. } => {
                 crate::db::space_members::list_member_user_ids_for_agent_session(
                     &conn,
                     session_id,

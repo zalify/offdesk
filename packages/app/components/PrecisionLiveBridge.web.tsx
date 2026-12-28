@@ -294,6 +294,7 @@ import {
 } from "@/lib/usePrecisionHubState";
 import { usePrecisionRemoteFiles } from "@/lib/usePrecisionRemoteFiles";
 import {
+  isStructuredSessionThread,
   resolveThreadSleepState,
   usePrecisionTranscripts,
 } from "@/lib/usePrecisionTranscripts";
@@ -301,7 +302,10 @@ import {
   buildThreadLiveActivityMap,
   resolveEffectiveStructuredStatus,
 } from "@/lib/threadLiveActivity";
-import type { TerminalQueueSnapshot } from "@/lib/promptQueueApi";
+import {
+  checkTerminalRewindCheckpoint,
+  type TerminalQueueSnapshot,
+} from "@/lib/promptQueueApi";
 import {
   type AssignTaskToBotOptions,
   buildTaskHandoffPrompt,
@@ -441,6 +445,42 @@ const EMPTY_FALLBACK_MESSAGES: readonly never[] = [];
 const EMPTY_RUNS: readonly never[] = [];
 const EMPTY_GRID_THREADS: readonly LocalAgentTaskRecord[] = [];
 const EMPTY_QUEUED_PROMPTS: readonly never[] = [];
+
+export function formatRewindCheckpointUnavailableReason(
+  reason: string | null | undefined,
+  isZh: boolean,
+): string {
+  switch (reason) {
+    case "not_git_repo":
+      return isZh
+        ? "当前工作区不是 Git 仓库，仅支持回退对话，无法还原文件。"
+        : "This workspace is not a Git repository — only conversation rewind is available.";
+    case "git_locked":
+      return isZh
+        ? "当前 Git 仓库正被占用（存在锁文件），暂时无法还原工作区文件。"
+        : "Git is currently locked in this workspace — workspace file restore is temporarily unavailable.";
+    case "no_checkpoint":
+      return isZh
+        ? "这条消息发送前没有可用的工作区文件快照，仅支持回退对话。"
+        : "No workspace file snapshot was recorded before this message — conversation-only rewind.";
+    case "legacy_pty":
+      return isZh
+        ? "当前会话运行在旧版终端模式，不支持工作区文件快照还原。"
+        : "This session is running in legacy terminal mode — file snapshots are unavailable.";
+    case "node_too_old":
+      return isZh
+        ? "当前电脑节点版本较旧，升级后即可支持工作区文件快照还原。"
+        : "This computer's node version is too old for workspace file snapshots. Update to enable.";
+    case "offline":
+      return isZh
+        ? "电脑当前离线，无法检查工作区文件快照。"
+        : "Computer is offline — unable to check workspace file snapshot.";
+    default:
+      return isZh
+        ? "暂无法还原这条消息之前的工作区文件，仅支持回退对话。"
+        : "Workspace file restore is unavailable for this message — conversation-only rewind.";
+  }
+}
 
 export function shouldAdvanceHubSnapshotFetchedAt(params: {
   prevSessions: readonly AgentSessionInfo[] | undefined;
@@ -2699,19 +2739,38 @@ export function PrecisionLiveBridge({
   const [pendingRewind, setPendingRewind] = useState<{
     thread: LocalAgentTaskRecord;
     message: TerminalTranscriptMessage;
-    agent: "claude" | "codex" | "antigravity";
+    agent: "claude" | "codex" | "antigravity" | null;
+    isStructured: boolean;
   } | null>(null);
   const [pendingRewindRevertFiles, setPendingRewindRevertFiles] = useState(false);
+  const [rewindCheckpointState, setRewindCheckpointState] = useState<
+    "checking" | { canRestoreFiles: boolean; reason?: string | null }
+  >("checking");
+
+  const isStructuredThread = useCallback(
+    (thread: LocalAgentTaskRecord | null): boolean =>
+      isStructuredSessionThread({
+        threadId: thread?.id,
+        agentSessions: hubSnapshot?.agent_sessions,
+        hubBots,
+      }),
+    [hubBots, hubSnapshot?.agent_sessions],
+  );
 
   const resolveThreadRewindAgent = useCallback(
     (
       thread: LocalAgentTaskRecord | null,
     ): "claude" | "codex" | "antigravity" | null => {
       if (!thread) return null;
+      const sessionKind = hubSnapshot?.agent_sessions?.find(
+        (s) => s.id === thread.id,
+      )?.agent_kind;
       const agent = resolveConversationAgent({
         agentKind:
+          sessionKind ||
           hubSnapshot?.agent_runs?.find((r) => r.terminal_id === thread.id)
-            ?.agent || thread.agentKind,
+            ?.agent ||
+          thread.agentKind,
         title: thread.title,
       });
       if (agent === "claude" || agent === "codex" || agent === "antigravity") {
@@ -2719,30 +2778,83 @@ export function PrecisionLiveBridge({
       }
       return null;
     },
-    [hubSnapshot?.agent_runs],
+    [hubSnapshot?.agent_runs, hubSnapshot?.agent_sessions],
   );
 
+  // When the rewind dialog opens for a structured session, preflight-check whether a
+  // pre-turn workspace Git checkpoint exists for that message.
+  useEffect(() => {
+    if (!pendingRewind || !pendingRewind.isStructured) {
+      return;
+    }
+    const abortController = new AbortController();
+    setRewindCheckpointState("checking");
+    setPendingRewindRevertFiles(false);
+    checkTerminalRewindCheckpoint(
+      pendingRewind.thread.id,
+      pendingRewind.message.id,
+      pendingRewind.message.text,
+      abortController.signal,
+    )
+      .then((res) => {
+        if (abortController.signal.aborted) return;
+        const canRestoreFiles = Boolean(res.can_restore_files);
+        setRewindCheckpointState({
+          canRestoreFiles,
+          reason: res.reason ?? null,
+        });
+        if (!canRestoreFiles) {
+          setPendingRewindRevertFiles(false);
+        }
+      })
+      .catch(() => {
+        if (abortController.signal.aborted) return;
+        setRewindCheckpointState({
+          canRestoreFiles: false,
+          reason: "no_checkpoint",
+        });
+        setPendingRewindRevertFiles(false);
+      });
+    return () => {
+      abortController.abort();
+    };
+  }, [pendingRewind]);
+
+  const canRevertPendingRewindFiles = pendingRewind
+    ? pendingRewind.isStructured
+      ? rewindCheckpointState !== "checking" &&
+        rewindCheckpointState.canRestoreFiles
+      : pendingRewind.agent === "antigravity" ||
+        pendingRewind.agent === "claude"
+    : false;
+
   // Open confirmation dialog before rewinding (defaults to conversation-only;
-  // Antigravity and Claude Code also allow opting in to workspace file revert).
+  // structured sessions check Git checkpoint availability across all engines, while
+  // legacy PTY threads keep Antigravity/Claude file-revert opt-in).
   const handleRecallMessage = useCallback(
     (
       thread: LocalAgentTaskRecord | null,
       message: TerminalTranscriptMessage,
     ) => {
       if (!thread) return;
+      const structured = isStructuredThread(thread);
       const agent = resolveThreadRewindAgent(thread);
-      if (!agent) return;
+      if (!structured && !agent) return;
       setPendingRewindRevertFiles(false);
-      setPendingRewind({ thread, message, agent });
+      if (structured) {
+        setRewindCheckpointState("checking");
+      }
+      setPendingRewind({ thread, message, agent, isStructured: structured });
     },
-    [resolveThreadRewindAgent],
+    [isStructuredThread, resolveThreadRewindAgent],
   );
 
   const handleConfirmRewind = useCallback(async () => {
     if (!pendingRewind) return;
-    const { thread, message, agent } = pendingRewind;
-    const revertFiles =
-      pendingRewindRevertFiles && (agent === "antigravity" || agent === "claude");
+    const { thread, message } = pendingRewind;
+    const revertFiles = Boolean(
+      pendingRewindRevertFiles && canRevertPendingRewindFiles,
+    );
     setPendingRewind(null);
     const result = await recallMessage(thread, message, { revertFiles });
     if (!result) return;
@@ -2755,16 +2867,21 @@ export function PrecisionLiveBridge({
       thread.id,
       draft ? `${message.text}\n\n${draft}` : message.text,
     );
+    const didRestoreFiles =
+      result.filesRestored !== undefined
+        ? Boolean(result.filesRestored)
+        : revertFiles;
     showNotice(
-      revertFiles
+      didRestoreFiles
         ? isZh
-          ? "已撤回对话并撤销文件改动"
-          : "Rewound conversation & files"
+          ? "已撤回对话并还原工作区文件"
+          : "Rewound conversation & restored workspace files"
         : isZh
-          ? "已撤回"
-          : "Rewound",
+          ? "已撤回对话"
+          : "Rewound conversation",
     );
   }, [
+    canRevertPendingRewindFiles,
     composerDraftsByThread,
     isZh,
     pendingRewind,
@@ -2773,13 +2890,15 @@ export function PrecisionLiveBridge({
     setComposerValueForThread,
   ]);
 
-  // Claude Code, Codex, and Antigravity sessions support rewind on capable nodes.
+  // All structured sessions (Antigravity, Claude, Codex, Grok, Kimi, etc.) and legacy
+  // Claude Code / Codex / Antigravity PTY terminals support rewind on capable nodes.
   const canRecallIn = useCallback(
     (thread: LocalAgentTaskRecord | null): boolean => {
       if (!thread || !canRewindByThread[thread.id]) return false;
+      if (isStructuredThread(thread)) return true;
       return resolveThreadRewindAgent(thread) !== null;
     },
-    [canRewindByThread, resolveThreadRewindAgent],
+    [canRewindByThread, isStructuredThread, resolveThreadRewindAgent],
   );
 
   // Send model/effort switches and slash commands directly without clearing
@@ -6354,9 +6473,38 @@ export function PrecisionLiveBridge({
             </div>
           ) : null}
           {(() => {
-            const supportsFiles =
-              pendingRewind?.agent === "antigravity" ||
-              pendingRewind?.agent === "claude";
+            const isStructured = Boolean(pendingRewind?.isStructured);
+            const isChecking = isStructured && rewindCheckpointState === "checking";
+            const supportsFiles = canRevertPendingRewindFiles;
+            const labelTitle = isStructured
+              ? isZh
+                ? "同时撤销工作区文件改动"
+                : "Also revert workspace files"
+              : isZh
+                ? "同时撤销文件改动"
+                : "Also revert file changes";
+            const description = isStructured
+              ? isChecking
+                ? isZh
+                  ? "正在检查工作区文件快照…"
+                  : "Checking workspace file snapshot…"
+                : supportsFiles
+                  ? isZh
+                    ? "将工作区文件还原到这条消息发送前的 Git 快照（不会影响 Git 分支或提交历史）"
+                    : "Restores workspace files to the Git snapshot captured before this message (does not alter Git branches or commit history)."
+                  : formatRewindCheckpointUnavailableReason(
+                      rewindCheckpointState !== "checking"
+                        ? rewindCheckpointState.reason
+                        : null,
+                      isZh,
+                    )
+              : supportsFiles
+                ? isZh
+                  ? "撤销这条消息之后对工作区文件的修改或新建（默认仅回退对话，不改文件）"
+                  : "Reverts workspace file edits created after this message (off by default: chat only)."
+                : isZh
+                  ? "Codex 暂仅支持回退对话，不会改动工作区文件。"
+                  : "Codex currently supports conversation-only rewind.";
             return (
               <label
                 className={
@@ -6376,16 +6524,10 @@ export function PrecisionLiveBridge({
                 />
                 <div className="flex min-w-0 flex-1 flex-col gap-0.5">
                   <span className="text-xs font-medium text-foreground">
-                    {isZh ? "同时撤销文件改动" : "Also revert file changes"}
+                    {labelTitle}
                   </span>
-                  <span className="text-[11px] leading-snug text-foreground-muted">
-                    {supportsFiles
-                      ? isZh
-                        ? "撤销这条消息之后对工作区文件的修改或新建（默认仅回退对话，不改文件）"
-                        : "Reverts workspace file edits created after this message (off by default: chat only)."
-                      : isZh
-                        ? "Codex 暂仅支持回退对话，不会改动工作区文件。"
-                        : "Codex currently supports conversation-only rewind."}
+                  <span className="text-xs leading-snug text-foreground-muted">
+                    {description}
                   </span>
                 </div>
               </label>
@@ -6403,12 +6545,16 @@ export function PrecisionLiveBridge({
           </Button>
           <Button
             type="button"
-            variant={pendingRewindRevertFiles ? "destructive" : "primary"}
+            variant={
+              canRevertPendingRewindFiles && pendingRewindRevertFiles
+                ? "destructive"
+                : "primary"
+            }
             size="sm"
             data-testid="precision-rewind-confirm"
             onClick={() => void handleConfirmRewind()}
           >
-            {pendingRewindRevertFiles
+            {canRevertPendingRewindFiles && pendingRewindRevertFiles
               ? isZh
                 ? "撤回对话和文件"
                 : "Rewind chat & files"

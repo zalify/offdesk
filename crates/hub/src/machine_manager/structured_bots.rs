@@ -1466,12 +1466,18 @@ impl MachineManager {
         let row = self
             .ensure_structured_session_running(user_id, session_id, vault_key_override)
             .await?;
+        let checkpoint_key = self
+            .db
+            .get()
+            .ok()
+            .and_then(|conn| agent_sessions::next_turn_checkpoint_key(&conn, &row.id).ok());
         self.send_to_machine(
             &row.machine_id,
             HubToMachine::AgentSessionPrompt {
                 session_id: row.id.clone(),
                 text: text.clone(),
                 system_prompt_delta: None,
+                checkpoint_key,
             },
         )
         .await
@@ -2477,6 +2483,11 @@ impl MachineManager {
         // 12. If no native session ref was available to resume, deliver fallback handoff turns.
         let carried_messages = if resumed_session_ref.is_none() {
             if let Some((handoff_text, count)) = fallback_handoff {
+                let checkpoint_key = self
+                    .db
+                    .get()
+                    .ok()
+                    .and_then(|conn| agent_sessions::next_turn_checkpoint_key(&conn, &new_sid).ok());
                 if self
                     .send_to_machine(
                         machine_id,
@@ -2484,6 +2495,7 @@ impl MachineManager {
                             session_id: new_sid.clone(),
                             text: handoff_text.clone(),
                             system_prompt_delta: None,
+                            checkpoint_key,
                         },
                     )
                     .await
@@ -3384,6 +3396,11 @@ impl MachineManager {
 
         let carried_messages = if let Some((handoff_text, count)) = handoff {
             if should_wake {
+                let checkpoint_key = self
+                    .db
+                    .get()
+                    .ok()
+                    .and_then(|conn| agent_sessions::next_turn_checkpoint_key(&conn, &new_sid).ok());
                 if self
                     .send_to_machine(
                         machine_id,
@@ -3391,6 +3408,7 @@ impl MachineManager {
                             session_id: new_sid.clone(),
                             text: handoff_text.clone(),
                             system_prompt_delta: None,
+                            checkpoint_key,
                         },
                     )
                     .await
