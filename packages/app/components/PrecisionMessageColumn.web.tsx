@@ -1,5 +1,5 @@
 import React, { useCallback, useState } from "react";
-import { Bot, Ellipsis, Plus, Search } from "lucide-react";
+import { Ellipsis, Plus, Search } from "lucide-react";
 import {
   ListHeader,
   ListHeaderAction,
@@ -137,15 +137,6 @@ export function PrecisionMessageColumn({
               onClick={onOpenCommandPalette}
             >
               <Search />
-            </ListHeaderAction>
-          ) : null}
-          {chats ? (
-            <ListHeaderAction
-              label={isZh ? "智能体" : "Agents"}
-              data-testid="messages-agents"
-              onClick={() => onSegmentChange("bots")}
-            >
-              <Bot />
             </ListHeaderAction>
           ) : null}
           {only ? (
