@@ -1880,6 +1880,7 @@ export function PrecisionDesktopShell({
         <div className="absolute inset-x-0 top-0">
           <AppTitleBar
             isMobile={false}
+            onGround
             center={
               <UnstyledAction
                 onClick={handleTriggerCommandPalette}

@@ -1916,6 +1916,8 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
       await page.locator(`[data-testid="precision-nav-${nav}"]`).click();
       await page.waitForTimeout(300);
       expect(await strip.boundingBox(), nav).toEqual({ x: 0, y: 0, width: 1200, height: 36 });
+      // No line of its own: the panes right under it have theirs, and two lines would run side by side
+      expect(await strip.evaluate((el) => getComputedStyle(el).borderBottomWidth), nav).toBe("0px");
       const { under, bottoms } = await shell.evaluate((el) => {
         const bar = el.querySelector('[data-testid="app-title-bar"]')!;
         return {

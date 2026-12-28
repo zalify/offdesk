@@ -7,8 +7,11 @@ const DRAG_REGION = { WebkitAppRegion: "drag" } as CSSProperties;
 function AppTitleBarComponent({
   isMobile,
   center,
+  onGround = false,
 }: {
   isMobile: boolean;
+  /** Over panes that have borders of their own: no line under it, and the ground shows through. */
+  onGround?: boolean;
   /** Centered in the window, whatever stands at either end. */
   center?: ReactNode;
 }) {
@@ -20,7 +23,11 @@ function AppTitleBarComponent({
     <div
       data-testid="app-title-bar"
       data-tauri-drag-region
-      className="relative flex h-9 shrink-0 select-none items-stretch border-b border-border bg-sidebar"
+      className={
+        onGround
+          ? "relative flex h-9 shrink-0 select-none items-stretch"
+          : "relative flex h-9 shrink-0 select-none items-stretch border-b border-border bg-sidebar"
+      }
       style={DRAG_REGION}
     >
       {isMac ? (
