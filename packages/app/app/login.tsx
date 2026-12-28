@@ -5,6 +5,7 @@ import {
   ExternalLink,
   QrCode,
   Server,
+  UserRound,
 } from "lucide-react";
 import { HubPickerPanel } from "../components/HubPickerPanel";
 import { OldHubNotice } from "../components/OldHubNotice.web";
@@ -43,6 +44,14 @@ import {
   type AuthProviders,
 } from "../lib/api";
 import { useAuth } from "../lib/auth";
+import { saveAccountSession } from "../lib/accountSession";
+import { DEFAULT_CLOUD_BASE_URL } from "../lib/cloudClient";
+import {
+  canSignInToCloudInApp,
+  CloudSignInCancelled,
+  signInToCloudInApp,
+} from "../lib/cloudSignIn";
+import { useI18n } from "../lib/i18n";
 import { codeFromLink, tokenFromLink } from "../lib/desktopHub";
 import { openExternalUrl } from "../lib/openExternalUrl";
 import { isBackForwardNavigation } from "../lib/mobileBackNavigation";
@@ -72,12 +81,38 @@ function formatHost(url: string): string {
 export default function LoginScreen({
   onBecomeHub,
   onBackToSetup,
+  onBackToAccount,
 }: {
   /** Desktop app only: the other answer to the first-run question. */
   onBecomeHub?: () => void;
   onBackToSetup?: () => void;
+  /** Phone, already signed in to an account: back to it instead of signing in again. */
+  onBackToAccount?: () => void;
 } = {}) {
   const { login, loginWithToken } = useAuth();
+  const { locale } = useI18n();
+  const isZh = locale === "zh-CN";
+  // Signing in to an Offdesk account from the phone, in a sheet over the app
+  const [accountBusy, setAccountBusy] = useState<AbortController | null>(null);
+  const [accountError, setAccountError] = useState<string | null>(null);
+  const handleAccountSignIn = () => {
+    if (accountBusy) return;
+    const controller = new AbortController();
+    setAccountBusy(controller);
+    setAccountError(null);
+    void signInToCloudInApp({ baseUrl: DEFAULT_CLOUD_BASE_URL, signal: controller.signal })
+      .then((tokens) => {
+        // The gate above shows the account's home as soon as there is a sign-in
+        saveAccountSession(DEFAULT_CLOUD_BASE_URL, tokens);
+      })
+      .catch((err) => {
+        if (err instanceof CloudSignInCancelled) return;
+        setAccountError(
+          isZh ? "登录没有完成，请再试一次。" : "Sign-in didn’t finish. Please try again.",
+        );
+      })
+      .finally(() => setAccountBusy(null));
+  };
   const [connecting, setConnecting] = useState(false);
   const [activeProvider, setActiveProvider] = useState<OAuthProvider | null>(
     null,
@@ -757,53 +792,94 @@ export default function LoginScreen({
   }
 
   if (needsHub) {
+    const canUseAccount = canSignInToCloudInApp();
     return frame(
       <>
-        <Wordmark size={16} />
+        <div className="flex items-center justify-between gap-2">
+          <Wordmark size={16} />
+          {onBackToAccount ? (
+            <Button variant="ghost" size="sm" onClick={onBackToAccount}>
+              <ArrowLeft aria-hidden="true" />
+              <span>{isZh ? "返回" : "Back"}</span>
+            </Button>
+          ) : null}
+        </div>
         <div className="flex flex-col gap-1.5">
           <h1 className="m-0 text-2xl font-semibold tracking-tight text-foreground">
-            Your agents, wherever you are.
+            {isZh ? "你的 AI 员工，随身带着。" : "Your agents, wherever you are."}
           </h1>
           <p className="m-0 text-sm leading-relaxed text-muted-foreground">
-            Point this at the code your Hub shows: on the Mac’s screen, or in
-            its menu bar under Show the phone code. That’s the sign-in, nothing
-            to type.
+            {onBackToAccount || !canUseAccount
+              ? isZh
+                ? "用手机对准电脑上 Offdesk 显示的码：在屏幕上，或菜单栏的「显示手机配对码」里。扫一下就连上，不用输入任何东西。"
+                : "Point this at the code your Hub shows: on the Mac’s screen, or in its menu bar under Show the phone code. That’s the sign-in, nothing to type."
+              : isZh
+                ? "登录账号，就能用别人分享给你的 AI 员工。自己的电脑在跑 Offdesk，就扫码连上它。"
+                : "Sign in to use the AI employees others share with you. If Offdesk runs on your own computer, scan its code to connect."}
           </p>
         </div>
 
         <div className="flex flex-col gap-2">
+          {canUseAccount && !onBackToAccount ? (
+            <Button
+              variant="primary"
+              size="lg"
+              fullWidth
+              data-testid="login-account-signin"
+              onClick={handleAccountSignIn}
+              disabled={connecting || accountBusy !== null}
+            >
+              <UserRound aria-hidden="true" />
+              <span>
+                {accountBusy
+                  ? isZh ? "正在登录…" : "Signing in…"
+                  : isZh ? "登录 Offdesk 账号" : "Sign in to Offdesk"}
+              </span>
+            </Button>
+          ) : null}
+          {accountBusy ? (
+            <Button variant="ghost" size="sm" onClick={() => accountBusy.abort()}>
+              {isZh ? "取消" : "Cancel"}
+            </Button>
+          ) : null}
           <Button
-            variant="primary"
+            variant={canUseAccount && !onBackToAccount ? "outline" : "primary"}
             size="lg"
             fullWidth
+            data-testid="login-scan-code"
             onClick={() => void handleScanForHub()}
-            disabled={connecting}
+            disabled={connecting || accountBusy !== null}
           >
             <QrCode aria-hidden="true" />
-            <span>Scan the code</span>
+            <span>
+              {canUseAccount && !onBackToAccount
+                ? isZh ? "扫码连接我的电脑" : "Scan to connect my computer"
+                : isZh ? "扫码" : "Scan the code"}
+            </span>
           </Button>
           <Button
-            variant="outline"
+            variant={canUseAccount && !onBackToAccount ? "ghost" : "outline"}
             size="lg"
             fullWidth
             onClick={() => setShowSavedHubs(true)}
           >
             <Server aria-hidden="true" />
-            <span>Saved Hubs</span>
+            <span>{isZh ? "已保存的电脑" : "Saved Hubs"}</span>
           </Button>
         </div>
 
+        {accountError ? errorBanner(accountError) : null}
         {scanError ? errorBanner(scanError) : null}
         {hubError ? errorBanner(hubError) : null}
 
-        {rule("No code handy?")}
+        {rule(isZh ? "手边没有码？" : "No code handy?")}
 
         <div className="flex flex-col gap-2">
           <label
             htmlFor="hub-address"
             className="text-xs font-medium text-foreground"
           >
-            Hub address or pairing link
+            {isZh ? "电脑地址或配对链接" : "Hub address or pairing link"}
           </label>
           <div className="flex items-center gap-2">
             <Input
@@ -814,7 +890,7 @@ export default function LoginScreen({
               onKeyDown={(event) => {
                 if (event.key === "Enter") handleHubConnect();
               }}
-              placeholder="Hub address or offdesk://pair?…"
+              placeholder={isZh ? "电脑地址或 offdesk://pair?…" : "Hub address or offdesk://pair?…"}
               autoCapitalize="none"
               autoCorrect="off"
               spellCheck={false}
@@ -826,7 +902,7 @@ export default function LoginScreen({
               onClick={handleHubConnect}
               disabled={connecting || !serverUrlInput.trim()}
             >
-              {connecting ? "Connecting…" : "Connect"}
+              {connecting ? (isZh ? "连接中…" : "Connecting…") : isZh ? "连接" : "Connect"}
             </Button>
           </div>
         </div>

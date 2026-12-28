@@ -1,4 +1,5 @@
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
+import { openCloudAuthPageInApp } from "@/lib/cloudSignIn";
 import {
   Activity,
   Cloud,
@@ -338,6 +339,8 @@ function PrecisionCloudConnectPanelContent({
     }
   })();
 
+  // What the sign-in sheet came back to, when it hands that over itself (iOS)
+  const handleCallbackRef = useRef<((rawUrl: string) => void) | null>(null);
   useEffect(() => {
     if (typeof window === "undefined") return;
     const handleCallbackUrl = (rawUrl: string) => {
@@ -382,6 +385,7 @@ function PrecisionCloudConnectPanelContent({
         });
     };
 
+    handleCallbackRef.current = handleCallbackUrl;
     handleCallbackUrl(window.location.href);
 
     if (!isTauri()) return;
@@ -680,7 +684,18 @@ function PrecisionCloudConnectPanelContent({
                       redirectUri: built.redirectUri,
                       createdAt: Date.now(),
                     });
-                    await openExternalUrl(built.url);
+                    // On a phone the page opens in a sheet over the app, never the system browser
+                    const cameBackTo = await openCloudAuthPageInApp(built.url).catch(() => false as const);
+                    if (cameBackTo === false) {
+                      await openExternalUrl(built.url);
+                    } else if (cameBackTo) {
+                      handleCallbackRef.current?.(cameBackTo);
+                      return;
+                    } else if (isTauriIos()) {
+                      // Closed without signing in
+                      clearPendingPkce();
+                      return;
+                    }
                     if (isTauri()) {
                       setOauthAwaitingCallback(true);
                     }

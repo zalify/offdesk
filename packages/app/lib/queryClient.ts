@@ -51,6 +51,8 @@ export const odkQueryKeys = {
   /** One work item with its activity log. */
   hubWorkItem: (id: string) => ["odk", "hub", "work-item", id] as const,
   cloudInvitations: () => ["odk", "cloud", "my-invitations"] as const,
+  /** Who the phone's own account sign-in is (accountSession.ts), per Cloud address. */
+  accountMe: (baseUrl: string) => ["odk", "cloud", "account-me", baseUrl] as const,
   /** 同步到 IM: the group a Space posts to; also the prefix of what's under it. */
   spaceChats: (origin: string) => ["odk", "cloud", "space-chat", origin] as const,
   spaceChat: (origin: string, teamId: string) => ["odk", "cloud", "space-chat", origin, teamId] as const,

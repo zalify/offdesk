@@ -5774,6 +5774,135 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
     await context.close();
   });
 
+  test("The phone app signs in to an account without a computer, in a sheet over the app", async ({ browser }) => {
+    const context = await browser.newContext({
+      viewport: { width: 390, height: 844 },
+      hasTouch: true,
+      isMobile: true,
+      locale: "zh-CN",
+      userAgent:
+        "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148",
+    });
+    const page = await context.newPage();
+    // The iOS app with no computer paired: the sign-in sheet answers as Cloud would
+    await page.addInitScript(() => {
+      const opened: string[] = [];
+      Object.assign(window, {
+        __SIGN_IN_SHEETS__: opened,
+        __TAURI_INTERNALS__: {
+          transformCallback: () => 0,
+          invoke: async (cmd: string, args?: { payload?: { url?: string } }) => {
+            if (cmd === "plugin:offdesk-ios-tabbar|open_auth_session") {
+              const url = args?.payload?.url ?? "";
+              opened.push(url);
+              const state = new URL(url).searchParams.get("state");
+              return { callbackUrl: `dev.offdesk.odk:/oauth/callback?code=c1&state=${state}`, cancelled: false };
+            }
+            return null;
+          },
+        },
+      });
+    });
+    let externalTabs = 0;
+    context.on("page", () => (externalTabs += 1));
+    const bots: Record<string, unknown>[] = [];
+    const invitations = [
+      { id: "inv-1", role: "member", expiresAt: "2099-01-01", teamId: "team-z", team: "Zalify", org: "Zalify", inviter: "Ryan" },
+    ];
+    const bearer: string[] = [];
+    await page.route(/\/api\/auth\/oauth2\/token$/, (route) =>
+      route.fulfill({ json: { access_token: "access-1", refresh_token: "refresh-1", expires_in: 3600 } }),
+    );
+    await page.route(/\/api\/me$/, (route) =>
+      route.fulfill({ json: { user: { id: "u-lin", name: "林晓", email: "lin@example.com" } } }),
+    );
+    await page.route(/\/api\/me\/invitations$/, (route) => route.fulfill({ json: { invitations } }));
+    await page.route(/\/api\/me\/invitations\/inv-1\/accept$/, async (route) => {
+      invitations.length = 0;
+      bots.push({
+        id: "share-1",
+        bot: { id: "b1", name: "Copy", handle: "copy", role: null },
+        sharedBy: { id: "u-ryan", name: "Ryan" },
+        tools: [],
+        state: "active",
+        online: true,
+        usage: { estUsd: 1.2, monthlyUsd: 20, conversations: 1 },
+        sharedByCanRead: true,
+      });
+      await route.fulfill({ json: { team: { id: "team-z", role: "member" } } });
+    });
+    await page.route(/\/api\/shared-bots$/, (route) => {
+      bearer.push(route.request().headers()["authorization"] ?? "");
+      return route.fulfill({ json: bots });
+    });
+    await page.route(/\/api\/shared-bots\/share-1\/conversations$/, (route) => route.fulfill({ json: [] }));
+    const shot = async (label: string) => {
+      await page.waitForTimeout(350);
+      if (process.env.LAYOUT_SHOTS) {
+        await page.screenshot({ path: path.join(process.env.LAYOUT_SHOTS, `phone-account-${label}.png`) });
+      }
+    };
+
+    await page.goto(`${baseUrl}/`, { waitUntil: "networkidle" });
+    // Two ways in: the account first, the computer's code second
+    const signIn = page.getByTestId("login-account-signin");
+    await expect(signIn).toHaveText("登录 Offdesk 账号");
+    await expect(page.getByTestId("login-scan-code")).toHaveText("扫码连接我的电脑");
+    await shot("first");
+    expect(await auditLayout(page, "phone/account/first")).toEqual([]);
+
+    await signIn.click();
+    // Signed in: the invitation waiting for this address, and nothing shared yet
+    await expect(page.getByTestId("account-home")).toBeVisible();
+    await expect(page.getByTestId("account-invitation-inv-1")).toContainText("Ryan 邀请你加入 Zalify");
+    // Cloud's own page, in the sheet over the app: no tab or window of the system browser
+    const sheets = await page.evaluate(() => (window as unknown as { __SIGN_IN_SHEETS__: string[] }).__SIGN_IN_SHEETS__);
+    expect(sheets).toHaveLength(1);
+    expect(new URL(sheets[0]).pathname).toBe("/api/auth/oauth2/authorize");
+    expect(externalTabs).toBe(0);
+    await shot("invited");
+    expect(await auditLayout(page, "phone/account/invited")).toEqual([]);
+
+    await page.getByTestId("account-invitation-inv-1").getByRole("button", { name: "接受邀请" }).click();
+    const row = page.getByTestId("account-shared-bot-share-1");
+    await expect(row).toContainText("Copy");
+    await expect(row).toContainText("Ryan 分享 · 在线");
+    await expect(page.getByTestId("account-invitation-inv-1")).toHaveCount(0);
+    expect(bearer.at(-1)).toBe("Bearer access-1");
+    // The whole width of the phone, however short its rows are
+    expect((await page.getByTestId("account-home").boundingBox())?.width).toBe(390);
+    await shot("shared");
+    expect(await auditLayout(page, "phone/account/shared")).toEqual([]);
+
+    await row.click();
+    await expect(page.getByTestId("cloud-shared-bot-view")).toContainText("Copy");
+    await shot("bot");
+    expect(await auditLayout(page, "phone/account/bot")).toEqual([]);
+    await page.getByTestId("cloud-shared-bot-view").getByRole("button", { name: "返回" }).click();
+
+    // The other pages say what they wait for, and where to connect a computer
+    await page.getByTestId("precision-nav-tasks").click();
+    await expect(page.getByTestId("account-needs-computer")).toContainText("连接电脑后可用");
+    await page.getByTestId("precision-nav-files").click();
+    await expect(page.getByTestId("account-connect-computer")).toContainText("连接自己的电脑");
+    await shot("computer");
+    expect(await auditLayout(page, "phone/account/computer")).toEqual([]);
+    await page.getByTestId("account-connect-computer").getByRole("button", { name: "扫码连接" }).click();
+    await expect(page.getByTestId("login-scan-code")).toBeVisible();
+    await expect(page.getByTestId("login-account-signin")).toHaveCount(0);
+    await page.getByRole("button", { name: "返回" }).click();
+
+    // The sign-in outlives a restart, and ends with Sign out
+    await page.reload({ waitUntil: "networkidle" });
+    await expect(page.getByTestId("account-shared-bot-share-1")).toBeVisible();
+    await page.getByTestId("account-open").click();
+    await expect(page.getByTestId("account-email")).toHaveText("lin@example.com");
+    await shot("account");
+    await page.getByTestId("account-sign-out").click();
+    await expect(page.getByTestId("login-account-signin")).toBeVisible();
+    await context.close();
+  });
+
   test("A project's member is given AI employees to use, in a folder of their own", async ({ browser }) => {
     const context = await browser.newContext({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true, locale: "zh-CN" });
     const page = await context.newPage();

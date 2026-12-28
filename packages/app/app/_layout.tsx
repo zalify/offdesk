@@ -32,7 +32,8 @@ import { odkQueryClient } from "../lib/queryClient";
 import { AuthProvider, useAuth } from "../lib/auth";
 import { isDesktopShell } from "../lib/desktopHub";
 import { isEmbedChatMode } from "../lib/embedBridge";
-import { isTauri } from "../lib/platform";
+import { isBundledOrigin, isTauri, isTauriMobile } from "../lib/platform";
+import { useAccountSession } from "../lib/accountSession";
 import { startAndroidBackButtonBridge } from "../lib/mobileBackNavigation";
 import { resolveRuntimeMode } from "../lib/runtimeMode";
 import { ThemeProvider } from "../lib/theme";
@@ -49,6 +50,11 @@ const SpaceInviteAcceptCard = lazyComponent(() =>
 const CloudWebShell = lazyComponent(() =>
   import("../components/cloud/CloudWebShell.web").then((module) => ({
     default: module.CloudWebShell,
+  })),
+);
+const AccountHome = lazyComponent(() =>
+  import("../components/account/AccountHome.web").then((module) => ({
+    default: module.AccountHome,
   })),
 );
 const EmbedChatShell = lazyComponent(() =>
@@ -92,6 +98,8 @@ import {
 const DESKTOP_SHELL = isDesktopShell();
 const RUNTIME_MODE = resolveRuntimeMode();
 const EMBED_CHAT_MODE = isEmbedChatMode();
+// The phone app on its own bundled screens: no computer is connected yet
+const PHONE_WITHOUT_HUB = isTauriMobile() && isBundledOrigin();
 
 preventIosFocusZoom();
 installStaleChunkReloadHandler();
@@ -190,6 +198,22 @@ class AppErrorBoundary extends Component<
 
 function AuthGate() {
   const { isLoading, isAuthenticated } = useAuth();
+  // Signed in to an Offdesk account with no computer of their own (accountSession.ts)
+  const account = useAccountSession();
+  const [connectingComputer, setConnectingComputer] = useState(false);
+  // A computer this phone was paired with comes first: its screens say why it can't be reached
+  const [savedHub, setSavedHub] = useState<boolean | null>(PHONE_WITHOUT_HUB ? null : false);
+  useEffect(() => {
+    if (!PHONE_WITHOUT_HUB) return;
+    let gone = false;
+    void import("@tauri-apps/api/core")
+      .then(({ invoke }) => invoke<string | null>("mobile_hub_url"))
+      .then((url) => !gone && setSavedHub(Boolean(url)))
+      .catch(() => !gone && setSavedHub(false));
+    return () => {
+      gone = true;
+    };
+  }, []);
   const [spaceInviteToken, setSpaceInviteToken] = useState<string | null>(() => {
     if (typeof window === "undefined") return null;
     return new URLSearchParams(window.location.search).get("space_invite")?.trim() || null;
@@ -240,9 +264,23 @@ function AuthGate() {
   }
 
   if (!isAuthenticated) {
+    if (PHONE_WITHOUT_HUB && account) {
+      if (savedHub === null) return <BootScreen step="signin" />;
+      if (!savedHub && !connectingComputer) {
+        return (
+          <Suspense fallback={<BootScreen step="signin" />}>
+            <AccountHome session={account} onConnectComputer={() => setConnectingComputer(true)} />
+          </Suspense>
+        );
+      }
+    }
     return (
       <Suspense fallback={<BootScreen step="signin" />}>
-        <LoginScreen />
+        <LoginScreen
+          onBackToAccount={
+            PHONE_WITHOUT_HUB && account && !savedHub ? () => setConnectingComputer(false) : undefined
+          }
+        />
       </Suspense>
     );
   }
