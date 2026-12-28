@@ -3,6 +3,7 @@ import type { CloudTaskList, LocalAgentTaskRecord, SpaceInfo } from "@offdesk/sh
 import type { PrecisionAgentMember } from "@/components/PrecisionDesktopShell.web";
 import {
   ORG_OVERVIEW_SCOPE_ID,
+  cloudTeamIdOfSpace,
   deriveActiveOrgName,
   deriveUnifiedSpaces,
   filterAgentsByUnifiedScope,
@@ -82,6 +83,16 @@ describe("deriveUnifiedSpaces & deriveActiveOrgName", () => {
     );
     expect(linked).toHaveLength(1);
     expect(linked[0]).toMatchObject({ name: team.name, localSpaceId: "sp-lab", cloudListId: team.id });
+  });
+
+  it("finds a Space's Cloud team: the linked one, else the team of the same name", () => {
+    const [odk, lab] = HUB_SPACES;
+    const team = CLOUD_LISTS.find((list) => list.kind === "team" && list.name.trim().toLowerCase() === "odk");
+    expect(team).toBeTruthy();
+    expect(cloudTeamIdOfSpace(odk, CLOUD_LISTS)).toBe(team!.id);
+    expect(cloudTeamIdOfSpace({ ...odk, cloud_list_id: "team-linked" }, CLOUD_LISTS)).toBe("team-linked");
+    expect(cloudTeamIdOfSpace(lab, CLOUD_LISTS)).toBeNull();
+    expect(cloudTeamIdOfSpace(odk, [])).toBeNull();
   });
 
   it("derives Org name from the Cloud Org, then the Hub's name, then localized default", () => {
