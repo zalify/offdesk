@@ -825,6 +825,77 @@ pub fn resolve_bot_ask_owner(
     Ok(None)
 }
 
+/// What a Space Member may open on `machine_id`: the terminals and structured sessions of
+/// the active Bots in the Spaces they joined (`terminal_ids`), and the folders recorded for
+/// those Spaces and sessions (`dirs`). The caller adds the live folder of each terminal.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct MemberFileScope {
+    pub terminal_ids: Vec<String>,
+    pub dirs: Vec<String>,
+}
+
+pub fn member_file_scope(
+    conn: &Connection,
+    user_id: &str,
+    machine_id: &str,
+) -> rusqlite::Result<MemberFileScope> {
+    let mut scope = MemberFileScope::default();
+    let push = |list: &mut Vec<String>, value: Option<String>| {
+        if let Some(v) = value.map(|v| v.trim().to_string()).filter(|v| !v.is_empty()) {
+            if !list.contains(&v) {
+                list.push(v);
+            }
+        }
+    };
+    let mut stmt = conn.prepare(
+        "SELECT tb.id, tb.terminal_id, tb.structured_session_id, s.default_cwd,
+                (SELECT a.cwd FROM agent_sessions a
+                  WHERE a.id = tb.structured_session_id AND a.machine_id = ?2)
+         FROM space_members sm
+         JOIN terminal_bots tb ON tb.space_id = sm.space_id
+         JOIN spaces s ON s.id = sm.space_id
+         WHERE sm.user_id = ?1
+           AND tb.machine_id = ?2
+           AND tb.user_id = s.user_id
+           AND tb.archived_at IS NULL",
+    )?;
+    let rows = stmt.query_map(params![user_id, machine_id], |row| {
+        Ok((
+            row.get::<_, String>(0)?,
+            row.get::<_, Option<String>>(1)?,
+            row.get::<_, Option<String>>(2)?,
+            row.get::<_, Option<String>>(3)?,
+            row.get::<_, Option<String>>(4)?,
+        ))
+    })?;
+    let mut bot_ids = Vec::new();
+    for row in rows {
+        let (bot_id, terminal_id, session_id, space_dir, session_dir) = row?;
+        bot_ids.push(bot_id);
+        push(&mut scope.terminal_ids, terminal_id);
+        push(&mut scope.terminal_ids, session_id);
+        push(&mut scope.dirs, space_dir);
+        push(&mut scope.dirs, session_dir);
+    }
+    let mut extra = conn.prepare(
+        "SELECT tbs.terminal_id,
+                (SELECT a.cwd FROM agent_sessions a
+                  WHERE a.id = tbs.terminal_id AND a.machine_id = ?2)
+         FROM terminal_bot_sessions tbs WHERE tbs.bot_id = ?1",
+    )?;
+    for bot_id in bot_ids {
+        let rows = extra.query_map(params![bot_id, machine_id], |row| {
+            Ok((row.get::<_, Option<String>>(0)?, row.get::<_, Option<String>>(1)?))
+        })?;
+        for row in rows {
+            let (terminal_id, session_dir) = row?;
+            push(&mut scope.terminal_ids, terminal_id);
+            push(&mut scope.dirs, session_dir);
+        }
+    }
+    Ok(scope)
+}
+
 /// Returns true when `user_id` is a Space Member of at least one Space whose
 /// active Bots run on `machine_id`, allowing the member to preview/download
 /// deliverables and upload chat attachments on that shared Space's machine.

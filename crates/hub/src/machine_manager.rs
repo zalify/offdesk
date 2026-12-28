@@ -2113,6 +2113,23 @@ impl MachineManager {
         self.machines.lock().await.contains_key(machine_id)
     }
 
+    /// The home folder of a connected machine and the current folder of each of
+    /// `terminal_ids` running on it. `None` when the machine is not connected.
+    pub async fn machine_home_and_terminal_dirs(
+        &self,
+        machine_id: &str,
+        terminal_ids: &[String],
+    ) -> Option<(String, Vec<String>)> {
+        let machines = self.machines.lock().await;
+        let conn = machines.get(machine_id)?;
+        let dirs = terminal_ids
+            .iter()
+            .filter_map(|id| conn.terminals.get(id))
+            .map(|terminal| terminal.cwd.clone())
+            .collect();
+        Some((conn.info.home_dir.clone(), dirs))
+    }
+
     pub async fn machine_info_for_user(
         &self,
         user_id: &str,
