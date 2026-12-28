@@ -5694,11 +5694,21 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
       await expect(submit).toBeDisabled();
       await page.getByTestId("new-project-agent-name").fill("设计");
       await expect(submit).toBeEnabled();
+      // People are invited by email when Offdesk Cloud is signed in; without it the form says so
+      const email = page.getByTestId("new-project-email");
+      if (await email.count()) {
+        await email.fill("mia@acme.example");
+        await email.press("Enter");
+        await expect(page.getByTestId("new-project-emails")).toContainText("mia@acme.example");
+      } else {
+        await expect(form).toContainText("登录 Offdesk Cloud 后可以按邮箱邀请");
+      }
       expect(await auditLayout(page, `${screen.name}/new-project`)).toEqual([]);
       expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(screen.width);
       await shot("filled");
       // Without the new one: the project is made with its folder, and the one picked moves in
       await page.getByRole("button", { name: "不新建了" }).click();
+      if (await email.count()) await page.getByRole("button", { name: "不邀请 mia@acme.example" }).click();
       await submit.click();
       await expect(form).toHaveCount(0);
       expect(made).toMatchObject({ name: "Acme 独立站", default_cwd: "~/workspaces/acme-store" });
@@ -5706,6 +5716,54 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
       await context.close();
     });
   }
+
+  test("A new project's people are invited by email through Offdesk Cloud", async ({ browser }) => {
+    const context = await browser.newContext({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true, locale: "zh-CN" });
+    const page = await context.newPage();
+    await setupApiMocks(page);
+    await setupCloudMocks(page);
+    const invited: string[] = [];
+    let team: Record<string, unknown> | null = null;
+    await page.route(/\/api\/spaces$/, async (route) => {
+      if (route.request().method() !== "POST") return route.fallback();
+      await route.fulfill({ json: { id: "space-new", name: "Acme 独立站", color: "#2563eb", sort_order: 9, created_at: 1, updated_at: 1 } });
+    });
+    await page.route(/cloud\.test\/api\/teams$/, async (route) => {
+      if (route.request().method() !== "POST") return route.fallback();
+      team = route.request().postDataJSON();
+      await route.fulfill({ json: { team: { id: "team-new", name: "Acme 独立站", key: "ACM" } } });
+    });
+    await page.route(/cloud\.test\/api\/teams\/team-new\/invitations$/, async (route) => {
+      invited.push(route.request().postDataJSON().email);
+      await route.fulfill({ json: { invitation: { id: "inv-1", email: invited.at(-1), role: "member", status: "pending", expiresAt: "" } } });
+    });
+    await page.goto(`${baseUrl}/?token=layout-guard`, { waitUntil: "networkidle" });
+    await page.getByTestId("precision-nav-tasks").click();
+    await page.getByTestId("projects-new").click();
+    await page.getByTestId("new-project-name").fill("Acme 独立站");
+    const email = page.getByTestId("new-project-email");
+    await email.scrollIntoViewIfNeeded();
+    // Not an address: nothing is added
+    await email.fill("mia");
+    await email.press("Enter");
+    await expect(page.getByTestId("new-project-emails")).toHaveCount(0);
+    await email.fill("mia@acme.example");
+    await email.press("Enter");
+    await email.fill("Leo@acme.example");
+    await email.press("Enter");
+    await expect(page.getByTestId("new-project-emails")).toContainText("leo@acme.example");
+    expect(await auditLayout(page, "phone/new-project-people")).toEqual([]);
+    if (process.env.LAYOUT_SHOTS) {
+      await page.waitForTimeout(300);
+      await page.screenshot({ path: path.join(process.env.LAYOUT_SHOTS, "new-project-phone-people.png") });
+    }
+    await page.getByTestId("new-project-submit").click();
+    await expect(page.getByTestId("new-project")).toHaveCount(0);
+    // The project gets its team on Cloud, and each address its invitation
+    expect(team).toMatchObject({ name: "Acme 独立站" });
+    expect(invited.sort()).toEqual(["leo@acme.example", "mia@acme.example"]);
+    await context.close();
+  });
 
   // 项目: every Space with its chats, tasks, outputs and members; the tasks page is behind it
   for (const screen of [

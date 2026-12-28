@@ -9,6 +9,7 @@ import React, {
 import { useQuery } from "@tanstack/react-query";
 import type { NewChatStart } from "./PrecisionNewChatPage.web";
 import type { NewAgentPayload } from "./PrecisionNewAgentDialog.web";
+import { createCloudWebClient } from "@/lib/cloudWebApi";
 import type { NewProjectInput } from "./PrecisionNewProjectForm.web";
 import { hydrateHubPrefs, setHubPrefsWriter } from "@/lib/hubPrefs";
 import { useFirstLoad } from "@/lib/useFirstLoad";
@@ -1702,7 +1703,7 @@ export function PrecisionLiveBridge({
   }, [activeUnifiedSpace?.cloudListId, cloudTeamMembersBySpace, cloudWorkspace.status]);
 
   const handlePromoteSpaceToCloud = useCallback(
-    async (space: UnifiedSpace) => {
+    async (space: Pick<UnifiedSpace, "name" | "localSpaceId">) => {
       const cfg = loadCloudConfig();
       if (!cfg?.token) {
         throw new Error(
@@ -5740,18 +5741,58 @@ export function PrecisionLiveBridge({
           failed.push(name);
         });
       }
+      // People are invited by Offdesk Cloud: the project gets its team there first
+      const unsent: string[] = [];
+      if (input.emails.length > 0) {
+        try {
+          const team = await handlePromoteSpaceToCloud({ name: created.name, localSpaceId: created.id });
+          const cfg = loadCloudConfig();
+          const web = createCloudWebClient({
+            apiOrigin: cfg?.baseUrl ?? "",
+            getToken: () => loadCloudConfig()?.token ?? null,
+          });
+          await Promise.all(
+            input.emails.map((email) =>
+              web.inviteToTeam(team.id, email, "member").catch(() => {
+                unsent.push(email);
+              }),
+            ),
+          );
+        } catch {
+          unsent.push(...input.emails);
+        }
+      }
       await syncFromRealHub();
-      if (failed.length > 0) {
+      const problems = [
+        failed.length > 0
+          ? isZh
+            ? `这些 AI 员工没能加进来：${failed.join("、")}`
+            : `these AI employees couldn't be added: ${failed.join(", ")}`
+          : null,
+        unsent.length > 0
+          ? isZh
+            ? `这些邀请没发出去：${unsent.join("、")}`
+            : `these invitations weren't sent: ${unsent.join(", ")}`
+          : null,
+      ].filter(Boolean);
+      if (problems.length > 0) {
         showNotice(
           isZh
-            ? `项目建好了，但这些 AI 员工没能加进来：${failed.join("、")}`
-            : `The project is there, but these AI employees couldn't be added: ${failed.join(", ")}`,
+            ? `项目建好了，但${problems.join("；")}`
+            : `The project is there, but ${problems.join("; ")}`,
           { tone: "error" },
         );
       }
       return created;
     },
-    [agentMembers, isZh, launchNewChat, primaryMachine?.id, syncFromRealHub],
+    [
+      agentMembers,
+      handlePromoteSpaceToCloud,
+      isZh,
+      launchNewChat,
+      primaryMachine?.id,
+      syncFromRealHub,
+    ],
   );
 
   const handleMoveAgentToSpace = useCallback(

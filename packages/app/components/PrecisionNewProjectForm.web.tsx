@@ -24,6 +24,7 @@ import {
 import { cn } from "@/lib/cn";
 import { getComposerEngineSpec } from "@/lib/composerEngineControls";
 import { useI18n } from "@/lib/i18n";
+import { isImeComposingEvent } from "@/lib/imeGuard";
 import { newChatTools, type NewChatTool } from "@/lib/newChat";
 import { odkQueryClient } from "@/lib/queryClient";
 import { listMachineAgents } from "@/lib/terminalBotsApi";
@@ -51,11 +52,13 @@ export interface NewProjectInput {
   /** AI employees that move in from the project they are in now. */
   moveAgentIds: string[];
   newAgent?: NewProjectAgent;
+  /** People to invite by email, through Offdesk Cloud. */
+  emails: string[];
 }
 
 /**
  * 新建项目: its name, the folder its conversations start in, the AI employees that work in it
- * and whether to invite people right after. A dialog on the desktop, a page on touch.
+ * and the people to invite. A dialog on the desktop, a page on touch.
  */
 export function PrecisionNewProjectForm({
   open,
@@ -64,7 +67,7 @@ export function PrecisionNewProjectForm({
   projectNameOf,
   folders,
   machineId,
-  canInvite,
+  cloud,
   onCreate,
   onCreated,
 }: {
@@ -78,9 +81,10 @@ export function PrecisionNewProjectForm({
   folders: readonly string[];
   /** The computer a new AI employee starts on; without one there is none to make. */
   machineId: string | null;
-  canInvite: boolean;
+  /** Signed in to Offdesk Cloud, which sends the invitations. */
+  cloud: boolean;
   onCreate: (input: NewProjectInput) => Promise<{ id: string } | void> | void;
-  onCreated?: (project: { id: string; name: string }, then: { invite: boolean }) => void;
+  onCreated?: (project: { id: string; name: string }) => void;
 }) {
   const isZh = useI18n().locale === "zh-CN";
   const [name, setName] = useState("");
@@ -92,7 +96,14 @@ export function PrecisionNewProjectForm({
   const [agentRole, setAgentRole] = useState("");
   const [engine, setEngine] = useState<NewChatTool | null>(null);
   const [model, setModel] = useState("");
-  const [invite, setInvite] = useState(false);
+  const [email, setEmail] = useState("");
+  const [emails, setEmails] = useState<string[]>([]);
+  const addEmail = () => {
+    const next = email.trim().toLowerCase();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(next)) return;
+    setEmails((prev) => (prev.includes(next) ? prev : [...prev, next]));
+    setEmail("");
+  };
   const [creating, setCreating] = useState(false);
   const [failure, setFailure] = useState<string | null>(null);
   useDialogOpenInit(open, "new-project", () => {
@@ -105,7 +116,8 @@ export function PrecisionNewProjectForm({
     setAgentRole("");
     setEngine(null);
     setModel("");
-    setInvite(false);
+    setEmail("");
+    setEmails([]);
     setFailure(null);
   });
 
@@ -158,6 +170,7 @@ export function PrecisionNewProjectForm({
         color,
         cwd: cwd.trim() || undefined,
         moveAgentIds: [...picked],
+        emails: cloud ? emails : [],
         newAgent: making
           ? {
               name: agentName.trim(),
@@ -169,7 +182,7 @@ export function PrecisionNewProjectForm({
           : undefined,
       });
       onClose();
-      if (created?.id) onCreated?.({ id: created.id, name: name.trim() }, { invite });
+      if (created?.id) onCreated?.({ id: created.id, name: name.trim() });
     } catch (err) {
       setFailure(
         err instanceof Error ? err.message : isZh ? "没能创建项目" : "Couldn't create the project",
@@ -389,25 +402,54 @@ export function PrecisionNewProjectForm({
         </FormField>
       ) : null}
 
-      {canInvite ? (
-        <FormField
-          label={isZh ? "成员" : "People"}
-          hint={
-            isZh
-              ? "邀请靠链接：创建后打开「成员和邀请」，生成链接发给对方。"
-              : "People join by link: after creating, Members and invites opens to make one."
-          }
-        >
-          <label className="flex items-center gap-2 text-body text-foreground">
-            <Checkbox
-              checked={invite}
-              onCheckedChange={(next) => setInvite(next === true)}
-              data-testid="new-project-invite"
+      <FormField
+        label={isZh ? "成员" : "People"}
+        hint={
+          cloud
+            ? isZh
+              ? "填邮箱，回车添加。创建时会在 Offdesk Cloud 建同名项目并发出邀请邮件。"
+              : "Type an email and press Enter. Creating makes the project on Offdesk Cloud and sends the invitations."
+            : isZh
+              ? "登录 Offdesk Cloud 后可以按邮箱邀请。现在先建项目，之后在「成员和邀请」里加人。"
+              : "Sign in to Offdesk Cloud to invite by email. For now, add people later under Members and invites."
+        }
+      >
+        {cloud ? (
+          <>
+            <Input
+              size="sm"
+              type="email"
+              value={email}
+              onChange={(e) => setEmail(e.target.value)}
+              onBlur={addEmail}
+              onKeyDown={(e) => {
+                if (isImeComposingEvent(e)) return;
+                if (e.key === "Enter" || e.key === "," || e.key === " ") {
+                  e.preventDefault();
+                  addEmail();
+                }
+              }}
+              placeholder="name@example.com"
+              aria-label={isZh ? "成员的邮箱" : "A person's email"}
+              data-testid="new-project-email"
             />
-            {isZh ? "创建后邀请成员" : "Invite people after creating"}
-          </label>
-        </FormField>
-      ) : null}
+            {emails.length > 0 ? (
+              <div className="flex flex-wrap gap-1" data-testid="new-project-emails">
+                {emails.map((address) => (
+                  <ActionChip
+                    key={address}
+                    onClick={() => setEmails((prev) => prev.filter((a) => a !== address))}
+                    aria-label={isZh ? `不邀请 ${address}` : `Don't invite ${address}`}
+                  >
+                    <span className="truncate">{address}</span>
+                    <X aria-hidden="true" className="size-3 text-muted-foreground" />
+                  </ActionChip>
+                ))}
+              </div>
+            ) : null}
+          </>
+        ) : null}
+      </FormField>
     </FormPage>
   );
 }

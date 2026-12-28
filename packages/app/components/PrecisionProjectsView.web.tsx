@@ -99,6 +99,8 @@ export interface PrecisionProjectsViewProps {
   projectFolders?: readonly string[];
   /** The computer a new project's new AI employee starts on. */
   newAgentMachineId?: string | null;
+  /** Signed in to Offdesk Cloud: a new project's people are invited by email. */
+  cloudSignedIn?: boolean;
   /** A project's logo. */
   onEditProject?: (spaceId: string) => void;
   /** The settings of the project that is open. */
@@ -187,6 +189,7 @@ export function PrecisionProjectsView({
   onCreateProject,
   projectFolders = [],
   newAgentMachineId = null,
+  cloudSignedIn = false,
   onEditProject,
   onOpenProjectSettings,
 }: PrecisionProjectsViewProps) {
@@ -355,12 +358,9 @@ export function PrecisionProjectsView({
           }}
           folders={projectFolders}
           machineId={newAgentMachineId}
-          canInvite={Boolean(onOpenProjectPeople)}
+          cloud={cloudSignedIn}
           onCreate={onCreateProject}
-          onCreated={(project, then) => {
-            onOpenProject(project.id);
-            if (then.invite) onOpenProjectPeople?.(project);
-          }}
+          onCreated={(project) => onOpenProject(project.id)}
         />
       ) : null}
     </>

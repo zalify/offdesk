@@ -1319,6 +1319,7 @@ export function PrecisionWorkbench({
           onCreateProject={onCreateProject}
           projectFolders={projectFolders}
           newAgentMachineId={newAgentMachineId}
+          cloudSignedIn={cloudWorkspace?.status === "connected"}
         />
       ) : (
       <div className="flex h-full min-h-0 flex-col">
