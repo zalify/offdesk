@@ -4,6 +4,18 @@ export const CLOUD_OAUTH_DESKTOP_REDIRECT = "dev.offdesk.odk:/oauth/callback";
 export const CLOUD_OAUTH_IOS_REDIRECT = "dev.offdesk.odk:/oauth/callback";
 const PKCE_STORAGE_KEY = "offdesk:cloud:oauth_pkce";
 
+/**
+ * What an access token is asked for: Cloud's JSON API, by the address Cloud itself goes
+ * by. Offdesk's own Cloud is reached at app.offdesk.so but still issues tokens for
+ * https://offdesk.so/api (its PUBLIC_ORIGIN), and refuses the sign-in outright
+ * (`invalid_target`) when asked for app.offdesk.so/api. Any other Cloud goes by the
+ * address it is reached at.
+ */
+export function cloudApiResource(baseUrl: string): string {
+  const origin = baseUrl.replace(/\/+$/, "");
+  return /^https:\/\/app\.offdesk\.so$/i.test(origin) ? "https://offdesk.so/api" : `${origin}/api`;
+}
+
 export interface CloudOAuthTokenResponse {
   accessToken: string;
   refreshToken?: string;
@@ -64,7 +76,7 @@ export async function buildCloudAuthorizeUrl(params: {
   authUrl.searchParams.set("code_challenge", challenge);
   authUrl.searchParams.set("code_challenge_method", "S256");
   authUrl.searchParams.set("state", state);
-  authUrl.searchParams.set("resource", `${origin}/api`);
+  authUrl.searchParams.set("resource", cloudApiResource(origin));
 
   return {
     url: authUrl.toString(),
@@ -156,7 +168,7 @@ export async function exchangeCloudOAuthCode(params: {
     code: params.code,
     code_verifier: params.verifier,
     redirect_uri: params.redirectUri,
-    resource: `${origin}/api`,
+    resource: cloudApiResource(origin),
   });
   const res = await fetchFn(`${origin}/api/auth/oauth2/token`, {
     method: "POST",
@@ -190,7 +202,7 @@ export async function refreshCloudAccessToken(params: {
     grant_type: "refresh_token",
     client_id: CLOUD_OAUTH_CLIENT_ID,
     refresh_token: params.refreshToken,
-    resource: `${origin}/api`,
+    resource: cloudApiResource(origin),
   });
   const res = await fetchFn(`${origin}/api/auth/oauth2/token`, {
     method: "POST",
