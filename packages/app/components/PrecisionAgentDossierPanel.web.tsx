@@ -62,6 +62,7 @@ import {
   PopoverTitle,
   PopoverTrigger,
   SearchInput,
+  SectionCard,
   SegmentedControl,
   SegmentedControlItem,
   Switch,
@@ -79,6 +80,8 @@ import type { PrecisionAgentMember } from "./PrecisionDesktopShell.web";
 
 export type DossierSubTab = "soul" | "rules" | "memory" | "learning";
 
+export type DossierPanelSection = "all" | "instructions" | "memory";
+
 export interface PrecisionAgentDossierPanelProps {
   agent: PrecisionAgentMember;
   /** Currently focused terminal session id, used to inspect/bind its customer memory scope. */
@@ -89,6 +92,13 @@ export interface PrecisionAgentDossierPanelProps {
   initialTab?: DossierSubTab;
   /** Optional monotonic focus sequence to re-focus the same `initialTab`. */
   initialTabSeq?: number;
+  /**
+   * Focused section mode for embedding directly inside the unified Agent Settings page:
+   * - `"all"` (default): standalone sidebar panel with header, shares, skills, and sub-tabs.
+   * - `"instructions"`: stacked SOUL + Rules cards (zero nested sub-tabs).
+   * - `"memory"`: stacked Memory + Self-Learning cards (zero nested sub-tabs).
+   */
+  section?: DossierPanelSection;
   /** Sends a conversational prompt to this Bot so it interviews the user and updates its own dossier via CLI/MCP. */
   onPromptBot?: (prompt: string) => void;
   /** Opens the Edit Agent dialog for name, avatar, role, space, and sleep settings. */
@@ -182,6 +192,7 @@ export function PrecisionAgentDossierPanel({
   activeThreadTitle,
   initialTab,
   initialTabSeq,
+  section = "all",
   onPromptBot,
   onEditProfile,
 }: PrecisionAgentDossierPanelProps) {
@@ -539,145 +550,383 @@ export function PrecisionAgentDossierPanel({
 
   const soulText = soul?.text?.trim() ?? "";
 
+  const soulView = (
+    <div className="flex flex-col gap-3">
+      {soul?.proposed_text ? (
+        <div className="flex flex-col gap-2 rounded-xl border border-border-outline bg-background p-3.5">
+          <div className="text-sub font-semibold">
+            {isZh ? "智能体提议更新人设" : "Proposed Soul Update"}
+          </div>
+          <div className="whitespace-pre-wrap text-body leading-relaxed text-foreground-secondary">
+            {soul.proposed_text}
+          </div>
+          <div className="flex gap-1.5 pt-1">
+            <Button
+              variant="default"
+              size="sm"
+              onClick={async () => {
+                const next = await acceptSoul(agent.id);
+                setSoul(next);
+                flashNotice(isZh ? "已采纳人设" : "Accepted");
+              }}
+            >
+              <Check size={13} />
+              <span>{isZh ? "采纳" : "Accept"}</span>
+            </Button>
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={async () => {
+                const next = await rejectSoul(agent.id);
+                setSoul(next);
+              }}
+            >
+              <X size={13} />
+              <span>{isZh ? "忽略" : "Dismiss"}</span>
+            </Button>
+          </div>
+        </div>
+      ) : null}
+
+      {soulText ? (
+        <div className="flex flex-col gap-3 rounded-xl border border-border-outline bg-background p-3.5">
+          <div className="whitespace-pre-wrap text-body leading-relaxed text-foreground">
+            {soulText}
+          </div>
+          <div className="flex justify-end border-t border-border-outline pt-2.5">
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => void triggerGuidedPrompt("soul")}
+            >
+              <MessageSquare size={13} strokeWidth={1.8} />
+              <span>{isZh ? "通过对话调整人设" : "Refine via chat"}</span>
+            </Button>
+          </div>
+        </div>
+      ) : (
+        <div className="flex flex-col items-start gap-3 rounded-xl border border-dashed border-border-outline bg-background/60 p-4">
+          <p className="text-body leading-relaxed text-foreground-muted">
+            {isZh
+              ? "这位智能体还没有人设（SOUL）。无需手动填表，点击下方让它通过对话向你提问并自动写入档案。"
+              : "This Agent has no Soul yet. Let it interview you in chat and populate its profile automatically."}
+          </p>
+          <Button
+            variant="default"
+            size="sm"
+            onClick={() => void triggerGuidedPrompt("soul")}
+          >
+            <MessageSquare size={13} strokeWidth={1.8} />
+            <span>{isZh ? "通过对话完善人设" : "Set up via chat"}</span>
+          </Button>
+        </div>
+      )}
+    </div>
+  );
+
+  const rulesView = (
+    <div className="flex flex-col gap-2.5">
+      {rules.length === 0 ? (
+        <div className="flex flex-col items-start gap-3 rounded-xl border border-dashed border-border-outline bg-background/60 p-4">
+          <p className="text-body leading-relaxed text-foreground-muted">
+            {isZh
+              ? "暂无长期规则。你可以在对话中直接告诉智能体你的偏好与要求，它会通过 CLI 自动沉淀到这里。"
+              : "No standing rules yet. Tell this Agent your preferences in chat and it will record them automatically."}
+          </p>
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => void triggerGuidedPrompt("rules")}
+          >
+            <MessageSquare size={13} strokeWidth={1.8} />
+            <span>{isZh ? "通过对话补充规则" : "Add rules via chat"}</span>
+          </Button>
+        </div>
+      ) : (
+        <>
+          {rules.map((rule) => (
+            <div
+              key={rule.id}
+              className="flex items-start justify-between gap-2.5 rounded-lg border border-border-outline bg-background px-3 py-2.5"
+            >
+              <div className="flex-1 text-body leading-relaxed">
+                {rule.status === "proposed" ? (
+                  <span className="mr-1.5 inline-block text-tiny font-semibold text-brand">
+                    {isZh ? "[提议]" : "[Proposed]"}
+                  </span>
+                ) : null}
+                {rule.text}
+              </div>
+              <div className="inline-flex shrink-0 gap-1">
+                {rule.status === "proposed" ? (
+                  <>
+                    <Button
+                      variant="default"
+                      size="xs"
+                      onClick={async () => {
+                        const updated = await confirmRule(agent.id, rule.id);
+                        setRules((prev) =>
+                          prev.map((r) => (r.id === rule.id ? updated : r)),
+                        );
+                      }}
+                      title={isZh ? "采纳规则" : "Confirm"}
+                    >
+                      <Check size={12} />
+                    </Button>
+                    <Button
+                      variant="outline"
+                      size="xs"
+                      onClick={async () => {
+                        await rejectRule(agent.id, rule.id);
+                        setRules((prev) => prev.filter((r) => r.id !== rule.id));
+                      }}
+                      title={isZh ? "忽略" : "Reject"}
+                    >
+                      <X size={12} />
+                    </Button>
+                  </>
+                ) : (
+                  <Button
+                    variant="ghost"
+                    size="xs"
+                    onClick={() =>
+                      confirmDelete({
+                        title: isZh ? "删除这条规则？" : "Delete this rule?",
+                        onDelete: async () => {
+                          await removeRule(agent.id, rule.id);
+                          setRules((prev) => prev.filter((r) => r.id !== rule.id));
+                        },
+                      })
+                    }
+                    title={isZh ? "删除规则" : "Remove"}
+                  >
+                    <Trash2 size={12} />
+                  </Button>
+                )}
+              </div>
+            </div>
+          ))}
+          <div className="flex justify-end pt-1">
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => void triggerGuidedPrompt("rules")}
+            >
+              <MessageSquare size={13} strokeWidth={1.8} />
+              <span>{isZh ? "通过对话补充规则" : "Add rules via chat"}</span>
+            </Button>
+          </div>
+        </>
+      )}
+    </div>
+  );
+
+  if (section === "instructions") {
+    return (
+      <div
+        data-testid="precision-agent-dossier"
+        className="flex flex-col gap-4"
+      >
+        {confirmDeleteDialog}
+        {notice ? (
+          <div className="text-xs font-medium text-brand">{notice}</div>
+        ) : null}
+        <SectionCard
+          icon={<Sparkles size={15} className="shrink-0 text-foreground-secondary" />}
+          title={isZh ? "人设与风格 (SOUL)" : "Soul & Persona"}
+          description={
+            isZh
+              ? "定义智能体的角色定位、沟通风格与核心工作方式。"
+              : "Defines this agent's identity, tone, and working style."
+          }
+        >
+          {loading ? (
+            <div className="flex items-center gap-2 py-3 text-body text-foreground-muted">
+              <Loader2 size={14} className="animate-spin" />
+              <span>{isZh ? "正在同步档案…" : "Syncing profile…"}</span>
+            </div>
+          ) : (
+            soulView
+          )}
+        </SectionCard>
+        <SectionCard
+          icon={<ShieldCheck size={15} className="shrink-0 text-foreground-secondary" />}
+          title={isZh ? `常驻规则 (${rules.length})` : `Standing Rules (${rules.length})`}
+          description={
+            isZh
+              ? "高优先级行为红线与交付标准，覆盖默认偏好与自学习经验。"
+              : "High-priority standing instructions that override learned defaults."
+          }
+        >
+          {loading ? (
+            <div className="flex items-center gap-2 py-3 text-body text-foreground-muted">
+              <Loader2 size={14} className="animate-spin" />
+              <span>{isZh ? "正在同步规则…" : "Syncing rules…"}</span>
+            </div>
+          ) : (
+            rulesView
+          )}
+        </SectionCard>
+      </div>
+    );
+  }
+
   return (
     <div
       data-testid="precision-agent-dossier"
-      className="flex h-full min-h-0 flex-col bg-surface font-sans text-foreground"
+      className={
+        section === "memory"
+          ? "flex flex-col gap-4 font-sans text-foreground"
+          : "flex h-full min-h-0 flex-col bg-surface font-sans text-foreground"
+      }
     >
       {confirmDeleteDialog}
-      {/* 40px flush sub-header */}
-      <div className="box-border flex h-10 shrink-0 items-center justify-between gap-2.5 border-b border-border-outline bg-surface px-3.5">
-        <div className="flex min-w-0 items-center gap-2">
-          <AgentAvatarBadge agent={agent} size="xs" />
-          <span className="truncate text-[13.5px] font-semibold">
-            {agent.name}
-          </span>
-          {agent.handle ? (
-            <span className="font-mono text-[11px] text-foreground-muted">
-              @{agent.handle}
+      {section === "all" ? (
+        <div className="box-border flex h-10 shrink-0 items-center justify-between gap-2.5 border-b border-border-outline bg-surface px-3.5">
+          <div className="flex min-w-0 items-center gap-2">
+            <AgentAvatarBadge agent={agent} size="xs" />
+            <span className="truncate text-[13.5px] font-semibold">
+              {agent.name}
+            </span>
+            {agent.handle ? (
+              <span className="font-mono text-[11px] text-foreground-muted">
+                @{agent.handle}
+              </span>
+            ) : null}
+          </div>
+          {notice ? (
+            <span className="shrink-0 text-xs font-medium text-brand">
+              {notice}
             </span>
           ) : null}
         </div>
-        {notice ? (
-          <span className="shrink-0 text-xs font-medium text-brand">
-            {notice}
-          </span>
-        ) : null}
-      </div>
+      ) : notice ? (
+        <div className="text-xs font-medium text-brand">{notice}</div>
+      ) : null}
 
       {/* Scrollable body */}
-      <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto px-4 pb-6 pt-4">
-        {/* Identity summary card with direct Edit trigger + current session scope binding */}
-        <div className="flex flex-col gap-1.5 rounded-xl border border-border-outline bg-background p-3.5">
-          <div className="flex items-center justify-between gap-2">
-            <div className="flex min-w-0 items-center gap-2">
-              <AgentAvatarBadge agent={agent} size="sm" />
-              <span className="truncate text-[13.5px] font-semibold text-foreground">
-                {agent.name}
-              </span>
-              {agent.isManager ? (
-                <Badge
-                  variant="warning"
-                  size="sm"
-                  data-testid="dossier-manager-badge"
-                >
-                  <Crown size={10} className="mr-0.5" />
-                  Manager
-                </Badge>
-              ) : null}
-              {boundScopeInfo ? (
-                <Badge
-                  variant="brand"
-                  size="sm"
-                  className="cursor-pointer"
-                  onClick={() => setSubTab("memory")}
-                  data-testid="dossier-header-scope-badge"
-                >
-                  <Tag size={10} className="mr-0.5" />
-                  {boundScopeInfo.scopeLabel}
-                </Badge>
-              ) : null}
+      <div
+        className={
+          section === "memory"
+            ? "flex flex-col gap-4"
+            : "flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto px-4 pb-6 pt-4"
+        }
+      >
+        {section === "all" ? (
+          <>
+            {/* Identity summary card with direct Edit trigger + current session scope binding */}
+            <div className="flex flex-col gap-1.5 rounded-xl border border-border-outline bg-background p-3.5">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex min-w-0 items-center gap-2">
+                  <AgentAvatarBadge agent={agent} size="sm" />
+                  <span className="truncate text-[13.5px] font-semibold text-foreground">
+                    {agent.name}
+                  </span>
+                  {agent.isManager ? (
+                    <Badge
+                      variant="warning"
+                      size="sm"
+                      data-testid="dossier-manager-badge"
+                    >
+                      <Crown size={10} className="mr-0.5" />
+                      Manager
+                    </Badge>
+                  ) : null}
+                  {boundScopeInfo ? (
+                    <Badge
+                      variant="brand"
+                      size="sm"
+                      className="cursor-pointer"
+                      onClick={() => setSubTab("memory")}
+                      data-testid="dossier-header-scope-badge"
+                    >
+                      <Tag size={10} className="mr-0.5" />
+                      {boundScopeInfo.scopeLabel}
+                    </Badge>
+                  ) : null}
+                </div>
+                {onEditProfile ? (
+                  <Button
+                    variant="outline"
+                    size="xs"
+                    onClick={onEditProfile}
+                    data-testid="dossier-edit-profile-btn"
+                    className="shrink-0 gap-1"
+                  >
+                    <Pencil size={11} strokeWidth={1.9} />
+                    <span>{isZh ? "编辑资料" : "Edit"}</span>
+                  </Button>
+                ) : (
+                  <span className="text-[11px] text-foreground-muted">
+                    {isZh ? "由对话自动维护" : "Maintained via chat"}
+                  </span>
+                )}
+              </div>
+              <p className="text-[12.5px] leading-relaxed text-foreground-secondary">
+                {agent.role?.trim()
+                  ? agent.role
+                  : isZh
+                    ? "暂未设置职责简介，可通过对话让智能体自动补充。"
+                    : "No role summary yet — refine it through chat."}
+              </p>
             </div>
-            {onEditProfile ? (
-              <Button
-                variant="outline"
-                size="xs"
-                onClick={onEditProfile}
-                data-testid="dossier-edit-profile-btn"
-                className="shrink-0 gap-1"
-              >
-                <Pencil size={11} strokeWidth={1.9} />
-                <span>{isZh ? "编辑资料" : "Edit"}</span>
-              </Button>
-            ) : (
-              <span className="text-[11px] text-foreground-muted">
-                {isZh ? "由对话自动维护" : "Maintained via chat"}
-              </span>
-            )}
-          </div>
-          <p className="text-[12.5px] leading-relaxed text-foreground-secondary">
-            {agent.role?.trim()
-              ? agent.role
-              : isZh
-                ? "暂未设置职责简介，可通过对话让智能体自动补充。"
-                : "No role summary yet — refine it through chat."}
-          </p>
-        </div>
 
-        {/* Members of the Space this Bot is shared with (共享 Bot) */}
-        <PrecisionBotSharesSection agent={agent} />
+            {/* Members of the Space this Bot is shared with (共享 Bot) */}
+            <PrecisionBotSharesSection agent={agent} />
 
-        {/* Per-Bot independent skills management & instant workspace sync */}
-        <PrecisionBotSkillsSection botId={agent.id} machineId={agent.machineId} />
+            {/* Per-Bot independent skills management & instant workspace sync */}
+            <PrecisionBotSkillsSection botId={agent.id} machineId={agent.machineId} />
 
-        {/* Sub-tab switcher: Soul / Rules / Memory / Learning */}
-        <SegmentedControl size="sm" className="self-start">
-          {(
-            [
-              { id: "soul", icon: Sparkles, label: isZh ? "人设" : "Soul" },
-              {
-                id: "rules",
-                icon: ShieldCheck,
-                label: isZh ? `规则 (${rules.length})` : `Rules (${rules.length})`,
-              },
-              {
-                id: "memory",
-                icon: Brain,
-                label: isZh
-                  ? `记忆 (${activeMemories.length})`
-                  : `Memory (${activeMemories.length})`,
-              },
-              {
-                id: "learning",
-                icon: GraduationCap,
-                label:
-                  learningActiveCount !== null
-                    ? isZh
-                      ? `学习 (${learningActiveCount})`
-                      : `Learning (${learningActiveCount})`
-                    : isZh
-                      ? "学习"
-                      : "Learning",
-              },
-            ] as const
-          ).map(({ id, icon: Icon, label }) => {
-            const active = subTab === id;
-            return (
-              <SegmentedControlItem
-                key={id}
-                data-checked={active ? "" : undefined}
-                data-testid={`dossier-tab-${id}`}
-                onClick={() => setSubTab(id)}
-                className="text-[12.5px]"
-              >
-                <Icon size={13} strokeWidth={1.8} />
-                <span>{label}</span>
-              </SegmentedControlItem>
-            );
-          })}
-        </SegmentedControl>
+            {/* Sub-tab switcher: Soul / Rules / Memory / Learning */}
+            <SegmentedControl size="sm" className="self-start">
+              {(
+                [
+                  { id: "soul", icon: Sparkles, label: isZh ? "人设" : "Soul" },
+                  {
+                    id: "rules",
+                    icon: ShieldCheck,
+                    label: isZh ? `规则 (${rules.length})` : `Rules (${rules.length})`,
+                  },
+                  {
+                    id: "memory",
+                    icon: Brain,
+                    label: isZh
+                      ? `记忆 (${activeMemories.length})`
+                      : `Memory (${activeMemories.length})`,
+                  },
+                  {
+                    id: "learning",
+                    icon: GraduationCap,
+                    label:
+                      learningActiveCount !== null
+                        ? isZh
+                          ? `学习 (${learningActiveCount})`
+                          : `Learning (${learningActiveCount})`
+                        : isZh
+                          ? "学习"
+                          : "Learning",
+                  },
+                ] as const
+              ).map(({ id, icon: Icon, label }) => {
+                const active = subTab === id;
+                return (
+                  <SegmentedControlItem
+                    key={id}
+                    data-checked={active ? "" : undefined}
+                    data-testid={`dossier-tab-${id}`}
+                    onClick={() => setSubTab(id)}
+                    className="text-[12.5px]"
+                  >
+                    <Icon size={13} strokeWidth={1.8} />
+                    <span>{label}</span>
+                  </SegmentedControlItem>
+                );
+              })}
+            </SegmentedControl>
+          </>
+        ) : null}
 
-        {subTab === "learning" ? (
+        {section === "all" && subTab === "learning" ? (
           <PrecisionBotLearningTab
             agent={agent}
             onFlashNotice={flashNotice}
@@ -690,188 +939,10 @@ export function PrecisionAgentDossierPanel({
               {isZh ? "正在同步档案与记忆…" : "Syncing profile & memory…"}
             </span>
           </div>
-        ) : subTab === "soul" ? (
-          <div className="flex flex-col gap-3">
-            {soul?.proposed_text ? (
-              <div className="flex flex-col gap-2 rounded-xl border border-border-outline bg-background p-3.5">
-                <div className="text-[12.5px] font-semibold">
-                  {isZh ? "智能体提议更新人设" : "Proposed Soul Update"}
-                </div>
-                <div className="whitespace-pre-wrap text-[13px] leading-relaxed text-foreground-secondary">
-                  {soul.proposed_text}
-                </div>
-                <div className="flex gap-1.5 pt-1">
-                  <Button
-                    variant="default"
-                    size="sm"
-                    onClick={async () => {
-                      const next = await acceptSoul(agent.id);
-                      setSoul(next);
-                      flashNotice(isZh ? "已采纳人设" : "Accepted");
-                    }}
-                  >
-                    <Check size={13} />
-                    <span>{isZh ? "采纳" : "Accept"}</span>
-                  </Button>
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    onClick={async () => {
-                      const next = await rejectSoul(agent.id);
-                      setSoul(next);
-                    }}
-                  >
-                    <X size={13} />
-                    <span>{isZh ? "忽略" : "Dismiss"}</span>
-                  </Button>
-                </div>
-              </div>
-            ) : null}
-
-            {soulText ? (
-              <div className="flex flex-col gap-3 rounded-xl border border-border-outline bg-background p-3.5">
-                <div className="whitespace-pre-wrap text-[13px] leading-[1.65] text-foreground">
-                  {soulText}
-                </div>
-                <div className="flex justify-end border-t border-border-outline pt-2.5">
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    onClick={() => void triggerGuidedPrompt("soul")}
-                  >
-                    <MessageSquare size={13} strokeWidth={1.8} />
-                    <span>
-                      {isZh ? "通过对话调整人设" : "Refine via chat"}
-                    </span>
-                  </Button>
-                </div>
-              </div>
-            ) : (
-              <div className="flex flex-col items-start gap-3 rounded-xl border border-dashed border-border-outline bg-background/60 p-4">
-                <p className="text-[13px] leading-relaxed text-foreground-muted">
-                  {isZh
-                    ? "这位智能体还没有人设（SOUL）。无需手动填表，点击下方让它通过对话向你提问并自动写入档案。"
-                    : "This Agent has no Soul yet. Let it interview you in chat and populate its profile automatically."}
-                </p>
-                <Button
-                  variant="default"
-                  size="sm"
-                  onClick={() => void triggerGuidedPrompt("soul")}
-                >
-                  <MessageSquare size={13} strokeWidth={1.8} />
-                  <span>
-                    {isZh ? "通过对话完善人设" : "Set up via chat"}
-                  </span>
-                </Button>
-              </div>
-            )}
-          </div>
-        ) : subTab === "rules" ? (
-          <div className="flex flex-col gap-2.5">
-            {rules.length === 0 ? (
-              <div className="flex flex-col items-start gap-3 rounded-xl border border-dashed border-border-outline bg-background/60 p-4">
-                <p className="text-[13px] leading-relaxed text-foreground-muted">
-                  {isZh
-                    ? "暂无长期规则。你可以在对话中直接告诉智能体你的偏好与要求，它会通过 CLI 自动沉淀到这里。"
-                    : "No standing rules yet. Tell this Agent your preferences in chat and it will record them automatically."}
-                </p>
-                <Button
-                  variant="outline"
-                  size="sm"
-                  onClick={() => void triggerGuidedPrompt("rules")}
-                >
-                  <MessageSquare size={13} strokeWidth={1.8} />
-                  <span>
-                    {isZh ? "通过对话补充规则" : "Add rules via chat"}
-                  </span>
-                </Button>
-              </div>
-            ) : (
-              <>
-                {rules.map((rule) => (
-                  <div
-                    key={rule.id}
-                    className="flex items-start justify-between gap-2.5 rounded-[10px] border border-border-outline bg-background px-3 py-2.5"
-                  >
-                    <div className="flex-1 text-[13px] leading-relaxed">
-                      {rule.status === "proposed" ? (
-                        <span className="mr-1.5 inline-block text-[11px] font-semibold text-brand">
-                          {isZh ? "[提议]" : "[Proposed]"}
-                        </span>
-                      ) : null}
-                      {rule.text}
-                    </div>
-                    <div className="inline-flex shrink-0 gap-1">
-                      {rule.status === "proposed" ? (
-                        <>
-                          <Button
-                            variant="default"
-                            size="xs"
-                            onClick={async () => {
-                              const updated = await confirmRule(
-                                agent.id,
-                                rule.id,
-                              );
-                              setRules((prev) =>
-                                prev.map((r) =>
-                                  r.id === rule.id ? updated : r,
-                                ),
-                              );
-                            }}
-                            title={isZh ? "采纳规则" : "Confirm"}
-                          >
-                            <Check size={12} />
-                          </Button>
-                          <Button
-                            variant="outline"
-                            size="xs"
-                            onClick={async () => {
-                              await rejectRule(agent.id, rule.id);
-                              setRules((prev) =>
-                                prev.filter((r) => r.id !== rule.id),
-                              );
-                            }}
-                            title={isZh ? "忽略" : "Reject"}
-                          >
-                            <X size={12} />
-                          </Button>
-                        </>
-                      ) : (
-                        <Button
-                          variant="ghost"
-                          size="xs"
-                          onClick={() =>
-                            confirmDelete({
-                              title: isZh ? "删除这条规则？" : "Delete this rule?",
-                              onDelete: async () => {
-                                await removeRule(agent.id, rule.id);
-                                setRules((prev) => prev.filter((r) => r.id !== rule.id));
-                              },
-                            })
-                          }
-                          title={isZh ? "删除规则" : "Remove"}
-                        >
-                          <Trash2 size={12} />
-                        </Button>
-                      )}
-                    </div>
-                  </div>
-                ))}
-                <div className="flex justify-end pt-1">
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    onClick={() => void triggerGuidedPrompt("rules")}
-                  >
-                    <MessageSquare size={13} strokeWidth={1.8} />
-                    <span>
-                      {isZh ? "通过对话补充规则" : "Add rules via chat"}
-                    </span>
-                  </Button>
-                </div>
-              </>
-            )}
-          </div>
+        ) : section === "all" && subTab === "soul" ? (
+          soulView
+        ) : section === "all" && subTab === "rules" ? (
+          rulesView
         ) : (
           <div className="flex flex-col gap-3">
             {/* Which memories go into conversations; hidden on Hubs that can't turn it off */}
@@ -1335,6 +1406,31 @@ export function PrecisionAgentDossierPanel({
             ) : null}
           </div>
         )}
+        {section === "memory" && !loading ? (
+          <SectionCard
+            icon={<GraduationCap size={15} className="shrink-0 text-foreground-secondary" />}
+            title={
+              learningActiveCount !== null
+                ? isZh
+                  ? `自主学习与经验 (${learningActiveCount})`
+                  : `Self-Learning & Lessons (${learningActiveCount})`
+                : isZh
+                  ? "自主学习与经验"
+                  : "Self-Learning & Lessons"
+            }
+            description={
+              isZh
+                ? "从反馈与调研中自动沉淀的可复用经验（优先级低于常驻规则）。"
+                : "Reusable lessons gathered from feedback and study (lower priority than standing rules)."
+            }
+          >
+            <PrecisionBotLearningTab
+              agent={agent}
+              onFlashNotice={flashNotice}
+              onCountChange={setLearningCountOverride}
+            />
+          </SectionCard>
+        ) : null}
       </div>
     </div>
   );

@@ -33,7 +33,6 @@ import { collectAgentThreads, resolveAgentPrimaryThread } from "@/lib/agentThrea
 import { cleanConversationTitle } from "./PrecisionAgentIcon.web";
 import { AgentPortrait } from "./AgentPortrait.web";
 import { countAgentWork } from "./PrecisionAgentList.web";
-import { PrecisionBotSkillsSection } from "./PrecisionBotSkillsSection.web";
 import type { PrecisionAgentMember } from "./PrecisionDesktopShell.web";
 
 const PrecisionTeamOpsDashboard = lazyComponent(() =>
@@ -305,8 +304,6 @@ export function PrecisionAgentPage({
             );
           })}
         </ListSection>
-
-        <PrecisionBotSkillsSection botId={agent.id} machineId={agent.machineId} compact />
       </DetailBody>
     </>
   );

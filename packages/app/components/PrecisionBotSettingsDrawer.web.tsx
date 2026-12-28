@@ -1,6 +1,7 @@
-import React, { useCallback, useMemo, useState } from "react";
+import React, { Suspense, useCallback, useEffect, useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import {
+  ArrowLeft,
   ArrowLeftRight,
   ArrowUpRight,
   Bell,
@@ -11,15 +12,19 @@ import {
   CalendarClock,
   ChevronDown,
   ChevronRight,
+  Cpu,
   Eraser,
-  GraduationCap,
+  FlaskConical,
   Laptop,
   Moon,
   Plus,
   RotateCcw,
+  Share2,
+  ShieldCheck,
   Sparkles,
   Terminal,
   Trash2,
+  UserRound,
   Zap,
 } from "lucide-react";
 import {
@@ -45,6 +50,7 @@ import {
 import { resolveBotNotificationPrefs } from "@/lib/botNotifications";
 import { cn } from "@/lib/cn";
 import { useI18n } from "@/lib/i18n";
+import { lazyComponent } from "@/lib/lazyWithReload";
 import {
   odkQueryClient,
   odkQueryKeys,
@@ -77,7 +83,10 @@ import {
   MenuItem,
   MenuPopup,
   MenuTrigger,
+  NavRow,
   NoticeBanner,
+  PaneLoading,
+  SectionCard,
   SegmentedControl,
   SegmentedControlItem,
   Select,
@@ -85,12 +94,6 @@ import {
   SelectPopup,
   SelectTrigger,
   SelectValue,
-  Sheet,
-  SheetDescription,
-  SheetHeader,
-  SheetPanel,
-  SheetPopup,
-  SheetTitle,
   Spinner,
   StatusDot,
   Switch,
@@ -110,7 +113,59 @@ import {
   fetchBotLearningSnapshot,
   type BotLearningCache,
 } from "./PrecisionBotLearningTab.web";
+import { PrecisionBotSharesSection } from "./PrecisionBotShareDialog.web";
 import type { PrecisionAgentMember } from "./PrecisionDesktopShell.web";
+
+const PrecisionAgentDossierPanel = lazyComponent(() =>
+  import("./PrecisionAgentDossierPanel.web").then((m) => ({
+    default: m.PrecisionAgentDossierPanel,
+  })),
+);
+
+const PrecisionOpsDebugTab = lazyComponent(() =>
+  import("./PrecisionOpsDebugTab.web").then((m) => ({
+    default: m.PrecisionOpsDebugTab,
+  })),
+);
+
+export type AgentSettingsSection =
+  | "profile"
+  | "instructions"
+  | "skills"
+  | "memory"
+  | "routines"
+  | "channels"
+  | "notifications"
+  | "runtime"
+  | "debug";
+
+export interface AgentSettingsNavGroup {
+  id: "brain" | "automation" | "runtime";
+  labelZh: string;
+  labelEn: string;
+  sections: readonly AgentSettingsSection[];
+}
+
+export const AGENT_SETTINGS_NAV_GROUPS: readonly AgentSettingsNavGroup[] = [
+  {
+    id: "brain",
+    labelZh: "本体与能力",
+    labelEn: "Identity & Brain",
+    sections: ["profile", "instructions", "skills", "memory"],
+  },
+  {
+    id: "automation",
+    labelZh: "自动化与外联",
+    labelEn: "Automation & Channels",
+    sections: ["routines", "channels", "notifications"],
+  },
+  {
+    id: "runtime",
+    labelZh: "运行与调试",
+    labelEn: "Runtime & Debug",
+    sections: ["runtime", "debug"],
+  },
+];
 
 interface AgentDossierSummary {
   soul: SoulRow | null;
@@ -124,7 +179,17 @@ export interface PrecisionBotSettingsDrawerProps {
   onOpenChange: (open: boolean) => void;
   agent: PrecisionAgentMember | null;
   machineName?: string | null;
-  /** Optional slot for Workstream 3's Per-Bot Skills widget. */
+  /** Optional initial section to focus (e.g. `"debug"` when opened from the chat `⋯` menu). */
+  initialSection?: AgentSettingsSection;
+  /** Optional currently active terminal/thread id for session-scoped memory binding. */
+  activeTerminalId?: string | null;
+  activeThreadTitle?: string | null;
+  spaceName?: string | null;
+  /** Optional callback to prompt this Bot directly from embedded Soul/Rules views. */
+  onPromptBot?: (prompt: string) => void;
+  /** Optional callback to open this Bot's chat from the embedded Debug view. */
+  onOpenBotChat?: (botId: string) => void;
+  /** Optional slot for Per-Bot Skills widget. */
   skillsSection?: React.ReactNode;
   /** Quick jump to the Manage Agents view. */
   onOpenManageAgents?: () => void;
@@ -454,6 +519,12 @@ export function PrecisionBotSettingsDrawer({
   onOpenChange,
   agent,
   machineName,
+  initialSection = "profile",
+  activeTerminalId,
+  activeThreadTitle,
+  spaceName,
+  onPromptBot,
+  onOpenBotChat,
   skillsSection,
   onOpenManageAgents,
   onSwitchRuntime,
@@ -467,6 +538,32 @@ export function PrecisionBotSettingsDrawer({
 }: PrecisionBotSettingsDrawerProps) {
   const { locale } = useI18n();
   const isZh = locale === "zh-CN";
+
+  const [section, setSection] = useState<AgentSettingsSection>(initialSection);
+  const [phoneInDetail, setPhoneInDetail] = useState<boolean>(
+    initialSection !== "profile",
+  );
+  const [narrow, setNarrow] = useState<boolean>(() =>
+    typeof window !== "undefined"
+      ? window.matchMedia("(max-width: 639px)").matches
+      : false,
+  );
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const mq = window.matchMedia("(max-width: 639px)");
+    const sync = () => setNarrow(mq.matches);
+    sync();
+    mq.addEventListener("change", sync);
+    return () => mq.removeEventListener("change", sync);
+  }, []);
+
+  useEffect(() => {
+    if (open) {
+      setSection(initialSection);
+      setPhoneInDetail(initialSection !== "profile");
+    }
+  }, [open, initialSection, agent?.id]);
 
   const [savingKey, setSavingKey] = useState<string | null>(null);
   const [archiveConfirmOpen, setArchiveConfirmOpen] = useState(false);
@@ -959,23 +1056,111 @@ export function PrecisionBotSettingsDrawer({
     every_minutes: isZh ? "每隔 N 分钟" : "Every N minutes",
   };
 
-  return (
-    <>
-      <Sheet open={open} onOpenChange={onOpenChange}>
-        <SheetPopup
-          side="right"
-          variant="inset"
-          data-testid="precision-bot-settings-drawer"
-          className="max-w-[380px] bg-surface"
-        >
-          <SheetHeader className="border-b border-border-outline/70 px-4 pt-4 pb-3">
-            <div className="flex items-start gap-3 pr-7">
+  const sectionMeta: Record<
+    AgentSettingsSection,
+    { label: string; icon: React.ReactNode; count?: number | null }
+  > = {
+    profile: {
+      label: isZh ? "基本信息" : "Profile",
+      icon: <UserRound size={15} strokeWidth={1.8} />,
+    },
+    instructions: {
+      label: isZh ? "人设与规则" : "Soul & Rules",
+      icon: <ShieldCheck size={15} strokeWidth={1.8} />,
+      count: activeRuleCount > 0 ? activeRuleCount : null,
+    },
+    skills: {
+      label: isZh ? "技能" : "Skills",
+      icon: <BookOpen size={15} strokeWidth={1.8} />,
+    },
+    memory: {
+      label: isZh ? "记忆与学习" : "Memory & Learning",
+      icon: <Brain size={15} strokeWidth={1.8} />,
+      count:
+        activeMemoryCount + (activeLessonCount ?? 0) > 0
+          ? activeMemoryCount + (activeLessonCount ?? 0)
+          : null,
+    },
+    routines: {
+      label: isZh ? "定时任务" : "Schedules",
+      icon: <CalendarClock size={15} strokeWidth={1.8} />,
+      count: routines.filter((r) => r.enabled).length || null,
+    },
+    channels: {
+      label: isZh ? "渠道与分享" : "Channels & Shares",
+      icon: <Share2 size={15} strokeWidth={1.8} />,
+    },
+    notifications: {
+      label: isZh ? "通知" : "Notifications",
+      icon: notifPrefs.notifyMuted ? (
+        <BellOff size={15} strokeWidth={1.8} />
+      ) : (
+        <Bell size={15} strokeWidth={1.8} />
+      ),
+    },
+    runtime: {
+      label: isZh ? "运行环境" : "Runtime",
+      icon: <Cpu size={15} strokeWidth={1.8} />,
+    },
+    debug: {
+      label: isZh ? "调试与试考" : "Debug & Eval",
+      icon: <FlaskConical size={15} strokeWidth={1.8} />,
+    },
+  };
+
+  const debugBots = [
+    {
+      id: agent.id,
+      name: agent.name,
+      handle: agent.handle,
+      role: agent.role,
+      machineId: agent.machineId,
+      spaceId: agent.spaceId,
+      engine: agent.engine,
+      status: agent.status,
+    },
+  ];
+
+  const selectSection = (next: AgentSettingsSection) => {
+    setSection(next);
+    if (narrow) setPhoneInDetail(true);
+  };
+
+  const renderSectionContent = () => {
+    if (section === "profile") {
+      return (
+        <div className="flex flex-col gap-4">
+          <SectionCard
+            icon={<UserRound size={15} className="shrink-0 text-foreground-secondary" />}
+            title={isZh ? "基本信息" : "Basic Info"}
+            description={
+              isZh
+                ? "管理智能体头像、名称、代号、职责与所属空间。"
+                : "Manage avatar, display name, handle, role, and space membership."
+            }
+            action={
+              onEditProfile ? (
+                <Button
+                  variant="outline"
+                  size="sm"
+                  data-testid="bot-drawer-edit-profile"
+                  onClick={() => {
+                    onOpenChange(false);
+                    onEditProfile();
+                  }}
+                >
+                  {isZh ? "编辑资料" : "Edit profile"}
+                </Button>
+              ) : undefined
+            }
+          >
+            <div className="flex items-start gap-3">
               <AgentAvatarBadge agent={agent} size="md" />
               <div className="flex min-w-0 flex-1 flex-col gap-1">
-                <div className="flex items-center gap-1.5">
-                  <SheetTitle className="truncate text-[14.5px] font-semibold leading-tight text-foreground">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="truncate text-row font-semibold text-foreground">
                     {agent.name}
-                  </SheetTitle>
+                  </span>
                   <Badge variant={statusBadge.variant} size="sm" className="gap-1">
                     <StatusDot tone={statusBadge.tone} size="xs" />
                     <span>{statusBadge.label}</span>
@@ -992,32 +1177,23 @@ export function PrecisionBotSettingsDrawer({
                     </Badge>
                   ) : null}
                 </div>
-                <SheetDescription className="flex items-center gap-2 text-xs text-foreground-muted">
-                  {agent.handle ? (
-                    <span className="font-mono">@{agent.handle}</span>
-                  ) : null}
-                  {agent.role ? (
-                    <span className="truncate">{agent.role}</span>
-                  ) : null}
-                </SheetDescription>
+                <div className="flex flex-wrap items-center gap-2 text-xs text-foreground-muted">
+                  {agent.handle ? <span className="font-mono">@{agent.handle}</span> : null}
+                  {spaceName ? <span>{spaceName}</span> : null}
+                  <span>{formatEngineLabel(agent.engine)}</span>
+                  <span>{machineName || agent.machineId}</span>
+                </div>
+                <p className="m-0 pt-1 text-sub leading-relaxed text-foreground-secondary">
+                  {agent.role?.trim()
+                    ? agent.role
+                    : isZh
+                      ? "暂未设置职责简介，点击右上角「编辑资料」补充。"
+                      : "No role summary yet — use Edit profile to add one."}
+                </p>
               </div>
             </div>
-
-            <div className="mt-2.5 flex items-center gap-2">
-              {onEditProfile ? (
-                <Button
-                  variant="outline"
-                  size="xs"
-                  data-testid="bot-drawer-edit-profile"
-                  onClick={() => {
-                    onOpenChange(false);
-                    onEditProfile();
-                  }}
-                >
-                  {isZh ? "编辑资料" : "Edit profile"}
-                </Button>
-              ) : null}
-              {onOpenManageAgents ? (
+            {onOpenManageAgents ? (
+              <div className="flex justify-end border-t border-border-outline pt-2.5">
                 <Button
                   variant="ghost"
                   size="xs"
@@ -1028,512 +1204,729 @@ export function PrecisionBotSettingsDrawer({
                     onOpenManageAgents();
                   }}
                 >
-                  <span>{isZh ? "管理智能体" : "Manage Agents"}</span>
+                  <span>{isZh ? "管理全部智能体" : "Manage all Agents"}</span>
                   <ArrowUpRight size={12} />
                 </Button>
-              ) : null}
-            </div>
-          </SheetHeader>
-
-          <SheetPanel className="px-4 py-3.5">
-            <div className="flex flex-col gap-4 pb-4">
-              {/* 1. Agent & Runtime */}
-              <DrawerGroup
-                title={isZh ? "智能体与运行环境" : "Agent & Runtime"}
-              >
-                <DrawerRow
-                  icon={<Bot size={14} />}
-                  title={isZh ? "运行引擎" : "Engine"}
-                  value={formatEngineLabel(agent.engine)}
-                  end={
-                    onSwitchRuntime || onSwitchEngine ? (
-                      <Button
-                        variant="outline"
-                        size="xs"
-                        data-testid="bot-drawer-switch-engine"
-                        className="gap-1"
-                        onClick={handleOpenSwitchEngine}
-                      >
-                        <ArrowLeftRight size={11} />
-                        <span>{isZh ? "切换引擎" : "Switch"}</span>
-                      </Button>
-                    ) : undefined
-                  }
-                />
-                <div
-                  data-testid="bot-drawer-runtime-mode-row"
-                  className="flex flex-col gap-2 px-3 py-2.5"
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="flex min-w-0 items-center gap-2.5">
-                      <span className="shrink-0 text-foreground-muted">
-                        {isStructuredMode ? (
-                          <Sparkles size={14} />
-                        ) : (
-                          <Terminal size={14} />
-                        )}
-                      </span>
-                      <span className="truncate text-[13px] font-medium leading-snug text-foreground">
-                        {isZh ? "运行通道" : "Runtime Mode"}
-                      </span>
-                    </div>
-                    <Badge
-                      variant={isStructuredMode ? "success" : "secondary"}
-                      size="sm"
-                      data-testid="bot-drawer-runtime-mode-badge"
-                      className="shrink-0"
-                    >
-                      {isStructuredMode
-                        ? isZh
-                          ? "原生结构化（免终端）"
-                          : "Native Structured (No PTY)"
-                        : isZh
-                          ? "终端 PTY"
-                          : "Terminal PTY"}
-                    </Badge>
-                  </div>
-                  <div className="flex flex-wrap items-center justify-between gap-2 pl-[24px]">
-                    <span className="min-w-0 flex-1 text-[11.5px] leading-snug text-foreground-muted">
-                      {isStructuredMode
-                        ? isZh
-                          ? "免终端直连，秒切模型，可随时切回终端"
-                          : "Terminal-free chat with instant model switching"
-                        : isZh
-                          ? "运行在传统 PTY 终端，可随时切为原生结构化"
-                          : "Runs in a PTY terminal; switch anytime"}
-                    </span>
-                    <Button
-                      variant="outline"
-                      size="xs"
-                      disabled={
-                        switchingRuntimeMode || agent.machineOnline === false
-                      }
-                      data-testid="bot-drawer-switch-runtime-mode"
-                      className="shrink-0 gap-1"
-                      onClick={handleOpenSwitchRuntimeMode}
-                    >
-                      <ArrowLeftRight size={11} />
-                      <span>
-                        {isStructuredMode
-                          ? isZh
-                            ? "切回终端 PTY"
-                            : "Switch to Terminal PTY"
-                          : isZh
-                            ? "切到原生结构化模式"
-                            : "Switch to Native Structured"}
-                      </span>
-                    </Button>
-                  </div>
-                </div>
-                <DrawerRow
-                  icon={<Laptop size={14} />}
-                  title={isZh ? "所属电脑" : "Machine"}
-                  value={
-                    <span className="inline-flex items-center gap-1.5">
-                      <StatusDot
-                        tone={agent.machineOnline === false ? "offline" : "online"}
-                        size="xs"
-                      />
-                      <span>{machineName || agent.machineId}</span>
-                    </span>
-                  }
-                />
-                <DrawerRow
-                  icon={<Moon size={14} />}
-                  title={isZh ? "自动休眠" : "Auto-hibernate"}
-                  subtitle={
-                    isZh
-                      ? "空闲后自动休眠以释放电脑资源"
-                      : "Sleep when idle to free machine resources"
-                  }
-                  end={
-                    <Switch
-                      checked={autoHibernateEnabled}
-                      disabled={savingKey === "keep_awake"}
-                      aria-label={isZh ? "自动休眠" : "Auto-hibernate"}
-                      data-testid="bot-drawer-auto-hibernate-switch"
-                      onCheckedChange={(checked) =>
-                        void patchBotField("keep_awake", {
-                          keep_awake: !Boolean(checked),
-                        })
-                      }
-                    />
-                  }
-                />
-                <DrawerRow
-                  icon={<RotateCcw size={14} />}
-                  title={isZh ? "原地重启" : "Restart in place"}
-                  subtitle={
-                    agent.sleepState === "hibernated" ||
-                    agent.sleepState === "wake_failed"
-                      ? isZh
-                        ? "原地唤醒并刷新进程、钩子、技能与 MCP"
-                        : "Wake in place and refresh process, hooks, skills & MCP"
-                      : isZh
-                        ? "保留上下文，刷新进程、钩子、技能与 MCP"
-                        : "Keep context while refreshing process, hooks, skills & MCP"
-                  }
-                  testId="bot-drawer-restart-row"
-                  end={
-                    <div className="flex items-center gap-1">
-                      <Button
-                        variant="outline"
-                        size="xs"
-                        disabled={
-                          restartingMode !== null ||
-                          agent.machineOnline === false
-                        }
-                        data-testid="bot-drawer-restart-btn"
-                        className="gap-1"
-                        onClick={() =>
-                          void handleRestartBot({ force: false, fresh: false })
-                        }
-                      >
-                        {restartingMode !== null ? (
-                          <Spinner className="size-3" />
-                        ) : (
-                          <RotateCcw size={11} />
-                        )}
-                        <span>
-                          {restartingMode !== null
-                            ? isZh
-                              ? "重启中…"
-                              : "Restarting…"
-                            : isZh
-                              ? "原地重启"
-                              : "Restart"}
-                        </span>
-                      </Button>
-                      <Menu>
-                        <MenuTrigger
-                          render={
-                            <IconButton
-                              variant="outline"
-                              size="icon-xs"
-                              disabled={
-                                restartingMode !== null ||
-                                agent.machineOnline === false
-                              }
-                              aria-label={
-                                isZh ? "更多重启选项" : "More restart options"
-                              }
-                              title={
-                                isZh ? "更多重启选项" : "More restart options"
-                              }
-                              data-testid="bot-drawer-restart-more"
-                            >
-                              <ChevronDown size={12} />
-                            </IconButton>
-                          }
-                        />
-                        <MenuPopup align="end" className="min-w-[188px]">
-                          <MenuItem
-                            data-testid="bot-drawer-restart-fresh"
-                            onClick={() => setFreshRestartConfirmOpen(true)}
-                          >
-                            <Eraser size={14} />
-                            <span>
-                              {isZh
-                                ? "清空上下文重开"
-                                : "Restart fresh (clear context)"}
-                            </span>
-                          </MenuItem>
-                          <MenuItem
-                            data-testid="bot-drawer-restart-force"
-                            onClick={() =>
-                              void handleRestartBot({
-                                force: true,
-                                fresh: false,
-                              })
-                            }
-                          >
-                            <Zap size={14} />
-                            <span>
-                              {isZh ? "强制重启" : "Force restart"}
-                            </span>
-                          </MenuItem>
-                        </MenuPopup>
-                      </Menu>
-                    </div>
-                  }
-                />
-              </DrawerGroup>
-
-              {/* 2. Schedules (Routines) */}
-              <DrawerGroup
-                title={isZh ? "定时任务" : "Schedules"}
-                action={
-                  <Button
-                    variant="ghost"
-                    size="xs"
-                    data-testid="bot-drawer-add-routine"
-                    className="h-5 gap-1 px-1.5 text-[11px] text-foreground-secondary"
-                    onClick={openCreateRoutineDialog}
-                  >
-                    <Plus size={11} />
-                    <span>{isZh ? "添加" : "Add"}</span>
-                  </Button>
-                }
-              >
-                {routinesQuery.isPending && !routinesQuery.data ? (
-                  <div className="flex items-center gap-2 px-3 py-3 text-xs text-foreground-muted">
-                    <Spinner className="size-3.5" />
-                    <span>{isZh ? "加载定时任务…" : "Loading schedules…"}</span>
-                  </div>
-                ) : routines.length === 0 ? (
-                  <DrawerRow
-                    icon={<CalendarClock size={14} />}
-                    title={isZh ? "暂无定时任务" : "No schedules yet"}
-                    subtitle={
-                      isZh
-                        ? "可配置巡检、记忆整理、定时提醒或自主学习"
-                        : "Set up patrols, memory upkeep, reminders, or study"
-                    }
-                    onClick={openCreateRoutineDialog}
-                  />
-                ) : (
-                  routines.map((routine) => (
-                    <DrawerRow
-                      key={routine.id}
-                      testId={`bot-drawer-routine-${routine.id}`}
-                      icon={<CalendarClock size={14} />}
-                      title={routine.name}
-                      subtitle={`${routineKindLabel(routine.kind, isZh)} · ${formatSchedule(routine)}`}
-                      end={
-                        <div className="flex items-center gap-2">
-                          <Button
-                            variant="ghost"
-                            size="xs"
-                            onClick={() => openEditRoutineDialog(routine)}
-                          >
-                            {isZh ? "编辑" : "Edit"}
-                          </Button>
-                          <Switch
-                            checked={routine.enabled}
-                            aria-label={routine.name}
-                            data-testid={`bot-drawer-routine-switch-${routine.id}`}
-                            onCheckedChange={(checked) =>
-                              void handleToggleRoutine(
-                                routine,
-                                Boolean(checked),
-                              )
-                            }
-                          />
-                        </div>
-                      }
-                    />
-                  ))
-                )}
-              </DrawerGroup>
-
-              {/* 3. Soul & Memory */}
-              <DrawerGroup title={isZh ? "人设与记忆" : "Soul & Memory"}>
-                <DrawerRow
-                  icon={<Sparkles size={14} />}
-                  title={isZh ? "人设 (SOUL)" : "Soul"}
-                  subtitle={
-                    isZh
-                      ? `${activeRuleCount} 条规则`
-                      : `${activeRuleCount} rules`
-                  }
-                  value={
-                    hasSoul
-                      ? isZh
-                        ? "已配置"
-                        : "Configured"
-                      : isZh
-                        ? "未配置"
-                        : "Empty"
-                  }
-                  testId="bot-drawer-open-soul"
-                  onClick={() => {
-                    onOpenChange(false);
-                    onOpenDossier?.("soul");
-                  }}
-                />
-                <DrawerRow
-                  icon={<Brain size={14} />}
-                  title={isZh ? "记忆 (Memory v2)" : "Memory v2"}
-                  value={
-                    isZh
-                      ? `${activeMemoryCount} 条记忆`
-                      : `${activeMemoryCount} memories`
-                  }
-                  testId="bot-drawer-open-memory"
-                  onClick={() => {
-                    onOpenChange(false);
-                    onOpenDossier?.("memory");
-                  }}
-                />
-                <DrawerRow
-                  icon={<GraduationCap size={14} />}
-                  title={isZh ? "自主学习与经验" : "Self-Learning & Lessons"}
-                  subtitle={
-                    isZh
-                      ? "学习方向与自主沉淀经验"
-                      : "Study topics & self-learned lessons"
-                  }
-                  value={
-                    activeLessonCount !== null
-                      ? isZh
-                        ? `${activeLessonCount} 条生效`
-                        : `${activeLessonCount} active`
-                      : undefined
-                  }
-                  testId="bot-drawer-open-learning"
-                  onClick={() => {
-                    onOpenChange(false);
-                    onOpenDossier?.("learning");
-                  }}
-                />
-              </DrawerGroup>
-
-              {/* 4. Notifications (Orca-style) */}
-              <DrawerGroup title={isZh ? "通知" : "Notifications"}>
-                <DrawerRow
-                  icon={
-                    notifPrefs.notifyMuted ? (
-                      <BellOff size={14} />
-                    ) : (
-                      <Bell size={14} />
-                    )
-                  }
-                  title={isZh ? "静音通知" : "Mute notifications"}
-                  subtitle={
-                    isZh
-                      ? "不再发送系统通知，未读圆点仍会显示"
-                      : "Stop sending system notifications. Unread dots still appear."
-                  }
-                  end={
-                    <Switch
-                      checked={notifPrefs.notifyMuted}
-                      disabled={savingKey === "notify_muted"}
-                      aria-label={isZh ? "静音通知" : "Mute notifications"}
-                      data-testid="bot-drawer-notify-muted-switch"
-                      onCheckedChange={(checked) =>
-                        void patchBotField("notify_muted", {
-                          notify_muted: Boolean(checked),
-                        })
-                      }
-                    />
-                  }
-                />
-                <DrawerRow
-                  title={isZh ? "需要权限" : "Permission needed"}
-                  disabled={notifPrefs.notifyMuted}
-                  end={
-                    <Switch
-                      checked={notifPrefs.notifyOnPermission}
-                      disabled={
-                        notifPrefs.notifyMuted ||
-                        savingKey === "notify_on_permission"
-                      }
-                      aria-label={isZh ? "需要权限" : "Permission needed"}
-                      data-testid="bot-drawer-notify-permission-switch"
-                      onCheckedChange={(checked) =>
-                        void patchBotField("notify_on_permission", {
-                          notify_on_permission: Boolean(checked),
-                        })
-                      }
-                    />
-                  }
-                />
-                <DrawerRow
-                  title={isZh ? "任务完成" : "Task completed"}
-                  disabled={notifPrefs.notifyMuted}
-                  end={
-                    <Switch
-                      checked={notifPrefs.notifyOnDone}
-                      disabled={
-                        notifPrefs.notifyMuted || savingKey === "notify_on_done"
-                      }
-                      aria-label={isZh ? "任务完成" : "Task completed"}
-                      data-testid="bot-drawer-notify-done-switch"
-                      onCheckedChange={(checked) =>
-                        void patchBotField("notify_on_done", {
-                          notify_on_done: Boolean(checked),
-                        })
-                      }
-                    />
-                  }
-                />
-                <DrawerRow
-                  title={isZh ? "无法完成 / 异常" : "Cannot complete / Error"}
-                  disabled={notifPrefs.notifyMuted}
-                  end={
-                    <Switch
-                      checked={notifPrefs.notifyOnError}
-                      disabled={
-                        notifPrefs.notifyMuted ||
-                        savingKey === "notify_on_error"
-                      }
-                      aria-label={
-                        isZh ? "无法完成 / 异常" : "Cannot complete / Error"
-                      }
-                      data-testid="bot-drawer-notify-error-switch"
-                      onCheckedChange={(checked) =>
-                        void patchBotField("notify_on_error", {
-                          notify_on_error: Boolean(checked),
-                        })
-                      }
-                    />
-                  }
-                />
-              </DrawerGroup>
-
-              {/* 5. Skills slot (extensible for Workstream 3 Per-Bot Skills widget) */}
-              <div data-testid="bot-drawer-skills-slot">
-                {skillsSection ?? (
-                  <DrawerGroup title={isZh ? "技能" : "Skills"}>
-                    <DrawerRow
-                      icon={<BookOpen size={14} />}
-                      title={isZh ? "专属技能" : "Bot Skills"}
-                      subtitle={
-                        isZh
-                          ? "为该智能体绑定工作流与领域技能"
-                          : "Attach workflow and domain skills to this Bot"
-                      }
-                      value={
-                        <Badge variant="outline" size="sm">
-                          {isZh ? "可扩展" : "Ready"}
-                        </Badge>
-                      }
-                    />
-                  </DrawerGroup>
-                )}
               </div>
+            ) : null}
+          </SectionCard>
 
-              {/* 6. Danger Zone */}
-              {onArchiveAgent ? (
-                <DrawerGroup title={isZh ? "危险操作" : "Danger Zone"}>
-                  <div className="flex items-center justify-between gap-3 px-3 py-2.5">
-                    <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-                      <span className="text-[13px] font-medium text-foreground">
-                        {isZh ? "归档 / 删除智能体" : "Archive / Delete Bot"}
-                      </span>
-                      <span className="text-[11.5px] text-foreground-muted">
-                        {isZh
-                          ? "从侧边栏移除该智能体（底层终端不会被关闭）"
-                          : "Remove this Bot from the sidebar (its terminal stays intact)"}
-                      </span>
+          {onArchiveAgent ? (
+            <SectionCard
+              icon={<Trash2 size={15} className="shrink-0 text-danger" />}
+              title={isZh ? "危险操作" : "Danger Zone"}
+              description={
+                isZh
+                  ? "归档会从侧边栏移除该智能体并停止定时调度，底层历史记录保留。"
+                  : "Archiving removes this Bot from the sidebar and stops routines while keeping history intact."
+              }
+            >
+              <div className="flex items-center justify-between gap-3">
+                <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+                  <span className="text-body font-medium text-foreground">
+                    {isZh ? "归档 / 删除智能体" : "Archive / Delete Bot"}
+                  </span>
+                  <span className="text-xs text-foreground-muted">
+                    {isZh
+                      ? "从侧边栏移除该智能体（底层终端不会被关闭）"
+                      : "Remove this Bot from the sidebar (its terminal stays intact)"}
+                  </span>
+                </div>
+                <Button
+                  variant="destructive-outline"
+                  size="sm"
+                  data-testid="bot-drawer-archive-btn"
+                  className="shrink-0 gap-1"
+                  onClick={() => setArchiveConfirmOpen(true)}
+                >
+                  <Trash2 size={12} />
+                  <span>{isZh ? "归档" : "Archive"}</span>
+                </Button>
+              </div>
+            </SectionCard>
+          ) : null}
+        </div>
+      );
+    }
+
+    if (section === "instructions") {
+      return (
+        <Suspense fallback={<PaneLoading />}>
+          <PrecisionAgentDossierPanel
+            agent={agent}
+            section="instructions"
+            activeTerminalId={activeTerminalId}
+            activeThreadTitle={activeThreadTitle}
+            onPromptBot={onPromptBot}
+            onEditProfile={onEditProfile}
+          />
+        </Suspense>
+      );
+    }
+
+    if (section === "skills") {
+      return (
+        <div data-testid="bot-drawer-skills-slot">
+          {skillsSection ?? (
+            <SectionCard
+              icon={<BookOpen size={15} className="shrink-0 text-foreground-secondary" />}
+              title={isZh ? "专属技能" : "Bot Skills"}
+              description={
+                isZh
+                  ? "为该智能体绑定工作流与领域技能（全站唯一技能入口）。"
+                  : "Attach workflow and domain skills to this Bot."
+              }
+            >
+              <span className="text-sub text-foreground-muted">
+                {isZh ? "暂无已挂载技能" : "No skills attached yet"}
+              </span>
+            </SectionCard>
+          )}
+        </div>
+      );
+    }
+
+    if (section === "memory") {
+      return (
+        <Suspense fallback={<PaneLoading />}>
+          <PrecisionAgentDossierPanel
+            agent={agent}
+            section="memory"
+            activeTerminalId={activeTerminalId}
+            activeThreadTitle={activeThreadTitle}
+            onPromptBot={onPromptBot}
+            onEditProfile={onEditProfile}
+          />
+        </Suspense>
+      );
+    }
+
+    if (section === "routines") {
+      return (
+        <SectionCard
+          icon={<CalendarClock size={15} className="shrink-0 text-foreground-secondary" />}
+          title={isZh ? "持久化定时任务" : "Schedules"}
+          description={
+            isZh
+              ? "由 Hub 持久调度，节点重启或休眠不丢失，到点自动唤醒执行。"
+              : "Persisted by Hub — wakes this agent automatically on schedule."
+          }
+          action={
+            <Button
+              variant="outline"
+              size="sm"
+              data-testid="bot-drawer-add-routine"
+              className="gap-1"
+              onClick={openCreateRoutineDialog}
+            >
+              <Plus size={12} />
+              <span>{isZh ? "添加" : "Add"}</span>
+            </Button>
+          }
+        >
+          <div className="divide-y divide-border-outline/60 overflow-hidden rounded-xl border border-border-outline/70 bg-background">
+            {routinesQuery.isPending && !routinesQuery.data ? (
+              <div className="flex items-center gap-2 px-3 py-3 text-xs text-foreground-muted">
+                <Spinner className="size-3.5" />
+                <span>{isZh ? "加载定时任务…" : "Loading schedules…"}</span>
+              </div>
+            ) : routines.length === 0 ? (
+              <DrawerRow
+                icon={<CalendarClock size={14} />}
+                title={isZh ? "暂无定时任务" : "No schedules yet"}
+                subtitle={
+                  isZh
+                    ? "可配置巡检、记忆整理、定时提醒或自主学习"
+                    : "Set up patrols, memory upkeep, reminders, or study"
+                }
+                onClick={openCreateRoutineDialog}
+              />
+            ) : (
+              routines.map((routine) => (
+                <DrawerRow
+                  key={routine.id}
+                  testId={`bot-drawer-routine-${routine.id}`}
+                  icon={<CalendarClock size={14} />}
+                  title={routine.name}
+                  subtitle={`${routineKindLabel(routine.kind, isZh)} · ${formatSchedule(routine)}`}
+                  end={
+                    <div className="flex items-center gap-2">
+                      <Button
+                        variant="ghost"
+                        size="xs"
+                        onClick={() => openEditRoutineDialog(routine)}
+                      >
+                        {isZh ? "编辑" : "Edit"}
+                      </Button>
+                      <Switch
+                        checked={routine.enabled}
+                        aria-label={routine.name}
+                        data-testid={`bot-drawer-routine-switch-${routine.id}`}
+                        onCheckedChange={(checked) =>
+                          void handleToggleRoutine(routine, Boolean(checked))
+                        }
+                      />
                     </div>
-                    <Button
-                      variant="destructive-outline"
-                      size="xs"
-                      data-testid="bot-drawer-archive-btn"
-                      className="shrink-0 gap-1"
-                      onClick={() => setArchiveConfirmOpen(true)}
-                    >
-                      <Trash2 size={12} />
-                      <span>{isZh ? "归档" : "Archive"}</span>
-                    </Button>
-                  </div>
-                </DrawerGroup>
+                  }
+                />
+              ))
+            )}
+          </div>
+        </SectionCard>
+      );
+    }
+
+    if (section === "channels") {
+      return (
+        <div className="flex flex-col gap-4">
+          <SectionCard
+            icon={<Share2 size={15} className="shrink-0 text-foreground-secondary" />}
+            title={isZh ? "渠道与分享" : "Channels & Shares"}
+            description={
+              isZh
+                ? "管理该智能体的空间共享成员与外部接入渠道；修改人设/规则后对外在线实例下一轮自动热更新。"
+                : "Manage shared access and external channels; active embed sessions hot-inject updated instructions on the next turn."
+            }
+          >
+            <PrecisionBotSharesSection agent={agent} />
+          </SectionCard>
+        </div>
+      );
+    }
+
+    if (section === "notifications") {
+      return (
+        <SectionCard
+          icon={
+            notifPrefs.notifyMuted ? (
+              <BellOff size={15} className="shrink-0 text-foreground-secondary" />
+            ) : (
+              <Bell size={15} className="shrink-0 text-foreground-secondary" />
+            )
+          }
+          title={isZh ? "通知偏好" : "Notifications"}
+          description={
+            isZh
+              ? "区分静音开关与各事件级别的实时提醒。"
+              : "Control mute preference and per-event alerts."
+          }
+        >
+          <div className="divide-y divide-border-outline/60 overflow-hidden rounded-xl border border-border-outline/70 bg-background">
+            <DrawerRow
+              icon={
+                notifPrefs.notifyMuted ? (
+                  <BellOff size={14} />
+                ) : (
+                  <Bell size={14} />
+                )
+              }
+              title={isZh ? "静音通知" : "Mute notifications"}
+              subtitle={
+                isZh
+                  ? "不再发送系统通知，未读圆点仍会显示"
+                  : "Stop sending system notifications. Unread dots still appear."
+              }
+              end={
+                <Switch
+                  checked={notifPrefs.notifyMuted}
+                  disabled={savingKey === "notify_muted"}
+                  aria-label={isZh ? "静音通知" : "Mute notifications"}
+                  data-testid="bot-drawer-notify-muted-switch"
+                  onCheckedChange={(checked) =>
+                    void patchBotField("notify_muted", {
+                      notify_muted: Boolean(checked),
+                    })
+                  }
+                />
+              }
+            />
+            <DrawerRow
+              title={isZh ? "需要权限" : "Permission needed"}
+              disabled={notifPrefs.notifyMuted}
+              end={
+                <Switch
+                  checked={notifPrefs.notifyOnPermission}
+                  disabled={
+                    notifPrefs.notifyMuted ||
+                    savingKey === "notify_on_permission"
+                  }
+                  aria-label={isZh ? "需要权限" : "Permission needed"}
+                  data-testid="bot-drawer-notify-permission-switch"
+                  onCheckedChange={(checked) =>
+                    void patchBotField("notify_on_permission", {
+                      notify_on_permission: Boolean(checked),
+                    })
+                  }
+                />
+              }
+            />
+            <DrawerRow
+              title={isZh ? "任务完成" : "Task completed"}
+              disabled={notifPrefs.notifyMuted}
+              end={
+                <Switch
+                  checked={notifPrefs.notifyOnDone}
+                  disabled={
+                    notifPrefs.notifyMuted || savingKey === "notify_on_done"
+                  }
+                  aria-label={isZh ? "任务完成" : "Task completed"}
+                  data-testid="bot-drawer-notify-done-switch"
+                  onCheckedChange={(checked) =>
+                    void patchBotField("notify_on_done", {
+                      notify_on_done: Boolean(checked),
+                    })
+                  }
+                />
+              }
+            />
+            <DrawerRow
+              title={isZh ? "无法完成 / 异常" : "Cannot complete / Error"}
+              disabled={notifPrefs.notifyMuted}
+              end={
+                <Switch
+                  checked={notifPrefs.notifyOnError}
+                  disabled={
+                    notifPrefs.notifyMuted ||
+                    savingKey === "notify_on_error"
+                  }
+                  aria-label={
+                    isZh ? "无法完成 / 异常" : "Cannot complete / Error"
+                  }
+                  data-testid="bot-drawer-notify-error-switch"
+                  onCheckedChange={(checked) =>
+                    void patchBotField("notify_on_error", {
+                      notify_on_error: Boolean(checked),
+                    })
+                  }
+                />
+              }
+            />
+          </div>
+        </SectionCard>
+      );
+    }
+
+    if (section === "runtime") {
+      return (
+        <SectionCard
+          icon={<Cpu size={15} className="shrink-0 text-foreground-secondary" />}
+          title={isZh ? "运行环境与生命周期" : "Runtime & Lifecycle"}
+          description={
+            isZh
+              ? "配置驱动引擎、运行通道、自动休眠与实例重启（唯一运行配置入口）。"
+              : "Configure engine, execution channel, auto-hibernate, and in-place restart."
+          }
+        >
+          <div className="divide-y divide-border-outline/60 overflow-hidden rounded-xl border border-border-outline/70 bg-background">
+            <DrawerRow
+              icon={<Bot size={14} />}
+              title={isZh ? "运行引擎" : "Engine"}
+              value={formatEngineLabel(agent.engine)}
+              end={
+                onSwitchRuntime || onSwitchEngine ? (
+                  <Button
+                    variant="outline"
+                    size="xs"
+                    data-testid="bot-drawer-switch-engine"
+                    className="gap-1"
+                    onClick={handleOpenSwitchEngine}
+                  >
+                    <ArrowLeftRight size={11} />
+                    <span>{isZh ? "切换引擎" : "Switch"}</span>
+                  </Button>
+                ) : undefined
+              }
+            />
+            <div
+              data-testid="bot-drawer-runtime-mode-row"
+              className="flex flex-col gap-2 px-3 py-2.5"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex min-w-0 items-center gap-2.5">
+                  <span className="shrink-0 text-foreground-muted">
+                    {isStructuredMode ? (
+                      <Sparkles size={14} />
+                    ) : (
+                      <Terminal size={14} />
+                    )}
+                  </span>
+                  <span className="truncate text-body font-medium leading-snug text-foreground">
+                    {isZh ? "运行通道" : "Runtime Mode"}
+                  </span>
+                </div>
+                <Badge
+                  variant={isStructuredMode ? "success" : "secondary"}
+                  size="sm"
+                  data-testid="bot-drawer-runtime-mode-badge"
+                  className="shrink-0"
+                >
+                  {isStructuredMode
+                    ? isZh
+                      ? "原生结构化（免终端）"
+                      : "Native Structured (No PTY)"
+                    : isZh
+                      ? "终端 PTY"
+                      : "Terminal PTY"}
+                </Badge>
+              </div>
+              <div className="flex flex-wrap items-center justify-between gap-2 pl-6">
+                <span className="min-w-0 flex-1 text-xs leading-snug text-foreground-muted">
+                  {isStructuredMode
+                    ? isZh
+                      ? "免终端直连，秒切模型，可随时切回终端"
+                      : "Terminal-free chat with instant model switching"
+                    : isZh
+                      ? "运行在传统 PTY 终端，可随时切为原生结构化"
+                      : "Runs in a PTY terminal; switch anytime"}
+                </span>
+                <Button
+                  variant="outline"
+                  size="xs"
+                  disabled={
+                    switchingRuntimeMode || agent.machineOnline === false
+                  }
+                  data-testid="bot-drawer-switch-runtime-mode"
+                  className="shrink-0 gap-1"
+                  onClick={handleOpenSwitchRuntimeMode}
+                >
+                  <ArrowLeftRight size={11} />
+                  <span>
+                    {isStructuredMode
+                      ? isZh
+                        ? "切回终端 PTY"
+                        : "Switch to Terminal PTY"
+                      : isZh
+                        ? "切到原生结构化模式"
+                        : "Switch to Native Structured"}
+                  </span>
+                </Button>
+              </div>
+            </div>
+            <DrawerRow
+              icon={<Laptop size={14} />}
+              title={isZh ? "所属电脑" : "Machine"}
+              value={
+                <span className="inline-flex items-center gap-1.5">
+                  <StatusDot
+                    tone={agent.machineOnline === false ? "offline" : "online"}
+                    size="xs"
+                  />
+                  <span>{machineName || agent.machineId}</span>
+                </span>
+              }
+            />
+            <DrawerRow
+              icon={<Moon size={14} />}
+              title={isZh ? "自动休眠" : "Auto-hibernate"}
+              subtitle={
+                isZh
+                  ? "空闲后自动休眠以释放电脑资源"
+                  : "Sleep when idle to free machine resources"
+              }
+              end={
+                <Switch
+                  checked={autoHibernateEnabled}
+                  disabled={savingKey === "keep_awake"}
+                  aria-label={isZh ? "自动休眠" : "Auto-hibernate"}
+                  data-testid="bot-drawer-auto-hibernate-switch"
+                  onCheckedChange={(checked) =>
+                    void patchBotField("keep_awake", {
+                      keep_awake: !Boolean(checked),
+                    })
+                  }
+                />
+              }
+            />
+            <DrawerRow
+              icon={<RotateCcw size={14} />}
+              title={isZh ? "原地重启" : "Restart in place"}
+              subtitle={
+                agent.sleepState === "hibernated" ||
+                agent.sleepState === "wake_failed"
+                  ? isZh
+                    ? "原地唤醒并刷新进程、钩子、技能与 MCP"
+                    : "Wake in place and refresh process, hooks, skills & MCP"
+                  : isZh
+                    ? "保留上下文，刷新进程、钩子、技能与 MCP"
+                    : "Keep context while refreshing process, hooks, skills & MCP"
+              }
+              testId="bot-drawer-restart-row"
+              end={
+                <div className="flex items-center gap-1">
+                  <Button
+                    variant="outline"
+                    size="xs"
+                    disabled={
+                      restartingMode !== null ||
+                      agent.machineOnline === false
+                    }
+                    data-testid="bot-drawer-restart-btn"
+                    className="gap-1"
+                    onClick={() =>
+                      void handleRestartBot({ force: false, fresh: false })
+                    }
+                  >
+                    {restartingMode !== null ? (
+                      <Spinner className="size-3" />
+                    ) : (
+                      <RotateCcw size={11} />
+                    )}
+                    <span>
+                      {restartingMode !== null
+                        ? isZh
+                          ? "重启中…"
+                          : "Restarting…"
+                        : isZh
+                          ? "原地重启"
+                          : "Restart"}
+                    </span>
+                  </Button>
+                  <Menu>
+                    <MenuTrigger
+                      render={
+                        <IconButton
+                          variant="outline"
+                          size="icon-xs"
+                          disabled={
+                            restartingMode !== null ||
+                            agent.machineOnline === false
+                          }
+                          aria-label={
+                            isZh ? "更多重启选项" : "More restart options"
+                          }
+                          title={
+                            isZh ? "更多重启选项" : "More restart options"
+                          }
+                          data-testid="bot-drawer-restart-more"
+                        >
+                          <ChevronDown size={12} />
+                        </IconButton>
+                      }
+                    />
+                    <MenuPopup align="end" className="min-w-[188px]">
+                      <MenuItem
+                        data-testid="bot-drawer-restart-fresh"
+                        onClick={() => setFreshRestartConfirmOpen(true)}
+                      >
+                        <Eraser size={14} />
+                        <span>
+                          {isZh
+                            ? "清空上下文重开"
+                            : "Restart fresh (clear context)"}
+                        </span>
+                      </MenuItem>
+                      <MenuItem
+                        data-testid="bot-drawer-restart-force"
+                        onClick={() =>
+                          void handleRestartBot({
+                            force: true,
+                            fresh: false,
+                          })
+                        }
+                      >
+                        <Zap size={14} />
+                        <span>
+                          {isZh ? "强制重启" : "Force restart"}
+                        </span>
+                      </MenuItem>
+                    </MenuPopup>
+                  </Menu>
+                </div>
+              }
+            />
+          </div>
+        </SectionCard>
+      );
+    }
+
+    return (
+      <Suspense fallback={<PaneLoading />}>
+        <PrecisionOpsDebugTab
+          spaceId={agent.spaceId ?? null}
+          spaceName={spaceName || agent.name}
+          bots={debugBots}
+          isZh={isZh}
+          lockedBot
+          onOpenBotChat={
+            onOpenBotChat
+              ? (botId) => {
+                  onOpenChange(false);
+                  onOpenBotChat(botId);
+                }
+              : undefined
+          }
+        />
+      </Suspense>
+    );
+  };
+
+  const showNavPane = !narrow || !phoneInDetail;
+  const showDetailPane = !narrow || phoneInDetail;
+
+  return (
+    <>
+      <Dialog
+        open={open}
+        onOpenChange={onOpenChange}
+        maxWidth="xl"
+        fullscreen={narrow}
+        data-testid="precision-bot-settings-drawer"
+        aria-label={isZh ? `${agent.name} 智能体设置` : `${agent.name} settings`}
+        className={cn(
+          "flex flex-col overflow-hidden p-0",
+          !narrow && "h-[min(86dvh,740px)] max-w-[min(1040px,95vw)]",
+        )}
+      >
+        {/* Unified Top Header */}
+        <div className="flex shrink-0 items-center justify-between gap-3 border-b border-border-outline bg-surface px-4 py-3 pr-11">
+          <div className="flex min-w-0 items-center gap-2.5">
+            {narrow && phoneInDetail ? (
+              <Button
+                variant="ghost"
+                size="xs"
+                data-testid="agent-settings-back-btn"
+                onClick={() => setPhoneInDetail(false)}
+                className="shrink-0 gap-1 px-1.5"
+              >
+                <ArrowLeft size={14} />
+                <span>{isZh ? "设置" : "Settings"}</span>
+              </Button>
+            ) : (
+              <AgentAvatarBadge agent={agent} size="sm" />
+            )}
+            <div className="flex min-w-0 flex-col">
+              <div className="flex items-center gap-1.5">
+                <span className="truncate text-row font-semibold text-foreground">
+                  {narrow && phoneInDetail
+                    ? sectionMeta[section].label
+                    : isZh
+                      ? `${agent.name} · 智能体设置`
+                      : `${agent.name} · Settings`}
+                </span>
+                {!narrow ? (
+                  <Badge variant={statusBadge.variant} size="sm" className="gap-1">
+                    <StatusDot tone={statusBadge.tone} size="xs" />
+                    <span>{statusBadge.label}</span>
+                  </Badge>
+                ) : null}
+              </div>
+              {!narrow && agent.handle ? (
+                <span className="truncate font-mono text-xs text-foreground-muted">
+                  @{agent.handle}
+                  {agent.role ? ` · ${agent.role}` : ""}
+                </span>
               ) : null}
             </div>
-          </SheetPanel>
-        </SheetPopup>
-      </Sheet>
+          </div>
+          <div className="flex shrink-0 items-center gap-1.5">
+            {section !== "debug" ? (
+              <Button
+                variant="outline"
+                size="xs"
+                data-testid="agent-settings-quick-debug"
+                onClick={() => selectSection("debug")}
+                className="gap-1"
+              >
+                <FlaskConical size={12} />
+                <span>{isZh ? "调试" : "Debug"}</span>
+              </Button>
+            ) : null}
+          </div>
+        </div>
+
+        {/* 2-Column Responsive Settings Workspace (List -> Detail on phone) */}
+        <div className="flex min-h-0 flex-1 bg-background-secondary">
+          {showNavPane ? (
+            <nav
+              aria-label={isZh ? "智能体设置导航" : "Agent settings navigation"}
+              data-testid="agent-settings-nav"
+              className={cn(
+                "flex min-h-0 shrink-0 flex-col gap-4 overflow-y-auto p-3",
+                narrow ? "w-full" : "w-52 border-r border-border-outline",
+              )}
+            >
+              {/* On phone, show quick identity & Edit Profile card at top of menu (iOS Settings pattern) */}
+              {narrow && onEditProfile ? (
+                <div className="flex items-center justify-between gap-2.5 rounded-xl border border-border-outline bg-surface p-3">
+                  <div className="flex min-w-0 items-center gap-2.5">
+                    <AgentAvatarBadge agent={agent} size="sm" />
+                    <div className="min-w-0">
+                      <div className="truncate text-row font-semibold text-foreground">
+                        {agent.name}
+                      </div>
+                      <div className="truncate text-xs text-foreground-muted">
+                        {agent.handle ? `@${agent.handle}` : formatEngineLabel(agent.engine)}
+                      </div>
+                    </div>
+                  </div>
+                  <Button
+                    variant="outline"
+                    size="xs"
+                    data-testid="bot-drawer-edit-profile"
+                    onClick={() => {
+                      onOpenChange(false);
+                      onEditProfile();
+                    }}
+                  >
+                    {isZh ? "编辑资料" : "Edit profile"}
+                  </Button>
+                </div>
+              ) : null}
+
+              {AGENT_SETTINGS_NAV_GROUPS.map((group) => (
+                <div key={group.id} className="flex flex-col gap-0.5">
+                  <div className="px-2.5 pb-1 text-tiny font-medium text-foreground-muted">
+                    {isZh ? group.labelZh : group.labelEn}
+                  </div>
+                  {group.sections.map((key) => {
+                    const meta = sectionMeta[key];
+                    const active = !narrow && section === key;
+                    return (
+                      <NavRow
+                        key={key}
+                        active={active}
+                        leading={meta.icon}
+                        trailing={
+                          <span className="flex items-center gap-1.5">
+                            {meta.count ? (
+                              <Badge variant="secondary" size="sm">
+                                {meta.count}
+                              </Badge>
+                            ) : null}
+                            {narrow ? (
+                              <ChevronRight className="size-3.5 text-foreground-muted" />
+                            ) : null}
+                          </span>
+                        }
+                        onClick={() => selectSection(key)}
+                        data-testid={`agent-settings-nav-${key}`}
+                      >
+                        <span className="min-w-0 flex-1 truncate">{meta.label}</span>
+                      </NavRow>
+                    );
+                  })}
+                </div>
+              ))}
+            </nav>
+          ) : null}
+
+          {showDetailPane ? (
+            <div
+              data-testid={`agent-settings-section-${section}`}
+              className="min-h-0 min-w-0 flex-1 overflow-y-auto"
+            >
+              <div
+                className={cn(
+                  "mx-auto flex w-full flex-col gap-4 p-4",
+                  section === "debug" ? "max-w-none" : "max-w-[700px]",
+                )}
+              >
+                {renderSectionContent()}
+              </div>
+            </div>
+          ) : null}
+        </div>
+      </Dialog>
 
       {/* Add / Edit Routine Dialog */}
       <Dialog

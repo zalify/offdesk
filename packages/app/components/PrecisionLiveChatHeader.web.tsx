@@ -2,6 +2,7 @@ import { useState } from "react";
 import {
   Columns2,
   CopyPlus,
+  FlaskConical,
   GitFork,
   Globe,
   MessageSquare,
@@ -89,8 +90,10 @@ export interface PrecisionLiveChatHeaderProps {
   browserCount?: number;
   /** Opens the floating live Agent Browser window. */
   onOpenBrowser?: () => void;
-  /** Opens or toggles the right-side Bot quick-settings drawer (shown when an active Bot is focused). */
+  /** Opens or toggles the unified Agent Settings studio (shown when an active Bot is focused). */
   onToggleBotSettings?: () => void;
+  /** Opens the unified Agent Settings studio directly on the Debug & Eval sandbox for this Bot. */
+  onOpenBotDebug?: () => void;
   /** In-place restart for the active Bot (preserves context by default). */
   onRestartBot?: (
     agent: PrecisionAgentMember,
@@ -419,6 +422,7 @@ export function PrecisionLiveChatHeader({
   browserCount = 0,
   onOpenBrowser,
   onToggleBotSettings,
+  onOpenBotDebug,
   onRestartBot,
   onOpenSideBySide,
   onDeleteThread,
@@ -451,6 +455,7 @@ export function PrecisionLiveChatHeader({
       (onOpenBrowser && browserCount > 0) ||
       onOpenSideBySide ||
       (activeAgent && onToggleBotSettings) ||
+      (activeAgent && onOpenBotDebug) ||
       (activeAgent && onRestartBot),
   );
 
@@ -607,6 +612,15 @@ export function PrecisionLiveChatHeader({
                     >
                       <Settings size={14} />
                       <span>{isZh ? "智能体设置" : "Agent settings"}</span>
+                    </MenuItem>
+                  ) : null}
+                  {activeAgent && onOpenBotDebug ? (
+                    <MenuItem
+                      data-testid="precision-header-agent-debug-item"
+                      onClick={onOpenBotDebug}
+                    >
+                      <FlaskConical size={14} />
+                      <span>{isZh ? "调试智能体" : "Debug agent"}</span>
                     </MenuItem>
                   ) : null}
                   {activeAgent && onRestartBot ? (
