@@ -918,7 +918,7 @@ export function PrecisionTeamOpsDashboard({
                   <Spinner className="size-4" />
                   <span>{isZh ? "加载业务员用量…" : "Loading usage…"}</span>
                 </div>
-              ) : !overview || overview.members.length === 0 ? (
+              ) : !overview?.members?.length ? (
                 <div className="py-6 text-center text-xs text-foreground-muted">
                   {isZh
                     ? "该空间下暂无 Embed 业务员会话记录。"
@@ -1172,7 +1172,7 @@ export function PrecisionTeamOpsDashboard({
                     isZh ? "读取白名单失败" : "Failed to load whitelist",
                   )}
                 />
-              ) : !whitelist || whitelist.bots.length === 0 ? (
+              ) : !whitelist?.bots?.length ? (
                 <div className="py-4 text-xs text-foreground-muted">
                   {isZh
                     ? "当前空间暂无可配置的协查目标 Bot。"

@@ -72,11 +72,7 @@ import {
   summarizeAttentionTargets,
 } from "@/lib/pinnedUnreadFocus";
 import { PrecisionCommandPalette } from "./PrecisionCommandPalette.web";
-import {
-  PrecisionPixelOffice,
-  collectAgentThreads,
-  resolveAgentPrimaryThread,
-} from "./PrecisionPixelOffice.web";
+import { collectAgentThreads, resolveAgentPrimaryThread } from "@/lib/agentThreads";
 import { AppTitleBar } from "./AppTitleBar.web";
 import { PrecisionAccountMenu } from "./PrecisionAccountMenu.web";
 import {
@@ -93,7 +89,7 @@ import {
   type PrecisionMessageColumnProps,
 } from "./PrecisionMessageColumn.web";
 import type { ImInboxRow } from "@/lib/imInboxModel";
-import { PrecisionAgentRoster } from "./PrecisionAgentRoster.web";
+import { PrecisionAgentOpsPane, PrecisionAgentPage } from "./PrecisionAgentPage.web";
 import {
   CreateBotGroupDialog,
   PrecisionBotGroupChat,
@@ -107,6 +103,7 @@ import {
   AppPane,
   AppPaneResizer,
   AppPanes,
+  DetailMessage,
   DetailPane,
   DetailTabs,
   AppSheet,
@@ -879,6 +876,8 @@ export function PrecisionDesktopShell({
   const [agentViewMode, setAgentViewMode] = useState<
     "office" | "workspace" | "thread" | "group"
   >("office");
+  // In the office view: the page of the agent picked in the list, or the Ops dashboard
+  const [agentPane, setAgentPane] = useState<string>("");
   const [internalBotGroupId, setInternalBotGroupId] = useState<string | null>(
     null,
   );
@@ -1642,6 +1641,14 @@ export function PrecisionDesktopShell({
   };
 
   // ── The list beside the chat ──────────────────────────────────────────────
+  const pageAgent = agents.find((agent) => agent.id === agentPane) ?? null;
+  /** An agent's page, or the Ops dashboard, in place of a conversation. */
+  const openAgentPane = (pane: string) => {
+    setNewChatOpen(false);
+    if (pane !== "ops") setSelectedAgentId(pane);
+    setAgentPane(pane);
+    handleSelectNav("bots");
+  };
   const startAgentThread = onStartAgentThread
     ? async (agent: PrecisionAgentMember) => {
         setSelectedAgentId(agent.id);
@@ -1824,11 +1831,19 @@ export function PrecisionDesktopShell({
           agents: scopedAgents,
           archivedAgents,
           threadLiveActivityById,
-          selectedAgentId: activeNav === "bots" ? null : selectedAgentId,
+          selectedAgentId:
+            activeNav === "bots" && agentViewMode === "office"
+              ? agentPane === "ops"
+                ? null
+                : agentPane
+              : selectedAgentId,
           groupOrder: activeSpace?.botGroupOrder,
-          onSelectAgent: handleFeishuSelectAgent,
+          onSelectAgent: (agent) => openAgentPane(agent.id),
           onNewAgent,
-          manage: { active: activeNav === "bots", onOpen: () => handleSelectNav("bots") },
+          ops: {
+            active: activeNav === "bots" && agentViewMode === "office" && agentPane === "ops",
+            onOpen: () => openAgentPane("ops"),
+          },
           onStartAgentThread: startAgentThread,
           onOpenAgentProfile: handleOpenAgentProfile,
           onSetAgentGroup,
@@ -1978,68 +1993,41 @@ export function PrecisionDesktopShell({
                 setAgentViewMode("thread");
               }}
             />
-          ) : activeNav === "bots" &&
-          agentViewMode === "office" &&
-          scopedAgents.length > 0 &&
-          renderAgentWorkspace ? (
-            <PrecisionAgentRoster
-              agents={scopedAgents}
-              threads={sortedThreads}
-              onNewAgent={onNewAgent}
-              onOpenAgent={(agent) => {
-                setSelectedAgentId(agent.id);
-                setAgentWorkspaceInitialTab("sessions");
-                setAgentViewMode("workspace");
-              }}
-            />
           ) : activeNav === "bots" && (agentViewMode === "office" || !workspaceAgent) ? (
-            <PrecisionPixelOffice
-              agents={agents}
-              hubLoading={hubLoading}
-              spaces={spaces}
-              unifiedSpaces={unifiedSpaces}
-              orgName={orgName}
-              onRenameOrg={onRenameOrg}
-              threads={sortedThreads}
-              selectedSpaceId={activeOfficeSpaceId}
-              onSelectSpace={handleSelectOfficeSpace}
-              onCreateSpace={onCreateSpace}
-              onMoveAgentToSpace={onMoveAgentToSpace}
-              cloudSignedIn={cloudSignedIn}
-              onPromoteSpaceToCloud={onPromoteSpaceToCloud}
-              cloudTeamMembers={cloudTeamMembers}
-              selectedAgentId={selectedAgentId}
-              workspaceInitialTab={agentWorkspaceInitialTab}
-              renderAgentWorkspace={renderAgentWorkspace}
-              onOpenThread={handleSelectThread}
-              onEnterThreadMode={() => setAgentViewMode("thread")}
-              onSelectAgent={(agent) => {
-                setSelectedAgentId(agent.id);
-                if (!renderAgentWorkspace) {
-                  onSelectAgent?.(agent);
-                }
-              }}
-              onOpenAgentWorkspace={(agent) => {
-                setSelectedAgentId(agent.id);
-                setAgentWorkspaceInitialTab("sessions");
-                setAgentViewMode(renderAgentWorkspace ? "workspace" : "thread");
-              }}
-              onOpenAgentChat={(agent) => {
-                setSelectedAgentId(agent.id);
-                const matched = sortedThreads.find(
-                  (t) =>
-                    t.id === agent.terminalId ||
-                    agent.sessionIds?.includes(t.id),
-                );
-                if (matched) {
-                  handleSelectThread(matched);
-                } else {
-                  handleSelectAgentClick(agent);
-                }
-              }}
-              onNewAgent={onNewAgent}
-              onNewTask={onNewTask}
-            />
+            <AppPane
+              className="min-w-0 flex-1"
+              aria-label={isZh ? "智能体" : "Agent"}
+              data-testid="precision-agent-pane"
+            >
+              <DetailPane density="dense">
+                {agentPane === "ops" ? (
+                  <PrecisionAgentOpsPane
+                    spaceId={activeSpace ? (activeSpace.localSpaceId ?? activeSpace.id) : null}
+                    spaceName={activeSpace?.name ?? orgName?.trim() ?? (isZh ? "全部空间" : "All spaces")}
+                    agents={scopedAgents}
+                    onOpenChat={handleFeishuSelectAgent}
+                  />
+                ) : pageAgent ? (
+                  <PrecisionAgentPage
+                    key={pageAgent.id}
+                    agent={pageAgent}
+                    threads={sortedThreads}
+                    threadLiveActivityById={threadLiveActivityById}
+                    spaces={unifiedSpaces}
+                    onMoveToSpace={onMoveAgentToSpace}
+                    onOpenChat={handleFeishuSelectAgent}
+                    onOpenThread={(record) => handleFeishuSelectAgentThread(pageAgent, record)}
+                    onStartThread={startAgentThread}
+                    onOpenProfile={handleOpenAgentProfile}
+                    onNewTask={onNewTask}
+                  />
+                ) : (
+                  <DetailMessage testId="detail-placeholder">
+                    {isZh ? "选一个智能体，在这里看它在做什么" : "Pick an agent to see what it is doing"}
+                  </DetailMessage>
+                )}
+              </DetailPane>
+            </AppPane>
           ) : ((activeNav === "bots" &&
               workspaceAgent &&
               renderAgentWorkspace &&

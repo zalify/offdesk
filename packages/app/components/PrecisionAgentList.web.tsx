@@ -8,7 +8,7 @@ import {
   FolderMinus,
   FolderPlus,
   RotateCcw,
-  Settings2,
+  Activity,
   SlidersHorizontal,
   Sparkles,
   Archive,
@@ -71,8 +71,8 @@ export interface PrecisionAgentListProps extends AgentRowHandlers {
   query?: string;
   onSelectAgent: (agent: PrecisionAgentMember) => void;
   onNewAgent?: () => void;
-  /** 管理智能体, a page of its own on the desktop. */
-  manage?: { active: boolean; onOpen: () => void };
+  /** 运营看板, shown where an agent's page is. */
+  ops?: { active: boolean; onOpen: () => void };
   defaultCollapsedMap?: ImInboxCollapsedMap;
 }
 
@@ -137,7 +137,7 @@ export function PrecisionAgentList({
   query = "",
   onSelectAgent,
   onNewAgent,
-  manage,
+  ops,
   defaultCollapsedMap,
   onStartAgentThread,
   onOpenAgentProfile,
@@ -331,20 +331,19 @@ export function PrecisionAgentList({
             ))}
           </ListSection>
         ) : null}
-      </ListBody>
-      {manage ? (
-        <div className="shrink-0 border-t border-border py-1.5">
-          <ListLinks label={isZh ? "管理" : "Manage"}>
+        {/* In the list, after the agents: on a phone the tab bar lies over the column's foot */}
+        {ops ? (
+          <ListLinks label={isZh ? "更多" : "More"}>
             <ListLink
-              testId="precision-nav-bots"
-              icon={<Settings2 />}
-              title={isZh ? "管理智能体" : "Manage agents"}
-              active={manage.active}
-              onOpen={manage.onOpen}
+              testId="agents-ops"
+              icon={<Activity />}
+              title={isZh ? "运营看板" : "Ops"}
+              active={ops.active}
+              onOpen={ops.onOpen}
             />
           </ListLinks>
-        </div>
-      ) : null}
+        ) : null}
+      </ListBody>
 
       <ActionsMenu
         testId="agent-actions"
