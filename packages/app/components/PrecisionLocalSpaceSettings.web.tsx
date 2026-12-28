@@ -82,10 +82,10 @@ export function PrecisionLocalSpaceSettings({
       setRulesSavedNotice(
         isZh
           ? bumped > 0
-            ? `已保存「${space.name}」团队规矩，已自动同步至本 Space 内 ${bumped} 个 Bot。`
+            ? `已保存「${space.name}」团队规矩，已自动同步至本项目内 ${bumped} 个 Bot。`
             : `已保存「${space.name}」团队规矩。`
           : bumped > 0
-            ? `Saved rules for "${space.name}" and bumped ${bumped} Bot(s) in this Space.`
+            ? `Saved rules for "${space.name}" and bumped ${bumped} Bot(s) in this project.`
             : `Saved rules for "${space.name}".`,
       );
     } catch (err) {
@@ -115,8 +115,8 @@ export function PrecisionLocalSpaceSettings({
         icon={<HardDrive className="size-4 text-muted-foreground" />}
         description={
           isZh
-            ? "这个 Space 只在这台电脑上，邀请成员后会同步到 Offdesk Cloud。"
-            : "This Space is only on this computer. Inviting someone syncs it to Offdesk Cloud."
+            ? "这个项目只在这台电脑上，邀请成员后会同步到 Offdesk Cloud。"
+            : "This project is only on this computer. Inviting someone syncs it to Offdesk Cloud."
         }
         actions={
           <Button
@@ -141,14 +141,14 @@ export function PrecisionLocalSpaceSettings({
             value={name}
             maxLength={64}
             onChange={(e) => setName(e.target.value)}
-            aria-label={isZh ? "Space 名称" : "Space name"}
+            aria-label={isZh ? "项目名称" : "Project name"}
             data-testid="precision-local-space-name"
           />
         </form>
       </SectionCard>
 
       <SectionCard
-        title={isZh ? "Space 团队规矩" : "Space Team Rules"}
+        title={isZh ? "项目团队规矩" : "Project Team Rules"}
         icon={<BookOpen className="size-4 text-muted-foreground" />}
         action={
           <Badge variant="brand" size="sm">
@@ -157,8 +157,8 @@ export function PrecisionLocalSpaceSettings({
         }
         description={
           isZh
-            ? "仅注入到本 Space 下的所有 Bot（与其他 Space 完全隔离）。保存后自动递增本 Space 内 Bot 的 dossier_version 并热生效。"
-            : "Injected only into Bots belonging to this Space (isolated from other Spaces). Saving automatically bumps dossier_version for Bots in this Space."
+            ? "仅注入到本项目下的所有 Bot（与其他项目完全隔离）。保存后自动递增本项目内 Bot 的 dossier_version 并热生效。"
+            : "Injected only into Bots belonging to this project (isolated from other projects). Saving automatically bumps dossier_version for Bots in this project."
         }
         data-testid="precision-local-space-team-rules"
         footer={
@@ -194,7 +194,7 @@ export function PrecisionLocalSpaceSettings({
           {rulesLoading ? (
             <div className="flex items-center gap-2 py-2 text-xs text-muted-foreground">
               <Loader2 className="size-3.5 animate-spin" />
-              <span>{isZh ? "正在读取团队规矩…" : "Loading Space rules…"}</span>
+              <span>{isZh ? "正在读取团队规矩…" : "Loading project rules…"}</span>
             </div>
           ) : (
             <>
@@ -210,7 +210,7 @@ export function PrecisionLocalSpaceSettings({
                     ? "例如：报价统一按 EXW 美元计价；发给客户的术语不得包含内部底价或成本结构…"
                     : "e.g. Quote all SKUs in EXW USD; never expose internal cost sheets to customers…"
                 }
-                aria-label={isZh ? "Space 团队规矩" : "Space team rules"}
+                aria-label={isZh ? "项目团队规矩" : "Project team rules"}
                 data-testid="precision-local-space-rules-textarea"
               />
             </>
@@ -219,14 +219,14 @@ export function PrecisionLocalSpaceSettings({
       </SectionCard>
 
       <SectionCard
-        title={isZh ? "删除 Space" : "Delete Space"}
+        title={isZh ? "删除项目" : "Delete project"}
         icon={<Trash2 className="size-4 text-muted-foreground" />}
       >
         <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2">
           <span className="min-w-0 flex-[1_1_12rem] text-xs leading-relaxed text-muted-foreground">
             {isZh
-              ? "对话、Bot、产出和待办不会删除，会移出这个 Space。"
-              : "Conversations, Bots, outputs and to-dos are kept and moved out of this Space."}
+              ? "对话、Bot、产出和待办不会删除，会移出这个项目。"
+              : "Conversations, Bots, outputs and to-dos are kept and moved out of this project."}
           </span>
           <Button
             variant="destructive-outline"
@@ -235,7 +235,7 @@ export function PrecisionLocalSpaceSettings({
             onClick={() => setConfirmingDelete(true)}
             data-testid="precision-local-space-delete"
           >
-            {isZh ? "删除 Space" : "Delete Space"}
+            {isZh ? "删除项目" : "Delete project"}
           </Button>
         </div>
       </SectionCard>
@@ -244,7 +244,7 @@ export function PrecisionLocalSpaceSettings({
         title={isZh ? `删除「${space.name}」？` : `Delete “${space.name}”?`}
         description={
           isZh
-            ? "Space 删除后无法恢复。里面的对话、Bot、产出和待办会保留，移出这个 Space。"
+            ? "项目删除后无法恢复。里面的对话、Bot、产出和待办会保留，移出这个项目。"
             : "This can't be undone. Its conversations, Bots, outputs and to-dos are kept and moved out."
         }
         action={isZh ? "删除" : "Delete"}
@@ -286,7 +286,7 @@ export function PrecisionLocalSpaceMembers({
         icon={<UserPlus className="size-4 text-muted-foreground" />}
         description={
           isZh
-            ? `「${space.name}」现在只在这台电脑上。邀请第一位成员时会在 Offdesk Cloud 建同名 Space，之后成员和权限都在这里管理。`
+            ? `「${space.name}」现在只在这台电脑上。邀请第一位成员时会在 Offdesk Cloud 建同名项目，之后成员和权限都在这里管理。`
             : `${space.name} is only on this computer. Inviting the first person creates it on Offdesk Cloud; manage members here afterwards.`
         }
       >

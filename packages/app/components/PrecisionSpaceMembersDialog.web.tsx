@@ -247,7 +247,7 @@ export function PrecisionSpaceMembersDialog({
         <DialogDescription>
           {isZh
             ? "受邀的人只能看到这个项目的 AI 员工、对话、产出和任务；他们发的消息会标上名字。"
-            : "Invited members only see Agents, chats, Artifacts, and Tasks inside this Space. Messages automatically show who sent them."}
+            : "Invited members only see Agents, chats, Artifacts, and Tasks inside this project. Messages automatically show who sent them."}
         </DialogDescription>
       </DialogHeader>
 
@@ -337,7 +337,7 @@ export function PrecisionSpaceMembersDialog({
                     <div className="flex flex-col items-center gap-1.5 py-2">
                       <img
                         src={qrDataUrl}
-                        alt={isZh ? "项目邀请二维码" : "Space invite QR code"}
+                        alt={isZh ? "项目邀请二维码" : "Project invite QR code"}
                         className="size-44 rounded-lg border border-border-outline bg-white p-1.5"
                       />
                       <span className="text-[11px] text-foreground-muted">
@@ -472,17 +472,17 @@ export function PrecisionSpaceMembersDialog({
                                   title: isSelf
                                     ? isZh
                                       ? "退出这个项目？"
-                                      : "Leave this Space?"
+                                      : "Leave this project?"
                                     : isZh
                                       ? `移除「${member.display_name}」？`
                                       : `Remove “${member.display_name}”?`,
                                   description: isSelf
                                     ? isZh
                                       ? "之后看不到这个项目的内容，重新加入需要新的邀请。"
-                                      : "You lose access to this Space, and need a new invite to come back."
+                                      : "You lose access to this project, and need a new invite to come back."
                                     : isZh
                                       ? "对方会失去这个项目的访问权限，重新加入需要新的邀请。"
-                                      : "They lose access to this Space, and need a new invite to come back.",
+                                      : "They lose access to this project, and need a new invite to come back.",
                                   action: isSelf ? (isZh ? "退出" : "Leave") : isZh ? "移除" : "Remove",
                                   onDelete: () => handleRemoveMember(member.user_id),
                                 })

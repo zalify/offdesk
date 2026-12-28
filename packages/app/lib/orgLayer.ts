@@ -70,13 +70,13 @@ export function spaceSwitcherCopy(orgLayer: boolean, isZh: boolean): SpaceSwitch
       orgHeading: isZh ? "组织（Org）" : "Organization (Org)",
       overviewCaption: isZh ? "Org · 总览" : "Org · Overview",
       overviewBadge: isZh ? "Org 总览" : "Overview",
-      spacesHeading: isZh ? "旗下空间（Spaces）" : "Spaces",
+      spacesHeading: isZh ? "旗下项目" : "Projects",
     };
   }
   return {
     orgHeading: null,
-    overviewCaption: isZh ? "全部 Space" : "All Spaces",
+    overviewCaption: isZh ? "全部项目" : "All projects",
     overviewBadge: isZh ? "全部" : "All",
-    spacesHeading: isZh ? "空间（Spaces）" : "Spaces",
+    spacesHeading: isZh ? "项目" : "Projects",
   };
 }

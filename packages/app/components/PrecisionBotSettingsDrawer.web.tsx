@@ -1135,7 +1135,7 @@ export function PrecisionBotSettingsDrawer({
             title={isZh ? "基本信息" : "Basic Info"}
             description={
               isZh
-                ? "管理智能体头像、名称、代号、职责与所属空间。"
+                ? "管理智能体头像、名称、代号、职责与所属项目。"
                 : "Manage avatar, display name, handle, role, and space membership."
             }
             action={
@@ -1384,7 +1384,7 @@ export function PrecisionBotSettingsDrawer({
             title={isZh ? "渠道与分享" : "Channels & Shares"}
             description={
               isZh
-                ? "管理该智能体的空间共享成员与外部接入渠道；修改人设/规则后对外在线实例下一轮自动热更新。"
+                ? "管理该智能体的项目共享成员与外部接入渠道；修改人设/规则后对外在线实例下一轮自动热更新。"
                 : "Manage shared access and external channels; active embed sessions hot-inject updated instructions on the next turn."
             }
           >

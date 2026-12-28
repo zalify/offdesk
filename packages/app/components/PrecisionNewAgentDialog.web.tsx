@@ -388,8 +388,8 @@ export function PrecisionNewAgentDialog({
             <Crown size={12} className="shrink-0 text-amber-500" />
             <span>
               {isZh
-                ? "设为默认空间管理者（Manager）"
-                : "Set as Space Manager"}
+                ? "设为默认项目管理者（Manager）"
+                : "Set as Project Manager"}
             </span>
           </label>
         </div>

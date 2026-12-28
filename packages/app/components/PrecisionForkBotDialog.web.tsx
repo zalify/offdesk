@@ -109,10 +109,10 @@ export function PrecisionForkBotDialog({
   const selectedSpaceLabel =
     selectedSpaceValue === DEFAULT_SPACE_SENTINEL
       ? isZh
-        ? "默认空间"
-        : "Default Space"
+        ? "默认项目"
+        : "Default project"
       : (spaces.find((s) => s.id === selectedSpaceValue)?.name ??
-        (isZh ? "默认空间" : "Default Space"));
+        (isZh ? "默认项目" : "Default project"));
 
   const handleSubmit = async () => {
     if (!target || saving) return;
@@ -288,7 +288,7 @@ export function PrecisionForkBotDialog({
               {spaces.length > 0 ? (
                 <div className="flex flex-col gap-1">
                   <span className="text-[11.5px] font-medium text-foreground-secondary">
-                    {isZh ? "所属空间" : "Space"}
+                    {isZh ? "所属项目" : "Project"}
                   </span>
                   <Select
                     value={selectedSpaceValue}
@@ -301,13 +301,13 @@ export function PrecisionForkBotDialog({
                   >
                     <SelectTrigger
                       size="sm"
-                      aria-label={isZh ? "所属空间" : "Space"}
+                      aria-label={isZh ? "所属项目" : "Project"}
                     >
                       <SelectValue>{selectedSpaceLabel}</SelectValue>
                     </SelectTrigger>
                     <SelectPopup>
                       <SelectItem value={DEFAULT_SPACE_SENTINEL}>
-                        {isZh ? "默认空间" : "Default Space"}
+                        {isZh ? "默认项目" : "Default project"}
                       </SelectItem>
                       {spaces.map((space) => (
                         <SelectItem key={space.id} value={space.id}>

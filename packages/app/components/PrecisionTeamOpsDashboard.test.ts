@@ -164,7 +164,7 @@ describe("PrecisionTeamOpsDashboard pure helpers", () => {
         { id: "2", actionType: "team_rule", targetRef: "sp", summary: "", createdAt: 1 },
         true,
       ),
-    ).toBe("Space 规矩");
+    ).toBe("项目规矩");
   });
 
   it("never allows denylisted bots (e.g. @bot-3211) into allowedBotIds", () => {
@@ -248,7 +248,7 @@ describe("PrecisionTeamOpsDashboard SSR rendering", () => {
     );
 
     expect(html).toContain('data-testid="team-ops-panel-rules"');
-    expect(html).toContain("当前 Space：示例业务组");
+    expect(html).toContain("当前项目：示例业务组");
     expect(html).toContain("所有报价均按 EXW 美元计价。");
   });
 

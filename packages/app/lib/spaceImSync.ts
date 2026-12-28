@@ -45,13 +45,13 @@ const REFUSALS_ZH: Record<string, string> = {
   "The organization has not connected Feishu yet": "还没有连接飞书应用。",
   "The bot is not in that group. Add it to the group in Feishu first.": "机器人不在这个群里，请先在飞书里把它拉进群。",
   "Only owners and admins can connect Feishu": "只有组织的创建者或管理员可以连接飞书。",
-  "Only owners and admins can connect a group": "只有 Space 的创建者或管理员可以选择群。",
-  "Choose a member of this task list": "请选择这个 Space 的成员。",
+  "Only owners and admins can connect a group": "只有项目的创建者或管理员可以选择群。",
+  "Choose a member of this task list": "请选择这个项目的成员。",
   "That person is not in the group": "这个人已经不在群里了。",
 };
 
 const REFUSALS_EN: Record<string, string> = {
-  "Choose a member of this task list": "Choose a member of this Space",
+  "Choose a member of this task list": "Choose a member of this project",
 };
 
 export function imErrorText(err: unknown, isZh: boolean): string {

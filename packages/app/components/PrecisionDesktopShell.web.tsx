@@ -2041,7 +2041,7 @@ export function PrecisionDesktopShell({
                 {agentPane === "ops" ? (
                   <PrecisionAgentOpsPane
                     spaceId={activeSpace ? (activeSpace.localSpaceId ?? activeSpace.id) : null}
-                    spaceName={activeSpace?.name ?? orgName?.trim() ?? (isZh ? "全部空间" : "All spaces")}
+                    spaceName={activeSpace?.name ?? orgName?.trim() ?? (isZh ? "全部项目" : "All projects")}
                     agents={scopedAgents}
                     initialTab={opsTabRequest?.tab}
                     requestedTab={opsTabRequest}

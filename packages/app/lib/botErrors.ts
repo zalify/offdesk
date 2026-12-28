@@ -160,12 +160,12 @@ const KNOWN_MESSAGES: Array<{ match: RegExp; info: BotErrorInfo }> = [
   },
   {
     match: /space not found/i,
-    info: { message: "找不到这个 Space，它可能已被删除。", retryable: false },
+    info: { message: "找不到这个项目，它可能已被删除。", retryable: false },
   },
   {
     match: /already has a manager/i,
     info: {
-      message: "目标空间已有 Manager，请先取消当前智能体的 Manager 身份后再移动空间。",
+      message: "目标项目已有 Manager，请先取消当前智能体的 Manager 身份后再移动项目。",
       retryable: false,
     },
   },
@@ -182,7 +182,7 @@ const KNOWN_MESSAGES: Array<{ match: RegExp; info: BotErrorInfo }> = [
   },
   {
     match: /cwd is required|default_cwd/i,
-    info: { message: "这个 Space 还没有默认目录，请先选择一个工作目录。", retryable: false },
+    info: { message: "这个项目还没有默认目录，请先选择一个工作目录。", retryable: false },
   },
   {
     match: /not running|machine.*(offline|not connected)|offline/i,

@@ -376,7 +376,7 @@ export function PrecisionAgentEditDialog({
 
   if (!agent) return null;
 
-  const unassignedLabel = isZh ? "未分组（默认空间）" : "Unassigned (Default)";
+  const unassignedLabel = isZh ? "未分组（默认项目）" : "Unassigned (Default)";
   const spaceItems: Record<string, string> = {
     [UNASSIGNED_SPACE_VAL]: unassignedLabel,
   };
@@ -545,7 +545,7 @@ export function PrecisionAgentEditDialog({
         <DialogTitle>{isZh ? "编辑智能体资料" : "Edit Agent"}</DialogTitle>
         <DialogDescription>
           {isZh
-            ? "修改姓名、头像样式、职责简介与所属空间。"
+            ? "修改姓名、头像样式、职责简介与所属项目。"
             : "Update name, avatar appearance, role summary, and space assignment."}
         </DialogDescription>
       </DialogHeader>
@@ -1309,7 +1309,7 @@ export function PrecisionAgentEditDialog({
         {onMoveAgentToSpace && spaces.length > 0 ? (
           <div className="flex flex-col gap-1.5">
             <span className="text-xs font-medium text-foreground-secondary">
-              {isZh ? "所属空间" : "Space"}
+              {isZh ? "所属项目" : "Project"}
             </span>
             <Select
               items={spaceItems}
@@ -1319,7 +1319,7 @@ export function PrecisionAgentEditDialog({
               }}
             >
               <SelectTrigger size="sm" data-testid="edit-agent-space-select">
-                <SelectValue placeholder={isZh ? "选择空间" : "Select space"}>
+                <SelectValue placeholder={isZh ? "选择项目" : "Select project"}>
                   {currentSpaceLabel}
                 </SelectValue>
               </SelectTrigger>
@@ -1413,17 +1413,17 @@ export function PrecisionAgentEditDialog({
             <span className="inline-flex items-center gap-1.5 font-medium text-foreground">
               <Crown size={12} className="text-amber-500" />
               <span>
-                {isZh ? "设为空间管理者（Manager）" : "Space Manager"}
+                {isZh ? "设为项目管理者（Manager）" : "Project Manager"}
               </span>
             </span>
             <span className="text-[11px] text-foreground-muted">
               {isManager && existingSpaceManager
                 ? isZh
-                  ? `保存后将接替「${existingSpaceManager.name}」成为该空间的唯一 Manager，拥有创建和调度下属智能体的权限。`
-                  : `Will replace "${existingSpaceManager.name}" as this Space's sole Manager, with permission to spawn and coordinate worker Bots.`
+                  ? `保存后将接替「${existingSpaceManager.name}」成为该项目的唯一 Manager，拥有创建和调度下属智能体的权限。`
+                  : `Will replace "${existingSpaceManager.name}" as this project's sole Manager, with permission to spawn and coordinate worker Bots.`
                 : isZh
-                  ? "每个空间最多一位 Manager，可创建并调度同空间下属智能体（offdesk bot spawn / handoff）。"
-                  : "One Manager per Space. Can spawn and coordinate worker Bots in the same Space."}
+                  ? "每个项目最多一位 Manager，可创建并调度同项目下属智能体（offdesk bot spawn / handoff）。"
+                  : "One Manager per project. Can spawn and coordinate worker Bots in the same project."}
             </span>
           </span>
         </label>

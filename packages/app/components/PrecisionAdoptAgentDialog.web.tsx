@@ -54,10 +54,10 @@ export function PrecisionAdoptAgentDialog({
   const selectedSpaceLabel =
     selectedSpaceValue === DEFAULT_SPACE_SENTINEL
       ? isZh
-        ? "默认空间"
-        : "Default Space"
+        ? "默认项目"
+        : "Default project"
       : (spaces.find((s) => s.id === selectedSpaceValue)?.name ??
-        (isZh ? "默认空间" : "Default Space"));
+        (isZh ? "默认项目" : "Default project"));
 
   return (
     <Dialog
@@ -136,12 +136,12 @@ export function PrecisionAdoptAgentDialog({
                   );
                 }}
               >
-                <SelectTrigger size="sm" aria-label={isZh ? "所属空间" : "Space"}>
+                <SelectTrigger size="sm" aria-label={isZh ? "所属项目" : "Project"}>
                   <SelectValue>{selectedSpaceLabel}</SelectValue>
                 </SelectTrigger>
                 <SelectPopup>
                   <SelectItem value={DEFAULT_SPACE_SENTINEL}>
-                    {isZh ? "默认空间" : "Default Space"}
+                    {isZh ? "默认项目" : "Default project"}
                   </SelectItem>
                   {spaces.map((space) => (
                     <SelectItem key={space.id} value={space.id}>
@@ -166,13 +166,13 @@ export function PrecisionAdoptAgentDialog({
                 <span className="inline-flex items-center gap-1.5 font-medium text-foreground">
                   <Crown size={12} className="text-amber-500" />
                   <span>
-                    {isZh ? "设为空间管理者（Manager）" : "Set as Space Manager"}
+                    {isZh ? "设为项目管理者（Manager）" : "Set as Project Manager"}
                   </span>
                 </span>
                 <span className="text-[11px] text-foreground-muted">
                   {isZh
-                    ? "每个空间最多一位 Manager（将替换原有 Manager），可创建并调度同空间下属智能体。"
-                    : "One Manager per Space (replaces any existing Manager). Can spawn and coordinate worker Bots."}
+                    ? "每个项目最多一位 Manager（将替换原有 Manager），可创建并调度同项目下属智能体。"
+                    : "One Manager per project (replaces any existing Manager). Can spawn and coordinate worker Bots."}
                 </span>
               </span>
             </label>

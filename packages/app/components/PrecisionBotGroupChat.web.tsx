@@ -329,8 +329,8 @@ export function CreateBotGroupDialog({
           {agents.length === 0 ? (
             <p className="rounded-lg border border-border-outline bg-background-secondary/50 px-3 py-2.5 text-xs text-foreground-muted">
               {isZh
-                ? "当前空间暂无可用智能体，请先新建或升格智能体。"
-                : "No Bots available in this Space yet."}
+                ? "当前项目暂无可用智能体，请先新建或升格智能体。"
+                : "No Bots available in this project yet."}
             </p>
           ) : (
             <div className="flex max-h-48 flex-col gap-1.5 overflow-y-auto pr-0.5">

@@ -789,7 +789,7 @@ export function PrecisionAgentWorkspace({
           {agent.isManager && !compact ? (
             <UnstyledAction
               onClick={() => setEditOpen(true)}
-              title={isZh ? "空间管理者（点击编辑）" : "Space Manager (click to edit)"}
+              title={isZh ? "项目管理者（点击编辑）" : "Project Manager (click to edit)"}
               className="shrink-0 rounded-full transition-opacity hover:opacity-80"
               data-testid="agent-workspace-manager-badge"
             >

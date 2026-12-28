@@ -1748,8 +1748,8 @@ export function PrecisionLiveBridge({
       if (!cfg?.token) {
         throw new Error(
           isZh
-            ? "请先在「设置 → Offdesk Cloud」中登录并连接云端，再升级为云端空间。"
-            : "Please sign in to Offdesk Cloud in Settings before syncing this Space.",
+            ? "请先在「设置 → Offdesk Cloud」中登录并连接云端，再升级为云端项目。"
+            : "Please sign in to Offdesk Cloud in Settings before syncing this project.",
         );
       }
       const client = new CloudClient({
@@ -4835,7 +4835,7 @@ export function PrecisionLiveBridge({
       }
       showNotice(
         isZh
-          ? `没能打开任务 ${task.ref}，可能已删除，或你不在它的空间里`
+          ? `没能打开任务 ${task.ref}，可能已删除，或你不在它的项目里`
           : `Couldn't open ${task.ref}. It may be deleted, or in a space you're not in`,
         { id: noticeId, tone: "error" },
       );

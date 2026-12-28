@@ -262,7 +262,7 @@ export function PrecisionAgentList({
                 ? "没有找到相关智能体"
                 : "No matching agents"
               : isZh
-                ? "这个空间还没有智能体"
+                ? "这个项目还没有智能体"
                 : "No agents in this space yet"}
           </ListEmpty>
         ) : null}

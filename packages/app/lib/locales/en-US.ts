@@ -64,7 +64,7 @@ export const enUS: LocaleMessages = {
   "settings.terminalAlwaysDark": "Always use dark terminal surface",
   "settings.terminalAlwaysDarkHint": "Keep high-contrast dark terminal surface in Light mode",
   "settings.sidebarHoverSwitch": "Switch on hover",
-  "settings.sidebarHoverSwitchHint": "Rest the pointer on a conversation, Agent, Space or pinned conversation to open or switch to it without clicking. Scrolling the wheel over a Space switches too",
+  "settings.sidebarHoverSwitchHint": "Rest the pointer on a conversation, Agent, project or pinned conversation to open or switch to it without clicking. Scrolling the wheel over a project switches too",
   "settings.accent.monochrome": "Monochrome",
   "settings.accent.indigo": "Indigo",
   "settings.accent.blue": "Blue",

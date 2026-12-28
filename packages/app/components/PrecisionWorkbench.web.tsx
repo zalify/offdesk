@@ -1405,10 +1405,10 @@ export function PrecisionWorkbench({
           onPromoteSpaceToCloud
             ? async (spaceId) => {
                 const space = unifiedSpaces.find((sp) => sp.localSpaceId === spaceId);
-                if (!space) throw new Error("Space not found");
+                if (!space) throw new Error("Project not found");
                 const team = (await onPromoteSpaceToCloud(space)) as { id?: unknown } | undefined;
                 if (typeof team?.id !== "string") {
-                  throw new Error("Offdesk Cloud did not create the Space");
+                  throw new Error("Offdesk Cloud did not create the project");
                 }
                 return { id: team.id };
               }
@@ -1742,8 +1742,8 @@ export function PrecisionWorkbench({
                       </Select>
                       <p className="m-0 text-[11px] leading-relaxed text-foreground-muted">
                         {isZh
-                          ? "轻量极速模式：结合你的文字描述、可选截图、Space 与近期任务标题（不扫描代码库），快速生成结构化标题、描述、标签、排期与重复规则。"
-                          : "Fast lightweight mode: uses your text notes, optional screenshots, Space, recent titles, and agent roster (without scanning the repo) for quick structured drafting."}
+                          ? "轻量极速模式：结合你的文字描述、可选截图、项目与近期任务标题（不扫描代码库），快速生成结构化标题、描述、标签、排期与重复规则。"
+                          : "Fast lightweight mode: uses your text notes, optional screenshots, project, recent titles, and agent roster (without scanning the repo) for quick structured drafting."}
                       </p>
                       {pmBotError ? (
                         <div className="text-xs text-rose-600 dark:text-rose-400">

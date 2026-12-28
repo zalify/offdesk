@@ -5019,11 +5019,11 @@ export function EmbedChatShell(): React.ReactElement {
         open={consultOpen}
         onOpenChange={setConsultOpen}
         maxWidth="md"
-        aria-label="同空间只读协查"
+        aria-label="同项目只读协查"
         data-testid="embed-consult-dialog"
       >
         <DialogHeader>
-          <DialogTitle>同空间只读协查</DialogTitle>
+          <DialogTitle>同项目只读协查</DialogTitle>
           <DialogDescription>
             针对客户「{customerLabel}」向已授权的内部 Bot 发起只读核查（严禁触发任何对外发送或写操作）。
           </DialogDescription>

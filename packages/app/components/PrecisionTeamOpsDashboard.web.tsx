@@ -185,7 +185,7 @@ export function formatGapActionBadge(
     return isZh ? "母体规则" : "Bot Rule";
   }
   if (action.actionType === "team_rule") {
-    return isZh ? "Space 规矩" : "Space Rule";
+    return isZh ? "项目规矩" : "Project Rule";
   }
   return action.targetRef || action.actionType;
 }
@@ -482,7 +482,7 @@ export function PrecisionTeamOpsDashboard({
       setActionBanner({
         tone: "success",
         title: isZh
-          ? `已${nextAllowed ? "允许" : "关闭"}对 @${bot.handle} 的同 Space 只读协查`
+          ? `已${nextAllowed ? "允许" : "关闭"}对 @${bot.handle} 的同项目只读协查`
           : `${nextAllowed ? "Enabled" : "Disabled"} read-only consult for @${bot.handle}`,
       });
     } catch (err) {
@@ -585,8 +585,8 @@ export function PrecisionTeamOpsDashboard({
         title:
           ruleTarget === "team_rule"
             ? isZh
-              ? `已反哺到「${spaceName}」Space 规矩${res.bumpedBots ? `（同步 ${res.bumpedBots} 个 Bot）` : ""}`
-              : `Added to "${spaceName}" Space rules${res.bumpedBots ? ` (${res.bumpedBots} bots bumped)` : ""}`
+              ? `已反哺到「${spaceName}」项目规矩${res.bumpedBots ? `（同步 ${res.bumpedBots} 个 Bot）` : ""}`
+              : `Added to "${spaceName}" project rules${res.bumpedBots ? ` (${res.bumpedBots} bots bumped)` : ""}`
             : isZh
               ? `已反哺为母体 Bot 生效规则（v${res.dossierVersion ?? "?"}）`
               : `Added active rule to Bot (dossier v${res.dossierVersion ?? "?"})`,
@@ -619,10 +619,10 @@ export function PrecisionTeamOpsDashboard({
         tone: "success",
         title: isZh
           ? spaceId
-            ? `已保存「${spaceName}」Space 规矩，已热同步至本 Space 内 ${bumped} 个 Bot`
+            ? `已保存「${spaceName}」项目规矩，已热同步至本项目内 ${bumped} 个 Bot`
             : `已保存全局默认团队规矩，已热同步至 ${bumped} 个 Bot`
           : spaceId
-            ? `Saved "${spaceName}" Space rules (${bumped} Bot(s) bumped)`
+            ? `Saved "${spaceName}" project rules (${bumped} Bot(s) bumped)`
             : `Saved global default team rules (${bumped} Bot(s) bumped)`,
       });
     } catch (err) {
@@ -682,10 +682,10 @@ export function PrecisionTeamOpsDashboard({
             </h2>
             <Badge variant={spaceId ? "brand" : "neutral"} size="sm">
               {spaceId
-                ? `${isZh ? "Space" : "Space"}: ${spaceName}`
+                ? `${isZh ? "项目" : "Project"}: ${spaceName}`
                 : isZh
-                  ? "全部空间 / 全局"
-                  : "All Spaces / Global"}
+                  ? "全部项目 / 全局"
+                  : "All projects / Global"}
             </Badge>
           </div>
         </div>
@@ -720,7 +720,7 @@ export function PrecisionTeamOpsDashboard({
                 },
                 {
                   id: "rules",
-                  label: isZh ? "Space 规矩" : "Team Rules",
+                  label: isZh ? "项目规矩" : "Team Rules",
                   icon: BookOpen,
                 },
                 {
@@ -799,7 +799,7 @@ export function PrecisionTeamOpsDashboard({
               <div className="text-xs text-foreground-muted">
                 {isZh
                   ? "免邀请业务员即可全局掌握一线 Embed 使用量、实时并发与只读协查授权。"
-                  : "Owner-only visibility into Embed usage, live concurrency, and same-Space read-only consult controls."}
+                  : "Owner-only visibility into Embed usage, live concurrency, and same-project read-only consult controls."}
               </div>
               <SegmentedControl size="sm" aria-label={isZh ? "统计周期" : "Date range"}>
                 {RANGE_OPTIONS.map((opt) => {
@@ -929,8 +929,8 @@ export function PrecisionTeamOpsDashboard({
               ) : !overview?.members?.length ? (
                 <div className="py-6 text-center text-xs text-foreground-muted">
                   {isZh
-                    ? "该空间下暂无 Embed 业务员会话记录。"
-                    : "No Embed salesperson activity recorded in this Space yet."}
+                    ? "该项目下暂无 Embed 业务员会话记录。"
+                    : "No Embed salesperson activity recorded in this project yet."}
                 </div>
               ) : (
                 <div className="overflow-x-auto">
@@ -1154,14 +1154,14 @@ export function PrecisionTeamOpsDashboard({
             <SectionCard
               title={
                 isZh
-                  ? "同 Space 只读协查白名单"
-                  : "Same-Space Read-Only Consult Whitelist"
+                  ? "同项目只读协查白名单"
+                  : "Same-Project Read-Only Consult Whitelist"
               }
               icon={<ShieldCheck className="size-4 text-muted-foreground" />}
               description={
                 isZh
-                  ? "仅允许 Embed 沙箱向同一 Space 内已勾选的 Bot 发起只读协查；含外发权限的 Bot（如 @bot-3211）受底层硬红线物理禁止。"
-                  : "Embed sandboxes may only issue read-only consults to enabled Bots in the same Space. Outbound auto-reply Bots (e.g. @bot-3211) are physically hard-blocked."
+                  ? "仅允许 Embed 沙箱向同一项目内已勾选的 Bot 发起只读协查；含外发权限的 Bot（如 @bot-3211）受底层硬红线物理禁止。"
+                  : "Embed sandboxes may only issue read-only consults to enabled Bots in the same project. Outbound auto-reply Bots (e.g. @bot-3211) are physically hard-blocked."
               }
               data-testid="team-ops-consult-whitelist"
             >
@@ -1183,8 +1183,8 @@ export function PrecisionTeamOpsDashboard({
               ) : !whitelist?.bots?.length ? (
                 <div className="py-4 text-xs text-foreground-muted">
                   {isZh
-                    ? "当前空间暂无可配置的协查目标 Bot。"
-                    : "No candidate Bots available in this Space."}
+                    ? "当前项目暂无可配置的协查目标 Bot。"
+                    : "No candidate Bots available in this project."}
                 </div>
               ) : (
                 <div className="flex flex-col gap-2">
@@ -1229,7 +1229,7 @@ export function PrecisionTeamOpsDashboard({
                               (isZh
                                 ? "物理红线：任何 Embed 沙箱均不可向该自动外发 Bot 发起协查。"
                                 : "Hard red-line: Embed sandboxes cannot consult outbound auto-reply bots.")
-                            : bot.role || (isZh ? "同 Space 协作 Bot" : "Same-Space Bot")}
+                            : bot.role || (isZh ? "同项目协作 Bot" : "Same-Project Bot")}
                         </div>
                       </div>
                       <Switch
@@ -1281,8 +1281,8 @@ export function PrecisionTeamOpsDashboard({
               }
               description={
                 isZh
-                  ? "自动汇总各业务员沙箱内 `gaps/knowledge-gaps.jsonl`，一键转为工作项或直接反哺到母体规则 / Space 规矩。"
-                  : "Aggregated from salesperson sandbox knowledge-gaps.jsonl files. Promote directly to Work Items or feed back into Bot/Space rules."
+                  ? "自动汇总各业务员沙箱内 `gaps/knowledge-gaps.jsonl`，一键转为工作项或直接反哺到母体规则 / 项目规矩。"
+                  : "Aggregated from salesperson sandbox knowledge-gaps.jsonl files. Promote directly to Work Items or feed back into Bot/project rules."
               }
             >
               {gapsQuery.isPending && !gapsData ? (
@@ -1666,8 +1666,8 @@ export function PrecisionTeamOpsDashboard({
               title={
                 spaceId
                   ? isZh
-                    ? `「${spaceName}」Space 团队规矩`
-                    : `"${spaceName}" Space Team Rules`
+                    ? `「${spaceName}」项目团队规矩`
+                    : `"${spaceName}" Project Team Rules`
                   : isZh
                     ? "全局默认团队规矩"
                     : "Global Default Team Rules"
@@ -1681,7 +1681,7 @@ export function PrecisionTeamOpsDashboard({
                 >
                   {spaceId
                     ? isZh
-                      ? `当前 Space：${spaceName}`
+                      ? `当前项目：${spaceName}`
                       : `Space: ${spaceName}`
                     : isZh
                       ? "全局默认"
@@ -1691,11 +1691,11 @@ export function PrecisionTeamOpsDashboard({
               description={
                 spaceId
                   ? isZh
-                    ? "本规矩严格隔离在当前 Space 内，仅注入到本 Space 下的所有 Bot（不会串到其他 Space）。保存后自动递增本 Space 内 Bot 的 dossier_version 并热生效。"
-                    : "Strictly isolated to this Space. Saving bumps dossier_version only for Bots in this Space without affecting sibling Spaces."
+                    ? "本规矩严格隔离在当前项目内，仅注入到本项目下的所有 Bot（不会串到其他项目）。保存后自动递增本项目内 Bot 的 dossier_version 并热生效。"
+                    : "Strictly isolated to this project. Saving bumps dossier_version only for Bots in this project without affecting sibling projects."
                   : isZh
-                    ? "全局默认规矩会作为底稿合并到所有 Space 的 Bot 中；如需按业务线隔离，请先在顶部切换到具体 Space。"
-                    : "Global default rules apply across all Spaces. Switch to a specific Space to isolate rules per team."
+                    ? "全局默认规矩会作为底稿合并到所有项目的 Bot 中；如需按业务线隔离，请先在顶部切换到具体项目。"
+                    : "Global default rules apply across all projects. Switch to a specific project to isolate rules per team."
               }
             >
               {teamRulesQuery.isPending && !teamRulesQuery.data ? (
@@ -1711,8 +1711,8 @@ export function PrecisionTeamOpsDashboard({
                     onChange={(e) => setTeamRulesDraft(e.target.value)}
                     placeholder={
                       isZh
-                        ? "输入本 Space 全体 Bot 必须共同遵守的业务口径、报价底线与风控规范…"
-                        : "Enter standing rules shared by every Bot in this Space…"
+                        ? "输入本项目全体 Bot 必须共同遵守的业务口径、报价底线与风控规范…"
+                        : "Enter standing rules shared by every Bot in this project…"
                     }
                     aria-label={isZh ? "团队规矩正文" : "Team rules text"}
                     data-testid="team-ops-rules-textarea"
@@ -1778,10 +1778,10 @@ export function PrecisionTeamOpsDashboard({
               description={
                 spaceId
                   ? isZh
-                    ? `汇聚「${spaceName}」Space 内 Bot 自省与用户标记的改进线索，支持按状态筛选、展开明细并快速标记解决或忽略。`
+                    ? `汇聚「${spaceName}」项目内 Bot 自省与用户标记的改进线索，支持按状态筛选、展开明细并快速标记解决或忽略。`
                     : `Self-reflection and user-flagged improvements scoped to "${spaceName}".`
                   : isZh
-                    ? "汇聚全部 Space 的 Bot 自省与用户标记改进线索，支持按状态筛选、展开明细并快速标记解决或忽略。"
+                    ? "汇聚全部项目的 Bot 自省与用户标记改进线索，支持按状态筛选、展开明细并快速标记解决或忽略。"
                     : "Cross-space bot self-reflection and user-flagged improvements."
               }
             >
@@ -1912,8 +1912,8 @@ export function PrecisionTeamOpsDashboard({
           </DialogTitle>
           <DialogDescription>
             {isZh
-              ? "将标准口径直接沉淀为母体 Bot 生效规则或当前 Space 团队规矩，保存后全员热生效。"
-              : "Turn this gap into an active Bot rule or Space team rule with automatic dossier bump."}
+              ? "将标准口径直接沉淀为母体 Bot 生效规则或当前项目团队规矩，保存后全员热生效。"
+              : "Turn this gap into an active Bot rule or project team rule with automatic dossier bump."}
           </DialogDescription>
         </DialogHeader>
         <DialogBody className="flex flex-col gap-3">
@@ -1940,10 +1940,10 @@ export function PrecisionTeamOpsDashboard({
               >
                 {isZh
                   ? spaceId
-                    ? `Space 规矩（${spaceName}）`
+                    ? `项目规矩（${spaceName}）`
                     : "全局团队规矩"
                   : spaceId
-                    ? `Space Rules (${spaceName})`
+                    ? `Project Rules (${spaceName})`
                     : "Global Team Rules"}
               </SegmentedControlItem>
             </SegmentedControl>

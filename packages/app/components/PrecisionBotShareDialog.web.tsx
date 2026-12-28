@@ -193,13 +193,13 @@ export function PrecisionBotShareDialog({ open, onOpenChange, agent, share, take
         {share ? null : notOnCloud ? (
           <p className="rounded-lg border border-border-outline bg-background-secondary/40 px-3 py-2.5 text-xs text-foreground-secondary">
             {isZh
-              ? "这个 Bot 所在的 Space 还没同步到 Cloud。先在 Space 设置里同步并邀请成员，才能共享。"
-              : "This Bot's Space isn't on Offdesk Cloud yet. Sync it and invite people first."}
+              ? "这个 Bot 所在的项目还没同步到 Cloud。先在项目设置里同步并邀请成员，才能共享。"
+              : "This Bot's project isn't on Offdesk Cloud yet. Sync it and invite people first."}
           </p>
         ) : (
           <div className="flex flex-col gap-1.5">
             <span className="text-xs font-medium text-foreground-secondary">
-              {isZh ? `${members.spaceName ?? "Space"} 里的成员` : `Member of ${members.spaceName ?? "the Space"}`}
+              {isZh ? `${members.spaceName ?? "项目"} 里的成员` : `Member of ${members.spaceName ?? "the project"}`}
             </span>
             <Select items={memberItems} value={memberId} onValueChange={(v) => setMemberId(v ?? "")}>
               <SelectTrigger size="sm" data-testid="bot-share-member-select">
@@ -217,7 +217,7 @@ export function PrecisionBotShareDialog({ open, onOpenChange, agent, share, take
             </Select>
             {!members.isLoading && choices.length === 0 ? (
               <span className="text-[11px] text-foreground-muted">
-                {isZh ? "没有可选的成员，先邀请 TA 加入这个 Space" : "No one to pick: invite them to the Space first"}
+                {isZh ? "没有可选的成员，先邀请 TA 加入这个项目" : "No one to pick: invite them to the project first"}
               </span>
             ) : null}
           </div>
@@ -395,8 +395,8 @@ export function PrecisionBotSharesSection({ agent }: { agent: PrecisionAgentMemb
       {shares.length === 0 ? (
         <p className="text-[12px] text-foreground-muted">
           {isZh
-            ? "让 Space 里的人用这个 Bot：TA 只要装 Offdesk，用你的订阅，在自己的文件夹里干活。"
-            : "Let someone in the Space use this Bot with just Offdesk, on your subscription, in a folder of their own."}
+            ? "让项目里的人用这个 Bot：TA 只要装 Offdesk，用你的订阅，在自己的文件夹里干活。"
+            : "Let someone in the project use this Bot with just Offdesk, on your subscription, in a folder of their own."}
         </p>
       ) : (
         <div className="flex flex-col divide-y divide-border-outline">

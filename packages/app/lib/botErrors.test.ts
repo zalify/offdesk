@@ -67,7 +67,7 @@ describe("describeBotError", () => {
         ),
         "保存失败",
       ).message,
-    ).toContain("目标空间已有 Manager");
+    ).toContain("目标项目已有 Manager");
   });
 
   test("extractBotErrorDetail and isRuntimeSwitchForceableError", () => {
