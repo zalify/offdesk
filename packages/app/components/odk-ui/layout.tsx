@@ -1465,6 +1465,86 @@ export function ListBody({
   );
 }
 
+/**
+ * Sticky top selection toolbar for list multi-select mode (count, select-all/clear, cancel).
+ */
+export function ListSelectionBar({
+  testId,
+  countLabel,
+  allSelected,
+  hasSelectable,
+  selectAllLabel,
+  clearLabel,
+  cancelLabel,
+  onToggleSelectAll,
+  onCancel,
+}: {
+  testId?: string;
+  countLabel: string;
+  allSelected: boolean;
+  hasSelectable: boolean;
+  selectAllLabel: string;
+  clearLabel: string;
+  cancelLabel: string;
+  onToggleSelectAll: () => void;
+  onCancel: () => void;
+}) {
+  return (
+    <div
+      data-slot="list-selection-bar"
+      data-testid={testId}
+      className="flex shrink-0 items-center justify-between gap-2 border-b border-border bg-card/95 px-3 py-1.5"
+    >
+      <span
+        data-testid={testId ? `${testId}-count` : undefined}
+        className="min-w-0 truncate text-xs font-medium tabular-nums text-foreground"
+      >
+        {countLabel}
+      </span>
+      <div className="flex shrink-0 items-center gap-1">
+        <Button
+          variant="ghost"
+          size="xs"
+          disabled={!hasSelectable}
+          data-testid={testId ? `${testId}-toggle-all` : undefined}
+          onClick={onToggleSelectAll}
+        >
+          {allSelected ? clearLabel : selectAllLabel}
+        </Button>
+        <Button
+          variant="ghost"
+          size="xs"
+          data-testid={testId ? `${testId}-cancel` : undefined}
+          onClick={onCancel}
+        >
+          {cancelLabel}
+        </Button>
+      </div>
+    </div>
+  );
+}
+
+/**
+ * Sticky footer bar for list multi-select mode holding the batch action button(s).
+ */
+export function ListSelectionFooter({
+  testId,
+  children,
+}: {
+  testId?: string;
+  children: React.ReactNode;
+}) {
+  return (
+    <div
+      data-slot="list-selection-footer"
+      data-testid={testId}
+      className="flex shrink-0 items-center gap-2 border-t border-border bg-card/95 px-3 py-2"
+    >
+      {children}
+    </div>
+  );
+}
+
 /** At the top of a `ListBody`: what the rows can't say themselves, and what to do about it. */
 export function ListNotice(props: React.ComponentProps<typeof NoticeBanner>) {
   return (
@@ -1512,23 +1592,23 @@ export function ListCount({
  * press or a right click, at the pointer.
  */
 export function useActionsPress(
-  onPress: () => void,
+  onPress: (event?: React.MouseEvent) => void,
   onOpenActions: ((at: { x: number; y: number }) => void) | undefined,
 ) {
   const touch = usePageFrame().density === "touch";
   const at = React.useRef({ x: 0, y: 0 });
   const bind = useLongPress<null>(() => onOpenActions?.(at.current));
-  if (!onOpenActions) return { onClick: onPress };
+  if (!onOpenActions) return { onClick: (e: React.MouseEvent) => onPress(e) };
   if (!touch) {
     return {
-      onClick: onPress,
+      onClick: (e: React.MouseEvent) => onPress(e),
       onContextMenu: (e: React.MouseEvent) => {
         e.preventDefault();
         onOpenActions({ x: e.clientX, y: e.clientY });
       },
     };
   }
-  const press = bind(null, onPress);
+  const press = bind(null, () => onPress());
   return {
     ...press,
     onPointerDown: (e: React.PointerEvent) => {
@@ -1839,6 +1919,7 @@ export function ListRow({
   ended = false,
   active = false,
   marked = false,
+  selection,
   onOpen,
   onOpenActions,
   onHover,
@@ -1887,8 +1968,10 @@ export function ListRow({
   active?: boolean;
   /** Stands out for a moment (it was scrolled to), or while its actions are open. */
   marked?: boolean;
+  /** Multi-select state when the list is in batch selection mode. */
+  selection?: "checked" | "unchecked" | "disabled";
   /** Without it the row only says something, next to its `action`. */
-  onOpen?: () => void;
+  onOpen?: (event?: React.MouseEvent) => void;
   /**
    * Shows what can be done with it, in an `ActionsMenu`: after a long press on touch; on the
    * desktop after a right click, or with the ⋯ the row gets under the pointer.
@@ -1902,21 +1985,28 @@ export function ListRow({
   const { locale } = useI18n();
   const touch = density === "touch";
   const framed = React.useContext(ListPanelContext);
-  const on = split && active;
-  const press = useActionsPress(onOpen ?? (() => {}), onOpenActions);
-  const Body = onOpen ? UnstyledAction : "div";
-  const more = Boolean(onOpenActions) && !touch;
+  const inSelection = selection !== undefined;
+  const isSelected = selection === "checked";
+  const isDisabledSelection = selection === "disabled";
+  const on = !inSelection && split && active;
+  const effectiveOnOpen = isDisabledSelection ? undefined : onOpen;
+  const effectiveOnOpenActions = inSelection ? undefined : onOpenActions;
+  const press = useActionsPress(effectiveOnOpen ?? (() => {}), effectiveOnOpenActions);
+  const Body = effectiveOnOpen ? UnstyledAction : "div";
+  const more = Boolean(effectiveOnOpenActions) && !touch;
   // What ⋯ takes the place of
   const underMore = more && "group-hover/listrow:invisible group-focus-within/listrow:invisible";
-  const hoverAction = Boolean(action && actionOnHover) && !touch;
+  const hoverAction = !inSelection && Boolean(action && actionOnHover) && !touch;
   return (
     <div
       role="listitem"
       data-slot="list-row"
       data-testid={testId}
       data-active={on ? "" : undefined}
-      onMouseEnter={onHover ? (e) => onHover(e.buttons) : undefined}
-      onMouseLeave={onHoverEnd}
+      data-selected={isSelected ? "true" : undefined}
+      aria-selected={inSelection ? isSelected : undefined}
+      onMouseEnter={!inSelection && onHover ? (e) => onHover(e.buttons) : undefined}
+      onMouseLeave={!inSelection ? onHoverEnd : undefined}
       className={cn(
         "group/listrow relative flex shrink-0 items-start transition-colors",
         framed
@@ -1932,16 +2022,21 @@ export function ListRow({
                   : "before:left-13",
             )
           : "mx-2 rounded-lg",
-        on ? "bg-accent" : onOpen && "hover:bg-accent/60 active:bg-accent",
-        marked && !on && "bg-accent",
-        onOpenActions && "select-none [-webkit-touch-callout:none]",
+        isSelected
+          ? "bg-brand/10 hover:bg-brand/14"
+          : on
+            ? "bg-accent"
+            : effectiveOnOpen && "hover:bg-accent/60 active:bg-accent",
+        marked && !on && !isSelected && "bg-accent",
+        isDisabledSelection && "opacity-45",
+        (effectiveOnOpenActions || inSelection) && "select-none [-webkit-touch-callout:none]",
       )}
     >
       {control ? (
         <span className={cn("flex shrink-0 pt-1", framed ? "pl-1.5" : "pl-0.5")}>{control}</span>
       ) : null}
       <Body
-        {...(onOpen ? press : {})}
+        {...(effectiveOnOpen ? press : {})}
         title={hint}
         aria-current={on ? "true" : undefined}
         className={cn(
@@ -1960,6 +2055,22 @@ export function ListRow({
                 : "px-2",
         )}
       >
+        {inSelection ? (
+          <span
+            aria-hidden="true"
+            data-testid={testId ? `${testId}-checkbox` : undefined}
+            className={cn(
+              "flex size-4 shrink-0 items-center justify-center rounded-sm border transition-colors",
+              isSelected
+                ? "border-brand bg-brand text-brand-foreground"
+                : isDisabledSelection
+                  ? "border-border bg-muted/40 text-transparent"
+                  : "border-border-strong bg-background text-transparent",
+            )}
+          >
+            {isSelected ? <Check className="size-3 stroke-[2.5]" /> : null}
+          </span>
+        ) : null}
         {control ? null : picture ? (
           picture
         ) : icon ? (

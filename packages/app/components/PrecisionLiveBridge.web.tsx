@@ -611,6 +611,7 @@ export function PrecisionLiveBridge({
     protectSessionRecord,
     renameThread,
     deleteThread,
+    deleteThreads,
     selectAgent,
     openAdoptThread,
     submitAdoptThread,
@@ -1836,6 +1837,26 @@ export function PrecisionLiveBridge({
       activeThreadId,
       clearThreadTranscript,
       deleteThread,
+      primaryMachine?.id,
+      unpinThread,
+    ],
+  );
+
+  const handleDeleteThreads = useCallback(
+    (recordsToDelete: readonly LocalAgentTaskRecord[]) => {
+      for (const record of recordsToDelete) {
+        unpinThread(record.id);
+      }
+      deleteThreads(recordsToDelete, {
+        activeThreadId,
+        fallbackMachineId: primaryMachine?.id,
+        clearThreadTranscript,
+      });
+    },
+    [
+      activeThreadId,
+      clearThreadTranscript,
+      deleteThreads,
       primaryMachine?.id,
       unpinThread,
     ],
@@ -5897,6 +5918,7 @@ export function PrecisionLiveBridge({
         activeThreadId={activeThreadId}
         onSelectThread={(record) => setActiveThreadId(record.id)}
         onDeleteThread={handleDeleteThread}
+        onDeleteThreads={handleDeleteThreads}
         onRenameThread={handleRenameThread}
         onNewChat={() => {
           setNewTaskOpen(false);

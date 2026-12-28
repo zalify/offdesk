@@ -176,6 +176,7 @@ export interface PrecisionMobileShellProps {
   onUnnestThread?: (record: LocalAgentTaskRecord) => void;
   onHandoffThread?: (record: LocalAgentTaskRecord) => void;
   onDeleteThread?: (record: LocalAgentTaskRecord) => void;
+  onDeleteThreads?: (records: readonly LocalAgentTaskRecord[]) => void;
   relay?: PrecisionRelayStatus;
   onRelayClick?: () => void;
   renderChat?: (ctx: {
@@ -285,6 +286,7 @@ export function PrecisionMobileShell({
   onUnnestThread,
   onHandoffThread,
   onDeleteThread,
+  onDeleteThreads,
   relay,
   onRelayClick,
   renderChat,
@@ -1122,6 +1124,7 @@ export function PrecisionMobileShell({
           onAdoptThread,
           onHandoffThread,
           onDeleteThread,
+          onDeleteThreads,
         }}
         agents={{
           loading: listLoading,

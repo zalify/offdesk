@@ -480,6 +480,7 @@ export interface PrecisionDesktopShellProps {
   onSelectThread?: (record: LocalAgentTaskRecord) => void;
   /** Called when the user deletes a conversation from the sidebar context menu. */
   onDeleteThread?: (record: LocalAgentTaskRecord) => void;
+  onDeleteThreads?: (records: readonly LocalAgentTaskRecord[]) => void;
   /** Called when the user renames a conversation title. */
   onRenameThread?: (record: LocalAgentTaskRecord, nextTitle: string) => void;
   /** Called when the user clicks "+ New chat" in the left sidebar or presses `⌘N`. */
@@ -675,6 +676,7 @@ export function PrecisionDesktopShell({
   pinnedThreadIds: controlledPinnedThreadIds,
   onSelectThread,
   onDeleteThread,
+  onDeleteThreads,
   onRenameThread,
   onNewChat,
   onNewTerminal,
@@ -1591,6 +1593,23 @@ export function PrecisionDesktopShell({
     [onDeleteThread, taskRefStore],
   );
 
+  const handleDeleteThreads = useCallback(
+    (recordsToDelete: readonly LocalAgentTaskRecord[]) => {
+      if (onDeleteThreads) {
+        onDeleteThreads(recordsToDelete);
+      } else if (onDeleteThread) {
+        for (const record of recordsToDelete) {
+          onDeleteThread(record);
+        }
+      } else {
+        for (const record of recordsToDelete) {
+          taskRefStore.remove(record.id);
+        }
+      }
+    },
+    [onDeleteThread, onDeleteThreads, taskRefStore],
+  );
+
   const splitMode = isSplitChatLayout(activeNav);
   const tauriDesktop = isTauri() && !isTauriMobile();
   const isMacTauri = tauriDesktop && detectOS() === "macos";
@@ -1819,6 +1838,7 @@ export function PrecisionDesktopShell({
     onAdoptThread,
     onHandoffThread,
     onDeleteThread: handleDeleteThread,
+    onDeleteThreads: handleDeleteThreads,
   };
   const messageColumn = (
     <>
