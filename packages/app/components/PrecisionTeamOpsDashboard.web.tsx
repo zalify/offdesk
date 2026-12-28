@@ -114,6 +114,8 @@ export interface PrecisionTeamOpsDashboardProps {
   onBack?: () => void;
   onOpenBotChat?: (botId: string) => void;
   initialTab?: TeamOpsTab;
+  /** Monotonic tab navigation request (e.g. menu/⌘K jump straight to Debug even when already mounted). */
+  requestedTab?: { tab: TeamOpsTab; seq: number } | null;
   initialData?: PrecisionTeamOpsDashboardInitialData;
   className?: string;
 }
@@ -249,10 +251,16 @@ export function PrecisionTeamOpsDashboard({
   onBack,
   onOpenBotChat,
   initialTab = "usage",
+  requestedTab = null,
   initialData,
   className,
 }: PrecisionTeamOpsDashboardProps): React.ReactElement {
-  const [tab, setTab] = useState<TeamOpsTab>(initialTab);
+  const [tab, setTab] = useState<TeamOpsTab>(requestedTab?.tab ?? initialTab);
+  useEffect(() => {
+    if (requestedTab) {
+      setTab(requestedTab.tab);
+    }
+  }, [requestedTab?.seq, requestedTab?.tab]);
   const [days, setDays] = useState<number>(7);
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [actionBanner, setActionBanner] = useState<{
