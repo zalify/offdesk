@@ -409,4 +409,38 @@ describe("shouldPruneOptimisticMessage timestamp skew guard", () => {
     expect(shouldPruneOptimisticMessage(newOptimistic, [withinSkew])).toBe(true);
     expect(shouldPruneOptimisticMessage(newOptimistic, [slightlyNewer])).toBe(true);
   });
+
+  it("keeps a trailing hub-error notice when no newer turn exists, and prunes it once a newer message arrives", () => {
+    const errAt = now - 3_600_000;
+    const prevUser: TerminalTranscriptMessage = {
+      id: "100:0",
+      role: "user",
+      text: "切",
+      at_ms: errAt - 5_000,
+    };
+    const hubErr: TerminalTranscriptMessage = {
+      id: "hub-error-558",
+      role: "agent",
+      text: "⚠️ 本轮生成被中断（服务重启或连接断开），未完整输出回复，请点击继续或重试。",
+      at_ms: errAt,
+    };
+
+    // Still the latest event -> preserved at the tail
+    const stillInterrupted = mergeTranscriptMessages([prevUser], [hubErr]);
+    expect(stillInterrupted.map((m) => m.id)).toEqual(["100:0", "hub-error-558"]);
+
+    // Newer user message arrives later -> stale hub-error is pruned instead of pinned after it
+    const nextUser: TerminalTranscriptMessage = {
+      id: "200:0",
+      role: "user",
+      text: "这是什么情况",
+      at_ms: now,
+    };
+    const afterNextTurn = mergeTranscriptMessages(stillInterrupted, [nextUser]);
+    expect(afterNextTurn.map((m) => m.id)).toEqual(["100:0", "200:0"]);
+
+    // Even if a stale hub-error arrives alongside newer messages on initial load, prune it
+    const freshLoadWithStaleErr = mergeTranscriptMessages([], [prevUser, nextUser, hubErr]);
+    expect(freshLoadWithStaleErr.map((m) => m.id)).toEqual(["100:0", "200:0"]);
+  });
 });

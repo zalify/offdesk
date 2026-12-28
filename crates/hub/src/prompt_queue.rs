@@ -117,19 +117,35 @@ impl MachineManager {
             .find(|t| t.id == terminal_id)
     }
 
-    /// Resolve a user's terminal for prompt-queue operations, including non-archived
-    /// structured Bots (redirected cleanly via `structured_session_id`), hibernated
-    /// PTY Bots, and hibernated resumable non-Bot / side-chat terminals.
+    /// Resolve a user's terminal for prompt-queue operations, including:
+    /// 1. Direct structured `agent_sessions` (primary or clone sessions addressed by session id),
+    /// 2. Primary legacy `terminal_id` of a non-archived structured Bot (redirected cleanly via
+    ///    `structured_session_id` — NEVER hijacking secondary 1:N clone sessions),
+    /// 3. Hibernated PTY Bots / secondary clone sessions, and
+    /// 4. Hibernated resumable non-Bot / side-chat terminals.
     pub(crate) async fn find_user_prompt_target(
         &self,
         user_id: &str,
         terminal_id: &str,
     ) -> Option<PromptTarget> {
+        if let Ok(conn) = self.db.get() {
+            if let Ok(Some(sess)) = crate::db::agent_sessions::find_session(&conn, terminal_id) {
+                if sess.user_id == user_id {
+                    return Some(PromptTarget::StructuredSession {
+                        machine_id: sess.machine_id,
+                        session_id: sess.id,
+                    });
+                }
+            }
+        }
         let mut structured_redirect: Option<(String, String)> = None;
         let sleeping_target = if let Ok(conn) = self.db.get() {
             if let Ok(Some(bot)) = terminal_bots::find_active_bot_by_terminal(&conn, terminal_id) {
                 if bot.user_id == user_id {
-                    if bot.runtime_mode == "structured" {
+                    // Only redirect the Bot's PRIMARY legacy terminal to its structured session.
+                    // Secondary / clone sessions (`terminal_bot_sessions`) have their own
+                    // lifecycle and must never be hijacked into the primary Bot's main chat.
+                    if bot.terminal_id == terminal_id && bot.runtime_mode == "structured" {
                         if let Some(ref sid) = bot.structured_session_id {
                             if let Ok(Some(sess)) =
                                 crate::db::agent_sessions::find_session(&conn, sid)
@@ -185,16 +201,6 @@ impl MachineManager {
                 machine_id,
                 sleep_state,
             });
-        }
-        if let Ok(conn) = self.db.get() {
-            if let Ok(Some(sess)) = crate::db::agent_sessions::find_session(&conn, terminal_id) {
-                if sess.user_id == user_id {
-                    return Some(PromptTarget::StructuredSession {
-                        machine_id: sess.machine_id,
-                        session_id: sess.id,
-                    });
-                }
-            }
         }
         self.find_user_terminal(user_id, terminal_id)
             .await
@@ -455,7 +461,11 @@ impl MachineManager {
                     terminal_bots::find_active_bot_by_terminal(&conn, terminal_id)
                         .ok()
                         .flatten()
-                        .filter(|b| b.user_id == user_id && b.runtime_mode == "structured")
+                        .filter(|b| {
+                            b.user_id == user_id
+                                && b.terminal_id == terminal_id
+                                && b.runtime_mode == "structured"
+                        })
                         .and_then(|b| b.structured_session_id)
                         .and_then(|sid| {
                             crate::db::agent_sessions::find_session(&conn, &sid)
@@ -1275,6 +1285,197 @@ mod tests {
             rx.recv().await,
             Some(HubToMachine::AgentSessionPrompt { ref session_id, ref text, .. })
                 if session_id == "sess-bot-1" && text == "queued-first"
+        ));
+    }
+
+    #[tokio::test]
+    async fn secondary_clone_sessions_are_never_hijacked_into_primary_structured_bot() {
+        use super::*;
+        use crate::db::terminal_bots::{self, AdoptRequest};
+        use crate::db::terminal_sessions;
+        use offdesk_protocol::{AgentKind, AgentSessionStatus, MachineInfo};
+        use r2d2::Pool;
+        use r2d2_sqlite::SqliteConnectionManager;
+
+        let pool = Pool::builder()
+            .max_size(1)
+            .build(SqliteConnectionManager::memory())
+            .unwrap();
+        {
+            let conn = pool.get().unwrap();
+            crate::db::init_db(&conn).unwrap();
+            crate::db::users::create_user(&conn, "user-1", "test", "alice", "Alice", None, "admin")
+                .unwrap();
+            crate::db::machines::ensure_machine_for_user(
+                &conn,
+                "machine-1",
+                "user-1",
+                "devbox",
+                Some("linux"),
+                Some("/home/alice"),
+            )
+            .unwrap();
+            terminal_sessions::insert(
+                &conn,
+                "term-bot-main",
+                "machine-1",
+                "MainBot",
+                "/work/repo",
+                80,
+                24,
+            )
+            .unwrap();
+            let bot = terminal_bots::adopt_terminal(
+                &conn,
+                "user-1",
+                &AdoptRequest {
+                    terminal_id: "term-bot-main",
+                    name: "MainBot",
+                    role: None,
+                    handle: Some("mainbot"),
+                    space_id: None,
+                    is_manager: false,
+                },
+            )
+            .unwrap();
+            // Primary structured session for the Bot
+            crate::db::agent_sessions::insert_session(
+                &conn,
+                "sess-bot-main",
+                "user-1",
+                "machine-1",
+                AgentKind::Claude,
+                "/work/repo",
+                "MainBot",
+                AgentSessionStatus::Idle,
+                true,
+                None,
+                None,
+            )
+            .unwrap();
+            terminal_bots::set_structured_runtime(
+                &conn,
+                &bot.id,
+                "claude",
+                "sess-bot-main",
+                false,
+            )
+            .unwrap();
+
+            // Secondary structured clone attached to the same Bot
+            crate::db::agent_sessions::insert_session(
+                &conn,
+                "sess-clone-1",
+                "user-1",
+                "machine-1",
+                AgentKind::Claude,
+                "/work/repo",
+                "MainBot · 分身对话",
+                AgentSessionStatus::Idle,
+                true,
+                None,
+                None,
+            )
+            .unwrap();
+            terminal_bots::attach_session(&conn, "user-1", &bot.id, "sess-clone-1", None).unwrap();
+
+            // Secondary hibernated PTY clone attached to the same Bot
+            terminal_sessions::insert(
+                &conn,
+                "term-clone-pty",
+                "machine-1",
+                "MainBot · 旧分身",
+                "/work/repo",
+                80,
+                24,
+            )
+            .unwrap();
+            terminal_sessions::mark_hibernated_with_resume(
+                &conn,
+                "term-clone-pty",
+                1_700_000_000_000,
+                "/work/repo",
+                80,
+                24,
+                Some("{}"),
+                Some("conv-clone-pty"),
+            )
+            .unwrap();
+            terminal_bots::attach_session(&conn, "user-1", &bot.id, "term-clone-pty", None)
+                .unwrap();
+        }
+
+        let manager = MachineManager::new(pool.clone());
+        let (_conn_id, mut rx) = manager
+            .register_machine(
+                MachineInfo {
+                    id: "machine-1".into(),
+                    name: "devbox".into(),
+                    os: "linux".into(),
+                    home_dir: "/home/alice".into(),
+                    production: false,
+                },
+                Some("user-1".into()),
+            )
+            .await;
+        {
+            let conn = pool.get().unwrap();
+            crate::db::agent_sessions::set_status(
+                &conn,
+                "sess-bot-main",
+                AgentSessionStatus::Idle,
+            )
+            .unwrap();
+            crate::db::agent_sessions::set_status(
+                &conn,
+                "sess-clone-1",
+                AgentSessionStatus::Idle,
+            )
+            .unwrap();
+        }
+
+        // Primary legacy terminal still redirects to primary structured session.
+        let primary_target = manager
+            .find_user_prompt_target("user-1", "term-bot-main")
+            .await
+            .expect("primary target");
+        assert!(matches!(
+            primary_target,
+            PromptTarget::StructuredSession { ref session_id, .. } if session_id == "sess-bot-main"
+        ));
+
+        // Secondary structured clone routes to ITSELF, never to primary `sess-bot-main`.
+        let clone_target = manager
+            .find_user_prompt_target("user-1", "sess-clone-1")
+            .await
+            .expect("structured clone target");
+        assert!(matches!(
+            clone_target,
+            PromptTarget::StructuredSession { ref session_id, .. } if session_id == "sess-clone-1"
+        ));
+
+        // Secondary hibernated PTY clone resolves as SleepingBot (wakes itself), never `sess-bot-main`.
+        let pty_clone_target = manager
+            .find_user_prompt_target("user-1", "term-clone-pty")
+            .await
+            .expect("pty clone target");
+        assert!(matches!(
+            pty_clone_target,
+            PromptTarget::SleepingBot {
+                sleep_state: BotSleepState::Hibernated,
+                ..
+            }
+        ));
+
+        // Sending a prompt to the structured clone dispatches to `sess-clone-1` ONLY.
+        manager
+            .enqueue_terminal_prompt("user-1", "sess-clone-1", "hello clone")
+            .await
+            .expect("enqueue to clone");
+        assert!(matches!(
+            rx.recv().await,
+            Some(HubToMachine::AgentSessionPrompt { ref session_id, ref text, .. })
+                if session_id == "sess-clone-1" && text == "hello clone"
         ));
     }
 }

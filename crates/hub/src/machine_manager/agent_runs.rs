@@ -757,9 +757,9 @@ impl MachineManager {
                         .map(|s| s.trim().to_string())
                         .filter(|s| !s.is_empty() && offdesk_protocol::is_session_id(s))
                     });
-                Some((sess.id, agent, native_ref))
+                Some((sess.id, sess.status, agent, native_ref))
             });
-            if let Some((sess_id, agent, native_ref)) = structured_ref {
+            if let Some((sess_id, sess_status, agent, native_ref)) = structured_ref {
                 if machine_online {
                     if let (Some(agent), Some(native_ref)) = (agent, native_ref) {
                         if self
@@ -781,7 +781,14 @@ impl MachineManager {
                                 // Preserve Hub-synthesized trailing interruption/error notices
                                 // (e.g. `本轮生成被中断（服务重启或连接断开）`) that do not exist in
                                 // the agent's local on-disk transcript file.
-                                if before.is_none() {
+                                // Only synthesize on full-tail reads (`after.is_none() && before.is_none()`)
+                                // when the session is NOT already running a new turn: on incremental
+                                // `after` polls `conv.messages` can be empty (`last_disk_at == 0`), which
+                                // would falsely re-append an old interruption notice after newer messages.
+                                if before.is_none()
+                                    && after.is_none()
+                                    && !matches!(sess_status.as_str(), "working" | "starting")
+                                {
                                     if let Some(err_msg) = self.db.get().ok().and_then(|conn| {
                                         let (seq, raw_json, created_at_ms) =
                                             crate::db::agent_sessions::latest_event_with_timestamp(
