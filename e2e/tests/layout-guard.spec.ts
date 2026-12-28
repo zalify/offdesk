@@ -5774,6 +5774,32 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
     await context.close();
   });
 
+  test("What is said in the box on a project's page starts a conversation and opens it", async ({ browser }) => {
+    const context = await browser.newContext({ viewport: { width: 1280, height: 800 }, locale: "zh-CN" });
+    const page = await context.newPage();
+    await setupApiMocks(page);
+    await hideFeedbackHint(page);
+    const hub = await mockAgentStarts(page);
+    await page.goto(`${baseUrl}/?token=layout-guard`, { waitUntil: "networkidle" });
+    await page.getByTestId("precision-nav-tasks").click();
+    await page.getByTestId("projects-view").getByText("ODK", { exact: true }).first().click();
+    const composer = page.getByTestId("project-composer");
+    // The project's first AI employee is picked; only the project's own are offered
+    await expect(composer.getByTestId("new-chat-to-bot-1")).toHaveAttribute("aria-checked", "true");
+    await expect(composer.getByTestId("new-chat-to-bot-3")).toHaveCount(0);
+    // Without one, it starts in a tool
+    await composer.getByTestId("new-chat-to-direct").click();
+    const box = composer.getByTestId("agent-workspace-quick-input");
+    await box.fill("看看首页为什么慢");
+    await box.press("Enter");
+    await expect.poll(() => hub.starts.length).toBe(1);
+    expect(hub.starts[0].prompt).toContain("看看首页为什么慢");
+    // The conversation that started is the one shown
+    await expect(page.locator('[data-testid="precision-live-chat"]')).toBeVisible();
+    await expect(composer).toHaveCount(0);
+    await context.close();
+  });
+
   // 项目: every Space with its chats, tasks, outputs and members; the tasks page is behind it
   for (const screen of [
     { name: "desktop", width: 1280, height: 800, touch: false },
@@ -5812,8 +5838,19 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
       await row.click();
       await expect(page.getByTestId("project-title")).toBeVisible();
       await expect(page.getByTestId("project-tab-chats")).toHaveAttribute("aria-selected", "true");
+      // What is said in the box at its top starts a conversation in the project
+      await expect(page.getByTestId("project-composer").locator('[data-slot="composer-card"]')).toBeVisible();
       await shot("chats");
       findings.push(...(await auditLayout(page, `projects/${screen.name}/chats`)));
+      if (screen.name === "desktop") {
+        // With room beside it, the members stand in a column of their own and not under a tab
+        await page.setViewportSize({ width: 1720, height: 900 });
+        await expect(page.getByTestId("project-about").getByTestId("project-agent-bot-1")).toBeVisible();
+        await expect(page.getByTestId("project-tab-members")).toHaveCount(0);
+        await shot("wide");
+        findings.push(...(await auditLayout(page, "projects/desktop/wide")));
+        await page.setViewportSize({ width: screen.width, height: screen.height });
+      }
       await page.getByTestId("project-tab-members").click();
       await expect(page.getByTestId("project-agent-bot-1")).toContainText("ODK开发");
       // An AI employee has a page of its own, which leads back to the members

@@ -5924,6 +5924,53 @@ export function PrecisionLiveBridge({
     ],
   );
 
+  /** The box on a project's page: what is said there starts a conversation in the project. */
+  const renderProjectComposer = useCallback(
+    ({
+      project,
+      onOpened,
+    }: {
+      project: { id: string; name: string; spaceId: string | null };
+      onOpened: (threadId: string) => void;
+    }) => (
+      <React.Suspense fallback={null}>
+        <PrecisionNewChatPage
+          key={project.id}
+          inProject={project}
+          agents={agentMembers}
+          spaceId={project.spaceId}
+          spaceNameById={spaceNameById}
+          projectFolder={hubSpaces.find((s) => s.id === project.spaceId)?.default_cwd ?? null}
+          chats={records}
+          machines={resolvedMachines}
+          defaultMachineId={primaryMachine?.id ?? null}
+          onStart={async ({ tool, title, ...start }) => {
+            const id = await launchNewChat({ ...start, engine: tool, label: title });
+            seedOptimisticTurn(id, start.prompt);
+            onOpened(id);
+          }}
+          onStartWithAgent={async (agent, options) => {
+            const record = await handleStartAgentSession(agent, options);
+            onOpened(record.id);
+          }}
+          isZh={isZh}
+        />
+      </React.Suspense>
+    ),
+    [
+      agentMembers,
+      handleStartAgentSession,
+      hubSpaces,
+      isZh,
+      launchNewChat,
+      primaryMachine?.id,
+      records,
+      resolvedMachines,
+      seedOptimisticTurn,
+      spaceNameById,
+    ],
+  );
+
   const handleAssignTaskToBot = useCallback(
     async (
       task: CloudTaskItem,
@@ -6155,6 +6202,7 @@ export function PrecisionLiveBridge({
         onOpenTaskChat={handleOpenTaskChat}
         renderChat={renderChat}
         renderNewChat={renderNewChat}
+        renderProjectComposer={renderProjectComposer}
         renderChatSummary={renderChatSummary}
         renderTerminal={renderStageTerminal}
         onOpenCommandPalette={onOpenCommandPalette}

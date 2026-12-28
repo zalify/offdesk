@@ -416,6 +416,11 @@ export interface PrecisionWorkbenchProps {
   /** Optional chat column renderer for the split workspace. */
   renderChat?: PrecisionDesktopShellProps["renderChat"];
   renderNewChat?: PrecisionDesktopShellProps["renderNewChat"];
+  /** The box on a project's page. */
+  renderProjectComposer?: (ctx: {
+    project: { id: string; name: string; spaceId: string | null };
+    onOpened: (threadId: string) => void;
+  }) => React.ReactNode;
   /** The open conversation's title for the phone's top bar. */
   /** The side panel's 摘要 tab. */
   renderChatSummary?: PrecisionDesktopShellProps["renderChatSummary"];
@@ -578,6 +583,7 @@ export function PrecisionWorkbench({
   onOpenTaskChat,
   renderChat,
   renderNewChat,
+  renderProjectComposer,
   renderChatSummary,
   renderTerminal,
   onOpenCommandPalette,
@@ -1320,6 +1326,12 @@ export function PrecisionWorkbench({
           projectFolders={projectFolders}
           newAgentMachineId={newAgentMachineId}
           cloudSignedIn={cloudWorkspace?.status === "connected"}
+          renderComposer={
+            renderProjectComposer
+              ? (project) => renderProjectComposer({ project, onOpened: onOpenThread })
+              : undefined
+          }
+          folderOf={(spaceId) => spaces?.find((s) => s.id === spaceId)?.default_cwd ?? null}
         />
       ) : (
       <div className="flex h-full min-h-0 flex-col">
