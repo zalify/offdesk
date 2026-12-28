@@ -5669,4 +5669,88 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
       });
     });
   }
+
+  // An agent's other chats: the row at rest says nothing of them, so both its lines are whole
+  for (const screen of [
+    { name: "desktop", width: 1280, height: 800, touch: false },
+    { name: "foldable", width: 820, height: 900, touch: true },
+    { name: "phone", width: 390, height: 844, touch: true },
+  ]) {
+    test(`An agent's other chats are under the pointer or in its actions, on ${screen.name}`, async ({ browser }) => {
+      const context = await browser.newContext({
+        viewport: { width: screen.width, height: screen.height },
+        hasTouch: screen.touch,
+        isMobile: screen.touch,
+        locale: "zh-CN",
+      });
+      const page = await context.newPage();
+      await setupApiMocks(page);
+      await hideFeedbackHint(page);
+      const f = buildMockFixture();
+      const bot = {
+        ...f.bots[0],
+        sessions: [
+          { terminal_id: "term-1", title: "editor 重构", task_ref: "ODK-34", created_at: 1 },
+          { terminal_id: "term-3", title: "增长方案", created_at: 2 },
+        ],
+      };
+      await page.route(/\/api\/(terminal-bots|bots|agent-sessions)$/, (route) =>
+        route.fulfill({ json: [bot, ...f.bots.slice(1)] }),
+      );
+      await page.goto(`${baseUrl}/?token=layout-guard`, { waitUntil: "networkidle" });
+      const row = page.getByTestId("message-row-term-2");
+      const pill = page.getByTestId("bot-clones-pill-bot-1");
+      const shot = async (label: string) => {
+        await page.waitForTimeout(350);
+        if (process.env.LAYOUT_SHOTS) {
+          await page.screenshot({ path: path.join(process.env.LAYOUT_SHOTS, `clones-${screen.name}-${label}.png`) });
+        }
+      };
+      await expect(row).toBeVisible();
+      await shot("rest");
+
+      if (!screen.touch) {
+        // At rest the row's words reach its right edge
+        await expect(pill).toBeHidden();
+        const body = (await row.locator("button").first().boundingBox())!;
+        const whole = (await row.boundingBox())!;
+        expect(Math.abs(body.x + body.width - (whole.x + whole.width))).toBeLessThanOrEqual(1);
+        // Under the pointer it is at the end of the second line, inside the row
+        await row.hover();
+        await expect(pill).toBeVisible();
+        const at = (await pill.boundingBox())!;
+        expect(at.x + at.width).toBeLessThanOrEqual(whole.x + whole.width - 4);
+        expect(at.y + at.height).toBeLessThanOrEqual(whole.y + whole.height - 2);
+        expect(at.y).toBeGreaterThan(whole.y + whole.height / 2 - 4);
+        await shot("hover");
+        // It stays while its list is open, also with the pointer gone
+        await pill.click();
+        await page.mouse.move(900, 600);
+        await expect(page.getByTestId("bot-clone-picker-bot-1")).toBeVisible();
+        await expect(pill).toBeVisible();
+        await shot("open");
+        await page.getByTestId("bot-clone-picker-item-term-3").click();
+        await expect(page.getByTestId("bot-clone-picker-bot-1")).toHaveCount(0);
+      } else {
+        await expect(pill).toHaveCount(0);
+        const target = row.locator("button").first();
+        const box = (await target.boundingBox())!;
+        const at = { clientX: box.x + 80, clientY: box.y + box.height / 2, pointerId: 7, pointerType: "touch", isPrimary: true, bubbles: true };
+        await target.dispatchEvent("pointerdown", at);
+        await page.waitForTimeout(600);
+        await target.dispatchEvent("pointerup", at);
+        await target.dispatchEvent("click", at);
+        const sheet = page.getByTestId("message-actions");
+        await expect(sheet).toBeVisible();
+        await expect(sheet.getByTestId("message-clones")).toContainText("全部对话");
+        await shot("actions");
+        await sheet.getByTestId("message-clones").click();
+        await expect(sheet.getByTestId("message-clones-term-3")).toBeVisible();
+        await shot("chats");
+        await sheet.getByTestId("message-clones-term-3").click();
+        await expect(sheet).toHaveCount(0);
+      }
+      await context.close();
+    });
+  }
 });

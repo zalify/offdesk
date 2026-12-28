@@ -1819,6 +1819,7 @@ export function ListRow({
   meta,
   metaTone = "default",
   metaEnd,
+  actionOnHover,
   trailing,
   action,
   hint,
@@ -1859,6 +1860,12 @@ export function ListRow({
   trailing?: React.ReactNode;
   /** At the end of the row, a `Button` of its own: 恢复. */
   action?: React.ReactNode;
+  /**
+   * The `action` is only there under the pointer, at the end of the second line, so it takes no
+   * room from the row at rest. This is its look without its doing (same size): it keeps the
+   * room in the line. A touch screen has no pointer: there the page puts it in `onOpenActions`.
+   */
+  actionOnHover?: React.ReactNode;
   /** Shown on hover: what the row has no room for. */
   hint?: string;
   /** Nothing is left to do about it. */
@@ -1888,6 +1895,7 @@ export function ListRow({
   const more = Boolean(onOpenActions) && !touch;
   // What ⋯ takes the place of
   const underMore = more && "group-hover/listrow:invisible group-focus-within/listrow:invisible";
+  const hoverAction = Boolean(action && actionOnHover) && !touch;
   return (
     <div
       role="listitem"
@@ -2005,6 +2013,14 @@ export function ListRow({
                   {metaEnd.label}
                 </span>
               )}
+              {hoverAction ? (
+                <span
+                  aria-hidden="true"
+                  className="invisible hidden h-0 shrink-0 overflow-hidden group-hover/listrow:flex group-has-[[data-popup-open]]/listrow:flex"
+                >
+                  {actionOnHover}
+                </span>
+              ) : null}
             </span>
           ) : null}
         </span>
@@ -2014,7 +2030,17 @@ export function ListRow({
           trailing
         )}
       </Body>
-      {action ? (
+      {hoverAction ? (
+        <span
+          data-slot="list-row-hover-action"
+          className={cn(
+            "absolute bottom-[7px] hidden group-hover/listrow:flex has-[[data-popup-open]]:flex",
+            framed ? "right-2.5" : "right-2",
+          )}
+        >
+          {action}
+        </span>
+      ) : action && !actionOnHover ? (
         <span
           className={cn(
             "flex shrink-0",

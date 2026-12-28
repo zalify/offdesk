@@ -12,6 +12,7 @@ import {
   GitBranch,
   GitFork,
   MessageSquare,
+  MessagesSquare,
   Pencil,
   Pin,
   PinOff,
@@ -332,6 +333,11 @@ export function PrecisionMessageList({
             />
           ) : undefined
         }
+        actionOnHover={
+          cloneSummary && cloneSummary.totalClones > 0 ? (
+            <ClonePillFace summary={cloneSummary} isZh={isZh} />
+          ) : undefined
+        }
         hint={[row.title, row.subtitle].filter(Boolean).join(" · ")}
         active={active}
         marked={highlightedRowId === row.id || rowActions?.row.id === row.id}
@@ -480,6 +486,13 @@ export function PrecisionMessageList({
         }
         onDelete={handlers.onDeleteThread ? setDeletingChat : undefined}
         handlers={handlers}
+        clones={
+          rowActions?.row.primary && rowActions.row.agent
+            ? cloneSummaries.get(rowActions.row.agent.id)
+            : undefined
+        }
+        activeThreadId={activeThreadId ?? null}
+        onOpenRow={open}
       />
       <ActionsMenu
         testId="message-folder-actions"
@@ -593,6 +606,24 @@ const PICKER_ROW =
   "min-h-8 border-0 px-2 text-row text-foreground pointer-coarse:min-h-10";
 const PICKER_ICON = "size-3.5 shrink-0 text-foreground-secondary";
 
+const CLONE_PILL =
+  "inline-flex h-5 items-center gap-1 rounded-full border border-border-outline bg-background px-1.5 text-tiny font-medium leading-none text-foreground-secondary";
+
+const clonePillLabel = (summary: BotCloneSummary, isZh: boolean) =>
+  isZh
+    ? `${summary.totalClones} 分身`
+    : `${summary.totalClones} ${summary.totalClones === 1 ? "clone" : "clones"}`;
+
+/** What the pill shows: the row keeps this much room for it under the pointer. */
+function ClonePillFace({ summary, isZh }: { summary: BotCloneSummary; isZh: boolean }) {
+  return (
+    <span className={CLONE_PILL}>
+      {summary.pillTone ? <StatusDot tone={summary.pillTone} size="xs" /> : null}
+      <span className="tabular-nums">{clonePillLabel(summary, isZh)}</span>
+    </span>
+  );
+}
+
 /**
  * Clickable `N 分身` pill on a Bot's primary row in the flat Message List.
  * Opens a shared searchable clone switcher in `ListRow`'s sibling `action` slot
@@ -631,9 +662,7 @@ function BotClonePill({
   const activeClones = filteredClones.filter((c) => c.isWorking || c.isAttention);
   const historyClones = filteredClones.filter((c) => !c.isWorking && !c.isAttention);
 
-  const label = isZh
-    ? `${summary.totalClones} 分身`
-    : `${summary.totalClones} ${summary.totalClones === 1 ? "clone" : "clones"}`;
+  const label = clonePillLabel(summary, isZh);
   const title = isZh
     ? `${agent.name} 的 ${summary.totalClones} 个分身${summary.activeClones > 0 ? `（${summary.activeClones} 个活跃）` : ""}`
     : `${summary.totalClones} clones of ${agent.name}${summary.activeClones > 0 ? ` (${summary.activeClones} active)` : ""}`;
@@ -670,7 +699,8 @@ function BotClonePill({
               }
             }}
             className={cn(
-              "inline-flex h-5 cursor-pointer items-center gap-1 rounded-full border border-border-outline bg-background px-1.5 text-tiny font-medium leading-none text-foreground-secondary transition-colors select-none hover:border-brand/50 hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+              CLONE_PILL,
+              "cursor-pointer transition-colors select-none hover:border-brand/50 hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
               open && "border-brand/60 bg-accent text-foreground",
             )}
           >
@@ -968,7 +998,14 @@ function MessageActions({
   onRename,
   onDelete,
   handlers,
+  clones,
+  activeThreadId,
+  onOpenRow,
 }: {
+  /** The agent's other chats, when the row is the agent's own. */
+  clones?: BotCloneSummary;
+  activeThreadId: string | null;
+  onOpenRow: (row: ImInboxRow) => void;
   target: { row: ImInboxRow; at: ActionsAt } | null;
   onClose: () => void;
   threadForks: ThreadForkMap;
@@ -1097,6 +1134,36 @@ function MessageActions({
             </ActionsItem>
           ) : null}
           <ActionsDivider />
+          {clones && clones.totalClones > 0 ? (
+            <ActionsGroup
+              icon={<MessagesSquare />}
+              label={isZh ? "全部对话" : "All chats"}
+              value={String(clones.totalClones + (clones.mainRow ? 1 : 0))}
+              testId="message-clones"
+            >
+              {clones.mainRow ? (
+                <ActionsItem
+                  icon={<MessageSquare />}
+                  checked={activeThreadId === clones.mainRow.id}
+                  testId={`message-clones-${clones.mainRow.id}`}
+                  onSelect={() => onOpenRow(clones.mainRow!)}
+                >
+                  {isZh ? "主对话" : "Main chat"}
+                </ActionsItem>
+              ) : null}
+              {clones.clones.map((entry) => (
+                <ActionsItem
+                  key={entry.row.id}
+                  icon={entry.isBranch ? <GitBranch /> : <MessageSquare />}
+                  checked={activeThreadId === entry.row.id}
+                  testId={`message-clones-${entry.row.id}`}
+                  onSelect={() => onOpenRow(entry.row)}
+                >
+                  {entry.row.title}
+                </ActionsItem>
+              ))}
+            </ActionsGroup>
+          ) : null}
           {agent && onStartAgentThread ? (
             <ActionsItem
               icon={<CopyPlus />}
