@@ -127,7 +127,7 @@ export function SpaceInviteAcceptCard({
                 <span>返回</span>
               </Button>
             ) : (
-              <Badge variant="brand">Space 邀请</Badge>
+              <Badge variant="brand">项目邀请</Badge>
             )}
           </div>
 
@@ -207,7 +207,7 @@ export function SpaceInviteAcceptCard({
                         ? "正在加入…"
                         : isAuthenticated
                           ? `加入「${preview.space_name}」`
-                          : `以「${displayName.trim() || "成员"}」加入 Space`}
+                          : `以「${displayName.trim() || "成员"}」加入项目`}
                     </Button>
                   </CardPanel>
                 </CardFrame>

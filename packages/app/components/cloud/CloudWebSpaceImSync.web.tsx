@@ -71,8 +71,8 @@ export function CloudWebSpaceImSync({
       icon={<MessagesSquare className="size-4 text-muted-foreground" />}
       description={
         isZh
-          ? "把这个 Space 的任务动态发到一个群里，每个任务一个话题。"
-          : "Post what happens to this Space's tasks to a group, one thread per task."
+          ? "把这个项目的任务动态发到一个群里，每个任务一个话题。"
+          : "Post what happens to this project's tasks to a group, one thread per task."
       }
       rows
       data-testid="space-im-sync"
@@ -268,8 +268,8 @@ function FeishuPanel({ client, team, isZh, row }: PanelProps) {
               help={
                 manageApp
                   ? isZh
-                    ? "整个组织连接一次，之后每个 Space 各选一个群。"
-                    : "Connect it once for the organization, then each Space picks its group."
+                    ? "整个组织连接一次，之后每个项目各选一个群。"
+                    : "Connect it once for the organization, then each project picks its group."
                   : isZh
                     ? "组织的创建者或管理员可以连接。"
                     : "An owner or admin of the organization can connect it."
@@ -300,13 +300,13 @@ function FeishuPanel({ client, team, isZh, row }: PanelProps) {
                   ? channel.error
                   : channel
                     ? isZh
-                      ? "群里的所有人都能看到这个 Space 的任务名和评论，包括不在 Space 里的人。"
-                      : "Everyone in the group sees this Space's task names and comments, including people who aren't in the Space."
+                      ? "群里的所有人都能看到这个项目的任务名和评论，包括不在项目里的人。"
+                      : "Everyone in the group sees this project's task names and comments, including people who aren't in the project."
                     : manage
                       ? null
                       : isZh
-                        ? "Space 的创建者或管理员可以选择。"
-                        : "An owner or admin of the Space can choose one."
+                        ? "项目的创建者或管理员可以选择。"
+                        : "An owner or admin of the project can choose one."
               }
               actions={
                 manage ? (
@@ -349,8 +349,8 @@ function FeishuPanel({ client, team, isZh, row }: PanelProps) {
                   title={isZh ? "成员对应" : "People"}
                   help={
                     isZh
-                      ? "群里的人按邮箱对应到 Space 成员；飞书用了别的邮箱的，可以手动对应。"
-                      : "People in the group are matched to Space members by email. Link anyone whose Feishu account uses another email."
+                      ? "群里的人按邮箱对应到项目成员；飞书用了别的邮箱的，可以手动对应。"
+                      : "People in the group are matched to project members by email. Link anyone whose Feishu account uses another email."
                   }
                   actions={
                     <Button size="sm" variant="outline" onClick={() => setDialog("people")} data-testid="space-im-feishu-people">
@@ -399,7 +399,7 @@ function FeishuPanel({ client, team, isZh, row }: PanelProps) {
                 title={isZh ? `飞书应用：${botName}` : `Feishu app: ${botName}`}
                 help={
                   <>
-                    {isZh ? "组织里的所有 Space 共用 · " : "Shared by every Space in the organization · "}
+                    {isZh ? "组织里的所有项目共用 · " : "Shared by every project in the organization · "}
                     <span className="font-mono">{app.appId}</span>
                   </>
                 }
@@ -475,8 +475,8 @@ function FeishuPanel({ client, team, isZh, row }: PanelProps) {
           title={isZh ? "关闭接收飞书消息？" : "Stop taking messages from Feishu?"}
           description={
             isZh
-              ? "组织里所有 Space 的群都不再把回复变成评论，@机器人 也不会有反应。任务动态照常发送。"
-              : "In every Space of the organization, replies stop becoming comments and the bot stops answering. Activity is still posted."
+              ? "组织里所有项目的群都不再把回复变成评论，@机器人 也不会有反应。任务动态照常发送。"
+              : "In every project of the organization, replies stop becoming comments and the bot stops answering. Activity is still posted."
           }
           action={isZh ? "关闭" : "Turn off"}
           onCancel={close}
@@ -510,8 +510,8 @@ function FeishuPanel({ client, team, isZh, row }: PanelProps) {
           title={isZh ? "断开飞书？" : "Disconnect Feishu?"}
           description={
             isZh
-              ? "组织里所有 Space 都会停止向各自的群发送动态。"
-              : "Every Space in the organization stops posting to its group."
+              ? "组织里所有项目都会停止向各自的群发送动态。"
+              : "Every project in the organization stops posting to its group."
           }
           action={isZh ? "断开连接" : "Disconnect"}
           onCancel={close}
@@ -900,8 +900,8 @@ function FeishuGroupForm({
         <DialogTitle>{isZh ? "选择飞书群" : "Choose a Feishu group"}</DialogTitle>
         <DialogDescription>
           {isZh
-            ? "群里的所有人都能看到这个 Space 的任务名和评论，包括不在 Space 里的人。"
-            : "Everyone in the group sees this Space's task names and comments, including people who aren't in the Space."}
+            ? "群里的所有人都能看到这个项目的任务名和评论，包括不在项目里的人。"
+            : "Everyone in the group sees this project's task names and comments, including people who aren't in the project."}
         </DialogDescription>
       </DialogHeader>
       <DialogBody>

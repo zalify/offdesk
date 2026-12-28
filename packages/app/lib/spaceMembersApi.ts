@@ -158,7 +158,7 @@ export async function acceptSpaceInvite(
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
     throw new Error(
-      (data as { error?: string }).error || `加入 Space 失败 (${res.status})`,
+      (data as { error?: string }).error || `加入项目失败 (${res.status})`,
     );
   }
   return data as AcceptSpaceInviteResponse;

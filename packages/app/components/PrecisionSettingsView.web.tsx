@@ -617,7 +617,7 @@ export function PrecisionSettingsView({
 const GROUP_LABELS: Record<"account" | "org" | "space" | "device" | "help", [string, string]> = {
   account: ["账户", "Account"],
   org: ["组织", "Organization"],
-  space: ["Space", "Space"],
+  space: ["项目", "Project"],
   device: ["这台设备", "This device"],
   help: ["帮助", "Help"],
 };
@@ -628,11 +628,11 @@ const SECTION_LABELS: Record<SettingsSection, [string, string]> = {
   agents: ["连接智能体", "Connect agents"],
   "api-keys": ["API Key", "API keys"],
   invites: ["内测邀请", "Beta invites"],
-  "space-invites": ["Space 邀请", "Space invitations"],
+  "space-invites": ["项目邀请", "Project invitations"],
   org: ["组织设置", "Organization"],
   "org-people": ["组织成员", "People"],
-  space: ["Space 设置", "Space settings"],
-  "space-members": ["Space 成员", "Members"],
+  space: ["项目设置", "Project settings"],
+  "space-members": ["项目成员", "Members"],
   device: ["Hub 与设备", "Hub & device"],
   "mcp-servers": ["MCP 服务", "MCP servers"],
   feedback: ["问题反馈", "Report a problem"],

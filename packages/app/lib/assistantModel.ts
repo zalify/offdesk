@@ -370,7 +370,7 @@ export function buildAssistantSections(
     sections.push({
       spaceId,
       // A Bot in a Space the list no longer knows still shows, under a neutral name.
-      name: known.get(spaceId) ?? "未命名 Space",
+      name: known.get(spaceId) ?? "未命名项目",
       ...rows,
       waiting: all.filter((b) => (b.open_asks ?? 0) > 0 || b.run_status === "waiting").length,
       lastAt: all.reduce((max, b) => Math.max(max, activityAt(b)), 0),

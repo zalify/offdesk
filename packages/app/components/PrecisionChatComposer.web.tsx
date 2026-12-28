@@ -2067,7 +2067,7 @@ export function PrecisionChatComposer({
                     <React.Fragment key={agent.id}>
                       {showOtherSpaceDivider ? (
                         <div className="mt-1 border-t border-border-outline/70 px-2 pt-1.5 pb-0.5 text-[10.5px] font-medium text-foreground-muted">
-                          {isZh ? "其他空间" : "Other spaces"}
+                          {isZh ? "其他项目" : "Other projects"}
                         </div>
                       ) : null}
                       <UnstyledAction

@@ -662,7 +662,7 @@ describe("buildAssistantSections", () => {
   });
   it("is empty without Bots and names unknown Spaces neutrally", () => {
     expect(buildAssistantSections([], spaces)).toEqual([]);
-    expect(buildAssistantSections([bot({ id: "z", name: "Z", space_id: "gone" })], spaces)[0].name).toBe("未命名 Space");
+    expect(buildAssistantSections([bot({ id: "z", name: "Z", space_id: "gone" })], spaces)[0].name).toBe("未命名项目");
   });
 });
 

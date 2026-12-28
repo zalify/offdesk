@@ -35,8 +35,8 @@ describe("space IM sync", () => {
 
   it("says the server's refusals in the person's language, and keeps Feishu's own words", () => {
     const list = new CloudWebApiError("Choose a member of this task list", 400);
-    expect(imErrorText(list, true)).toBe("请选择这个 Space 的成员。");
-    expect(imErrorText(list, false)).toBe("Choose a member of this Space");
+    expect(imErrorText(list, true)).toBe("请选择这个项目的成员。");
+    expect(imErrorText(list, false)).toBe("Choose a member of this project");
     const feishu = new CloudWebApiError("Feishu 10014: app secret invalid", 400);
     expect(imErrorText(feishu, true)).toBe("Feishu 10014: app secret invalid");
     expect(imErrorText(new TypeError("Failed to fetch"), true)).toContain("连不上");

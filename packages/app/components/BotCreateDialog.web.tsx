@@ -228,7 +228,7 @@ export function BotCreateDialog({
         </DialogTitle>
         <DialogDescription>
           {isManager
-            ? "调度是这个 Space 里常驻的终端，负责统筹其他 Bot。"
+            ? "调度是这个项目里常驻的终端，负责统筹其他 Bot。"
             : "Bot 是一个常驻的终端：有名字、有职责，能用 offdesk 向你提问。"}
         </DialogDescription>
       </DialogHeader>
