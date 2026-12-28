@@ -657,6 +657,7 @@ export function ListPane({
   const paneRef = React.useRef<HTMLDivElement | null>(null);
   const resizerRef = React.useRef<HTMLDivElement | null>(null);
   const [draggingWidth, setDraggingWidth] = React.useState<number | null>(null);
+  const frameRef = React.useRef<number | null>(null);
   const [containerWidth, setContainerWidth] = React.useState<number>(0);
 
   const dragRef = React.useRef<{
@@ -762,13 +763,23 @@ export function ListPane({
       density,
     });
     drag.lastWidth = next;
-    setDraggingWidth(next);
+    // A mouse reports more often than the screen draws: one width a frame, the latest
+    if (frameRef.current === null) {
+      frameRef.current = requestAnimationFrame(() => {
+        frameRef.current = null;
+        if (dragRef.current) setDraggingWidth(dragRef.current.lastWidth);
+      });
+    }
   };
 
   const finishResizerDrag = (e: React.PointerEvent<HTMLDivElement>, commit: boolean) => {
     const drag = dragRef.current;
     if (!drag || e.pointerId !== drag.pointerId) return;
     dragRef.current = null;
+    if (frameRef.current !== null) {
+      cancelAnimationFrame(frameRef.current);
+      frameRef.current = null;
+    }
     try {
       if (e.currentTarget.hasPointerCapture(e.pointerId)) {
         e.currentTarget.releasePointerCapture(e.pointerId);
@@ -1390,6 +1401,8 @@ export function ListTile({
           aria-hidden="true"
           className={cn(
             "@container/cover relative block aspect-[4/3] w-full shrink-0 overflow-hidden rounded-xl bg-muted",
+            // A cover is drawn to its own width; one out of sight is not redrawn while the list is made wider
+            "[content-visibility:auto]",
           )}
         >
           {cover}
