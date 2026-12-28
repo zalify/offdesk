@@ -1,4 +1,4 @@
-import { ArrowLeftRight, CopyPlus, CornerLeftUp, Pin, PinOff, RotateCw } from "lucide-react";
+import { ArrowLeftRight, CopyPlus, CornerLeftUp, Pin, PinOff, RotateCw, Sparkles } from "lucide-react";
 import type { LocalAgentTaskRecord } from "@offdesk/shared";
 import { chatReloadActionKey, type ChatReloadAvailability } from "@/lib/chatReload";
 import { formatRuntimeDisplayName } from "@/lib/conversationRuntimeSwitch";
@@ -12,6 +12,8 @@ export interface ChatMenuItemsProps {
   /** Optional pin-state override (defaults to `useOdkUiStore`). */
   isPinned?: boolean;
   onSwitchThreadRuntime?: (record: LocalAgentTaskRecord) => void;
+  /** Upgrade a legacy PTY AI conversation (clone / side chat / standalone) to Native Structured mode. */
+  onUpgradeToStructured?: (record: LocalAgentTaskRecord) => void;
   onReloadThread?: (record: LocalAgentTaskRecord) => void;
   reloadAvailabilityFor?: (record: LocalAgentTaskRecord) => ChatReloadAvailability;
   onBranchThread?: (record: LocalAgentTaskRecord) => void;
@@ -27,6 +29,7 @@ export function ChatMenuItems({
   isZh,
   isPinned: controlledIsPinned,
   onSwitchThreadRuntime,
+  onUpgradeToStructured,
   onReloadThread,
   reloadAvailabilityFor,
   onBranchThread,
@@ -58,6 +61,17 @@ export function ChatMenuItems({
               : "Pin"}
         </span>
       </MenuItem>
+      {onUpgradeToStructured ? (
+        <MenuItem
+          data-testid="precision-chat-menu-upgrade-structured"
+          onClick={() => onUpgradeToStructured(thread)}
+        >
+          <Sparkles size={14} className="text-brand" />
+          <span className="flex-1">
+            {isZh ? "升级为 Structured（无 PTY）" : "Upgrade to Native Structured"}
+          </span>
+        </MenuItem>
+      ) : null}
       {onSwitchThreadRuntime ? (
         <MenuItem
           data-testid="precision-chat-menu-switch-runtime"

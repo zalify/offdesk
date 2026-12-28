@@ -153,6 +153,63 @@ pub fn remove(conn: &Connection, user_id: &str, terminal_id: &str) -> rusqlite::
     .map(|n| n > 0)
 }
 
+/// Rewire any `side_chats` references from `old_id` to `new_id` (both when the upgraded
+/// conversation itself is a side chat and when it is the parent of other side chats).
+/// Returns `(rewired_self, rewired_children)` so callers can broadcast `SideChatUpdated`.
+pub fn rewire_terminal_id(
+    conn: &Connection,
+    user_id: &str,
+    old_id: &str,
+    new_id: &str,
+) -> rusqlite::Result<(Option<SideChatInfo>, Vec<SideChatInfo>)> {
+    let old_clean = old_id.trim();
+    let new_clean = new_id.trim();
+    if old_clean.is_empty() || new_clean.is_empty() || old_clean == new_clean {
+        return Ok((None, Vec::new()));
+    }
+    let now = now_ms();
+
+    let self_changed = conn.execute(
+        "UPDATE side_chats
+         SET terminal_id = ?3, updated_at = ?4
+         WHERE user_id = ?1 AND terminal_id = ?2",
+        params![user_id, old_clean, new_clean, now],
+    )?;
+    let self_info = if self_changed > 0 {
+        find(conn, user_id, new_clean)?
+    } else {
+        None
+    };
+
+    let mut child_ids = Vec::new();
+    {
+        let mut stmt = conn.prepare(
+            "SELECT terminal_id FROM side_chats
+             WHERE user_id = ?1 AND parent_terminal_id = ?2",
+        )?;
+        let rows = stmt.query_map(params![user_id, old_clean], |r| r.get::<_, String>(0))?;
+        for row in rows {
+            child_ids.push(row?);
+        }
+    }
+    let mut children = Vec::new();
+    if !child_ids.is_empty() {
+        conn.execute(
+            "UPDATE side_chats
+             SET parent_terminal_id = ?3, updated_at = ?4
+             WHERE user_id = ?1 AND parent_terminal_id = ?2",
+            params![user_id, old_clean, new_clean, now],
+        )?;
+        for cid in child_ids {
+            if let Some(info) = find(conn, user_id, &cid)? {
+                children.push(info);
+            }
+        }
+    }
+
+    Ok((self_info, children))
+}
+
 /// A side chat's title: what it's for, at most `SIDE_CHAT_TITLE_MAX` characters, one line,
 /// no quotes or emoji (a phone's list row has room for about that much). Refused, never cut.
 pub fn check_title(raw: &str) -> Result<String, String> {
@@ -318,5 +375,32 @@ mod tests {
             check_title("a\nb").is_ok(),
             "whitespace collapses to one line"
         );
+    }
+
+    #[test]
+    fn rewire_terminal_id_updates_self_and_children_atomically() {
+        let conn = db();
+        register(&conn, "u", "side", "main").unwrap();
+        set_state(&conn, "u", "side", SideChatState::Review, Some("Ready")).unwrap();
+        conn.execute(
+            "INSERT INTO agent_sessions (id, title) VALUES ('sess-main', 'Main S'), ('sess-side', 'Side S')",
+            [],
+        )
+        .unwrap();
+
+        let (rewired_self, rewired_children) =
+            rewire_terminal_id(&conn, "u", "side", "sess-side").unwrap();
+        let self_info = rewired_self.expect("rewired self");
+        assert_eq!(self_info.terminal_id, "sess-side");
+        assert_eq!(self_info.state, SideChatState::Review);
+        assert_eq!(self_info.summary.as_deref(), Some("Ready"));
+        assert!(rewired_children.is_empty());
+
+        let (parent_self, children) =
+            rewire_terminal_id(&conn, "u", "main", "sess-main").unwrap();
+        assert!(parent_self.is_none());
+        assert_eq!(children.len(), 1);
+        assert_eq!(children[0].terminal_id, "sess-side");
+        assert_eq!(children[0].parent_terminal_id, "sess-main");
     }
 }

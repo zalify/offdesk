@@ -551,6 +551,38 @@ export function switchTerminalRuntime(
   );
 }
 
+export interface UpgradeTerminalToStructuredInput {
+  carry_context?: boolean;
+  force?: boolean;
+}
+
+export interface UpgradeTerminalToStructuredResult {
+  session: import("@offdesk/shared").AgentSessionInfo;
+  old_terminal_id: string;
+  carried_messages: number;
+  resumed_session_ref: string | null;
+}
+
+/**
+ * Upgrade any legacy PTY AI conversation (Bot clone, side chat, standalone PTY chat,
+ * or Bot primary terminal) to Native Structured mode (`agent_sessions`), preserving
+ * native CLI resume history, Bot session tabs, and side-chat nesting.
+ */
+export function upgradeTerminalToStructured(
+  machineId: string,
+  terminalId: string,
+  input: UpgradeTerminalToStructuredInput = {},
+): Promise<UpgradeTerminalToStructuredResult> {
+  const body: UpgradeTerminalToStructuredInput = {};
+  if (input.carry_context !== undefined) body.carry_context = input.carry_context;
+  if (input.force !== undefined) body.force = input.force;
+  return orchRequest<UpgradeTerminalToStructuredResult>(
+    "POST",
+    `/api/machines/${encodeURIComponent(machineId)}/terminals/${encodeURIComponent(terminalId)}/upgrade-structured`,
+    body,
+  );
+}
+
 /** Gracefully hibernate and immediately wake an adopted Bot to attach Offdesk hooks under the same terminal_id. */
 export async function upgradeBotHooks(id: string): Promise<TerminalBot> {
   const res = await orchRequest<{ bot: TerminalBot }>(
