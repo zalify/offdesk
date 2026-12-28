@@ -68,6 +68,7 @@ export function PrecisionNewProjectForm({
   folders,
   machineId,
   cloud,
+  canLink,
   onCreate,
   onCreated,
 }: {
@@ -83,8 +84,10 @@ export function PrecisionNewProjectForm({
   machineId: string | null;
   /** Signed in to Offdesk Cloud, which sends the invitations. */
   cloud: boolean;
+  /** People can also join by a link, made under Members and invites. */
+  canLink: boolean;
   onCreate: (input: NewProjectInput) => Promise<{ id: string } | void> | void;
-  onCreated?: (project: { id: string; name: string }) => void;
+  onCreated?: (project: { id: string; name: string }, then: { link: boolean }) => void;
 }) {
   const isZh = useI18n().locale === "zh-CN";
   const [name, setName] = useState("");
@@ -96,6 +99,7 @@ export function PrecisionNewProjectForm({
   const [agentRole, setAgentRole] = useState("");
   const [engine, setEngine] = useState<NewChatTool | null>(null);
   const [model, setModel] = useState("");
+  const [link, setLink] = useState(false);
   const [email, setEmail] = useState("");
   const [emails, setEmails] = useState<string[]>([]);
   const addEmail = () => {
@@ -116,6 +120,7 @@ export function PrecisionNewProjectForm({
     setAgentRole("");
     setEngine(null);
     setModel("");
+    setLink(false);
     setEmail("");
     setEmails([]);
     setFailure(null);
@@ -182,7 +187,7 @@ export function PrecisionNewProjectForm({
           : undefined,
       });
       onClose();
-      if (created?.id) onCreated?.({ id: created.id, name: name.trim() });
+      if (created?.id) onCreated?.({ id: created.id, name: name.trim() }, { link });
     } catch (err) {
       setFailure(
         err instanceof Error ? err.message : isZh ? "没能创建项目" : "Couldn't create the project",
@@ -407,11 +412,11 @@ export function PrecisionNewProjectForm({
         hint={
           cloud
             ? isZh
-              ? "填邮箱，回车添加。创建时会在 Offdesk Cloud 建同名项目并发出邀请邮件。"
-              : "Type an email and press Enter. Creating makes the project on Offdesk Cloud and sends the invitations."
+              ? "邮箱：回车添加，创建时由 Offdesk Cloud 发邀请邮件。链接：创建后打开「成员和邀请」，生成一条发给对方。"
+              : "Email: press Enter to add; Offdesk Cloud sends the invitations when the project is made. Link: Members and invites opens after creating, to make one to send."
             : isZh
-              ? "登录 Offdesk Cloud 后可以按邮箱邀请。现在先建项目，之后在「成员和邀请」里加人。"
-              : "Sign in to Offdesk Cloud to invite by email. For now, add people later under Members and invites."
+              ? "创建后打开「成员和邀请」，生成一条链接发给对方。登录 Offdesk Cloud 后还可以按邮箱邀请。"
+              : "Members and invites opens after creating, to make a link to send. Sign in to Offdesk Cloud to invite by email too."
         }
       >
         {cloud ? (
@@ -448,6 +453,16 @@ export function PrecisionNewProjectForm({
               </div>
             ) : null}
           </>
+        ) : null}
+        {canLink ? (
+          <label className="flex items-center gap-2 text-body text-foreground">
+            <Checkbox
+              checked={link}
+              onCheckedChange={(next) => setLink(next === true)}
+              data-testid="new-project-link"
+            />
+            {isZh ? "创建后生成邀请链接" : "Make an invite link after creating"}
+          </label>
         ) : null}
       </FormField>
     </FormPage>
