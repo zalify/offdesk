@@ -10,6 +10,7 @@ import {
   pruneSessionFromBots,
   recordLastTranscriptMessageAt,
   resolveLaunchModelAndEffort,
+  resolveSessionModelSwitch,
   subscribeLastTranscriptMessageAt,
   type ProtectedSessionEntry,
 } from "./usePrecisionHubState";
@@ -847,6 +848,35 @@ describe("session stability guards (prevent sync wipes and bounce-backs)", () =>
 
     const mergedBots = mergeProtectedBotSessions([bot], protectedEntries, 5_000);
     expect(mergedBots[0]?.sessions?.map((s) => s.terminal_id)).toEqual(["term-new"]);
+  });
+});
+
+describe("resolveSessionModelSwitch", () => {
+  it("adds nothing to an Antigravity model that already carries its effort", () => {
+    expect(resolveSessionModelSwitch("antigravity", "gemini-4-carbon-high", "high")).toEqual({
+      model: "gemini-4-carbon-high",
+      persisted: "gemini-4-carbon-high",
+    });
+    expect(resolveSessionModelSwitch("agy", "gemini-4-neon-xhigh", "high").model).toBe("gemini-4-neon-xhigh");
+  });
+  it("puts an effort into an Antigravity model id, never after ::", () => {
+    expect(resolveSessionModelSwitch("antigravity", "gemini-4-neon", "xhigh")).toEqual({
+      model: "gemini-4-neon-xhigh",
+      persisted: "gemini-4-neon-xhigh",
+    });
+    expect(resolveSessionModelSwitch("antigravity", "gemini-4-neon", null).model).toBe("gemini-4-neon");
+  });
+  it("keeps model and effort apart for the other engines", () => {
+    expect(resolveSessionModelSwitch("claude", "claude-opus-5-6", "high")).toEqual({
+      model: "claude-opus-5-6",
+      effort: "high",
+      persisted: "claude-opus-5-6::high",
+    });
+    expect(resolveSessionModelSwitch("codex", "gpt-6.3-astra", undefined)).toEqual({
+      model: "gpt-6.3-astra",
+      effort: undefined,
+      persisted: "gpt-6.3-astra",
+    });
   });
 });
 

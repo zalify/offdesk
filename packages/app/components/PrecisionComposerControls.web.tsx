@@ -16,6 +16,7 @@ import {
   isDestructiveSlashCommand,
   isModelCompatibleWithEngine,
   resolveEffectiveModelAndEffort,
+  splitModelEffort,
   type ComposerEngineSpec,
   type SessionUsageSummary,
 } from "@/lib/composerEngineControls";
@@ -486,9 +487,15 @@ export function PrecisionComposerControls({
     isZh,
   });
 
+  // Antigravity lists a model once per effort (Gemini Neon (High)): the name already says it
+  const effortInModelName = (modelId: string) =>
+    spec.engine === "antigravity" &&
+    spec.models.some((model) => model.id === modelId && splitModelEffort(model.id).effort !== null);
+  const pickedHasEffort = effortInModelName(resolved.activeModelId);
   // "Default model" alone: its effort isn't known either
   const showEffort =
     spec.efforts.length > 0 &&
+    !pickedHasEffort &&
     !(resolved.activeModelId === DEFAULT_MODEL_ID && resolved.effortSource === "none");
   // With a tool to choose, its name says more than "Default model"
   const triggerLabel =
@@ -510,11 +517,12 @@ export function PrecisionComposerControls({
   const currentEffortKnown = queuedNextTurn
     ? current.effortSource === "live"
     : current.effortSource !== "none";
-  const currentSummary = currentEffortKnown
-    ? `${current.modelLabel} · ${current.effortDisplay}`
-    : current.modelLabel;
+  const currentSummary =
+    currentEffortKnown && !effortInModelName(current.activeModelId)
+      ? `${current.modelLabel} · ${current.effortDisplay}`
+      : current.modelLabel;
   const queuedSummary =
-    resolved.effortSource !== "none"
+    resolved.effortSource !== "none" && !pickedHasEffort
       ? `${resolved.modelLabel} · ${resolved.effortDisplay}`
       : resolved.modelLabel;
   const liveModelId = isModelCompatibleWithEngine(
@@ -645,7 +653,7 @@ export function PrecisionComposerControls({
       </div>
 
       {/* Reasoning effort segmented control */}
-      {spec.efforts.length > 0 ? (
+      {spec.efforts.length > 0 && !pickedHasEffort ? (
         <div className="flex flex-col gap-1.5 border-t border-border-outline/70 pt-3">
           <div className="flex items-center justify-between gap-2">
             <span className="text-[11.5px] font-semibold text-foreground-secondary">
