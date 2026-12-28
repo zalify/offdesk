@@ -59,6 +59,11 @@ export function listBotShares(botId: string, signal?: AbortSignal): Promise<BotS
   );
 }
 
+/** Every share of the person's Bots, with this month's usage. */
+export function listAllBotShares(signal?: AbortSignal): Promise<BotShare[]> {
+  return orchRequest<BotShare[]>("GET", "/api/bot-shares", undefined, signal);
+}
+
 export function createBotShare(botId: string, input: BotShareInput): Promise<BotShare> {
   return orchRequest<BotShare>("POST", `/api/terminal-bots/${encodeURIComponent(botId)}/shares`, input);
 }
