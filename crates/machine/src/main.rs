@@ -25,6 +25,7 @@ mod fs_ops;
 mod fs_transfer;
 mod fs_upload;
 mod fs_zip;
+mod git_checkpoint;
 mod hub_conn;
 mod keep_awake;
 mod local_sessions;

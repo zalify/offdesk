@@ -9,6 +9,14 @@ export type BotSyncEvent =
       session_id: string;
       seq: number;
       event: Record<string, unknown>;
+    }
+  | {
+      type: "agent_session_rewound";
+      session_id: string;
+      cut_before_seq: number;
+      last_event_seq: number;
+      files_restored?: boolean;
+      portable?: boolean;
     };
 
 export function isBotSyncEvent(event: unknown): event is BotSyncEvent {
@@ -18,7 +26,8 @@ export function isBotSyncEvent(event: unknown): event is BotSyncEvent {
     t === "agent_session_created" ||
     t === "agent_session_updated" ||
     t === "agent_session_destroyed" ||
-    t === "agent_session_event"
+    t === "agent_session_event" ||
+    t === "agent_session_rewound"
   );
 }
 

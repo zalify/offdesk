@@ -3064,6 +3064,7 @@ async fn send_debug_message(
                 session_id: session_id.clone(),
                 text: text.clone(),
                 system_prompt_delta,
+                checkpoint_key: None,
             },
         )
         .await

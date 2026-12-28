@@ -251,6 +251,95 @@ pub struct Rewound {
     pub path: Option<PathBuf>,
 }
 
+/// Alias used by structured session rewind callers.
+pub type RewoundSession = Rewound;
+
+/// Locate the byte cut offset just before the `kept_user_turns`-th (0-indexed)
+/// user turn in `content`.
+///
+/// Using the user-turn index avoids ambiguity when the same prompt text (e.g.
+/// `"continue"`) appears multiple times in a conversation. When the message at
+/// `kept_user_turns` does not match `text` (or is out of bounds) and `text` is
+/// non-empty, falls back to the closest user turn matching `text` (tie-breaking
+/// toward the later turn).
+pub fn find_cut_by_turn_index(
+    format: Format,
+    content: &[u8],
+    kept_user_turns: u32,
+    text: &str,
+) -> Result<usize, String> {
+    if !matches!(format, Format::Claude | Format::Codex) {
+        return Err(UNSUPPORTED.to_string());
+    }
+    let all_lines = lines(content);
+    let user_turns: Vec<(usize, String)> = all_lines
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, line)| {
+            let value = parse(line)?;
+            let prompt = person_prompt(format, &value)?;
+            Some((idx, prompt))
+        })
+        .collect();
+    if user_turns.is_empty() {
+        return Err(NOT_FOUND.to_string());
+    }
+
+    let target_turn = kept_user_turns as usize;
+    let exact_match = user_turns
+        .get(target_turn)
+        .filter(|(_, prompt)| same_text(prompt, text))
+        .map(|(line_idx, _)| *line_idx);
+
+    let line_index = match exact_match {
+        Some(idx) => idx,
+        None if !text.trim().is_empty() => user_turns
+            .iter()
+            .enumerate()
+            .filter(|(_, (_, prompt))| same_text(prompt, text))
+            .min_by_key(|(turn_idx, _)| {
+                let dist = turn_idx.abs_diff(target_turn);
+                // Prefer closest turn to `kept_user_turns`; break ties toward the later turn.
+                (dist, usize::MAX - *turn_idx)
+            })
+            .map(|(_, (line_idx, _))| *line_idx)
+            .ok_or_else(|| NOT_FOUND.to_string())?,
+        None => return Err(NOT_FOUND.to_string()),
+    };
+
+    let start = turn_start(format, &all_lines, line_index);
+    if start == 0 && format == Format::Codex {
+        // The rollout's first line is its session_meta: never cut that away.
+        return Err(NOT_FOUND.to_string());
+    }
+    Ok(all_lines[start].at)
+}
+
+fn rewind_file_at_cut(
+    format: Format,
+    path: &Path,
+    content: &[u8],
+    cut: usize,
+) -> Result<Rewound, String> {
+    let old_id = session_id_of(format, path, content)
+        .ok_or_else(|| "认不出 Agent 的会话文件".to_string())?;
+    let new_id = uuid::Uuid::new_v4().to_string();
+    if format == Format::Claude && !has_conversation(format, content, cut) {
+        return Ok(Rewound {
+            session_id: new_id,
+            path: None,
+        });
+    }
+    let bytes = rewrite(content, cut, &old_id, &new_id);
+    let new_path = new_session_path(format, path, &old_id, &new_id)
+        .ok_or_else(|| "认不出 Agent 的会话文件".to_string())?;
+    write_new(&new_path, &bytes).map_err(|e| format!("无法保存撤回后的会话：{e}"))?;
+    Ok(Rewound {
+        session_id: new_id,
+        path: Some(new_path),
+    })
+}
+
 /// Cut the session in `path` just before the person's message and save the copy under
 /// a new id. Fails, writing nothing, when the message isn't there.
 pub fn rewind_file(
@@ -261,23 +350,125 @@ pub fn rewind_file(
 ) -> Result<Rewound, String> {
     let content = std::fs::read(path).map_err(|e| format!("读不到 Agent 的会话文件：{e}"))?;
     let cut = find_cut(format, &content, message_id, text)?;
-    let old_id = session_id_of(format, path, &content)
-        .ok_or_else(|| "认不出 Agent 的会话文件".to_string())?;
-    let new_id = uuid::Uuid::new_v4().to_string();
-    if format == Format::Claude && !has_conversation(format, &content, cut) {
-        return Ok(Rewound {
-            session_id: new_id,
-            path: None,
-        });
+    rewind_file_at_cut(format, path, &content, cut)
+}
+
+/// Cut the session in `source` just before the `kept_user_turns`-th user turn and save
+/// the copy under a new id. Fails, writing nothing, when the target turn isn't found.
+pub fn rewind_file_by_turn_index(
+    format: Format,
+    source: &Path,
+    kept_user_turns: u32,
+    text: &str,
+) -> Result<RewoundSession, String> {
+    let content = std::fs::read(source).map_err(|e| format!("读不到 Agent 的会话文件：{e}"))?;
+    let cut = find_cut_by_turn_index(format, &content, kept_user_turns, text)?;
+    rewind_file_at_cut(format, source, &content, cut)
+}
+
+fn is_safe_provider_session_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 128
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+/// Encode a working directory the way Claude Code names its project folders under
+/// `~/.claude/projects/<encoded-cwd>/` (replacing non-alphanumeric chars other than `-`
+/// with `-`).
+fn encode_claude_project_dir(cwd: &str) -> String {
+    cwd.chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' {
+                c
+            } else {
+                '-'
+            }
+        })
+        .collect()
+}
+
+fn find_codex_rollout_recursive(dir: &Path, provider_session_id: &str, depth: usize) -> Option<PathBuf> {
+    if depth > 6 {
+        return None;
     }
-    let bytes = rewrite(&content, cut, &old_id, &new_id);
-    let new_path = new_session_path(format, path, &old_id, &new_id)
-        .ok_or_else(|| "认不出 Agent 的会话文件".to_string())?;
-    write_new(&new_path, &bytes).map_err(|e| format!("无法保存撤回后的会话：{e}"))?;
-    Ok(Rewound {
-        session_id: new_id,
-        path: Some(new_path),
-    })
+    let entries = std::fs::read_dir(dir).ok()?;
+    let mut subdirs = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_file() {
+            let matched = path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|name| name.ends_with(".jsonl") && name.contains(provider_session_id));
+            if matched {
+                return Some(path);
+            }
+        } else if path.is_dir() {
+            subdirs.push(path);
+        }
+    }
+    // Check newest date directories first (descending lexicographical order on yyyy/mm/dd).
+    subdirs.sort_by(|a, b| b.cmp(a));
+    for sub in subdirs {
+        if let Some(found) = find_codex_rollout_recursive(&sub, provider_session_id, depth + 1) {
+            return Some(found);
+        }
+    }
+    None
+}
+
+fn find_session_file_by_id_in(
+    format: Format,
+    cwd: &str,
+    provider_session_id: &str,
+    claude_home: Option<&Path>,
+    codex_home: Option<&Path>,
+) -> Option<PathBuf> {
+    if !is_safe_provider_session_id(provider_session_id) {
+        return None;
+    }
+    match format {
+        Format::Claude => {
+            let projects = claude_home?.join("projects");
+            let file_name = format!("{provider_session_id}.jsonl");
+            let expanded_cwd = crate::hub_conn::expand_tilde(cwd);
+            if !expanded_cwd.is_empty() {
+                let encoded = encode_claude_project_dir(&expanded_cwd);
+                let direct = projects.join(&encoded).join(&file_name);
+                if direct.is_file() {
+                    return Some(direct);
+                }
+            }
+            std::fs::read_dir(&projects)
+                .ok()?
+                .flatten()
+                .map(|entry| entry.path().join(&file_name))
+                .find(|path| path.is_file())
+        }
+        Format::Codex => {
+            let sessions = codex_home?.join("sessions");
+            find_codex_rollout_recursive(&sessions, provider_session_id, 0)
+        }
+        Format::Antigravity => None,
+    }
+}
+
+/// Locate a Claude or Codex session JSONL file directly by `provider_session_id`
+/// (and optional `cwd` fast path for Claude) without needing a PTY pane.
+pub fn find_session_file_by_id(
+    format: Format,
+    cwd: &str,
+    provider_session_id: &str,
+) -> Option<PathBuf> {
+    find_session_file_by_id_in(
+        format,
+        cwd,
+        provider_session_id,
+        crate::agent_transcript::claude_home().as_deref(),
+        crate::local_sessions::codex_home().as_deref(),
+    )
 }
 
 fn write_new(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
@@ -1020,6 +1211,172 @@ Keyboard: ↑/↓ Navigate  enter Select  esc Cancel";
         assert_eq!(reverted, 2);
         assert_eq!(std::fs::read_to_string(&existing).unwrap(), "original-v1");
         assert!(!created.exists());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn find_cut_by_turn_index_disambiguates_duplicate_prompt_texts_in_claude() {
+        let s = OLD;
+        let lines_vec = vec![
+            format!(r#"{{"type":"file-history-snapshot","messageId":"u0","snapshot":{{}}}}"#),
+            format!(
+                r#"{{"type":"user","uuid":"u0","parentUuid":null,"sessionId":"{s}","message":{{"role":"user","content":"continue"}}}}"#
+            ),
+            format!(
+                r#"{{"type":"assistant","uuid":"a0","parentUuid":"u0","sessionId":"{s}","message":{{"role":"assistant","content":[{{"type":"text","text":"Step 1"}}]}}}}"#
+            ),
+            format!(r#"{{"type":"file-history-snapshot","messageId":"u1","snapshot":{{}}}}"#),
+            format!(
+                r#"{{"type":"user","uuid":"u1","parentUuid":"a0","sessionId":"{s}","message":{{"role":"user","content":"fix tests"}}}}"#
+            ),
+            format!(
+                r#"{{"type":"assistant","uuid":"a1","parentUuid":"u1","sessionId":"{s}","message":{{"role":"assistant","content":[{{"type":"text","text":"Step 2"}}]}}}}"#
+            ),
+            format!(r#"{{"type":"file-history-snapshot","messageId":"u2","snapshot":{{}}}}"#),
+            format!(
+                r#"{{"type":"user","uuid":"u2","parentUuid":"a1","sessionId":"{s}","message":{{"role":"user","content":"continue"}}}}"#
+            ),
+            format!(
+                r#"{{"type":"assistant","uuid":"a2","parentUuid":"u2","sessionId":"{s}","message":{{"role":"assistant","content":[{{"type":"text","text":"Step 3"}}]}}}}"#
+            ),
+            format!(r#"{{"type":"file-history-snapshot","messageId":"u3","snapshot":{{}}}}"#),
+            format!(
+                r#"{{"type":"user","uuid":"u3","parentUuid":"a2","sessionId":"{s}","message":{{"role":"user","content":"continue"}}}}"#
+            ),
+            format!(
+                r#"{{"type":"assistant","uuid":"a3","parentUuid":"u3","sessionId":"{s}","message":{{"role":"assistant","content":[{{"type":"text","text":"Step 4"}}]}}}}"#
+            ),
+        ];
+        let content = join(&lines_vec);
+
+        // Turn 0 ("continue") -> cuts at line 0 (its snapshot).
+        assert_eq!(
+            find_cut_by_turn_index(Format::Claude, &content, 0, "continue").unwrap(),
+            offset_of(&content, 0)
+        );
+        // Turn 2 ("continue") -> cuts at line 6 (u2's snapshot), NOT turn 3 or turn 0!
+        assert_eq!(
+            find_cut_by_turn_index(Format::Claude, &content, 2, "continue").unwrap(),
+            offset_of(&content, 6)
+        );
+        // Turn 3 ("continue") -> cuts at line 9 (u3's snapshot).
+        assert_eq!(
+            find_cut_by_turn_index(Format::Claude, &content, 3, "continue").unwrap(),
+            offset_of(&content, 9)
+        );
+        // Fallback when turn index drifted: asking for turn 5 with text "fix tests" finds turn 1.
+        assert_eq!(
+            find_cut_by_turn_index(Format::Claude, &content, 5, "fix tests").unwrap(),
+            offset_of(&content, 3)
+        );
+        // Fallback prefers closest matching turn when duplicates exist (asking for turn 1 with
+        // text "continue" is equidistant from 0 and 2 -> breaks tie toward later turn 2).
+        assert_eq!(
+            find_cut_by_turn_index(Format::Claude, &content, 1, "continue").unwrap(),
+            offset_of(&content, 6)
+        );
+    }
+
+    #[test]
+    fn find_cut_by_turn_index_and_rewind_file_work_for_codex_duplicates() {
+        let s = OLD;
+        let lines_vec = vec![
+            format!(r#"{{"type":"session_meta","payload":{{"session_id":"{s}","id":"{s}","cwd":"/w"}}}}"#),
+            r#"{"type":"turn_context","payload":{"cwd":"/w"}}"#.to_string(),
+            r#"{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"continue"}]}}"#.to_string(),
+            r#"{"type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Done 1"}]}}"#.to_string(),
+            r#"{"type":"event_msg","payload":{"type":"task_started"}}"#.to_string(),
+            r#"{"type":"turn_context","payload":{"cwd":"/w"}}"#.to_string(),
+            r#"{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"continue"}]}}"#.to_string(),
+            r#"{"type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Done 2"}]}}"#.to_string(),
+            r#"{"type":"event_msg","payload":{"type":"task_started"}}"#.to_string(),
+            r#"{"type":"turn_context","payload":{"cwd":"/w"}}"#.to_string(),
+            r#"{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"continue"}]}}"#.to_string(),
+        ];
+        let content = join(&lines_vec);
+
+        // Turn 1 ("continue") cuts before line 4 (task_started + turn_context of turn 1).
+        let cut = find_cut_by_turn_index(Format::Codex, &content, 1, "continue").unwrap();
+        assert_eq!(cut, offset_of(&content, 4));
+
+        // Rewind file on disk and verify rewritten session id and exact cut length.
+        let dir = scratch();
+        let src = dir.join(format!("rollout-2026-12-28T10-00-00-{OLD}.jsonl"));
+        std::fs::write(&src, &content).unwrap();
+
+        let rewound = rewind_file_by_turn_index(Format::Codex, &src, 1, "continue").unwrap();
+        let new_path = rewound.path.unwrap();
+        assert_ne!(rewound.session_id, OLD);
+        let copied = std::fs::read(&new_path).unwrap();
+        assert_eq!(copied.len(), cut);
+        assert!(String::from_utf8(copied).unwrap().contains("Done 1"));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn find_session_file_by_id_locates_claude_and_codex_files() {
+        let dir = scratch();
+        let claude_home = dir.join(".claude");
+        let codex_home = dir.join(".codex");
+
+        // Claude direct encoded cwd match
+        let direct_proj = claude_home.join("projects").join("-workspace-demo");
+        std::fs::create_dir_all(&direct_proj).unwrap();
+        let claude_direct = direct_proj.join(format!("{OLD}.jsonl"));
+        std::fs::write(&claude_direct, "{}\n").unwrap();
+
+        assert_eq!(
+            find_session_file_by_id_in(
+                Format::Claude,
+                "/workspace/demo",
+                OLD,
+                Some(&claude_home),
+                Some(&codex_home),
+            ),
+            Some(claude_direct.clone())
+        );
+
+        // Claude fallback scan across projects/* when cwd differs
+        assert_eq!(
+            find_session_file_by_id_in(
+                Format::Claude,
+                "/some/other/cwd",
+                OLD,
+                Some(&claude_home),
+                Some(&codex_home),
+            ),
+            Some(claude_direct)
+        );
+
+        // Codex nested date directory scan
+        let codex_day = codex_home.join("sessions/2026/12/28");
+        std::fs::create_dir_all(&codex_day).unwrap();
+        let codex_rollout = codex_day.join(format!("rollout-2026-12-28T12-00-00-{OLD}.jsonl"));
+        std::fs::write(&codex_rollout, "{}\n").unwrap();
+
+        assert_eq!(
+            find_session_file_by_id_in(
+                Format::Codex,
+                "/workspace/demo",
+                OLD,
+                Some(&claude_home),
+                Some(&codex_home),
+            ),
+            Some(codex_rollout)
+        );
+
+        // Rejects path traversal in provider_session_id
+        assert_eq!(
+            find_session_file_by_id_in(
+                Format::Claude,
+                "/workspace/demo",
+                "../evil",
+                Some(&claude_home),
+                Some(&codex_home),
+            ),
+            None
+        );
+
         let _ = std::fs::remove_dir_all(dir);
     }
 }

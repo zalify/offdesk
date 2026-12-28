@@ -204,7 +204,6 @@
     "font-size": 2
   },
   "components/PrecisionLiveBridge.web.tsx": {
-    "font-size": 1,
     "shadow": 1
   },
   "components/PrecisionLiveChatHeader.web.tsx": {

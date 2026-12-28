@@ -146,17 +146,50 @@ export function buildTerminalRewindPath(terminalId: string): string {
   return `/api/terminals/${encodeURIComponent(terminalId)}/rewind`;
 }
 
+export interface RewindCheckpointStatus {
+  can_restore_files: boolean;
+  reason?: string | null;
+}
+
+export function buildTerminalRewindCheckpointPath(
+  terminalId: string,
+  messageId: string,
+  text?: string,
+): string {
+  const params = new URLSearchParams({ message_id: messageId });
+  if (text !== undefined && text !== "") {
+    params.set("text", text);
+  }
+  return `/api/terminals/${encodeURIComponent(terminalId)}/rewind/checkpoint?${params.toString()}`;
+}
+
+export const checkTerminalRewindCheckpoint = (
+  terminalId: string,
+  messageId: string,
+  text?: string,
+  signal?: AbortSignal,
+) =>
+  queueRequest<RewindCheckpointStatus>(
+    "GET",
+    buildTerminalRewindCheckpointPath(terminalId, messageId, text),
+    undefined,
+    signal,
+  );
+
 export interface TerminalRewindResult {
   terminal_id: string;
   agent: string;
   session_id: string;
+  files_restored?: boolean;
+  portable?: boolean;
 }
 
 /**
  * Recall (撤回) one of the person's messages: rolls the agent back to just before that
- * message (copy+resume for Claude/Codex, native rewind for Antigravity). When
- * `revertFiles` is true, also reverts workspace file changes made at/after that message
- * (supported on Antigravity and Claude Code). Needs the machine's control lease.
+ * message (copy+resume for Claude/Codex, native rewind for Antigravity, or structured
+ * rewind with pre-turn git checkpoints across all engines). When `revertFiles` is true,
+ * also reverts workspace file changes made at/after that message. Needs the machine's
+ * control lease for legacy PTY terminals.
  */
 export const rewindTerminalMessage = (
   terminalId: string,

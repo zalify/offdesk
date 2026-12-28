@@ -148,7 +148,7 @@ pub struct SessionViewResponse {
     pub activity: &'static str,
     pub revision_ms: i64,
     /// Whether the person's messages here can be recalled (撤回): the machine's node
-    /// supports it and the caller has full access. Claude Code and Codex only.
+    /// supports it (structured rewind or PTY rewind) and the caller is the owner with full access.
     pub can_rewind: bool,
     /// `true` when the caller's `after` cursor was stale (e.g. file switch / large backlog)
     /// and `messages` is a fresh tail that should replace prior cached messages.
@@ -320,13 +320,19 @@ async fn get_terminal_session_view(
         derive_session_activity(active_run.as_ref(), &conversation.messages)
     };
     let revision_ms = chrono::Utc::now().timestamp_millis();
-    let can_rewind = structured_session.is_none()
-        && is_owner
+    let can_rewind = is_owner
         && auth_user.is_full()
-        && state
-            .manager
-            .machine_supports(&machine_id, offdesk_protocol::AGENT_REWIND_CAPABILITY)
-            .await;
+        && if structured_session.is_some() {
+            state
+                .manager
+                .machine_supports(&machine_id, offdesk_protocol::STRUCTURED_REWIND_CAPABILITY)
+                .await
+        } else {
+            state
+                .manager
+                .machine_supports(&machine_id, offdesk_protocol::AGENT_REWIND_CAPABILITY)
+                .await
+        };
 
     Ok(Json(SessionViewResponse {
         terminal_id,
@@ -1383,5 +1389,109 @@ mod tests {
         assert_eq!(msgs2.len(), 2);
         assert_eq!(msgs2[0]["tool_name"], "Read");
         assert_eq!(msgs2[1]["text"], "Turn 1 reply");
+    }
+
+    #[tokio::test]
+    async fn structured_session_can_rewind_requires_structured_rewind_capability() {
+        let (state, token) = test_state();
+        let sess_id = "sess-cap-check";
+        {
+            let conn = state.db.get().unwrap();
+            crate::db::agent_sessions::insert_session(
+                &conn,
+                sess_id,
+                "user-1",
+                "machine-1",
+                offdesk_protocol::AgentKind::Claude,
+                "/work/repo",
+                "Cap Check",
+                offdesk_protocol::AgentSessionStatus::Idle,
+                true,
+                None,
+                None,
+            )
+            .unwrap();
+            crate::db::agent_sessions::append_event_tx(
+                &conn,
+                sess_id,
+                None,
+                "user_message",
+                r#"{"type":"user_message","text":"hello"}"#,
+                None,
+            )
+            .unwrap();
+        }
+
+        // 1. Machine with only legacy AGENT_REWIND_CAPABILITY -> can_rewind is false for structured session.
+        let (_conn1, _rx1) = state
+            .manager
+            .register_machine_with_capabilities(
+                MachineInfo {
+                    id: "machine-1".into(),
+                    name: "devbox".into(),
+                    os: "linux".into(),
+                    home_dir: "/home/alice".into(),
+                    production: false,
+                },
+                Some("user-1".into()),
+                vec![
+                    AGENT_TRANSCRIPT_CAPABILITY.to_string(),
+                    offdesk_protocol::AGENT_REWIND_CAPABILITY.to_string(),
+                ],
+            )
+            .await;
+        let resp1 = router()
+            .with_state(state.clone())
+            .oneshot(
+                Request::builder()
+                    .uri(format!(
+                        "/api/machines/machine-1/terminals/{sess_id}/session-view"
+                    ))
+                    .header("authorization", format!("Bearer {token}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp1.status(), StatusCode::OK);
+        let view1: serde_json::Value =
+            serde_json::from_slice(&resp1.into_body().collect().await.unwrap().to_bytes()).unwrap();
+        assert_eq!(view1["can_rewind"], false);
+
+        // 2. Machine advertising STRUCTURED_REWIND_CAPABILITY -> can_rewind is true for owner.
+        let (_conn2, _rx2) = state
+            .manager
+            .register_machine_with_capabilities(
+                MachineInfo {
+                    id: "machine-1".into(),
+                    name: "devbox".into(),
+                    os: "linux".into(),
+                    home_dir: "/home/alice".into(),
+                    production: false,
+                },
+                Some("user-1".into()),
+                vec![
+                    AGENT_TRANSCRIPT_CAPABILITY.to_string(),
+                    offdesk_protocol::STRUCTURED_REWIND_CAPABILITY.to_string(),
+                ],
+            )
+            .await;
+        let resp2 = router()
+            .with_state(state.clone())
+            .oneshot(
+                Request::builder()
+                    .uri(format!(
+                        "/api/machines/machine-1/terminals/{sess_id}/session-view"
+                    ))
+                    .header("authorization", format!("Bearer {token}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp2.status(), StatusCode::OK);
+        let view2: serde_json::Value =
+            serde_json::from_slice(&resp2.into_body().collect().await.unwrap().to_bytes()).unwrap();
+        assert_eq!(view2["can_rewind"], true);
     }
 }

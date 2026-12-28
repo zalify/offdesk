@@ -1452,6 +1452,11 @@ pub const AGENT_FORK_CAPABILITY: &str = "agent-fork-v1";
 /// agent in the same terminal on the copy. Claude Code and Codex only.
 pub const AGENT_REWIND_CAPABILITY: &str = "agent-rewind-v1";
 
+/// A node that supports arbitrary-node rewind for structured agent sessions
+/// (`HubToMachine::RewindStructuredSession` + `HubToMachine::CheckRewindCheckpoint`),
+/// including pre-turn invisible git workspace checkpoints across all engines.
+pub const STRUCTURED_REWIND_CAPABILITY: &str = "structured-rewind-v1";
+
 /// A node that reports live PTY dimensions (not stale startup dimensions) in
 /// `MachineToHub::ExistingTerminals` on reconnect.
 pub const LIVE_TERMINAL_SIZES_CAPABILITY: &str = "live-terminal-sizes-v1";
@@ -3893,6 +3898,46 @@ pub enum HubToMachine {
         /// mother Bot's `dossier_version` or customer context changed.
         #[serde(skip_serializing_if = "Option::is_none", default)]
         system_prompt_delta: Option<String>,
+        /// Optional pre-turn workspace git checkpoint key (e.g. `"turn-2"`).
+        /// When set, the node captures an invisible git checkpoint ref before
+        /// delivering this prompt so a later structured rewind can optionally
+        /// restore workspace files.
+        #[serde(skip_serializing_if = "Option::is_none", default)]
+        checkpoint_key: Option<String>,
+    },
+    /// Read-only preflight check for whether a pre-turn git workspace checkpoint
+    /// exists for `(session_id, checkpoint_key)` in `cwd`. Answered by
+    /// `MachineToHub::RewindCheckpointStatus`.
+    #[serde(rename = "check_rewind_checkpoint")]
+    CheckRewindCheckpoint {
+        request_id: String,
+        session_id: String,
+        cwd: String,
+        checkpoint_key: String,
+    },
+    /// Rewind a structured agent session to just before a target user message
+    /// (nodes with `STRUCTURED_REWIND_CAPABILITY`). Stops any running actor,
+    /// performs engine-appropriate context rewind (Claude/Codex transcript fork
+    /// or Portable Rewind for Antigravity/ACP), and optionally restores the
+    /// pre-turn workspace git checkpoint. Answered by `StructuredSessionRewound`
+    /// or `AgentRewindError`.
+    #[serde(rename = "rewind_structured_session")]
+    RewindStructuredSession {
+        request_id: String,
+        session_id: String,
+        agent_kind: AgentKind,
+        cwd: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        provider_session_id: Option<String>,
+        #[serde(default)]
+        text: String,
+        /// Number of user turns kept before the target message (0 = rewind to start).
+        #[serde(default)]
+        kept_user_turns: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        checkpoint_key: Option<String>,
+        #[serde(default)]
+        revert_files: bool,
     },
     /// Check whether a member's isolated `KITIK_CONFIG_DIR` already has valid
     /// `kitik` CLI credentials (zero LLM token cost).
@@ -4080,6 +4125,31 @@ pub enum MachineToHub {
     },
     #[serde(rename = "agent_rewind_error")]
     AgentRewindError { request_id: String, error: String },
+    /// Reply to `HubToMachine::CheckRewindCheckpoint`.
+    #[serde(rename = "rewind_checkpoint_status")]
+    RewindCheckpointStatus {
+        request_id: String,
+        available: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reason: Option<String>,
+    },
+    /// Reply to `HubToMachine::RewindStructuredSession`.
+    #[serde(rename = "structured_session_rewound")]
+    StructuredSessionRewound {
+        request_id: String,
+        session_id: String,
+        /// New provider session id to resume on next turn (`None` for portable
+        /// rewind or when rewound to before the first turn).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        new_provider_session_id: Option<String>,
+        /// True when the engine rewound via Portable Rewind (Hub will replay
+        /// kept history into a fresh session on the next turn).
+        #[serde(default)]
+        portable: bool,
+        /// True when workspace files were restored from the pre-turn checkpoint.
+        #[serde(default)]
+        files_restored: bool,
+    },
     /// Live incremental transcript push (from the machine's background
     /// `TranscriptWatcher` or `SubscribeTranscript`).
     #[serde(rename = "agent_transcript_delta")]
@@ -4660,6 +4730,18 @@ pub enum BrowserEvent {
         swarm_members: Vec<SwarmMemberInfo>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         swarm_overview: Option<SwarmOverview>,
+    },
+    /// A structured agent session was rewound to before `cut_before_seq`.
+    /// Clients drop messages at/after `cut_before_seq` and clear stale live state.
+    #[serde(rename = "agent_session_rewound")]
+    AgentSessionRewound {
+        session_id: String,
+        cut_before_seq: u64,
+        last_event_seq: u64,
+        #[serde(default)]
+        files_restored: bool,
+        #[serde(default)]
+        portable: bool,
     },
     /// Live Second Brain (`offdesk consult`) status capsule update for an active conversation.
     #[serde(rename = "consult_progress")]
@@ -5432,12 +5514,59 @@ mod tests {
             session_id: "embed-1".to_string(),
             text: "怎么回".to_string(),
             system_prompt_delta: Some("SOUL v2".to_string()),
+            checkpoint_key: Some("turn-2".to_string()),
         };
         let pjson = serde_json::to_string(&prompt_delta).unwrap();
         let preparsed: HubToMachine = serde_json::from_str(&pjson).unwrap();
         assert!(matches!(
             preparsed,
-            HubToMachine::AgentSessionPrompt { system_prompt_delta: Some(d), .. } if d == "SOUL v2"
+            HubToMachine::AgentSessionPrompt {
+                system_prompt_delta: Some(d),
+                checkpoint_key: Some(ck),
+                ..
+            } if d == "SOUL v2" && ck == "turn-2"
+        ));
+
+        let rewind_req = HubToMachine::RewindStructuredSession {
+            request_id: "rw-1".to_string(),
+            session_id: "sess-1".to_string(),
+            agent_kind: AgentKind::Antigravity,
+            cwd: "/work/repo".to_string(),
+            provider_session_id: Some("conv-1".to_string()),
+            text: "redo this".to_string(),
+            kept_user_turns: 2,
+            checkpoint_key: Some("turn-2".to_string()),
+            revert_files: true,
+        };
+        let rw_json = serde_json::to_string(&rewind_req).unwrap();
+        let rw_back: HubToMachine = serde_json::from_str(&rw_json).unwrap();
+        assert!(matches!(
+            rw_back,
+            HubToMachine::RewindStructuredSession {
+                kept_user_turns: 2,
+                revert_files: true,
+                checkpoint_key: Some(ref ck),
+                ..
+            } if ck == "turn-2"
+        ));
+
+        let rewind_res = MachineToHub::StructuredSessionRewound {
+            request_id: "rw-1".to_string(),
+            session_id: "sess-1".to_string(),
+            new_provider_session_id: None,
+            portable: true,
+            files_restored: true,
+        };
+        let res_json = serde_json::to_string(&rewind_res).unwrap();
+        let res_back: MachineToHub = serde_json::from_str(&res_json).unwrap();
+        assert!(matches!(
+            res_back,
+            MachineToHub::StructuredSessionRewound {
+                portable: true,
+                files_restored: true,
+                new_provider_session_id: None,
+                ..
+            }
         ));
 
         let auth_res = MachineToHub::EmbedKitikAuthResult {

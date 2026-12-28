@@ -3027,6 +3027,7 @@ async fn dispatch_embed_turn(
                 session_id: session_id.to_string(),
                 text: prompt_text,
                 system_prompt_delta,
+                checkpoint_key: None,
             },
         )
         .await
@@ -5218,6 +5219,7 @@ mod tests {
                 session_id,
                 text,
                 system_prompt_delta,
+                ..
             } => {
                 assert_eq!(session_id, sid);
                 assert_eq!(text, "Quote 300gsm hoodie");
@@ -5260,6 +5262,7 @@ mod tests {
                 session_id,
                 text,
                 system_prompt_delta,
+                ..
             } => {
                 assert_eq!(session_id, sid);
                 assert_eq!(text, "What about 400gsm?");
@@ -5304,6 +5307,7 @@ mod tests {
                 session_id,
                 text,
                 system_prompt_delta,
+                ..
             } => {
                 assert_eq!(session_id, sid);
                 assert_eq!(text, "Check MOQ please");

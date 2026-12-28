@@ -331,6 +331,7 @@ impl HubConnection {
                 offdesk_protocol::LOCAL_SESSIONS_CAPABILITY.to_string(),
                 offdesk_protocol::AGENT_FORK_CAPABILITY.to_string(),
                 offdesk_protocol::AGENT_REWIND_CAPABILITY.to_string(),
+                offdesk_protocol::STRUCTURED_REWIND_CAPABILITY.to_string(),
                 offdesk_protocol::AGENT_SANDBOX_CAPABILITY.to_string(),
                 offdesk_protocol::LIVE_TERMINAL_SIZES_CAPABILITY.to_string(),
                 offdesk_protocol::ROUTINE_RUN_CAPABILITY.to_string(),
@@ -2237,10 +2238,66 @@ async fn handle_hub_message(
             session_id,
             text,
             system_prompt_delta,
+            checkpoint_key,
         } => {
             acp_manager
-                .prompt(&session_id, text, system_prompt_delta)
+                .prompt(&session_id, text, system_prompt_delta, checkpoint_key)
                 .await;
+        }
+        HubToMachine::CheckRewindCheckpoint {
+            request_id,
+            session_id,
+            cwd,
+            checkpoint_key,
+        } => {
+            let send_tx = send_tx.clone();
+            tokio::spawn(async move {
+                let status = tokio::task::spawn_blocking(move || {
+                    crate::git_checkpoint::check_turn_checkpoint(&cwd, &session_id, &checkpoint_key)
+                })
+                .await
+                .unwrap_or_else(|e| crate::git_checkpoint::CheckpointAvailability {
+                    available: false,
+                    reason: Some(format!("checkpoint check task failed: {e}")),
+                });
+                let reply = MachineToHub::RewindCheckpointStatus {
+                    request_id,
+                    available: status.available,
+                    reason: status.reason,
+                };
+                let _ = send_tx.send(OutboundHubMessage::Json(reply)).await;
+            });
+        }
+        HubToMachine::RewindStructuredSession {
+            request_id,
+            session_id,
+            agent_kind,
+            cwd,
+            provider_session_id,
+            text,
+            kept_user_turns,
+            checkpoint_key,
+            revert_files,
+        } => {
+            let acp_manager = acp_manager.clone();
+            let send_tx = send_tx.clone();
+            tokio::spawn(async move {
+                let reply = handle_rewind_structured_session(
+                    acp_manager,
+                    request_id.clone(),
+                    session_id,
+                    agent_kind,
+                    cwd,
+                    provider_session_id,
+                    text,
+                    kept_user_turns,
+                    checkpoint_key,
+                    revert_files,
+                )
+                .await
+                .unwrap_or_else(|error| MachineToHub::AgentRewindError { request_id, error });
+                let _ = send_tx.send(OutboundHubMessage::Json(reply)).await;
+            });
         }
         HubToMachine::EmbedKitikAuthStatus {
             request_id,
@@ -3340,6 +3397,284 @@ async fn write_file_for_hub(
     })
 }
 
+#[allow(clippy::too_many_arguments)]
+async fn handle_rewind_structured_session(
+    acp_manager: Arc<AcpManager>,
+    request_id: String,
+    session_id: String,
+    agent_kind: offdesk_protocol::AgentKind,
+    cwd: String,
+    provider_session_id: Option<String>,
+    text: String,
+    kept_user_turns: u32,
+    checkpoint_key: Option<String>,
+    revert_files: bool,
+) -> Result<MachineToHub, String> {
+    use crate::agent_transcript::Format;
+    use offdesk_protocol::AgentKind;
+
+    let expanded_cwd = expand_tilde(&cwd);
+    let clean_checkpoint_key = checkpoint_key
+        .map(|k| k.trim().to_string())
+        .filter(|k| !k.is_empty());
+
+    // Step (a): If `revert_files` is requested, preflight-check git checkpoint availability
+    // FIRST (or Claude native file-history fallback when non-git / no-checkpoint) before
+    // killing the actor or mutating anything.
+    let mut git_checkpoint_available = false;
+    let mut use_claude_native_revert = false;
+
+    if revert_files {
+        let git_status = if let Some(ref key) = clean_checkpoint_key {
+            let cwd_check = expanded_cwd.clone();
+            let sid_check = session_id.clone();
+            let key_check = key.clone();
+            tokio::task::spawn_blocking(move || {
+                crate::git_checkpoint::check_turn_checkpoint(&cwd_check, &sid_check, &key_check)
+            })
+            .await
+            .map_err(|e| format!("checkpoint preflight task failed: {e}"))?
+        } else {
+            crate::git_checkpoint::CheckpointAvailability {
+                available: false,
+                reason: Some("no_checkpoint".to_string()),
+            }
+        };
+
+        if git_status.available {
+            git_checkpoint_available = true;
+        } else {
+            let reason = git_status.reason.as_deref().unwrap_or("no_checkpoint");
+            // Allow Claude native file-history snapshot fallback when non-git or no git checkpoint.
+            let can_try_claude_native = agent_kind == AgentKind::Claude
+                && reason != "git_locked"
+                && provider_session_id.as_deref().is_some_and(|s| !s.trim().is_empty());
+
+            if can_try_claude_native {
+                let cwd_check = expanded_cwd.clone();
+                let psid = provider_session_id.clone().unwrap_or_default();
+                let text_check = text.clone();
+                let native_ok = tokio::task::spawn_blocking(move || -> bool {
+                    let Some(_claude_home) = crate::agent_transcript::claude_home() else {
+                        return false;
+                    };
+                    let Some(path) =
+                        crate::agent_rewind::find_session_file_by_id(Format::Claude, &cwd_check, &psid)
+                    else {
+                        return false;
+                    };
+                    let Ok(content) = std::fs::read(&path) else {
+                        return false;
+                    };
+                    crate::agent_rewind::session_id_of(Format::Claude, &path, &content).is_some()
+                        && crate::agent_rewind::find_cut_by_turn_index(
+                            Format::Claude,
+                            &content,
+                            kept_user_turns,
+                            &text_check,
+                        )
+                        .is_ok()
+                })
+                .await
+                .unwrap_or(false);
+                if native_ok {
+                    use_claude_native_revert = true;
+                }
+            }
+
+            if !use_claude_native_revert {
+                let err_msg = match reason {
+                    "git_locked" => {
+                        "git_locked: 仓库存在 .git/index.lock，暂无法撤销文件改动".to_string()
+                    }
+                    "not_git_repo" => {
+                        "not_git_repo: 当前目录不是 Git 仓库，无法撤销文件改动".to_string()
+                    }
+                    _ => "no_checkpoint: 未找到该轮次的文件检查点，无法撤销文件改动".to_string(),
+                };
+                return Err(err_msg);
+            }
+        }
+    }
+
+    // Step (b): Stop any running actor and wait briefly so no child process races with
+    // transcript forking or file restore.
+    acp_manager
+        .kill_and_wait(&session_id, Duration::from_secs(3))
+        .await;
+
+    // Step (c): Engine context rewind (+ optional Claude native file revert fallback).
+    let cwd_for_rewind = expanded_cwd.clone();
+    let psid_for_rewind = provider_session_id.clone();
+    let text_for_rewind = text.clone();
+    let (new_provider_session_id, portable, mut files_restored) =
+        tokio::task::spawn_blocking(move || -> Result<(Option<String>, bool, bool), String> {
+            match agent_kind {
+                AgentKind::Claude => {
+                    let source_path = psid_for_rewind
+                        .as_deref()
+                        .filter(|s| !s.trim().is_empty())
+                        .and_then(|psid| {
+                            crate::agent_rewind::find_session_file_by_id(
+                                Format::Claude,
+                                &cwd_for_rewind,
+                                psid,
+                            )
+                        });
+
+                    if kept_user_turns == 0 {
+                        let mut restored = false;
+                        if use_claude_native_revert {
+                            let path = source_path.ok_or_else(|| {
+                                "找不到 Claude 会话文件，无法撤销文件改动".to_string()
+                            })?;
+                            let claude_home = crate::agent_transcript::claude_home()
+                                .ok_or_else(|| "找不到 Claude 配置目录".to_string())?;
+                            let content = std::fs::read(&path)
+                                .map_err(|e| format!("读不到 Claude 会话文件：{e}"))?;
+                            let old_id = crate::agent_rewind::session_id_of(
+                                Format::Claude,
+                                &path,
+                                &content,
+                            )
+                            .ok_or_else(|| "认不出 Claude 会话文件".to_string())?;
+                            let cut = crate::agent_rewind::find_cut_by_turn_index(
+                                Format::Claude,
+                                &content,
+                                0,
+                                &text_for_rewind,
+                            )?;
+                            crate::agent_rewind::revert_claude_files_since_cut(
+                                &content,
+                                cut,
+                                &old_id,
+                                &claude_home,
+                                Some(std::path::Path::new(&cwd_for_rewind)),
+                            )?;
+                            restored = true;
+                        }
+                        return Ok((None, false, restored));
+                    }
+
+                    if let Some(path) = source_path {
+                        match crate::agent_rewind::rewind_file_by_turn_index(
+                            Format::Claude,
+                            &path,
+                            kept_user_turns,
+                            &text_for_rewind,
+                        ) {
+                            Ok(rewound) => {
+                                let mut restored = false;
+                                if use_claude_native_revert {
+                                    let claude_home = crate::agent_transcript::claude_home()
+                                        .ok_or_else(|| "找不到 Claude 配置目录".to_string())?;
+                                    let content = std::fs::read(&path)
+                                        .map_err(|e| format!("读不到 Claude 会话文件：{e}"))?;
+                                    let old_id = crate::agent_rewind::session_id_of(
+                                        Format::Claude,
+                                        &path,
+                                        &content,
+                                    )
+                                    .ok_or_else(|| "认不出 Claude 会话文件".to_string())?;
+                                    let cut = crate::agent_rewind::find_cut_by_turn_index(
+                                        Format::Claude,
+                                        &content,
+                                        kept_user_turns,
+                                        &text_for_rewind,
+                                    )?;
+                                    crate::agent_rewind::revert_claude_files_since_cut(
+                                        &content,
+                                        cut,
+                                        &old_id,
+                                        &claude_home,
+                                        Some(std::path::Path::new(&cwd_for_rewind)),
+                                    )?;
+                                    restored = true;
+                                }
+                                let new_id = rewound.path.as_ref().map(|_| rewound.session_id);
+                                return Ok((new_id, false, restored));
+                            }
+                            Err(err) => {
+                                if use_claude_native_revert {
+                                    return Err(err);
+                                }
+                                tracing::warn!(
+                                    "Claude structured rewind file cut failed, falling back to portable rewind: {err}"
+                                );
+                            }
+                        }
+                    } else if use_claude_native_revert {
+                        return Err("找不到 Claude 会话文件，无法撤销文件改动".to_string());
+                    }
+
+                    Ok((None, true, false))
+                }
+                AgentKind::Codex => {
+                    if kept_user_turns == 0 {
+                        return Ok((None, false, false));
+                    }
+                    if let Some(path) = psid_for_rewind
+                        .as_deref()
+                        .filter(|s| !s.trim().is_empty())
+                        .and_then(|psid| {
+                            crate::agent_rewind::find_session_file_by_id(
+                                Format::Codex,
+                                &cwd_for_rewind,
+                                psid,
+                            )
+                        })
+                    {
+                        match crate::agent_rewind::rewind_file_by_turn_index(
+                            Format::Codex,
+                            &path,
+                            kept_user_turns,
+                            &text_for_rewind,
+                        ) {
+                            Ok(rewound) => {
+                                let new_id = rewound.path.as_ref().map(|_| rewound.session_id);
+                                return Ok((new_id, false, false));
+                            }
+                            Err(err) => {
+                                tracing::warn!(
+                                    "Codex structured rewind file cut failed, falling back to portable rewind: {err}"
+                                );
+                            }
+                        }
+                    }
+                    Ok((None, true, false))
+                }
+                AgentKind::Antigravity | AgentKind::Grok | AgentKind::Kimi => {
+                    Ok((None, true, false))
+                }
+            }
+        })
+        .await
+        .map_err(|e| format!("structured rewind task failed: {e}"))??;
+
+    // Step (d): Restore pre-turn git workspace checkpoint if requested and available.
+    if revert_files && git_checkpoint_available {
+        let key = clean_checkpoint_key
+            .ok_or_else(|| "no_checkpoint: missing checkpoint key".to_string())?;
+        let cwd_restore = expanded_cwd.clone();
+        let sid_restore = session_id.clone();
+        tokio::task::spawn_blocking(move || {
+            crate::git_checkpoint::restore_turn_checkpoint(&cwd_restore, &sid_restore, &key)
+        })
+        .await
+        .map_err(|e| format!("git restore task failed: {e}"))??;
+        files_restored = true;
+    }
+
+    // Step (e): Reply with StructuredSessionRewound.
+    Ok(MachineToHub::StructuredSessionRewound {
+        request_id,
+        session_id,
+        new_provider_session_id,
+        portable,
+        files_restored,
+    })
+}
+
 pub(crate) fn expand_tilde(path: &str) -> String {
     if path.starts_with("~/") || path == "~" {
         let home = std::env::var("HOME").unwrap_or_else(|_| "/".to_string());
@@ -3921,5 +4256,145 @@ mod tests {
         let mut non_sandbox = std::collections::HashMap::new();
         inject_sandbox_api_url(&mut non_sandbox, false, "ws://127.0.0.1:4317/ws/machine");
         assert!(non_sandbox.is_empty());
+    }
+
+    #[tokio::test]
+    async fn structured_rewind_preflight_rejects_revert_files_when_checkpoint_unavailable() {
+        let dir = std::env::temp_dir().join(format!(
+            "offdesk-structured-rewind-nongit-{}",
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("note.txt");
+        std::fs::write(&file, "untouched").unwrap();
+
+        let (tx, _rx) = mpsc::channel(8);
+        let acp_manager = Arc::new(AcpManager::new(std::collections::HashMap::new(), tx));
+
+        let err = handle_rewind_structured_session(
+            acp_manager,
+            "req-1".to_string(),
+            "sess-1".to_string(),
+            offdesk_protocol::AgentKind::Antigravity,
+            dir.to_string_lossy().into_owned(),
+            None,
+            "hello".to_string(),
+            1,
+            Some("turn-1".to_string()),
+            true,
+        )
+        .await
+        .unwrap_err();
+        assert!(err.contains("not_git_repo"), "unexpected error: {err}");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "untouched");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn structured_rewind_restores_git_checkpoint_and_handles_engine_modes() {
+        let dir = std::env::temp_dir().join(format!(
+            "offdesk-structured-rewind-git-{}",
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let run_git = |args: &[&str]| {
+            let out = std::process::Command::new("git")
+                .current_dir(&dir)
+                .env("GIT_AUTHOR_NAME", "Test User")
+                .env("GIT_AUTHOR_EMAIL", "test@example.com")
+                .env("GIT_COMMITTER_NAME", "Test User")
+                .env("GIT_COMMITTER_EMAIL", "test@example.com")
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "git {:?} failed", args);
+        };
+        run_git(&["init", "-b", "main"]);
+        std::fs::write(dir.join("app.txt"), "v1\n").unwrap();
+        run_git(&["add", "."]);
+        run_git(&["commit", "-m", "init"]);
+
+        let cwd = dir.to_string_lossy().into_owned();
+        crate::git_checkpoint::capture_turn_checkpoint(&cwd, "sess-agy", "turn-1")
+            .unwrap()
+            .unwrap();
+        std::fs::write(dir.join("app.txt"), "v2-broken\n").unwrap();
+        std::fs::write(dir.join("extra.txt"), "remove-me\n").unwrap();
+
+        let (tx, _rx) = mpsc::channel(8);
+        let acp_manager = Arc::new(AcpManager::new(std::collections::HashMap::new(), tx));
+
+        let reply = handle_rewind_structured_session(
+            acp_manager.clone(),
+            "req-agy".to_string(),
+            "sess-agy".to_string(),
+            offdesk_protocol::AgentKind::Antigravity,
+            cwd.clone(),
+            None,
+            "second prompt".to_string(),
+            1,
+            Some("turn-1".to_string()),
+            true,
+        )
+        .await
+        .unwrap();
+        match reply {
+            MachineToHub::StructuredSessionRewound {
+                request_id,
+                session_id,
+                new_provider_session_id,
+                portable,
+                files_restored,
+            } => {
+                assert_eq!(request_id, "req-agy");
+                assert_eq!(session_id, "sess-agy");
+                assert_eq!(new_provider_session_id, None);
+                assert!(portable);
+                assert!(files_restored);
+            }
+            other => panic!("unexpected reply: {other:?}"),
+        }
+        assert_eq!(std::fs::read_to_string(dir.join("app.txt")).unwrap(), "v1\n");
+        assert!(!dir.join("extra.txt").exists());
+
+        // Claude/Codex rewound to turn 0 start fresh (non-portable, no provider session id).
+        for kind in [
+            offdesk_protocol::AgentKind::Claude,
+            offdesk_protocol::AgentKind::Codex,
+        ] {
+            let reply = handle_rewind_structured_session(
+                acp_manager.clone(),
+                "req-zero".to_string(),
+                "sess-zero".to_string(),
+                kind,
+                cwd.clone(),
+                None,
+                "first prompt".to_string(),
+                0,
+                None,
+                false,
+            )
+            .await
+            .unwrap();
+            match reply {
+                MachineToHub::StructuredSessionRewound {
+                    request_id,
+                    session_id,
+                    new_provider_session_id,
+                    portable,
+                    files_restored,
+                } => {
+                    assert_eq!(request_id, "req-zero");
+                    assert_eq!(session_id, "sess-zero");
+                    assert_eq!(new_provider_session_id, None);
+                    assert!(!portable);
+                    assert!(!files_restored);
+                }
+                other => panic!("unexpected reply: {other:?}"),
+            }
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

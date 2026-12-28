@@ -1,25 +1,32 @@
 //! `POST /api/terminals/{terminal_id}/rewind`: recall (撤回) a message the person sent to
-//! the agent in a terminal (`MachineManager::rewind_terminal_agent`).
+//! the agent in a terminal or structured session (`MachineManager::rewind_terminal_agent`).
+//! `GET /api/terminals/{terminal_id}/rewind/checkpoint`: check whether a pre-turn workspace
+//! git checkpoint is available to restore files during rewind.
 
 use axum::{
-    extract::{Path, State},
+    extract::{Path, Query, State},
     http::{HeaderMap, StatusCode},
     response::{IntoResponse, Json, Response},
-    routing::post,
+    routing::{get, post},
     Router,
 };
 use offdesk_protocol::RunAgent;
 use serde::{Deserialize, Serialize};
 
 use crate::auth::AuthUser;
-use crate::machine_manager::RewindError;
+use crate::machine_manager::{RewindCheckpointAvailability, RewindError};
 use crate::AppState;
 
 pub fn router() -> Router<AppState> {
-    Router::new().route(
-        "/api/terminals/{terminal_id}/rewind",
-        post(rewind_terminal_agent),
-    )
+    Router::new()
+        .route(
+            "/api/terminals/{terminal_id}/rewind",
+            post(rewind_terminal_agent),
+        )
+        .route(
+            "/api/terminals/{terminal_id}/rewind/checkpoint",
+            get(check_rewind_checkpoint),
+        )
 }
 
 #[derive(Debug, Deserialize)]
@@ -36,11 +43,53 @@ struct RewindRequest {
     revert_files: bool,
 }
 
+#[derive(Debug, Deserialize)]
+struct CheckpointQuery {
+    message_id: String,
+    #[serde(default)]
+    text: String,
+}
+
 #[derive(Debug, Serialize)]
 struct RewindResponse {
     terminal_id: String,
     agent: RunAgent,
     session_id: String,
+    files_restored: bool,
+    portable: bool,
+}
+
+async fn check_rewind_checkpoint(
+    State(state): State<AppState>,
+    auth_user: AuthUser,
+    headers: HeaderMap,
+    Path(terminal_id): Path<String>,
+    Query(query): Query<CheckpointQuery>,
+) -> Result<Json<RewindCheckpointAvailability>, Response> {
+    if !auth_user.is_full() {
+        return Err((
+            StatusCode::FORBIDDEN,
+            "撤回消息只能在你自己的 Offdesk 里操作",
+        )
+            .into_response());
+    }
+    if let Err((status, Json(body))) =
+        super::dispatcher::require_owner(&state, &auth_user, &headers, "仅限用户本人撤回消息")
+    {
+        let message = body["error"].as_str().unwrap_or("Forbidden").to_string();
+        return Err((status, message).into_response());
+    }
+    let availability = state
+        .manager
+        .check_rewind_checkpoint(
+            &auth_user.user_id,
+            &terminal_id,
+            &query.message_id,
+            &query.text,
+        )
+        .await
+        .map_err(rewind_error_response)?;
+    Ok(Json(availability))
 }
 
 async fn rewind_terminal_agent(
@@ -79,6 +128,8 @@ async fn rewind_terminal_agent(
         terminal_id,
         agent: outcome.agent,
         session_id: outcome.session_id,
+        files_restored: outcome.files_restored,
+        portable: outcome.portable,
     }))
 }
 
@@ -571,7 +622,478 @@ mod tests {
         assert_eq!(s2, StatusCode::OK, "{b2}");
         let parsed: serde_json::Value = serde_json::from_str(&b2).unwrap();
         assert_eq!(parsed["agent"], "antigravity");
+        assert_eq!(parsed["files_restored"], false);
+        assert_eq!(parsed["portable"], false);
 
         assert_eq!(node.await.unwrap(), vec![false, true]);
+    }
+
+    async fn get_checkpoint(
+        state: &AppState,
+        token: &str,
+        terminal_id: &str,
+        query: &str,
+    ) -> (StatusCode, String) {
+        let req = Request::builder()
+            .method("GET")
+            .uri(format!(
+                "/api/terminals/{terminal_id}/rewind/checkpoint?{query}"
+            ))
+            .header("authorization", format!("Bearer {token}"))
+            .body(Body::empty())
+            .unwrap();
+        let resp = router()
+            .with_state(state.clone())
+            .oneshot(req)
+            .await
+            .unwrap();
+        let status = resp.status();
+        let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+        (status, String::from_utf8_lossy(&bytes).to_string())
+    }
+
+    fn seed_structured_session(
+        state: &AppState,
+        session_id: &str,
+        kind: offdesk_protocol::AgentKind,
+        status: offdesk_protocol::AgentSessionStatus,
+        acp_session_id: Option<&str>,
+    ) -> (u64, u64) {
+        let conn = state.db.get().unwrap();
+        crate::db::agent_sessions::insert_session(
+            &conn,
+            session_id,
+            "user-a",
+            "machine-a",
+            kind,
+            "/work/demo",
+            "Demo",
+            status,
+            true,
+            None,
+            None,
+        )
+        .unwrap();
+        if let Some(acp) = acp_session_id {
+            crate::db::agent_sessions::apply_update(
+                &conn,
+                session_id,
+                None,
+                None,
+                Some(acp),
+                None,
+                None,
+            )
+            .unwrap();
+            crate::db::agent_sessions::update_provider_session_cursor(&conn, session_id, Some(acp), 4)
+                .unwrap();
+        }
+        let seq1 = crate::db::agent_sessions::append_event_tx(
+            &conn,
+            session_id,
+            Some(1),
+            "user_message",
+            r#"{"type":"user_message","text":"first prompt"}"#,
+            None,
+        )
+        .unwrap()
+        .unwrap();
+        crate::db::agent_sessions::append_event_tx(
+            &conn,
+            session_id,
+            Some(2),
+            "agent_message_chunk",
+            r#"{"type":"agent_message_chunk","text":"first reply"}"#,
+            None,
+        )
+        .unwrap();
+        crate::db::agent_sessions::record_session_decision(
+            &conn,
+            session_id,
+            "Early decision",
+            "Keep",
+            "",
+            2,
+        )
+        .unwrap();
+        let seq2 = crate::db::agent_sessions::append_event_tx(
+            &conn,
+            session_id,
+            Some(3),
+            "user_message",
+            r#"{"type":"user_message","text":"bad second prompt"}"#,
+            None,
+        )
+        .unwrap()
+        .unwrap();
+        crate::db::agent_sessions::append_event_tx(
+            &conn,
+            session_id,
+            Some(4),
+            "agent_message_chunk",
+            r#"{"type":"agent_message_chunk","text":"bad second reply"}"#,
+            None,
+        )
+        .unwrap();
+        crate::db::agent_sessions::record_session_decision(
+            &conn,
+            session_id,
+            "Bad decision",
+            "Drop",
+            "",
+            seq2 as i64,
+        )
+        .unwrap();
+        (seq1, seq2)
+    }
+
+    #[tokio::test]
+    async fn structured_portable_rewind_truncates_db_clears_queue_and_broadcasts_events() {
+        let (state, token) = test_state();
+        let mut rx = connect(
+            &state,
+            vec![offdesk_protocol::STRUCTURED_REWIND_CAPABILITY.into()],
+        )
+        .await;
+        let (_seq1, seq2) = seed_structured_session(
+            &state,
+            "sess-port",
+            offdesk_protocol::AgentKind::Antigravity,
+            offdesk_protocol::AgentSessionStatus::Idle,
+            Some("agy-conv-1"),
+        );
+        {
+            let conn = state.db.get().unwrap();
+            crate::db::prompt_queue::enqueue(
+                &conn,
+                "user-a",
+                "machine-a",
+                "sess-port",
+                "queued follow-up",
+            )
+            .unwrap();
+        }
+        let mut events_rx = state.manager.subscribe_events();
+        let mgr = state.manager.clone();
+        let node = tokio::spawn(async move {
+            loop {
+                let cmd = rx.recv().await.expect("expected RewindStructuredSession");
+                if let HubToMachine::RewindStructuredSession {
+                    request_id,
+                    session_id,
+                    agent_kind,
+                    cwd,
+                    provider_session_id,
+                    text,
+                    kept_user_turns,
+                    checkpoint_key,
+                    revert_files,
+                } = cmd
+                {
+                    assert_eq!(session_id, "sess-port");
+                    assert_eq!(agent_kind, offdesk_protocol::AgentKind::Antigravity);
+                    assert_eq!(cwd, "/work/demo");
+                    assert_eq!(provider_session_id.as_deref(), Some("agy-conv-1"));
+                    assert_eq!(text, "bad second prompt");
+                    assert_eq!(kept_user_turns, 1);
+                    assert_eq!(checkpoint_key.as_deref(), Some("turn-1"));
+                    assert!(revert_files);
+                    mgr.handle_machine_message(
+                        "machine-a",
+                        MachineToHub::StructuredSessionRewound {
+                            request_id,
+                            session_id,
+                            new_provider_session_id: None,
+                            portable: true,
+                            files_restored: true,
+                        },
+                    )
+                    .await;
+                    return;
+                }
+            }
+        });
+
+        let (status, body) = post_rewind(
+            &state,
+            &token,
+            "sess-port",
+            json!({
+                "message_id": format!("seq-{seq2}"),
+                "text": "bad second prompt",
+                "device_id": "device-1",
+                "revert_files": true
+            }),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        node.await.unwrap();
+
+        let parsed: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(parsed["terminal_id"], "sess-port");
+        assert_eq!(parsed["agent"], "antigravity");
+        assert_eq!(parsed["session_id"], "");
+        assert_eq!(parsed["portable"], true);
+        assert_eq!(parsed["files_restored"], true);
+
+        // DB state: truncated events & decisions, monotonic last_event_seq preserved, queue cleared.
+        {
+            let conn = state.db.get().unwrap();
+            let row = crate::db::agent_sessions::find_session(&conn, "sess-port")
+                .unwrap()
+                .unwrap();
+            assert_eq!(row.status, "disconnected");
+            assert_eq!(row.acp_session_id, None);
+            assert_eq!(row.last_event_seq, 4);
+            assert_eq!(row.last_machine_seq, 0);
+            assert_eq!(row.provider_session_cursor_seq, 0);
+            let evs = crate::db::agent_sessions::events_page(&conn, "sess-port", 0, 50).unwrap();
+            assert_eq!(evs.len(), 2);
+            let decs =
+                crate::db::agent_sessions::list_session_decisions(&conn, "sess-port", 10).unwrap();
+            assert_eq!(decs.len(), 1);
+            assert_eq!(decs[0].decided, "Early decision");
+            let queued =
+                crate::db::prompt_queue::list_queued(&conn, "user-a", "sess-port").unwrap();
+            assert!(queued.is_empty());
+        }
+
+        // Verify BrowserEvent::AgentSessionRewound and AgentSessionUpdated were broadcast.
+        let mut saw_rewound = false;
+        let mut saw_updated = false;
+        while let Ok(env) = events_rx.try_recv() {
+            match env.event {
+                offdesk_protocol::BrowserEvent::AgentSessionRewound {
+                    session_id,
+                    cut_before_seq,
+                    last_event_seq,
+                    files_restored,
+                    portable,
+                } if session_id == "sess-port" => {
+                    assert_eq!(cut_before_seq, seq2);
+                    assert_eq!(last_event_seq, 4);
+                    assert!(files_restored);
+                    assert!(portable);
+                    saw_rewound = true;
+                }
+                offdesk_protocol::BrowserEvent::AgentSessionUpdated { session }
+                    if session.id == "sess-port" =>
+                {
+                    assert_eq!(
+                        session.status,
+                        offdesk_protocol::AgentSessionStatus::Disconnected
+                    );
+                    assert_eq!(session.acp_session_id, None);
+                    saw_updated = true;
+                }
+                _ => {}
+            }
+        }
+        assert!(saw_rewound, "expected AgentSessionRewound broadcast");
+        assert!(saw_updated, "expected AgentSessionUpdated broadcast");
+    }
+
+    #[tokio::test]
+    async fn structured_claude_fork_binds_new_provider_session_id() {
+        let (state, token) = test_state();
+        let mut rx = connect(
+            &state,
+            vec![offdesk_protocol::STRUCTURED_REWIND_CAPABILITY.into()],
+        )
+        .await;
+        let (_seq1, seq2) = seed_structured_session(
+            &state,
+            "sess-claude",
+            offdesk_protocol::AgentKind::Claude,
+            offdesk_protocol::AgentSessionStatus::Idle,
+            Some("claude-old-uuid"),
+        );
+        let mgr = state.manager.clone();
+        let node = tokio::spawn(async move {
+            loop {
+                let cmd = rx.recv().await.expect("expected RewindStructuredSession");
+                if let HubToMachine::RewindStructuredSession {
+                    request_id,
+                    session_id,
+                    agent_kind,
+                    provider_session_id,
+                    kept_user_turns,
+                    revert_files,
+                    ..
+                } = cmd
+                {
+                    assert_eq!(agent_kind, offdesk_protocol::AgentKind::Claude);
+                    assert_eq!(provider_session_id.as_deref(), Some("claude-old-uuid"));
+                    assert_eq!(kept_user_turns, 1);
+                    assert!(!revert_files);
+                    mgr.handle_machine_message(
+                        "machine-a",
+                        MachineToHub::StructuredSessionRewound {
+                            request_id,
+                            session_id,
+                            new_provider_session_id: Some("claude-fork-uuid".into()),
+                            portable: false,
+                            files_restored: false,
+                        },
+                    )
+                    .await;
+                    return;
+                }
+            }
+        });
+
+        let (status, body) = post_rewind(
+            &state,
+            &token,
+            "sess-claude",
+            json!({
+                "message_id": format!("live-seq-{seq2}"),
+                "text": "",
+                "device_id": "device-1"
+            }),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        node.await.unwrap();
+
+        let parsed: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(parsed["agent"], "claude");
+        assert_eq!(parsed["session_id"], "claude-fork-uuid");
+        assert_eq!(parsed["portable"], false);
+        assert_eq!(parsed["files_restored"], false);
+
+        let conn = state.db.get().unwrap();
+        let row = crate::db::agent_sessions::find_session(&conn, "sess-claude")
+            .unwrap()
+            .unwrap();
+        assert_eq!(row.acp_session_id.as_deref(), Some("claude-fork-uuid"));
+        assert_eq!(row.status, "disconnected");
+        assert_eq!(row.last_event_seq, 4);
+    }
+
+    #[tokio::test]
+    async fn structured_rewind_refuses_busy_sessions_and_old_nodes() {
+        let (state, token) = test_state();
+        let mut rx = connect(
+            &state,
+            vec![offdesk_protocol::STRUCTURED_REWIND_CAPABILITY.into()],
+        )
+        .await;
+        for (sid, busy_status) in [
+            ("sess-working", offdesk_protocol::AgentSessionStatus::Working),
+            ("sess-starting", offdesk_protocol::AgentSessionStatus::Starting),
+            ("sess-asked", offdesk_protocol::AgentSessionStatus::Asked),
+        ] {
+            let (_s1, s2) = seed_structured_session(
+                &state,
+                sid,
+                offdesk_protocol::AgentKind::Codex,
+                busy_status,
+                None,
+            );
+            let (status, body) = post_rewind(
+                &state,
+                &token,
+                sid,
+                json!({ "message_id": format!("seq-{s2}"), "device_id": "device-1" }),
+                None,
+            )
+            .await;
+            assert_eq!(status, StatusCode::CONFLICT);
+            assert_eq!(body, "对话正在生成中，请先停止后再撤回");
+        }
+        while let Ok(cmd) = rx.try_recv() {
+            assert!(!matches!(cmd, HubToMachine::RewindStructuredSession { .. }));
+        }
+
+        // Old node without STRUCTURED_REWIND_CAPABILITY -> 409 with upgrade prompt.
+        let (state_old, token_old) = test_state();
+        let mut rx_old = connect(&state_old, vec![AGENT_REWIND_CAPABILITY.into()]).await;
+        let (_s1, s2) = seed_structured_session(
+            &state_old,
+            "sess-old-node",
+            offdesk_protocol::AgentKind::Claude,
+            offdesk_protocol::AgentSessionStatus::Idle,
+            None,
+        );
+        let (status, body) = post_rewind(
+            &state_old,
+            &token_old,
+            "sess-old-node",
+            json!({ "message_id": format!("seq-{s2}"), "device_id": "device-1" }),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert_eq!(
+            body,
+            "这台电脑的 Offdesk Node 版本较旧，升级后才能在结构化会话中撤回"
+        );
+        while let Ok(cmd) = rx_old.try_recv() {
+            assert!(!matches!(cmd, HubToMachine::RewindStructuredSession { .. }));
+        }
+    }
+
+    #[tokio::test]
+    async fn checkpoint_endpoint_queries_node_for_structured_and_returns_legacy_pty_for_pty() {
+        let (state, token) = test_state();
+        let mut rx = connect(
+            &state,
+            vec![offdesk_protocol::STRUCTURED_REWIND_CAPABILITY.into()],
+        )
+        .await;
+        let (_seq1, seq2) = seed_structured_session(
+            &state,
+            "sess-cp",
+            offdesk_protocol::AgentKind::Codex,
+            offdesk_protocol::AgentSessionStatus::Idle,
+            None,
+        );
+
+        let mgr = state.manager.clone();
+        let node = tokio::spawn(async move {
+            loop {
+                let cmd = rx.recv().await.expect("expected CheckRewindCheckpoint");
+                if let HubToMachine::CheckRewindCheckpoint {
+                    request_id,
+                    session_id,
+                    cwd,
+                    checkpoint_key,
+                } = cmd
+                {
+                    assert_eq!(session_id, "sess-cp");
+                    assert_eq!(cwd, "/work/demo");
+                    assert_eq!(checkpoint_key, "turn-1");
+                    mgr.handle_machine_message(
+                        "machine-a",
+                        MachineToHub::RewindCheckpointStatus {
+                            request_id,
+                            available: true,
+                            reason: None,
+                        },
+                    )
+                    .await;
+                    return;
+                }
+            }
+        });
+
+        let (status, body) =
+            get_checkpoint(&state, &token, "sess-cp", &format!("message_id=seq-{seq2}")).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        node.await.unwrap();
+        let parsed: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(parsed["can_restore_files"], true);
+        assert!(parsed.get("reason").is_none());
+
+        // Legacy PTY terminal returns can_restore_files: false with reason "legacy_pty".
+        let (status_pty, body_pty) =
+            get_checkpoint(&state, &token, "term-1", "message_id=10:0").await;
+        assert_eq!(status_pty, StatusCode::OK, "{body_pty}");
+        let parsed_pty: serde_json::Value = serde_json::from_str(&body_pty).unwrap();
+        assert_eq!(parsed_pty["can_restore_files"], false);
+        assert_eq!(parsed_pty["reason"], "legacy_pty");
     }
 }

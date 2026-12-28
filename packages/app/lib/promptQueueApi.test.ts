@@ -1,7 +1,9 @@
 import { describe, expect, it, vi } from "vitest";
 import {
   buildPromptQueuePath,
+  buildTerminalRewindCheckpointPath,
   buildTerminalRewindPath,
+  checkTerminalRewindCheckpoint,
   moveQueueItem,
   rewindTerminalMessage,
 } from "./promptQueueApi";
@@ -14,6 +16,49 @@ describe("promptQueueApi", () => {
       "/api/terminals/t1/queue/item-1/jump",
     );
     expect(buildTerminalRewindPath("term/1")).toBe("/api/terminals/term%2F1/rewind");
+    expect(buildTerminalRewindCheckpointPath("term/1", "seq-5")).toBe(
+      "/api/terminals/term%2F1/rewind/checkpoint?message_id=seq-5",
+    );
+    expect(buildTerminalRewindCheckpointPath("term/1", "seq-5", "fix bug")).toBe(
+      "/api/terminals/term%2F1/rewind/checkpoint?message_id=seq-5&text=fix+bug",
+    );
+    expect(buildTerminalRewindCheckpointPath("t1", "10:0", "")).toBe(
+      "/api/terminals/t1/rewind/checkpoint?message_id=10%3A0",
+    );
+  });
+
+  it("checks rewind checkpoint availability with GET and optional AbortSignal", async () => {
+    const fetchMock = vi.fn().mockImplementation(() =>
+      Promise.resolve(
+        new Response(
+          JSON.stringify({
+            can_restore_files: true,
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        ),
+      ),
+    );
+    const prevFetch = globalThis.fetch;
+    globalThis.fetch = fetchMock as typeof fetch;
+    try {
+      const controller = new AbortController();
+      const status = await checkTerminalRewindCheckpoint(
+        "sess-1",
+        "seq-3",
+        "refactor parser",
+        controller.signal,
+      );
+      expect(status).toEqual({ can_restore_files: true });
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+      expect(url).toContain(
+        "/api/terminals/sess-1/rewind/checkpoint?message_id=seq-3&text=refactor+parser",
+      );
+      expect(init.method).toBe("GET");
+      expect(init.signal).toBe(controller.signal);
+    } finally {
+      globalThis.fetch = prevFetch;
+    }
   });
 
   it("forwards revert_files only when requested in rewindTerminalMessage", async () => {
@@ -24,6 +69,8 @@ describe("promptQueueApi", () => {
             terminal_id: "t1",
             agent: "antigravity",
             session_id: "conv-1",
+            files_restored: true,
+            portable: true,
           }),
           { status: 200, headers: { "Content-Type": "application/json" } },
         ),
@@ -33,7 +80,7 @@ describe("promptQueueApi", () => {
     globalThis.fetch = fetchMock as typeof fetch;
     try {
       await rewindTerminalMessage("t1", "10:0", "hello", "dev-1");
-      await rewindTerminalMessage("t1", "20:0", "edit", "dev-1", true);
+      const res2 = await rewindTerminalMessage("t1", "20:0", "edit", "dev-1", true);
       expect(fetchMock).toHaveBeenCalledTimes(2);
       const body1 = JSON.parse(String(fetchMock.mock.calls[0][1]?.body ?? "{}"));
       const body2 = JSON.parse(String(fetchMock.mock.calls[1][1]?.body ?? "{}"));
@@ -47,6 +94,13 @@ describe("promptQueueApi", () => {
         text: "edit",
         device_id: "dev-1",
         revert_files: true,
+      });
+      expect(res2).toEqual({
+        terminal_id: "t1",
+        agent: "antigravity",
+        session_id: "conv-1",
+        files_restored: true,
+        portable: true,
       });
     } finally {
       globalThis.fetch = prevFetch;
