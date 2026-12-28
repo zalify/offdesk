@@ -1127,6 +1127,7 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
     }
     await openAgentList(page);
     await page.getByText("ODK开发", { exact: true }).first().click();
+    await page.getByTestId("agent-page-open-chat").click();
     await expect(headerButtons).toHaveCount(2);
     await moreBtn.click();
     await expect(profileItem).toHaveText("档案与记忆");
@@ -1246,6 +1247,7 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
       // The Agent's own chat, right under the header: no bar between them
       await openAgentList(page);
       await page.getByText("ODK开发", { exact: true }).first().click();
+      await page.getByTestId("agent-page-open-chat").click();
       await expect(title).toContainText("ODK开发");
       const headerBox = (await header.boundingBox())!;
       const chatBox = (await page.locator('[data-testid="precision-live-chat"]').boundingBox())!;
@@ -3861,10 +3863,15 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
     await page.keyboard.press("Escape");
 
     await openAgentList(page);
-    await page.locator('[data-testid="precision-nav-bots"]').click();
+    await page.locator('[data-testid^="agent-row-"]').first().click();
+    await expect(page.getByTestId("agent-page-properties")).toBeVisible();
+    allFindings.push(...(await auditLayout(page, "desktop/agent-page")));
+    await shot("desktop-agent-page");
+    await page.getByTestId("agents-ops").click();
+    await expect(page.getByTestId("agent-ops")).toBeVisible();
     await page.waitForTimeout(400);
-    allFindings.push(...(await auditLayout(page, "desktop/nav-bots")));
-    await shot("desktop-manage-agents");
+    allFindings.push(...(await auditLayout(page, "desktop/agent-ops")));
+    await shot("desktop-agent-ops");
     await page.locator('[data-testid="precision-org-space-trigger"]').click();
     await page.locator('[data-testid="precision-nav-settings"]').click();
     await page.waitForTimeout(400);
@@ -4300,6 +4307,70 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
     expect(hub.starts.map((s) => s.external_ref)).toEqual(["todo:todo-9"]);
     await context.close();
   });
+
+  for (const screen of [
+    { name: "desktop", viewport: { width: 1280, height: 800 } },
+    { name: "foldable", viewport: { width: 820, height: 900 }, isMobile: true, hasTouch: true },
+    { name: "phone", viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true },
+  ]) {
+    test(`An agent in the list opens its page, which lists its chats and not the agents again, on ${screen.name}`, async ({ browser }) => {
+      const { name, ...device } = screen;
+      const context = await browser.newContext({ ...device, locale: "zh-CN" });
+      const page = await context.newPage();
+      await setupApiMocks(page);
+      await page.goto(`${baseUrl}/?token=layout-guard`, { waitUntil: "domcontentloaded" });
+      await openAgentList(page);
+      const rows = page.locator('[data-testid^="agent-row-"]');
+      const agentName = (await rows.first().locator('[data-slot="list-row-title"], .truncate').first().innerText()).trim();
+      await rows.first().click();
+
+      // Its page: who it is, what is known about it, its chats, and the way into the main one
+      const title = page.getByTestId("agent-page-title");
+      await expect(title).toContainText(agentName);
+      const properties = page.getByTestId("agent-page-properties");
+      await expect(properties).toBeVisible();
+      await expect(properties).toContainText("状态");
+      await expect(properties).toContainText("空间");
+      await expect(page.getByTestId("agent-page-chats")).toBeVisible();
+      const open = page.getByTestId("agent-page-open-chat");
+      await expect(open).toBeVisible();
+      // The old panel listed every agent a second time beside the list
+      await expect(page.locator('[data-testid^="pixel-office-"]')).toHaveCount(0);
+      // Nothing reaches past the screen, and the bar is as tall as the list's
+      expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(device.viewport.width);
+      const box = (await properties.boundingBox())!;
+      expect(box.x).toBeGreaterThanOrEqual(0);
+      expect(box.x + box.width).toBeLessThanOrEqual(device.viewport.width);
+      if (name !== "phone") {
+        // The list stays beside it, with the agent marked
+        await expect(rows.first()).toBeVisible();
+        // Its bar ends on the line the list's header ends on
+        const bar = (await page.getByTestId("detail-bar").filter({ has: title }).boundingBox())!;
+        const header = (await page.getByTestId("messages-list-header").boundingBox())!;
+        expect(Math.abs(bar.y + bar.height - (header.y + header.height))).toBeLessThanOrEqual(1);
+      }
+      if (process.env.LAYOUT_SHOTS) {
+        await page.screenshot({ path: path.join(process.env.LAYOUT_SHOTS, `agent-page-${name}.png`) });
+      }
+
+      // 运营看板 takes the page's place
+      if (name === "phone") await page.getByTestId("detail-back").click();
+      await page.getByTestId("agents-ops").click();
+      await expect(page.getByTestId("agent-ops-title")).toContainText("运营看板");
+      if (process.env.LAYOUT_SHOTS) {
+        await page.waitForTimeout(500);
+        await page.screenshot({ path: path.join(process.env.LAYOUT_SHOTS, `agent-ops-${name}.png`) });
+      }
+      if (name === "phone") await page.getByTestId("detail-back").click();
+
+      // 进入对话 leads to its conversation
+      await rows.first().click();
+      await open.click();
+      await expect(page.locator('[data-slot="composer-card"]')).toBeVisible();
+      await expect(properties).toHaveCount(0);
+      await context.close();
+    });
+  }
 
   test("A local task's status changes at the tap, before the Hub answers, and goes back if it fails", async ({ browser }) => {
     const context = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, locale: "zh-CN" });

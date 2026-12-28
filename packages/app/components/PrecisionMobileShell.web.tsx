@@ -83,11 +83,8 @@ import {
   SheetPopup,
   PageFrameProvider,
 } from "@/components/odk-ui";
-import {
-  PrecisionPixelOffice,
-  collectAgentThreads,
-  resolveAgentPrimaryThread,
-} from "./PrecisionPixelOffice.web";
+import { collectAgentThreads, resolveAgentPrimaryThread } from "@/lib/agentThreads";
+import { PrecisionAgentOpsPane, PrecisionAgentPage } from "./PrecisionAgentPage.web";
 import type { CloudTeamMember } from "@/lib/cloudClient";
 import { PrecisionAccountMenu } from "./PrecisionAccountMenu.web";
 import {
@@ -352,8 +349,9 @@ export function PrecisionMobileShell({
   const jumpToNextUnread = useOdkUiStore((s) => s.jumpToNextUnread);
   // Foldable focus-mode collapse state: false = [Left List | Right Chat], true = full-width Chat
   const [foldableListCollapsed, setFoldableListCollapsed] = useState(false);
-  // Unified "管理智能体" (Pixel Office + Team Ops / Debug / Improvements dashboard), same as Desktop
+  // Beside the list of agents: the page of the agent picked in it, or the Ops dashboard
   const [manageAgentsOpen, setManageAgentsOpen] = useState(false);
+  const [managePane, setManagePane] = useState<string>("ops");
   const foldableArtifactSplitOpen = useOdkUiStore(
     (s) => s.foldableArtifactSplitCount > 0,
   );
@@ -966,6 +964,17 @@ export function PrecisionMobileShell({
   );
 
   const listSegment: "chat" | "bots" = activeNav === "bots" ? "bots" : "chat";
+  /** An agent's page, or the Ops dashboard, in place of a conversation. */
+  const openManagePane = (pane: string) => {
+    if (pane !== "ops") recordRecentMobileEntry({ kind: "agent", id: pane });
+    clearBotGroup();
+    setBotChatOpen(false);
+    setAgentWorkspaceOpen(false);
+    setPhoneInboxChatOpen(false);
+    setFoldableStageOpen(false);
+    setManagePane(pane);
+    setManageAgentsOpen(true);
+  };
   const openAgentFromList = (agent: PrecisionAgentMember) => {
     recordRecentMobileEntry({ kind: "agent", id: agent.id });
     setManageAgentsOpen(false);
@@ -1068,7 +1077,8 @@ export function PrecisionMobileShell({
           setAgentWorkspaceOpen(false);
           setPhoneInboxChatOpen(false);
           setFoldableStageOpen(false);
-          setManageAgentsOpen(true);
+          setManageAgentsOpen(false);
+          setActiveNav("bots");
         },
         onToggleUnreadOnly: () => {
           setActiveNav("chat");
@@ -1118,19 +1128,17 @@ export function PrecisionMobileShell({
           agents: scopedAgents,
           archivedAgents,
           threadLiveActivityById,
-          selectedAgentId: activeAgent?.id ?? null,
+          selectedAgentId: manageAgentsOpen
+            ? managePane === "ops"
+              ? null
+              : managePane
+            : (activeAgent?.id ?? null),
           groupOrder: mobileBotGroupOrder,
-          onSelectAgent: openAgentFromList,
+          onSelectAgent: (agent) => openManagePane(agent.id),
           onNewAgent,
-          manage: {
-            active: manageAgentsOpen,
-            onOpen: () => {
-              setBotChatOpen(false);
-              setAgentWorkspaceOpen(false);
-              setPhoneInboxChatOpen(false);
-              setFoldableStageOpen(false);
-              setManageAgentsOpen(true);
-            },
+          ops: {
+            active: manageAgentsOpen && managePane === "ops",
+            onOpen: () => openManagePane("ops"),
           },
           onStartAgentThread: startAgentSession,
           onOpenAgentProfile: canOpenProfile ? openAgentProfile : undefined,
@@ -1147,50 +1155,42 @@ export function PrecisionMobileShell({
     </PrecisionMobilePullDown>
   );
 
-  const manageAgentsContent = (
-    <PrecisionPixelOffice
-      agents={agents}
-      hubLoading={hubLoading}
-      spaces={spaces}
-      unifiedSpaces={unifiedSpaces}
-      orgName={orgName}
-      onRenameOrg={onRenameOrg}
-      threads={sortedThreads}
-      selectedSpaceId={activeOfficeSpaceId}
-      onSelectSpace={handleSelectOfficeSpace}
-      onCreateSpace={onCreateSpace}
-      onMoveAgentToSpace={onMoveAgentToSpace}
-      cloudSignedIn={cloudSignedIn}
-      onPromoteSpaceToCloud={onPromoteSpaceToCloud}
-      cloudTeamMembers={cloudTeamMembers}
-      selectedAgentId={activeAgent?.id ?? null}
-      activeThreadId={activeThread?.id ?? null}
-      onStartAgentThread={startAgentSession}
-      renderAgentWorkspace={renderAgentWorkspace}
-      onOpenThread={(record) => {
-        setManageAgentsOpen(false);
-        handleSelectInboxThread(record);
-      }}
-      onEnterThreadMode={() => setManageAgentsOpen(false)}
-      onSelectAgent={(agent) => {
-        setSelectedAgentId(agent.id);
-        onSelectAgent?.(agent);
-      }}
-      onOpenAgentWorkspace={(agent) => {
-        setManageAgentsOpen(false);
-        openAgentProfile(agent);
-      }}
-      onOpenAgentChat={(agent) => {
-        setManageAgentsOpen(false);
-        openAgentFromList(agent);
-      }}
-      onNewAgent={onNewAgent}
-      onNewTask={onNewTask}
-      pinnedThreadIds={pinnedThreadIds}
-      onTogglePinThread={togglePinThread}
-      compact={!isFoldable}
-    />
-  );
+  const pageAgent =
+    managePane === "ops" ? null : (agents.find((agent) => agent.id === managePane) ?? null);
+  const manageAgentsContent =
+    managePane === "ops" ? (
+      <PrecisionAgentOpsPane
+        spaceId={activeSpaceObj ? (activeSpaceObj.localSpaceId ?? activeSpaceObj.id) : null}
+        spaceName={activeSpaceObj?.name ?? resolvedOrgName}
+        agents={scopedAgents}
+        onOpenChat={openAgentFromList}
+      />
+    ) : pageAgent ? (
+      <PrecisionAgentPage
+        key={pageAgent.id}
+        agent={pageAgent}
+        threads={sortedThreads}
+        threadLiveActivityById={threadLiveActivityById}
+        spaces={unifiedSpaces}
+        onMoveToSpace={onMoveAgentToSpace}
+        onOpenChat={openAgentFromList}
+        onOpenThread={(record) => {
+          setManageAgentsOpen(false);
+          handleSelectInboxThread(record);
+        }}
+        onStartThread={startAgentSession}
+        onOpenProfile={
+          canOpenProfile
+            ? (agent) => {
+                setManageAgentsOpen(false);
+                openAgentProfile(agent);
+              }
+            : undefined
+        }
+        onNewTask={onNewTask}
+      />
+    ) : null;
+  const manageOpen = manageAgentsOpen && manageAgentsContent !== null;
 
   const mainNavButtons = (look: "dock" | "bar") =>
     MAIN_NAV_ITEMS.map((item) => (
@@ -1241,7 +1241,7 @@ export function PrecisionMobileShell({
       setFoldableListCollapsed((prev) => !prev);
     };
 
-    const foldableDetailPanes = manageAgentsOpen ? (
+    const foldableDetailPanes = manageOpen ? (
       <section
         data-testid="foldable-detail-pane"
         className="box-border flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-background-secondary"
@@ -1253,15 +1253,8 @@ export function PrecisionMobileShell({
           waiting={totalAttentionCount}
           onClose={() => setManageAgentsOpen(false)}
         >
-          <DetailBar>
-            <span className="min-w-0 truncate text-[15px] font-semibold text-foreground">
-              {isZh ? "管理智能体" : "Manage agents"}
-            </span>
-          </DetailBar>
-        </DetailPane>
-        <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
           {manageAgentsContent}
-        </div>
+        </DetailPane>
       </section>
     ) : activeBotGroupId ? (
       <section
@@ -1595,7 +1588,7 @@ export function PrecisionMobileShell({
             </ListPane>
           </PageFrameProvider>
         ) : null}
-        {manageAgentsOpen ? (
+        {manageOpen ? (
           <div
             data-testid="phone-manage-agents"
             className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-background-secondary"
@@ -1605,15 +1598,8 @@ export function PrecisionMobileShell({
               onBack={() => setManageAgentsOpen(false)}
               backLabel={isZh ? "返回智能体列表" : "Back to agents"}
             >
-              <DetailBar>
-            <span className="min-w-0 truncate text-[15px] font-semibold text-foreground">
-              {isZh ? "管理智能体" : "Manage agents"}
-            </span>
-          </DetailBar>
-            </DetailPane>
-            <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
               {manageAgentsContent}
-            </div>
+            </DetailPane>
           </div>
         ) : showingBotsWorkspace && workspaceAgent && renderAgentWorkspace ? (
           renderAgentWorkspace({

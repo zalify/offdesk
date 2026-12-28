@@ -96,9 +96,6 @@
     "font-size": 26,
     "radius": 2
   },
-  "components/PrecisionAgentRoster.web.tsx": {
-    "font-size": 9
-  },
   "components/PrecisionAgentWorkspace.web.tsx": {
     "font-size": 25
   },
@@ -230,7 +227,6 @@
     "shadow": 1
   },
   "components/PrecisionMobileShell.web.tsx": {
-    "font-size": 2,
     "shadow": 2
   },
   "components/PrecisionNewAgentDialog.web.tsx": {
@@ -245,10 +241,6 @@
   },
   "components/PrecisionPairMobileCard.web.tsx": {
     "font-size": 1
-  },
-  "components/PrecisionPixelOffice.web.tsx": {
-    "font-size": 33,
-    "shadow": 1
   },
   "components/PrecisionQuestionCard.web.tsx": {
     "font-size": 8

@@ -10,7 +10,6 @@ import {
 import { PrecisionForkBotDialog } from "./PrecisionForkBotDialog.web";
 import { PrecisionAgentWorkspace } from "./PrecisionAgentWorkspace.web";
 import type { PrecisionAgentMember } from "./PrecisionDesktopShell.web";
-import { PrecisionPixelOffice } from "./PrecisionPixelOffice.web";
 
 const MANAGER_AGENT: PrecisionAgentMember = {
   id: "bot-mgr",
@@ -124,23 +123,6 @@ describe("Agent Manager badges", () => {
       ),
     );
     expect(workerHtml).not.toContain("agent-workspace-manager-badge");
-  });
-
-  it("renders Manager badge in PrecisionPixelOffice roster only for Manager agents", () => {
-    const html = renderToStaticMarkup(
-      createElement(
-        TestProviders,
-        null,
-        createElement(PrecisionPixelOffice, {
-          agents: [MANAGER_AGENT, WORKER_AGENT],
-          threads: [],
-          onOpenAgentChat: () => {},
-          onOpenAgentWorkspace: () => {},
-        }),
-      ),
-    );
-    expect(html).toContain("pixel-office-manager-badge-bot-mgr");
-    expect(html).not.toContain("pixel-office-manager-badge-bot-worker");
   });
 
   it("renders inline rename button on each Agent chat card when onRenameThread is provided", () => {

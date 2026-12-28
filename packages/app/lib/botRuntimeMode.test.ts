@@ -22,7 +22,7 @@ import { resolveAgentThreadId } from "./stackedChatStack";
 import {
   collectAgentThreads,
   resolveAgentPrimaryThread,
-} from "@/components/PrecisionPixelOffice.web";
+} from "@/lib/agentThreads";
 import { buildBotSessionTabs } from "@/components/PrecisionBotSessionTabs.web";
 import { isTerminalBackedThread } from "@/components/PrecisionLiveBridge.web";
 
