@@ -107,9 +107,8 @@ export function PrecisionUiUpdateCard({ className }: { className?: string }) {
         />
       }
       action={
-        <Badge variant="outline" className="h-6 shrink-0 rounded-full px-2.5 text-[11.5px]">
-          <StatusDot tone={dotTone} />
-          <span className="font-mono">{status.channel}</span>
+        <Badge variant="outline" size="sm" className="shrink-0 font-mono">
+          {status.channel}
         </Badge>
       }
       actions={
@@ -166,35 +165,36 @@ export function PrecisionUiUpdateCard({ className }: { className?: string }) {
       }
       className={className}
     >
-      {/* Version & status inset strip */}
-      <div className="flex flex-col gap-1.5 rounded-xl border border-border-outline bg-background-secondary/70 px-3.5 py-2.5">
-        <div className="font-mono text-[11.5px] text-foreground-muted">
-          {isZh ? "当前界面" : "Interface"}: {status.currentVersion} · {status.channel}
-        </div>
+      {/* The same lines as the desktop app's card: how it stands, then which version */}
+      <div className="flex flex-wrap items-center justify-between gap-2">
         <div
           role="status"
           aria-live="polite"
-          className="font-sans text-xs leading-relaxed text-foreground-secondary"
+          className="inline-flex min-w-0 items-center gap-2 text-sub text-foreground-secondary"
         >
-          {statusText}
+          <StatusDot tone={dotTone} size="xs" />
+          <span className="break-words">{statusText}</span>
         </div>
-
-        {showProgressBar ? (
-          <div
-            data-testid="ui-update-progress-bar"
-            role="progressbar"
-            aria-valuemin={0}
-            aria-valuemax={100}
-            aria-valuenow={percent ?? undefined}
-            className="mt-1 h-1.5 w-full max-w-[280px] overflow-hidden rounded-full bg-border-outline"
-          >
-            <div
-              className="h-full rounded-full bg-brand transition-[width] duration-150 ease-out"
-              style={{ width: percent !== null ? `${percent}%` : "40%" }}
-            />
-          </div>
-        ) : null}
+        <Badge variant="secondary" size="sm" className="max-w-full font-mono">
+          <span className="truncate">UI {status.currentVersion}</span>
+        </Badge>
       </div>
+
+      {showProgressBar ? (
+        <div
+          data-testid="ui-update-progress-bar"
+          role="progressbar"
+          aria-valuemin={0}
+          aria-valuemax={100}
+          aria-valuenow={percent ?? undefined}
+          className="h-1.5 w-full overflow-hidden rounded-full bg-muted"
+        >
+          <div
+            className="h-full rounded-full bg-brand transition-[width] duration-150 ease-out"
+            style={{ width: percent !== null ? `${percent}%` : "40%" }}
+          />
+        </div>
+      ) : null}
     </SectionCard>
   );
 }

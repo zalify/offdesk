@@ -278,9 +278,6 @@
     "font-size": 1,
     "colour": 1
   },
-  "components/PrecisionUiUpdateCard.web.tsx": {
-    "font-size": 2
-  },
   "components/PrecisionWorkItemDetail.web.tsx": {
     "font-size": 11
   },

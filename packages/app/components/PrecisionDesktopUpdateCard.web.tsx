@@ -169,7 +169,7 @@ export function PrecisionDesktopUpdateCard({
       }
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="inline-flex min-w-0 items-center gap-2 text-xs text-foreground-secondary">
+        <div className="inline-flex min-w-0 items-center gap-2 text-sub text-foreground-secondary">
           <StatusDot tone={dotTone} size="xs" />
           <span className="break-words">{statusText}</span>
         </div>
@@ -183,7 +183,7 @@ export function PrecisionDesktopUpdateCard({
       {managedHere && services ? (
         <div className="flex flex-col gap-1" data-testid="desktop-update-managed-services">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <span className="min-w-0 break-words text-xs text-foreground-secondary">
+            <span className="min-w-0 break-words text-sub text-foreground-secondary">
               {autoFollow
                 ? isZh
                   ? "本机 Hub / Node：自动跟随 Hub 发版，不等 App 更新。"
@@ -207,8 +207,8 @@ export function PrecisionDesktopUpdateCard({
             <p
               className={
                 lastUpdate.tone === "danger"
-                  ? "m-0 text-xs text-danger"
-                  : "m-0 text-xs text-foreground-secondary"
+                  ? "m-0 text-sub text-danger"
+                  : "m-0 text-sub text-foreground-secondary"
               }
               role={lastUpdate.tone === "danger" ? "alert" : undefined}
             >
@@ -216,7 +216,7 @@ export function PrecisionDesktopUpdateCard({
             </p>
           ) : null}
           {services.error ? (
-            <p className="m-0 text-xs text-danger" role="alert">
+            <p className="m-0 text-sub text-danger" role="alert">
               {services.error}
             </p>
           ) : null}
@@ -224,7 +224,7 @@ export function PrecisionDesktopUpdateCard({
       ) : null}
 
       {state.phase === "downloading" && percent !== null ? (
-        <div className="h-1.5 w-full overflow-hidden rounded-full bg-surface-muted">
+        <div className="h-1.5 w-full overflow-hidden rounded-full bg-muted">
           <div
             className="h-full rounded-full bg-brand transition-[width] duration-200"
             style={{ width: `${Math.max(4, Math.min(100, percent))}%` }}
@@ -233,7 +233,7 @@ export function PrecisionDesktopUpdateCard({
       ) : null}
 
       {state.error ? (
-        <p className="m-0 text-xs text-danger" role="alert">
+        <p className="m-0 text-sub text-danger" role="alert">
           {state.error}
         </p>
       ) : null}
