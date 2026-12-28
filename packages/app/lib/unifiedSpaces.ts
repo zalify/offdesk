@@ -154,6 +154,22 @@ export function deriveUnifiedSpaces(
 }
 
 /**
+ * The Cloud team a Hub Space belongs to: the one it is linked to, or else the team of the
+ * same name that `deriveUnifiedSpaces` shows it as one project with.
+ */
+export function cloudTeamIdOfSpace(
+  space: SpaceInfo,
+  cloudLists: readonly CloudTaskList[] = [],
+): string | null {
+  const bound = space.cloud_list_id?.trim();
+  if (bound) return bound;
+  return (
+    deriveUnifiedSpaces([space], cloudLists).find((item) => item.localSpaceId === space.id)
+      ?.cloudListId ?? null
+  );
+}
+
+/**
  * Resolves the top-level Org display name:
  * 1. User's custom name (persisted locally)
  * 2. Connected Offdesk Cloud Better Auth `org.name` (e.g. "Zalify")

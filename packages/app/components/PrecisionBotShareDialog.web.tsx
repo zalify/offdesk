@@ -22,6 +22,7 @@ import {
 } from "@/lib/botSharesApi";
 import { CloudClient, loadCloudConfig, type CloudTeamMember } from "@/lib/cloudClient";
 import { useI18n } from "@/lib/i18n";
+import { cloudTeamIdOfSpace } from "@/lib/unifiedSpaces";
 import { odkQueryClient, odkQueryKeys } from "@/lib/queryClient";
 import { useDialogOpenInit } from "@/lib/useDialogOpenInit";
 import {
@@ -61,28 +62,35 @@ function memberUserId(member: CloudTeamMember): string {
   return member.userId || member.id;
 }
 
-/** The Bot's Space's members on Offdesk Cloud, without you. Empty when the Space isn't on Cloud. */
+/**
+ * The Bot's Space's members on Offdesk Cloud, without you. The Space's team is the one it
+ * is linked to, or the team of the same name it shows as one project with. Empty when
+ * there is neither.
+ */
 function useSpaceCloudMembers(spaceId: string | null | undefined, enabled: boolean) {
   const spaces = odkQueryClient.getQueryData<SpaceInfo[]>(odkQueryKeys.hubSpaces()) ?? [];
   const space = spaces.find((s) => s.id === spaceId) ?? null;
-  const teamId = space?.cloud_list_id?.trim() || null;
+  const boundTeamId = space?.cloud_list_id?.trim() || null;
   const query = useQuery(
     {
-      queryKey: ["odk", "cloud-team-members-for-share", teamId] as const,
-      enabled: enabled && !!teamId,
+      queryKey: ["odk", "cloud-team-members-for-share", space?.id ?? null, boundTeamId] as const,
+      enabled: enabled && !!space,
       staleTime: 60_000,
       queryFn: async () => {
+        const none = { teamId: boundTeamId, members: [] as CloudTeamMember[], meId: null as string | null };
         const cfg = loadCloudConfig();
-        if (!cfg?.token || !teamId) return { members: [] as CloudTeamMember[], meId: null as string | null };
+        if (!cfg?.token || !space) return none;
         const client = new CloudClient({ baseUrl: cfg.baseUrl, token: cfg.token });
+        const teamId = boundTeamId ?? cloudTeamIdOfSpace(space, await client.fetchTeamsAndLists());
+        if (!teamId) return none;
         const [members, me] = await Promise.all([client.fetchTeamMembers(teamId), client.fetchMe().catch(() => null)]);
         const meId = me?.id ?? null;
-        return { members: members.filter((m) => memberUserId(m) !== meId), meId };
+        return { teamId, members: members.filter((m) => memberUserId(m) !== meId), meId };
       },
     },
     odkQueryClient,
   );
-  return { teamId, spaceName: space?.name ?? null, ...query };
+  return { ...query, teamId: boundTeamId ?? query.data?.teamId ?? null, spaceName: space?.name ?? null };
 }
 
 export interface PrecisionBotShareDialogProps {
@@ -160,7 +168,7 @@ export function PrecisionBotShareDialog({ open, onOpenChange, agent, share, take
   const toggleTool = (tool: ShareTool, on: boolean) =>
     setTools((prev) => (on ? [...new Set([...prev, tool])] : prev.filter((t) => t !== tool)));
 
-  const notOnCloud = !share && !members.teamId;
+  const notOnCloud = !share && !members.teamId && !members.isLoading;
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange} maxWidth="md" data-testid="bot-share-dialog">
