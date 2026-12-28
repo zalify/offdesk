@@ -106,7 +106,7 @@ def wait_for_screen(text):
 
 def check_webview_input():
     for _ in range(3):
-        root = wait_for_screen("Scan the code")
+        root = wait_for_screen("Scan to connect my computer")
         field = next(n for n in root.iter("node") if n.get("class") == "android.widget.EditText")
         if field.get("text") == "http://example.invalid":
             return
@@ -268,7 +268,7 @@ try:
     adb("shell", "am", "start", "-W", "-n", "dev.offdesk.desktop/.MainActivity")
     # Cross both the JavaScript and native automatic-update timers.
     time.sleep(10)
-    wait_for_screen("Scan the code")
+    wait_for_screen("Scan to connect my computer")
     # Upgrade the same installation with a damaged pairing marker. Startup
     # must keep trusted bundled assets and offer recovery, not the old Hub.
     adb("shell", "am", "force-stop", "dev.offdesk.desktop")

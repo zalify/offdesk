@@ -37,18 +37,21 @@ import {
 const PROSE_CLASS =
   "odk-md max-w-none space-y-2 text-sm leading-relaxed text-foreground [&_ul]:list-disc [&_ul]:pl-5 [&_ol]:list-decimal [&_ol]:pl-5 [&_p]:my-1.5 [&_code]:rounded [&_code]:bg-muted [&_code]:px-1.5 [&_code]:py-0.5 [&_code]:font-mono [&_code]:text-xs [&_pre]:overflow-x-auto [&_pre]:rounded-lg [&_pre]:bg-muted [&_pre]:p-3";
 
-const sharedKeys = {
+/** Where what was shared with this person is kept (also the phone's account home). */
+export const sharedBotKeys = {
+  all: () => ["odk", "cloud-shared-bots"] as const,
   list: () => ["odk", "cloud-shared-bots"] as const,
   conversations: (shareId: string) => ["odk", "cloud-shared-bots", shareId, "conversations"] as const,
   messages: (runId: string) => ["odk", "cloud-shared-runs", runId, "messages"] as const,
 };
+const sharedKeys = sharedBotKeys;
 
 function errorText(err: unknown, isZh: boolean): string {
   const code = (err as { code?: string; status?: number })?.code;
   const status = (err as { status?: number })?.status;
-  if (code === "paused" || status === 403) return isZh ? "这个 Bot 暂时停用了" : "This Bot is paused for now";
+  if (code === "paused" || status === 403) return isZh ? "这个 AI 员工暂时停用了" : "This Bot is paused for now";
   if (status === 429) return isZh ? "本月额度用完了，找分享人加一点" : "This month's allowance is used up";
-  if (code === "offline" || status === 503) return isZh ? "Bot 所在的电脑不在线" : "The Bot's computer is offline";
+  if (code === "offline" || status === 503) return isZh ? "AI 员工所在的电脑不在线" : "The Bot's computer is offline";
   if (code === "hub_outdated") return isZh ? "对方的 Offdesk 版本太旧，还不能传文件" : "Their Offdesk is too old to take files";
   return err instanceof Error ? err.message : String(err);
 }
@@ -77,7 +80,7 @@ export function CloudWebSharedBotsSection({
   return (
     <section className="space-y-2" data-testid="cloud-shared-bots">
       <h2 className="px-1 text-xs font-medium text-muted-foreground">
-        {isZh ? `共享给我的 Bot (${bots.length})` : `Bots shared with me (${bots.length})`}
+        {isZh ? `分享给我的 AI 员工 (${bots.length})` : `Bots shared with me (${bots.length})`}
       </h2>
       <CardFrame>
         <CardPanel className="divide-y divide-border p-1">
@@ -141,7 +144,7 @@ export function CloudWebSharedBotView({
     return (
       <EmptyState>
         <EmptyHeader>
-          <EmptyTitle>{isZh ? "这个 Bot 不再共享给你" : "This Bot is no longer shared with you"}</EmptyTitle>
+          <EmptyTitle>{isZh ? "这个 AI 员工不再分享给你" : "This Bot is no longer shared with you"}</EmptyTitle>
           <EmptyDescription>
             <Button variant="outline" size="sm" onClick={() => onNavigate("/computers")}>
               {isZh ? "返回" : "Back"}
@@ -189,7 +192,7 @@ export function CloudWebSharedBotView({
           icon={<Eye className="size-[15px]" />}
           title={
             isZh
-              ? `对话对 ${bot.sharedBy.name} 可见，Bot 只能用 TA 开放的能力`
+              ? `对话对 ${bot.sharedBy.name} 可见，AI 员工只能用 TA 开放的能力`
               : `${bot.sharedBy.name} can read these conversations; the Bot can only do what they allowed`
           }
         />
