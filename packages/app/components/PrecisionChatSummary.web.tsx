@@ -7,6 +7,7 @@ import {
   CornerLeftUp,
   FileText,
   Frame,
+  GitBranch,
   ListChecks,
   MessageSquare,
   Pencil,
@@ -17,6 +18,7 @@ import {
 import type { LocalAgentTaskRecord } from "@offdesk/shared";
 import type { DraftInfo } from "@/lib/api";
 import { orderAgentChats, shortAgentChats } from "@/lib/agentChats";
+import { filterAgentChatsByQuery } from "@/lib/botClonePicker";
 import {
   chatArtifactKey,
   filterChatArtifacts,
@@ -189,22 +191,48 @@ function ChatRows({
   onOpen: (threadId: string) => void;
 }) {
   const [all, setAll] = useState(false);
+  const [query, setQuery] = useState("");
+  const derivedById = useMemo(
+    () => new Map(overview.derived.map((node) => [node.record.id, node])),
+    [overview.derived],
+  );
   const chats = useMemo(
     () =>
       orderAgentChats(
         overview.chats,
         overview.threads,
-        new Set(overview.derived.map((node) => node.record.id)),
+        new Set(derivedById.keys()),
       ),
-    [overview.chats, overview.derived, overview.threads],
+    [overview.chats, derivedById, overview.threads],
   );
-  const shown = all ? chats : shortAgentChats(chats, overview.thread.id, limit);
-  const hidden = chats.length - shown.length;
+  const searching = query.trim().length > 0;
+  const matched = useMemo(
+    () => (searching ? filterAgentChatsByQuery(chats, query) : chats),
+    [chats, query, searching],
+  );
+  const shown =
+    searching || all ? matched : shortAgentChats(matched, overview.thread.id, limit);
+  const hidden = searching ? 0 : matched.length - shown.length;
   return (
     <>
+      {chats.length > limit ? (
+        <div className="px-1 py-1">
+          <SearchInput
+            size="sm"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            placeholder={isZh ? "搜索分身…" : "Search clones…"}
+            aria-label={isZh ? "搜索分身对话" : "Search clone chats"}
+            data-testid="precision-chat-switch-search"
+          />
+        </div>
+      ) : null}
       {shown.map((chat) => {
         const active = chat.terminalId === overview.thread.id;
         const { label } = chat;
+        const derivedNode = derivedById.get(chat.terminalId);
+        const isBranch = !chat.isPrimary && derivedNode?.origin.kind === "branch";
+        const Icon = isBranch ? GitBranch : MessageSquare;
         return (
           <NavRow
             key={chat.terminalId}
@@ -213,7 +241,7 @@ function ChatRows({
             title={label}
             onClick={() => onOpen(chat.terminalId)}
             className={ROW}
-            leading={<MessageSquare strokeWidth={1.8} className={ICON} />}
+            leading={<Icon strokeWidth={1.8} className={ICON} />}
             trailing={
               active ? (
                 <Check strokeWidth={2} className="size-4 shrink-0 text-foreground-muted" />
@@ -226,6 +254,11 @@ function ChatRows({
           </NavRow>
         );
       })}
+      {searching && shown.length === 0 ? (
+        <div className="px-2 py-2 text-center text-xs text-foreground-muted">
+          {isZh ? "没有匹配的分身" : "No matching clones"}
+        </div>
+      ) : null}
       {hidden > 0 ? (
         <MoreRow
           data-testid="precision-chat-switch-more"
@@ -484,7 +517,7 @@ export function ChatTitleMenu({
                 )
               }
             >
-              {isZh ? "新对话" : "New chat"}
+              {isZh ? "新建分身" : "New clone"}
             </NavRow>
           ) : null}
         </div>
