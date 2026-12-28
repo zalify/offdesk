@@ -340,8 +340,8 @@ export function detectLikelySecret(text: string): DetectedSecretMatch | null {
 }
 
 /**
- * Formats a plaintext-free chat notification telling the Bot how to retrieve saved
- * Vault secret(s) via `offdesk vault reveal <shortId>`.
+ * Formats a plaintext-free chat notification telling the Bot how to inject saved
+ * Vault secret(s) via `offdesk vault exec`.
  */
 export function formatVaultSavedNotice(
   items: Array<{
@@ -354,24 +354,31 @@ export function formatVaultSavedNotice(
 ): string {
   if (items.length === 0) return "";
 
+  const execCmd = (item: { id: string; env_var?: string | null }) => {
+    const shortId = item.id.slice(0, 8);
+    return item.env_var
+      ? `offdesk vault exec --secret ${shortId} -- <cmd>`
+      : `offdesk vault exec --stdin ${shortId} -- <cmd>`;
+  };
+
   if (items.length === 1) {
     const item = items[0]!;
     const shortId = item.id.slice(0, 8);
     const envPart = item.env_var ? ` (\`$${item.env_var}\`)` : "";
+    const cmd = execCmd(item);
     if (isZh) {
-      return `已加密存入 Vault：**${item.name}**${envPart}（ID \`${shortId}\`）。请运行 \`offdesk vault reveal ${shortId}\` 读取使用。`;
+      return `已加密存入 Vault：**${item.name}**${envPart}（ID \`${shortId}\`）。请使用 \`${cmd}\` 注入执行（或 \`--env VAR=${shortId}\` / \`--stdin ${shortId}\`）。`;
     }
-    return `Saved encrypted to Vault: **${item.name}**${envPart} (ID \`${shortId}\`). Run \`offdesk vault reveal ${shortId}\` to read it.`;
+    return `Saved encrypted to Vault: **${item.name}**${envPart} (ID \`${shortId}\`). Use \`${cmd}\` to inject it (or \`--env VAR=${shortId}\` / \`--stdin ${shortId}\`).`;
   }
 
   const header = isZh
-    ? `已加密存入 ${items.length} 项密钥到 Vault，请按需通过 \`offdesk vault reveal\` 读取：`
-    : `Saved ${items.length} encrypted secrets to Vault. Read them with \`offdesk vault reveal\`:`;
+    ? `已加密存入 ${items.length} 项密钥到 Vault，请按需通过 \`offdesk vault exec\` 注入使用：`
+    : `Saved ${items.length} encrypted secrets to Vault. Inject them with \`offdesk vault exec\`:`;
 
   const lines = items.map((item) => {
-    const shortId = item.id.slice(0, 8);
     const envPart = item.env_var ? ` (\`$${item.env_var}\`)` : "";
-    return `- **${item.name}**${envPart} — \`offdesk vault reveal ${shortId}\``;
+    return `- **${item.name}**${envPart} — \`${execCmd(item)}\``;
   });
 
   return `${header}\n${lines.join("\n")}`;

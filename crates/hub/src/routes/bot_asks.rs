@@ -472,8 +472,17 @@ async fn fulfill_secret(
             .filter(|s| !s.is_empty())
             .map(|e| format!(" (${e})"))
             .unwrap_or_default();
+        let exec_hint = if secret
+            .env_var
+            .as_deref()
+            .is_some_and(|e| !e.trim().is_empty())
+        {
+            format!("offdesk vault exec --secret {short_id} -- <cmd>（或 --stdin {short_id}）")
+        } else {
+            format!("offdesk vault exec --stdin {short_id} -- <cmd>（或 --env VAR={short_id}）")
+        };
         let receipt = format!(
-            "已加密存入 Vault：\"{}\"{env_part} (id: {short_id}, {})。请使用 offdesk vault reveal {short_id} 读取，不要打印明文。",
+            "已加密存入 Vault：\"{}\"{env_part} (id: {short_id}, {})。请使用 {exec_hint} 注入使用（不要打印明文）。",
             secret.name, secret.masked_preview
         );
 
@@ -1004,7 +1013,7 @@ mod tests {
         assert!(!answer_text.contains(raw_secret));
         assert!(!answer_text.contains("UltraSecretPlaintext"));
         assert!(answer_text.contains(short_id), "{answer_text}");
-        assert!(answer_text.contains("offdesk vault reveal"), "{answer_text}");
+        assert!(answer_text.contains("offdesk vault exec"), "{answer_text}");
         assert!(answer_text.contains("$OPENAI_API_KEY"), "{answer_text}");
 
         // Verify stored encrypted value in Vault decrypts accurately via reveal_secret.
