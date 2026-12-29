@@ -11,7 +11,9 @@ import {
   RotateCcw,
   Send,
   X,
+  ChevronRight,
 } from "lucide-react";
+import { chatTaskGroups, type NamedTask } from "@/lib/chatTaskMentions";
 import { cn } from "@/lib/cn";
 import { useI18n } from "@/lib/i18n";
 import {
@@ -56,6 +58,53 @@ export interface PrecisionWorkItemDetailProps {
   /** Tasks on Offdesk Cloud. An item that is one of them opens on the task's own page. */
   cloudTasks?: readonly CloudTaskItem[];
   onOpenCloudTask?: (task: CloudTaskItem) => void;
+  /** The tasks the conversation names (refs and ids, the latest first). */
+  chatTaskKeys?: readonly string[];
+  /** The agent's own chat: everything it has is listed. One it has for a task lists that apart. */
+  ownChat?: boolean;
+  /** Whose the other tasks are. */
+  agentName?: string | null;
+}
+
+const CLOUD_STATUS: Record<string, { zh: string; en: string; dot: StatusDotTone }> = {
+  "not-started": { zh: "未开始", en: "Not started", dot: "idle" },
+  "in-progress": { zh: "进行中", en: "In progress", dot: "run" },
+  "in-review": { zh: "待审核", en: "In review", dot: "wa" },
+  done: { zh: "已完成", en: "Done", dot: "ok" },
+  canceled: { zh: "已取消", en: "Canceled", dot: "idle" },
+};
+
+/** A group of tasks under the ones the chat is about, closed until asked for. */
+function FoldedTasks({
+  testId,
+  label,
+  count,
+  children,
+}: {
+  testId: string;
+  label: string;
+  count: number;
+  children: React.ReactNode;
+}) {
+  const [open, setOpen] = useState(false);
+  if (count === 0) return null;
+  return (
+    <>
+      <Button
+        variant="ghost"
+        size="sm"
+        data-testid={testId}
+        aria-expanded={open}
+        onClick={() => setOpen((was) => !was)}
+        className="mt-1.5 justify-start gap-1.5 px-1.5 text-foreground-muted"
+      >
+        <ChevronRight size={14} className={cn("transition-transform", open && "rotate-90")} />
+        <span>{label}</span>
+        <span className="tabular-nums">{count}</span>
+      </Button>
+      {open ? children : null}
+    </>
+  );
 }
 
 function getStatusMeta(
@@ -103,6 +152,9 @@ export function PrecisionWorkItemDetail({
   conversationTask,
   cloudTasks,
   onOpenCloudTask,
+  chatTaskKeys,
+  ownChat = true,
+  agentName,
 }: PrecisionWorkItemDetailProps) {
   const { locale } = useI18n();
   const isZh = locale === "zh-CN";
@@ -122,7 +174,7 @@ export function PrecisionWorkItemDetail({
     },
     odkQueryClient,
   );
-  const items = listQuery.data ?? EMPTY_ITEMS;
+  const items = Array.isArray(listQuery.data) ? listQuery.data : EMPTY_ITEMS;
   const listLoading = listQuery.isPending;
 
   const linked = useMemo(() => (link ? findLinkedWorkItem(link, items) : null), [link, items]);
@@ -259,29 +311,93 @@ export function PrecisionWorkItemDetail({
   // Scoped list for overview when no task is open:
   // never dump unrelated global Hub tasks inside a conversation stage.
   const isThreadScoped = Boolean(botId || threadRef);
-  const visibleList = useMemo(() => {
-    let list: WorkItem[];
-    if (botId) {
-      list = items.filter((it) => it.bot_id === botId);
-    } else if (threadRef) {
-      const needle = threadRef.trim().toLowerCase();
-      list = items.filter(
-        (it) =>
-          it.title.toLowerCase().includes(needle) ||
-          it.body.toLowerCase().includes(needle),
-      );
-    } else {
-      list = items;
-    }
-    return list
-      .filter((it) => !conversationTask || workItemRef(it) !== conversationTask.ref)
-      .sort((a, b) => b.updated_at - a.updated_at);
-  }, [botId, conversationTask, items, threadRef]);
+  const groups = useMemo(
+    () =>
+      chatTaskGroups({
+        items,
+        cloudTasks: cloudTasks ?? [],
+        keys: chatTaskKeys ?? [],
+        botId,
+        ownChat,
+        threadRef,
+        currentRef: conversationTask?.ref,
+      }),
+    [botId, chatTaskKeys, cloudTasks, conversationTask?.ref, items, ownChat, threadRef],
+  );
+  // Outside a conversation: every task, as before
+  const everyItem = useMemo(
+    () => [...items].sort((x, y) => y.updated_at - x.updated_at),
+    [items],
+  );
   const cloudTaskByRef = useMemo(
     () => new Map((cloudTasks ?? []).map((task) => [task.ref, task])),
     [cloudTasks],
   );
-  const listCount = visibleList.length + (conversationTask ? 1 : 0);
+  // The same number as on the tab: what is still open
+  const listCount = isThreadScoped
+    ? groups.open.length + (conversationTask ? 1 : 0)
+    : everyItem.length;
+  const taskRow = (row: {
+    key: string;
+    ref: string;
+    title: string;
+    dot: StatusDotTone;
+    label: string;
+    onOpen: () => void;
+  }) => (
+    <NavRow
+      key={row.key}
+      density="comfortable"
+      data-testid={`work-item-row-${row.ref}`}
+      onClick={row.onOpen}
+      trailing={
+        <Badge variant="outline">
+          <StatusDot tone={row.dot} size="xs" />
+          {row.label}
+        </Badge>
+      }
+      className={cn(
+        "rounded-xl border-transparent bg-background px-3 py-2.5",
+        "hover:border-border-outline hover:bg-surface-hover/50",
+      )}
+    >
+      <span className="shrink-0 font-mono text-xs font-semibold text-brand">{row.ref}</span>
+      <span className="truncate text-[13px] font-medium text-foreground">{row.title}</span>
+    </NavRow>
+  );
+  const itemRow = (item: WorkItem) => {
+    const meta = getStatusMeta(item.status, isZh);
+    return taskRow({
+      key: item.id,
+      ref: workItemRef(item),
+      title: item.title,
+      dot: meta.dot,
+      label: meta.label,
+      onOpen: () => {
+        const task = cloudTaskByRef.get(workItemRef(item));
+        if (task && onOpenCloudTask) onOpenCloudTask(task);
+        else onSelectItem?.({ key: item.id });
+      },
+    });
+  };
+  const namedRow = (named: NamedTask) => {
+    if (named.kind === "item") return itemRow(named.item);
+    const { task } = named;
+    const meta = CLOUD_STATUS[task.status] ?? CLOUD_STATUS["not-started"];
+    return taskRow({
+      key: task.id,
+      ref: task.ref,
+      title: task.title,
+      dot: meta.dot,
+      label: isZh ? meta.zh : meta.en,
+      onOpen: () => onOpenCloudTask?.(task),
+    });
+  };
+  const nothing =
+    !conversationTask &&
+    (isThreadScoped
+      ? groups.open.length + groups.closed.length + groups.others.length === 0
+      : everyItem.length === 0);
 
   // ── One task ──────────────────────────────────────────────────────────────
   if (link) {
@@ -571,48 +687,40 @@ export function PrecisionWorkItemDetail({
             <Loader2 size={14} className="animate-spin" />
             <span>{isZh ? "正在加载任务…" : "Loading tasks…"}</span>
           </div>
-        ) : listCount === 0 ? (
+        ) : nothing ? (
           <div className="rounded-xl bg-background p-4 text-[13px] text-foreground-muted">
             {isThreadScoped
               ? isZh
-                ? `当前对话${threadRef ? `（${threadRef}）` : ""}暂无关联任务。点击对话中的任务链接即可直接查看详情。`
-                : `No tasks linked to this conversation${threadRef ? ` (${threadRef})` : ""} yet. Click a task link in chat to inspect it.`
+                ? `当前对话${threadRef ? `（${threadRef}）` : ""}暂无关联任务。对话里提到或新建的任务会出现在这里。`
+                : `No tasks linked to this conversation${threadRef ? ` (${threadRef})` : ""} yet. Tasks named or made in the chat show up here.`
               : isZh
                 ? "还没有任务。智能体接下的事会出现在这里。"
                 : "No tasks yet. What your agents take on shows up here."}
           </div>
+        ) : isThreadScoped ? (
+          <>
+            {groups.open.map(namedRow)}
+            <FoldedTasks
+              testId="chat-tasks-closed"
+              label={isZh ? "已完成" : "Done"}
+              count={groups.closed.length}
+            >
+              {groups.closed.map(namedRow)}
+            </FoldedTasks>
+            <FoldedTasks
+              testId="chat-tasks-others"
+              label={
+                isZh
+                  ? `${agentName?.trim() || "这位 AI 员工"}的其他任务`
+                  : `${agentName?.trim() || "This agent"}'s other tasks`
+              }
+              count={groups.others.length}
+            >
+              {groups.others.map(itemRow)}
+            </FoldedTasks>
+          </>
         ) : (
-          visibleList.map((item) => {
-            const meta = getStatusMeta(item.status, isZh);
-            return (
-              <NavRow
-                key={item.id}
-                density="comfortable"
-                onClick={() => {
-                  const task = cloudTaskByRef.get(workItemRef(item));
-                  if (task && onOpenCloudTask) onOpenCloudTask(task);
-                  else onSelectItem?.({ key: item.id });
-                }}
-                trailing={
-                  <Badge variant="outline">
-                    <StatusDot tone={meta.dot} size="xs" />
-                    {meta.label}
-                  </Badge>
-                }
-                className={cn(
-                  "rounded-xl border-transparent bg-background px-3 py-2.5",
-                  "hover:border-border-outline hover:bg-surface-hover/50",
-                )}
-              >
-                <span className="shrink-0 font-mono text-xs font-semibold text-brand">
-                  {workItemRef(item)}
-                </span>
-                <span className="truncate text-[13px] font-medium text-foreground">
-                  {item.title}
-                </span>
-              </NavRow>
-            );
-          })
+          everyItem.map(itemRow)
         )}
       </div>
     </div>

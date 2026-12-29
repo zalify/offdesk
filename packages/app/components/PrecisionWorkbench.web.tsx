@@ -80,6 +80,7 @@ import {
 } from "@/components/odk-ui";
 import { useMachineModelUsage } from "@/lib/useMachineModelUsage";
 import { useTaskAiSettings } from "@/lib/taskAiEnrich";
+import { chatTaskGroups } from "@/lib/chatTaskMentions";
 import { useOdkUiStore } from "@/lib/odkUiStore";
 import { ALL_TASK_LISTS, useTaskListSelection } from "@/lib/useTaskListSelection";
 import { personalTaskListId, taskListId } from "@/lib/taskListId";
@@ -682,6 +683,7 @@ export function PrecisionWorkbench({
     setCreateBotGroupOpen(true);
   }, []);
 
+  const chatTaskKeys = useOdkUiStore((state) => state.chatTaskKeys);
   const getStageTabCounts = useCallback(
     ({
       activeThread,
@@ -697,33 +699,27 @@ export function PrecisionWorkbench({
         ).length;
         if (docCount > 0) counts.doc = docCount;
       }
-      if (stageWorkItems && stageWorkItems.length > 0) {
-        const botId = activeAgent?.id ?? null;
-        const threadRef =
-          activeThread?.cloudBinding?.cloudRef ?? activeThread?.ref ?? null;
-        let openTasks = 0;
-        if (botId) {
-          openTasks = stageWorkItems.filter(
-            (it) =>
-              it.bot_id === botId &&
-              it.status !== "done" &&
-              it.status !== "canceled",
-          ).length;
-        } else if (threadRef) {
-          const needle = threadRef.trim().toLowerCase();
-          openTasks = stageWorkItems.filter(
-            (it) =>
-              it.status !== "done" &&
-              it.status !== "canceled" &&
-              (it.title.toLowerCase().includes(needle) ||
-                it.body.toLowerCase().includes(needle)),
-          ).length;
-        }
+      if (activeThread) {
+        // The number the task panel has over its list: what the chat is about and is open
+        const current = activeThread.cloudBinding?.cloudRef
+          ? cloudTasks?.find((task) => task.ref === activeThread.cloudBinding?.cloudRef)
+          : null;
+        const openTasks =
+          chatTaskGroups({
+            // An older Hub can answer with something that is no list
+            items: Array.isArray(stageWorkItems) ? stageWorkItems : [],
+            cloudTasks: cloudTasks ?? [],
+            keys: chatTaskKeys[activeThread.id] ?? [],
+            botId: activeAgent?.id ?? null,
+            ownChat: !activeAgent || activeAgent.terminalId === activeThread.id,
+            threadRef: activeThread.cloudBinding?.cloudRef ?? activeThread.ref ?? null,
+            currentRef: current?.ref,
+          }).open.length + (current ? 1 : 0);
         if (openTasks > 0) counts.task = openTasks;
       }
       return counts;
     },
-    [hubDrafts, stageWorkItems],
+    [chatTaskKeys, cloudTasks, hubDrafts, stageWorkItems],
   );
   const [creatingPmBot, setCreatingPmBot] = useState(false);
   const [pmBotError, setPmBotError] = useState<string | null>(null);
@@ -1098,6 +1094,19 @@ export function PrecisionWorkbench({
               : null
           }
           cloudTasks={cloudTasks}
+          {...(() => {
+            const agent = activeThread
+              ? agents?.find(
+                  (a) =>
+                    a.terminalId === activeThread.id || a.sessionIds?.includes(activeThread.id),
+                )
+              : null;
+            return {
+              chatTaskKeys: activeThread ? chatTaskKeys[activeThread.id] : undefined,
+              ownChat: !agent || agent.terminalId === activeThread?.id,
+              agentName: agent?.name ?? null,
+            };
+          })()}
           onOpenCloudTask={(task) =>
             useOdkUiStore.getState().focusTask(task.id, taskListId(task, personalListId))
           }

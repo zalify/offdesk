@@ -6722,6 +6722,73 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
     });
   }
 
+  // Beside a chat an agent has for one task: the tasks that chat names, not everything the agent has
+  test("A chat's task panel lists what the chat names; the agent's other tasks are put away", async ({ browser }) => {
+    const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, locale: "zh-CN", deviceScaleFactor: 2 });
+    const page = await context.newPage();
+    await setupApiMocks(page);
+    await hideFeedbackHint(page);
+    const f = buildMockFixture();
+    const bot = { ...f.bots[0], sessions: [{ terminal_id: "term-1", title: "editor 重构", task_ref: "ODK-34", created_at: 1 }] };
+    await page.route(/\/api\/(terminal-bots|bots|agent-sessions)$/, (route) => route.fulfill({ json: [bot, ...f.bots.slice(1)] }));
+    const now = Date.now();
+    const make = (n: number, botId: string, status: string, title: string) => ({
+      id: `i-${n}`, number: n, ref: `ODK-${n}`, bot_id: botId, status, kind: "general", title,
+      body: "", done_means: "", waiting_on: "", close_note: "", canceled_by_owner: false,
+      created_at: now - 3_600_000, updated_at: now - n * 1000, stale: false, waited_days: 0, space_id: null,
+    });
+    const items = [
+      make(301, "bot-2", "planned", "把上线效果整理成案例，放到官网"),
+      make(302, "bot-1", "working", "设置页卡片统一排版"),
+      make(303, "bot-1", "waiting", "成员管理方案"),
+      make(304, "bot-1", "done", "撤回已发送的消息"),
+    ];
+    await page.route(/\/api\/work-items(\/|\?|$)/, (route) => {
+      const one = items.find((it) => new URL(route.request().url()).pathname.endsWith(`/${it.id}`));
+      return route.fulfill({ json: one ? { ...one, events: [] } : items });
+    });
+    await page.route(/\/terminals\/[^/]+\/(session-view|transcript|session)/, (route) => {
+      if (!route.request().url().includes("/transcript")) return route.fulfill({ status: 404, body: "" });
+      const mine = route.request().url().includes("/terminals/term-1/");
+      return route.fulfill({
+        json: {
+          found: true,
+          messages: [
+            { id: "1:0", role: "user", text: "这个做成一个案例，先记个任务", at_ms: now - 120_000 },
+            { id: "1:1", role: "agent", text: mine ? "已记下 **ODK-301「把上线效果整理成案例」**，编码用 UTF-8。" : "好的。", at_ms: now - 60_000 },
+          ],
+        },
+      });
+    });
+    await page.goto(`${baseUrl}/?token=layout-guard`, { waitUntil: "networkidle" });
+    await page.locator('[data-testid="message-row-term-1"] button').first().click();
+    await expect(page.locator('[data-testid="precision-live-chat"]').getByText("已记下")).toBeVisible();
+    await page.locator('[data-testid="precision-stage-expand"]').first().click();
+    const tab = page.locator('[data-testid="precision-stage-tab-task"]');
+    // One open task is what this chat is about: the one it names
+    await expect(tab).toContainText("1");
+    await tab.click();
+    const list = page.getByTestId("precision-work-items-list");
+    await expect(list).toContainText("关联任务 (1)");
+    await expect(list.getByTestId("work-item-row-ODK-301")).toBeVisible();
+    await expect(list.getByTestId("work-item-row-ODK-302")).toHaveCount(0);
+    await page.waitForTimeout(300);
+    if (process.env.LAYOUT_SHOTS) await page.screenshot({ path: path.join(process.env.LAYOUT_SHOTS, "chat-tasks-folded.png") });
+    expect(await auditLayout(page, "desktop/chat-tasks")).toEqual([]);
+    // What else the agent has is one tap away
+    await list.getByTestId("chat-tasks-others").click();
+    for (const ref of ["ODK-302", "ODK-303", "ODK-304"]) await expect(list.getByTestId(`work-item-row-${ref}`)).toBeVisible();
+    await page.waitForTimeout(300);
+    if (process.env.LAYOUT_SHOTS) await page.screenshot({ path: path.join(process.env.LAYOUT_SHOTS, "chat-tasks-open.png") });
+    expect(await auditLayout(page, "desktop/chat-tasks-open")).toEqual([]);
+    // The agent's own chat has all it has open
+    await page.getByTestId("message-agents-bot-1").click();
+    await expect(page.getByTestId("precision-work-items-list")).toContainText("关联任务 (2)");
+    await expect(page.getByTestId("work-item-row-ODK-302")).toBeVisible();
+    await expect(page.getByTestId("chat-tasks-closed")).toBeVisible();
+    await context.close();
+  });
+
   // More agents than a row holds: four and a way to the rest, which then stay open
   for (const screen of [
     { name: "desktop", width: 1280, height: 800, touch: false },
