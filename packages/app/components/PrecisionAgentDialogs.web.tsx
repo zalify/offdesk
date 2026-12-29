@@ -10,22 +10,16 @@ import {
   saveAgentAvatarChoice,
   useAgentAvatarChoices,
 } from "@/lib/agentAvatarChoice";
-import { AGENT_AVATARS, AGENT_AVATAR_BG_COLORS } from "@/lib/agentAvatars";
 import {
-  AGENT_AVATAR_SETS,
   BLOUB_COLORS,
   BLOUB_EXPRESSIONS,
   BLOUB_MATERIALS,
   BLOUB_SHAPES,
-  GLASS_AVATARS,
   bloubColorSwatch,
   randomBloubAvatarPick,
   resolveBloubAvatar,
-  saveAgentAvatarSet,
   saveBloubAvatarPick,
-  saveGlassAvatarPick,
   useAgentAvatarSet,
-  type AgentAvatarSetId,
   type BloubAvatarPick,
 } from "@/lib/agentAvatarSets";
 import {
@@ -73,7 +67,6 @@ import {
   UnstyledAction,
 } from "@/components/odk-ui";
 import { AgentBloub } from "./AgentBloub.web";
-import { AgentGlass } from "./AgentGlass.web";
 import { AgentPortrait } from "./AgentPortrait.web";
 import { BotDueStatusLine } from "./BotDueStatusLine.web";
 import {
@@ -91,17 +84,9 @@ export interface AgentAvatarBadgeProps {
   /** Optional preview override (used inside the Edit Agent dialog before saving). */
   previewEmoji?: string | null;
   previewColor?: AgentAvatarColorId | null;
-  /** Portrait to preview before saving; `null` previews the automatic one. */
-  previewAvatar?: string | null;
-  /** Portrait background hex to preview before saving; `null` previews automatic. */
-  previewAvatarBg?: string | null;
   /** Custom avatar image data URL to preview before saving; `null` previews without custom image. */
   previewAvatarImageUrl?: string | null;
-  /** The set of portraits to preview before saving. */
-  previewAvatarSet?: AgentAvatarSetId;
-  /** Glass character to preview before saving; `null` previews the automatic one. */
-  previewGlass?: string | null;
-  /** Bloub character to preview before saving; `null` previews the automatic one. */
+  /** Character to preview before saving; `null` previews the automatic one. */
   previewBloub?: BloubAvatarPick | null;
   /** Enables live interactive portrait preview (e.g. Bloub gaze follow & click gestures). */
   interactivePreview?: boolean;
@@ -126,11 +111,7 @@ export function AgentAvatarBadge({
   active = false,
   previewEmoji,
   previewColor,
-  previewAvatar,
-  previewAvatarBg,
   previewAvatarImageUrl,
-  previewAvatarSet,
-  previewGlass,
   previewBloub,
   interactivePreview,
   className,
@@ -166,11 +147,7 @@ export function AgentAvatarBadge({
         <AgentPortrait
           agent={agent}
           mood={interactivePreview ? "idle" : undefined}
-          preview={previewAvatar}
-          previewBg={previewAvatarBg}
           previewImageUrl={previewAvatarImageUrl}
-          previewSet={previewAvatarSet}
-          previewGlass={previewGlass}
           previewBloub={previewBloub}
           interactive={interactivePreview}
         />
@@ -317,16 +294,11 @@ export function PrecisionAgentEditDialog({
   const [statusTextDraft, setStatusTextDraft] = useState("");
   const [emoji, setEmoji] = useState<string | null>(null);
   const [color, setColor] = useState<AgentAvatarColorId>("default");
-  /** The picked portrait; `null` leaves it automatic. */
+  /** A line of work and a colour picked earlier or from the CLI: kept as they are. */
   const [avatarId, setAvatarId] = useState<string | null>(null);
-  /** The picked portrait background hex; `null` leaves it automatic by name. */
   const [avatarBg, setAvatarBg] = useState<string | null>(null);
   const [avatarImageUrl, setAvatarImageUrl] = useState<string | null>(null);
-  /** The set every Agent is drawn in; changing it here changes all of them on save. */
-  const [avatarSet, setAvatarSet] = useState<AgentAvatarSetId>("standin");
-  /** The picked glass character; `null` leaves it automatic. */
-  const [glassId, setGlassId] = useState<string | null>(null);
-  /** The picked Bloub character fields; `null` leaves it automatic. */
+  /** The picked character's fields; `null` leaves it automatic. */
   const [bloubPick, setBloubPick] = useState<BloubAvatarPick | null>(null);
   const [uploadingAvatar, setUploadingAvatar] = useState(false);
   const avatarFileRef = useRef<HTMLInputElement>(null);
@@ -360,8 +332,6 @@ export function PrecisionAgentEditDialog({
     setAvatarId(avatarChoices[agent.id]?.avatarId ?? null);
     setAvatarBg(avatarChoices[agent.id]?.bg ?? null);
     setAvatarImageUrl(avatarChoices[agent.id]?.imageUrl ?? null);
-    setAvatarSet(savedAvatarSet.set);
-    setGlassId(savedAvatarSet.glass[agent.id] ?? null);
     setBloubPick(savedAvatarSet.bloub[agent.id] ?? null);
     setSpaceVal(agent.spaceId ?? UNASSIGNED_SPACE_VAL);
     setIsManager(Boolean(agent.isManager));
@@ -434,16 +404,12 @@ export function PrecisionAgentEditDialog({
       ) {
         await saveAgentAvatarChoice(agent.id, avatarId, avatarBg, avatarImageUrl);
       }
-      if ((savedAvatarSet.glass[agent.id] ?? null) !== glassId) {
-        await saveGlassAvatarPick(agent.id, glassId);
-      }
       if (
         JSON.stringify(savedAvatarSet.bloub[agent.id] ?? null) !==
         JSON.stringify(bloubPick ?? null)
       ) {
         await saveBloubAvatarPick(agent.id, bloubPick);
       }
-      if (savedAvatarSet.set !== avatarSet) await saveAgentAvatarSet(avatarSet);
       const prevIsManager = Boolean(agent.isManager);
       const isManagerChanged = isManager !== prevIsManager;
       const nextSpaceId =
@@ -559,13 +525,9 @@ export function PrecisionAgentEditDialog({
               size="lg"
               previewEmoji={emoji}
               previewColor={color}
-              previewAvatar={avatarId}
-              previewAvatarBg={avatarBg}
               previewAvatarImageUrl={avatarImageUrl}
-              previewAvatarSet={avatarSet}
-              previewGlass={glassId}
               previewBloub={bloubPick}
-              interactivePreview={avatarSet === "bloub" && !avatarImageUrl && !emoji}
+              interactivePreview={!avatarImageUrl && !emoji}
             />
             <div className="min-w-0 flex-1">
               <div className="truncate text-sm font-semibold text-foreground">
@@ -646,86 +608,7 @@ export function PrecisionAgentEditDialog({
             </div>
           </div>
 
-          <div className="flex flex-col gap-1.5">
-            <span className="text-tiny font-medium text-foreground-muted">
-              {isZh ? "头像风格（所有智能体一起换）" : "Style (changes every agent)"}
-            </span>
-            <SegmentedControl
-              size="sm"
-              role="radiogroup"
-              aria-label={isZh ? "头像风格" : "Portrait style"}
-              className="w-full"
-              data-testid="edit-agent-avatar-set"
-            >
-              {AGENT_AVATAR_SETS.map((option) => (
-                <SegmentedControlItem
-                  key={option.id}
-                  role="radio"
-                  aria-checked={avatarSet === option.id}
-                  data-checked={avatarSet === option.id ? "" : undefined}
-                  data-testid={`edit-agent-avatar-set-${option.id}`}
-                  onClick={() => setAvatarSet(option.id)}
-                  className="flex-1"
-                >
-                  {isZh ? option.labelZh : option.labelEn}
-                </SegmentedControlItem>
-              ))}
-            </SegmentedControl>
-          </div>
-
-          {avatarSet === "glass" ? (
-            <div className="flex flex-col gap-1.5">
-              <span className="text-tiny font-medium text-foreground-muted">
-                {isZh ? "形象" : "Character"}
-              </span>
-              <div className="flex flex-wrap gap-1.5" data-testid="edit-agent-glass-picker">
-                <UnstyledAction
-                  onClick={() => {
-                    setGlassId(null);
-                    setAvatarImageUrl(null);
-                    setEmoji(null);
-                  }}
-                  aria-pressed={glassId === null && !avatarImageUrl && !emoji}
-                  title={isZh ? "按名字和职责自动选" : "Picked from the name and role"}
-                  className={cn(
-                    "flex h-9 items-center justify-center rounded-lg border px-2.5 text-xs font-medium transition-colors",
-                    glassId === null && !avatarImageUrl && !emoji
-                      ? "border-brand bg-card text-foreground ring-1 ring-brand/20 shadow-xs/5"
-                      : "border-border-outline bg-surface text-foreground-secondary hover:bg-background-secondary",
-                  )}
-                >
-                  {isZh ? "自动" : "Auto"}
-                </UnstyledAction>
-                {GLASS_AVATARS.map((item) => {
-                  const selected = glassId === item.id && !avatarImageUrl && !emoji;
-                  return (
-                    <UnstyledAction
-                      key={item.id}
-                      onClick={() => {
-                        setGlassId(item.id);
-                        setAvatarImageUrl(null);
-                        setEmoji(null);
-                      }}
-                      aria-label={isZh ? item.labelZh : item.labelEn}
-                      aria-pressed={selected}
-                      title={isZh ? item.labelZh : item.labelEn}
-                      data-testid={`edit-agent-glass-${item.id}`}
-                      className={cn(
-                        "size-9 overflow-hidden rounded-lg transition-transform",
-                        selected
-                          ? "ring-2 ring-brand ring-offset-2 ring-offset-background-secondary"
-                          : "opacity-90 hover:scale-105 hover:opacity-100",
-                      )}
-                    >
-                      <AgentGlass def={item} />
-                    </UnstyledAction>
-                  );
-                })}
-              </div>
-            </div>
-          ) : null}
-
-          {avatarSet === "bloub" ? (() => {
+          {(() => {
             const effectiveBloub = resolveBloubAvatar(
               savedAvatarSet,
               { id: agent.id, name: name || agent.name, role },
@@ -741,7 +624,7 @@ export function PrecisionAgentEditDialog({
               <div className="flex flex-col gap-2.5" data-testid="edit-agent-bloub-picker">
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-tiny font-medium text-foreground-muted">
-                    {isZh ? "灵动团子形象（点击上方预览可互动）" : "Bloub look (click preview to interact)"}
+                    {isZh ? "形象（点上面的头像可以互动）" : "Look (click the picture above to play)"}
                   </span>
                   <div className="flex items-center gap-1.5">
                     <Button
@@ -902,104 +785,7 @@ export function PrecisionAgentEditDialog({
                 </div>
               </div>
             );
-          })() : null}
-
-          <div className={cn("flex-col gap-1.5", avatarSet !== "standin" ? "hidden" : "flex")}>
-            <span className="text-[11px] font-medium text-foreground-muted">
-              {isZh ? "头像" : "Avatar"}
-            </span>
-            <div className="flex flex-wrap gap-1.5" data-testid="edit-agent-avatar-picker">
-              <UnstyledAction
-                onClick={() => {
-                  setAvatarId(null);
-                  setAvatarImageUrl(null);
-                  setEmoji(null);
-                }}
-                aria-pressed={avatarId === null && !avatarImageUrl && !emoji}
-                title={isZh ? "按名字和职责自动选" : "Picked from the name and role"}
-                className={cn(
-                  "flex h-9 items-center justify-center rounded-lg border px-2.5 text-xs font-medium transition-colors",
-                  avatarId === null && !avatarImageUrl && !emoji
-                    ? "border-brand bg-card text-foreground ring-1 ring-brand/20 shadow-xs/5"
-                    : "border-border-outline bg-surface text-foreground-secondary hover:bg-background-secondary",
-                )}
-              >
-                {isZh ? "自动" : "Auto"}
-              </UnstyledAction>
-              {AGENT_AVATARS.map((item) => {
-                const selected = avatarId === item.id && !avatarImageUrl && !emoji;
-                return (
-                  <UnstyledAction
-                    key={item.id}
-                    onClick={() => {
-                      setAvatarId(item.id);
-                      setAvatarImageUrl(null);
-                      setEmoji(null);
-                    }}
-                    aria-label={isZh ? item.labelZh : item.labelEn}
-                    aria-pressed={selected}
-                    title={isZh ? item.labelZh : item.labelEn}
-                    data-testid={`edit-agent-avatar-${item.id}`}
-                    className={cn(
-                      "size-9 overflow-hidden rounded-lg transition-transform",
-                      selected
-                        ? "ring-2 ring-brand ring-offset-2 ring-offset-background-secondary"
-                        : "opacity-90 hover:scale-105 hover:opacity-100",
-                    )}
-                  >
-                    <img src={item.src} alt="" draggable={false} className="block size-full" />
-                  </UnstyledAction>
-                );
-              })}
-            </div>
-          </div>
-
-          <div className={cn("flex-col gap-1.5", avatarSet !== "standin" ? "hidden" : "flex")}>
-            <span className="text-[11px] font-medium text-foreground-muted">
-              {isZh ? "底色" : "Background"}
-            </span>
-            <div className="flex flex-wrap items-center gap-1.5" data-testid="edit-agent-avatar-bg-picker">
-              <UnstyledAction
-                onClick={() => {
-                  setAvatarBg(null);
-                  setEmoji(null);
-                }}
-                aria-pressed={avatarBg === null && !emoji}
-                title={isZh ? "按名字自动分配底色" : "Picked automatically from name"}
-                className={cn(
-                  "flex h-7 items-center justify-center rounded-lg border px-2 text-[11px] font-medium transition-colors",
-                  avatarBg === null && !emoji
-                    ? "border-brand bg-card text-foreground ring-1 ring-brand/20 shadow-xs/5"
-                    : "border-border-outline bg-surface text-foreground-secondary hover:bg-background-secondary",
-                )}
-              >
-                {isZh ? "自动" : "Auto"}
-              </UnstyledAction>
-              {AGENT_AVATAR_BG_COLORS.map((hex) => {
-                const selected = avatarBg === hex && !emoji;
-                return (
-                  <UnstyledAction
-                    key={hex}
-                    onClick={() => {
-                      setAvatarBg(hex);
-                      setEmoji(null);
-                    }}
-                    aria-label={hex}
-                    aria-pressed={selected}
-                    title={hex}
-                    data-testid={`edit-agent-avatar-bg-${hex.slice(1).toLowerCase()}`}
-                    style={{ backgroundColor: hex }}
-                    className={cn(
-                      "size-6 rounded-full border border-black/15 transition-transform",
-                      selected
-                        ? "scale-110 ring-2 ring-brand ring-offset-2 ring-offset-background-secondary"
-                        : "hover:scale-110",
-                    )}
-                  />
-                );
-              })}
-            </div>
-          </div>
+          })()}
         </div>
 
         {/* Name + Compact <=6-char Handle */}

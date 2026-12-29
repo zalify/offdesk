@@ -15,18 +15,13 @@ import {
 } from "@/components/odk-ui";
 
 import type { AccentPreset } from "@/lib/themes";
-import { AGENT_AVATARS } from "@/lib/agentAvatars";
 import {
-  AGENT_AVATAR_SETS,
   BLOUB_MATERIALS,
   BLOUB_PREVIEW_SAMPLES,
-  GLASS_AVATARS,
-  saveAgentAvatarSet,
   saveBloubDefaultMaterial,
   useAgentAvatarSet,
 } from "@/lib/agentAvatarSets";
 import { AgentBloub } from "./AgentBloub.web";
-import { AgentGlass } from "./AgentGlass.web";
 export type PrecisionAppearanceMode = "system" | "light" | "dark";
 export type PrecisionAccentId = AccentPreset;
 
@@ -145,7 +140,6 @@ export function PrecisionAppearancePanel({
 }: PrecisionAppearancePanelProps) {
   const { locale, localePreference, setLocalePreference, t } = useI18n();
   const avatarSetChoice = useAgentAvatarSet();
-  const avatarSet = avatarSetChoice.set;
   const { hoverSwitch } = useSidebarHoverPreferences();
 
   return (
@@ -287,7 +281,7 @@ export function PrecisionAppearancePanel({
         </div>
       </div>
 
-      {/* Which set of portraits every Agent is drawn in */}
+      {/* The finish of every Agent's character that has none of its own */}
       <div className="flex flex-col gap-2">
         <span
           id="precision-avatar-set-label"
@@ -295,79 +289,39 @@ export function PrecisionAppearancePanel({
         >
           {t("settings.agentAvatarSet")}
         </span>
-        <div
-          role="radiogroup"
-          aria-labelledby="precision-avatar-set-label"
-          className="grid grid-cols-1 gap-2 @md:grid-cols-3"
-        >
-          {AGENT_AVATAR_SETS.map((option) => {
-            const selected = avatarSet === option.id;
-            return (
-              <SelectableCard
-                key={option.id}
-                selected={selected}
-                role="radio"
-                aria-checked={selected}
-                data-testid={`avatar-set-card-${option.id}`}
-                onClick={() => void saveAgentAvatarSet(option.id)}
-                className="items-start"
-              >
-                <span className="flex min-w-0 flex-col gap-2">
-                  <span aria-hidden="true" className="flex shrink-0 gap-1">
-                    {[0, 1, 2].map((n) => (
-                      <span key={n} className="block size-8 overflow-hidden rounded-lg">
-                        {option.id === "glass" ? (
-                          <AgentGlass def={GLASS_AVATARS[n]} />
-                        ) : option.id === "bloub" ? (
-                          <AgentBloub def={BLOUB_PREVIEW_SAMPLES[n]!} state="static" />
-                        ) : (
-                          <img src={AGENT_AVATARS[n].src} alt="" draggable={false} className="block size-full" />
-                        )}
-                      </span>
-                    ))}
-                  </span>
-                  <span className={cn("truncate font-sans text-sub", selected ? "font-semibold" : "font-medium")}>
-                    {locale === "zh-CN" ? option.labelZh : option.labelEn}
-                  </span>
-                </span>
-                {selected ? (
-                  <Check size={14} strokeWidth={2.5} className="shrink-0 text-brand" aria-hidden="true" />
-                ) : null}
-              </SelectableCard>
-            );
-          })}
+        <div className="flex items-center gap-3">
+          <span aria-hidden="true" className="flex shrink-0 gap-1" data-testid="avatar-finish-samples">
+            {BLOUB_PREVIEW_SAMPLES.map((sample) => (
+              <span key={sample.shape} className="block size-8 overflow-hidden rounded-lg">
+                <AgentBloub def={{ ...sample, material: avatarSetChoice.bloubMaterial }} state="static" />
+              </span>
+            ))}
+          </span>
+          <SegmentedControl
+            size="sm"
+            role="radiogroup"
+            aria-labelledby="precision-avatar-set-label"
+            data-testid="avatar-set-bloub-material"
+            className="min-w-0 flex-1"
+          >
+            {BLOUB_MATERIALS.map((item) => {
+              const selected = avatarSetChoice.bloubMaterial === item.id;
+              return (
+                <SegmentedControlItem
+                  key={item.id}
+                  role="radio"
+                  aria-checked={selected}
+                  data-checked={selected ? "" : undefined}
+                  data-testid={`avatar-set-bloub-material-${item.id}`}
+                  onClick={() => void saveBloubDefaultMaterial(item.id)}
+                  className="flex-1"
+                >
+                  {locale === "zh-CN" ? item.labelZh : item.labelEn}
+                </SegmentedControlItem>
+              );
+            })}
+          </SegmentedControl>
         </div>
-        {avatarSet === "bloub" ? (
-          <div className="flex flex-col gap-1.5 pt-0.5">
-            <span className="font-sans text-tiny font-medium text-foreground-muted">
-              {locale === "zh-CN" ? "默认材质（未单独指定材质的智能体）" : "Default finish (for agents without a custom finish)"}
-            </span>
-            <SegmentedControl
-              size="sm"
-              role="radiogroup"
-              aria-label={locale === "zh-CN" ? "默认材质" : "Default finish"}
-              data-testid="avatar-set-bloub-material"
-              className="w-full"
-            >
-              {BLOUB_MATERIALS.map((item) => {
-                const selected = avatarSetChoice.bloubMaterial === item.id;
-                return (
-                  <SegmentedControlItem
-                    key={item.id}
-                    role="radio"
-                    aria-checked={selected}
-                    data-checked={selected ? "" : undefined}
-                    data-testid={`avatar-set-bloub-material-${item.id}`}
-                    onClick={() => void saveBloubDefaultMaterial(item.id)}
-                    className="flex-1"
-                  >
-                    {locale === "zh-CN" ? item.labelZh : item.labelEn}
-                  </SegmentedControlItem>
-                );
-              })}
-            </SegmentedControl>
-          </div>
-        ) : null}
         <span className="font-sans text-xs text-foreground-muted">{t("settings.agentAvatarSetHint")}</span>
       </div>
 

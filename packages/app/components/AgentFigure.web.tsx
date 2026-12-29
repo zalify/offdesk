@@ -1,11 +1,9 @@
 import type { ReactNode } from "react";
-import { buildAnimatedAgentAvatarParts } from "@/lib/agentAvatars";
 import { resolveAgentAvatar, useAgentAvatarChoices } from "@/lib/agentAvatarChoice";
-import { resolveBloubAvatar, resolveGlassAvatar, useAgentAvatarSet } from "@/lib/agentAvatarSets";
+import { resolveBloubAvatar, useAgentAvatarSet } from "@/lib/agentAvatarSets";
 import { cn } from "@/lib/cn";
 import { AgentBloub } from "./AgentBloub.web";
-import { AgentGlass } from "./AgentGlass.web";
-import { WorkingHands, type AgentPortraitAgent } from "./AgentPortrait.web";
+import type { AgentPortraitAgent } from "./AgentPortrait.web";
 import type { ConversationAgentBrand } from "./PrecisionAgentIcon.web";
 
 /** `asking` waits for the person, `done` holds up what it made. */
@@ -14,8 +12,8 @@ export type AgentFigurePose = "idle" | "working" | "asking" | "done";
 const INK = "#111113";
 
 /**
- * Who a chat is with, sitting at the lower edge of a plate in its colour: an Agent as its figure,
- * a chat without one (`tool`) as a screen with the tool's mark. Fills its parent.
+ * Who a chat is with, on a plate: an Agent as its character, a chat without one (`tool`) as a
+ * screen with the tool's mark. Fills its parent.
  */
 export function AgentFigure({
   agent,
@@ -49,88 +47,32 @@ export function AgentFigure({
       </span>
     );
   }
-  if (agent && resolved && set.set === "glass") {
-    const def = resolveGlassAvatar(set, agent);
-    return (
-      // The glass fills the plate's width; what is above and below the plate is cut off, and the
-      // bar comes to lie at its lower edge
-      <span
-        data-pose={pose}
-        className={cn(plate, "relative block")}
-        style={{ backgroundColor: def.bg }}
-      >
-        <AgentGlass
-          def={def}
-          state={pose}
-          className="absolute inset-x-0 top-1/2 -translate-y-[54%]"
-        />
-      </span>
-    );
-  }
-  if (agent && resolved && set.set === "bloub") {
-    const def = resolveBloubAvatar(set, agent);
+  if (agent && resolved) {
+    const def = resolveBloubAvatar(set, agent, undefined, agent.id ? choices[agent.id]?.avatarId : null);
     return (
       <span data-pose={pose} className={cn(plate, "relative block bg-muted/55")}>
         <AgentBloub
           def={def}
-          state={pose}
-          interactive={pose !== "working"}
+          // In a list, only what is happening moves
+          state={pose === "idle" ? "static" : pose}
           className="size-full bg-transparent"
         />
       </span>
     );
   }
-  const parts = resolved ? buildAnimatedAgentAvatarParts(resolved.avatar.body) : null;
+  // Nobody at the desk: only what runs there
   return (
-    <span
-      data-pose={pose}
-      className={cn(plate, !resolved && "bg-[#D9DBE0] dark:bg-[#4A4C52]")}
-      style={resolved ? { backgroundColor: resolved.bg } : undefined}
-    >
+    <span data-pose={pose} className={cn(plate, "bg-[#D9DBE0] dark:bg-[#4A4C52]")}>
       <svg
-        // The edge is the desk; a raised arm needs a little more room on top
-        viewBox={pose === "asking" ? "0 -3.5 64 51.5" : "0 0 64 48"}
+        viewBox="0 0 64 48"
         preserveAspectRatio="xMidYMax meet"
-        className={cn(
-          "odk-figure-rise block h-[92%] w-full select-none",
-          pose === "working" && "odk-avatar-thinking",
-          pose === "asking" && "odk-avatar-approval",
-        )}
+        className="odk-figure-rise block h-[92%] w-full select-none"
       >
-        {parts && pose === "asking" ? <RaisedArm /> : null}
-        {parts ? (
-          <g className="odk-avatar-head" dangerouslySetInnerHTML={parts.headHtml} />
-        ) : (
-          <Screen working={pose === "working"} tool={tool} />
-        )}
-        {parts && pose === "working" ? (
-          <g transform="translate(0 -7)">
-            <WorkingHands />
-          </g>
-        ) : null}
-        {!parts && pose === "asking" ? <Bubble /> : null}
+        <Screen working={pose === "working"} tool={tool} />
+        {pose === "asking" ? <Bubble /> : null}
         {pose === "done" ? <Paper /> : null}
       </svg>
     </span>
-  );
-}
-
-function RaisedArm() {
-  return (
-    <g className="odk-figure-arm">
-      <path d="M44 45L53 31" stroke={INK} strokeWidth="7.5" strokeLinecap="round" />
-      <rect
-        x="49"
-        y="19"
-        width="10"
-        height="12.5"
-        rx="5"
-        transform="rotate(14 54 25)"
-        fill="#FFFFFF"
-        stroke={INK}
-        strokeWidth="3"
-      />
-    </g>
   );
 }
 

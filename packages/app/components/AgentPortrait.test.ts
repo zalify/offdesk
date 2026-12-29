@@ -99,64 +99,6 @@ describe("buildAnimatedAgentAvatarParts", () => {
 });
 
 describe("AgentPortrait SSR rendering", () => {
-  it("renders lightweight <img> when idle or in preview (static) mode", () => {
-    const idleHtml = renderToStaticMarkup(
-      createElement(AgentPortrait, {
-        agent: { id: "a1", name: "Dev Bot", role: "engineer", status: "idle" },
-      }),
-    );
-    expect(idleHtml).toContain("<img ");
-    expect(idleHtml).not.toContain("<svg");
-    expect(idleHtml).toContain('data-avatar="dev"');
-    expect(idleHtml).toContain('data-mood="idle"');
-
-    const previewHtml = renderToStaticMarkup(
-      createElement(AgentPortrait, {
-        agent: { id: "a1", name: "Dev Bot", role: "engineer", status: "working" },
-        preview: "product",
-      }),
-    );
-    expect(previewHtml).toContain("<img ");
-    expect(previewHtml).not.toContain("<svg");
-    expect(previewHtml).toContain('data-avatar="product"');
-    expect(previewHtml).toContain('data-mood="static"');
-  });
-
-  it("renders animated inline SVG with Grokbot layers when thinking", () => {
-    const html = renderToStaticMarkup(
-      createElement(AgentPortrait, {
-        agent: { id: "a2", name: "Dev Bot", role: "engineer", status: "working" },
-      }),
-    );
-    expect(html).toContain("<svg ");
-    expect(html).toContain('viewBox="0 0 64 64"');
-    expect(html).toContain('data-avatar="dev"');
-    expect(html).toContain('data-mood="thinking"');
-    expect(html).toContain("odk-avatar-thinking");
-    expect(html).toContain("odk-avatar-head");
-    expect(html).toContain("odk-avatar-desk");
-    expect(html).toContain("odk-avatar-eye");
-    expect(html).toContain("odk-avatar-pupil");
-    expect(html.match(/class="odk-avatar-hand"/g)).toHaveLength(2);
-    // Nothing goes round it
-    expect(html).not.toContain("odk-avatar-ring");
-  });
-
-  it("renders animated inline SVG in approval mood when waiting or waitingCount > 0", () => {
-    const html = renderToStaticMarkup(
-      createElement(AgentPortrait, {
-        agent: { id: "a3", name: "Ops Bot", role: "ops", status: "idle", waitingCount: 1 },
-      }),
-    );
-    expect(html).toContain("<svg ");
-    expect(html).toContain('data-avatar="ops"');
-    expect(html).toContain('data-mood="approval"');
-    expect(html).toContain("odk-avatar-approval");
-    expect(html).toContain("odk-avatar-head");
-    expect(html).toContain("odk-avatar-desk");
-    expect(html).not.toContain("odk-avatar-ring");
-  });
-
   it("animates custom uploaded avatar images and rings them only while they wait for an answer", () => {
     const thinkingHtml = renderToStaticMarkup(
       createElement(AgentPortrait, {
@@ -183,68 +125,33 @@ describe("AgentPortrait SSR rendering", () => {
     expect(approvalHtml).toContain("odk-avatar-img-approval");
   });
 
-  it("draws an Agent of the glass set as a picture with eyes behind the desk, moving by what it does", () => {
-    const glass = (mood?: "thinking" | "approval") =>
-      renderToStaticMarkup(
-        createElement(AgentPortrait, {
-          agent: { id: "a5", name: "开发助手", status: "idle" },
-          previewSet: "glass",
-          mood,
-        }),
-      );
-    const still = glass();
-    expect(still).toContain('data-avatar="glass:sphere-blue"');
-    expect(still).toContain('data-state="static"');
-    expect(still).toContain("odk-glass-desk");
-    expect(still.match(/odk-glass-eye/g)).toHaveLength(2);
-    expect(still).not.toContain("odk-avatar-head");
-    expect(glass("thinking")).toContain('data-state="working"');
-    expect(glass("approval")).toContain('data-state="asking"');
-
-    // A picked character, and a picture of the Agent's own over any set
-    const picked = renderToStaticMarkup(
-      createElement(AgentPortrait, {
-        agent: { id: "a5", name: "开发助手" },
-        previewSet: "glass",
-        previewGlass: "clover-violet",
-      }),
-    );
-    expect(picked).toContain('data-avatar="glass:clover-violet"');
-    const own = renderToStaticMarkup(
-      createElement(AgentPortrait, {
-        agent: { id: "a5", name: "开发助手" },
-        previewSet: "glass",
-        previewImageUrl: SAMPLE_CUSTOM_PNG,
-      }),
-    );
-    expect(own).toContain('data-avatar="custom"');
-  });
-
-  it("draws an Agent of the bloub set with SSR fallback and maps status/sleepState cleanly", () => {
+  it("draws an Agent as its character, still unless something happens", () => {
     const bloub = (
       mood?: "idle" | "thinking" | "approval" | "static",
       sleepState?: string | null,
+      interactive?: boolean,
     ) =>
       renderToStaticMarkup(
         createElement(AgentPortrait, {
           agent: { id: "a6", name: "开发助手", status: "idle", sleepState },
-          previewSet: "bloub",
           mood,
+          interactive,
         }),
       );
     const still = bloub();
     expect(still).toContain('data-avatar="bloub:cloud"');
     expect(still).toContain('data-bloub-material="flat"');
-    expect(still).toContain('data-bloub-color="blue"');
+    expect(still).toContain('data-bloub-color="purple"');
     expect(still).toContain('data-state="static"');
+    expect(bloub("idle", null, true)).toContain('data-state="idle"');
     expect(bloub("thinking")).toContain('data-state="working"');
     expect(bloub("approval")).toContain('data-state="asking"');
     expect(bloub("idle", "hibernated")).toContain('data-state="sleeping"');
+    expect(bloub("static", "hibernated")).toContain('data-state="static"');
 
     const picked = renderToStaticMarkup(
       createElement(AgentPortrait, {
         agent: { id: "a6", name: "开发助手" },
-        previewSet: "bloub",
         previewBloub: { shape: "ghost", material: "sticker", color: "purple", expression: "smile" },
       }),
     );
@@ -256,10 +163,10 @@ describe("AgentPortrait SSR rendering", () => {
     const own = renderToStaticMarkup(
       createElement(AgentPortrait, {
         agent: { id: "a6", name: "开发助手" },
-        previewSet: "bloub",
         previewImageUrl: SAMPLE_CUSTOM_PNG,
       }),
     );
     expect(own).toContain('data-avatar="custom"');
+    expect(own).toContain("<img ");
   });
 });

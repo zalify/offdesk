@@ -16,7 +16,7 @@ import { useTheme } from "@/lib/theme";
 /**
  * `static` holds a single poster frame (list rows, pickers); `idle` blinks gently;
  * `working` scans lines as it works; `asking` leans in attentively; `done` smiles & nods;
- * `sleeping` rests with closed eyes.
+ * `sleeping` is a still picture with drowsy eyes.
  */
 export type AgentBloubState = "static" | "idle" | "working" | "asking" | "done" | "sleeping";
 
@@ -40,7 +40,8 @@ function resolveBloubBehavior(
     case "done":
       return { bloubState: "idle", expression: "smile", paused: false };
     case "sleeping":
-      return { bloubState: "sleep", expression: "drowsy", paused: false };
+      // Most Agents sleep most of the time: a still picture, not one more animation in every list
+      return { bloubState: "sleep", expression: "drowsy", paused: true };
     case "idle":
     default:
       return { bloubState: "idle", expression: baseExpression, paused: false };
@@ -74,7 +75,7 @@ function BloubFallbackGlyph({
 }
 
 /**
- * An Agent of the `bloub` set: an animated WebGL 2 avatar (`@meowsora/bloub-react`) sharing one
+ * An Agent's character: an animated WebGL 2 avatar (`@meowsora/bloub-react`) sharing one
  * offscreen GPU context across the document. Fills its parent's width; the parent sets the size
  * and corner radius (`overflow-hidden`).
  */
