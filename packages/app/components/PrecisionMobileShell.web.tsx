@@ -85,7 +85,12 @@ import {
   PageFrameProvider,
 } from "@/components/odk-ui";
 import { collectAgentThreads, resolveAgentPrimaryThread } from "@/lib/agentThreads";
-import { PrecisionAgentOpsPane, PrecisionAgentPage } from "./PrecisionAgentPage.web";
+import {
+  PrecisionAgentOpsPane,
+  PrecisionAgentPage,
+  PrecisionBotFatherPane,
+} from "./PrecisionAgentPage.web";
+import type { BotFatherLaunchRequest } from "./PrecisionBotFatherStudio.web";
 import type { TeamOpsTab } from "./PrecisionTeamOpsDashboard.web";
 import type { CloudTeamMember } from "@/lib/cloudClient";
 import { PrecisionAccountMenu } from "./PrecisionAccountMenu.web";
@@ -232,6 +237,8 @@ export interface PrecisionMobileShellProps {
   renderSettings?: (ctx: { onClose: () => void }) => ReactNode;
   /** Imperative one-shot request to switch the active mobile primary view (e.g., jumping to Tasks after creating a task). */
   focusNavRequest?: { nav: PrecisionPrimaryView; seq: number } | null;
+  /** Optional imperative launch request to open @botfather Studio with target bot/mode/context. */
+  botFatherLaunch?: BotFatherLaunchRequest | null;
 }
 
 export function PrecisionMobileShell({
@@ -305,6 +312,7 @@ export function PrecisionMobileShell({
   renderMultiList,
   renderSettings,
   focusNavRequest,
+  botFatherLaunch,
 }: PrecisionMobileShellProps) {
   const { locale } = useI18n();
   const isZh = locale === "zh-CN";
@@ -963,10 +971,16 @@ export function PrecisionMobileShell({
     tab: TeamOpsTab;
     seq: number;
   } | null>(null);
+  const botFatherSeqRef = useRef(0);
+  const lastExternalBotFatherSeqRef = useRef(0);
+  const [localBotFatherLaunch, setLocalBotFatherLaunch] =
+    useState<BotFatherLaunchRequest | null>(null);
   const listSegment: "chat" | "bots" = activeNav === "bots" ? "bots" : "chat";
-  /** An agent's page, or the Ops dashboard, in place of a conversation. */
+  /** An agent's page, BotFather Studio, or the Ops dashboard, in place of a conversation. */
   const openManagePane = (pane: string) => {
-    if (pane !== "ops") recordRecentMobileEntry({ kind: "agent", id: pane });
+    if (pane !== "ops" && pane !== "botfather") {
+      recordRecentMobileEntry({ kind: "agent", id: pane });
+    }
     clearBotGroup();
     setBotChatOpen(false);
     setAgentWorkspaceOpen(false);
@@ -975,6 +989,38 @@ export function PrecisionMobileShell({
     setManagePane(pane);
     setManageAgentsOpen(true);
   };
+  const openBotFather = (opts?: {
+    targetBotId?: string | null;
+    botId?: string | null;
+    mode?: "debug" | "tidy" | "create";
+    prompt?: string;
+    handoffContext?: string[];
+  }) => {
+    botFatherSeqRef.current += 1;
+    setLocalBotFatherLaunch({
+      targetBotId: opts?.targetBotId ?? opts?.botId ?? null,
+      mode: opts?.mode ?? "debug",
+      prompt: opts?.prompt,
+      handoffContext: opts?.handoffContext,
+      seq: botFatherSeqRef.current,
+    });
+    setActiveNav("bots");
+    openManagePane("botfather");
+  };
+  useEffect(() => {
+    const seq = botFatherLaunch?.seq ?? 0;
+    if (!seq || seq === lastExternalBotFatherSeqRef.current) return;
+    lastExternalBotFatherSeqRef.current = seq;
+    setLocalBotFatherLaunch(botFatherLaunch ?? null);
+    setActiveNav("bots");
+    clearBotGroup();
+    setBotChatOpen(false);
+    setAgentWorkspaceOpen(false);
+    setPhoneInboxChatOpen(false);
+    setFoldableStageOpen(false);
+    setManagePane("botfather");
+    setManageAgentsOpen(true);
+  }, [botFatherLaunch, clearBotGroup, setActiveNav, setFoldableStageOpen]);
   const openAgentOpsDebug = () => {
     setOpsTabRequest((prev) => ({ tab: "debug", seq: (prev?.seq ?? 0) + 1 }));
     setActiveNav("bots");
@@ -1047,6 +1093,14 @@ export function PrecisionMobileShell({
       icon: <Sparkles />,
       label: isZh ? "新建智能体" : "New agent",
       onSelect: onNewAgent,
+    });
+  }
+  if (listSegment === "chat") {
+    createChoices.push({
+      id: "botfather-create",
+      icon: <Sparkles />,
+      label: isZh ? "✨ 对话式起草 (@botfather)" : "✨ Draft with @botfather",
+      onSelect: () => openBotFather({ mode: "create" }),
     });
   }
   if (onToggleQuickTerminal || onNewTerminal) {
@@ -1144,13 +1198,18 @@ export function PrecisionMobileShell({
           archivedAgents,
           threadLiveActivityById,
           selectedAgentId: manageAgentsOpen
-            ? managePane === "ops"
+            ? managePane === "ops" || managePane === "botfather"
               ? null
               : managePane
             : (activeAgent?.id ?? null),
           groupOrder: mobileBotGroupOrder,
           onSelectAgent: (agent) => openManagePane(agent.id),
           onNewAgent,
+          onDraftAgentWithBotFather: () => openBotFather({ mode: "create" }),
+          botfather: {
+            active: manageAgentsOpen && managePane === "botfather",
+            onOpen: () => openBotFather(),
+          },
           ops: {
             active: manageAgentsOpen && managePane === "ops",
             onOpen: () => {
@@ -1174,9 +1233,18 @@ export function PrecisionMobileShell({
   );
 
   const pageAgent =
-    managePane === "ops" ? null : (agents.find((agent) => agent.id === managePane) ?? null);
+    managePane === "ops" || managePane === "botfather"
+      ? null
+      : (agents.find((agent) => agent.id === managePane) ?? null);
   const manageAgentsContent =
-    managePane === "ops" ? (
+    managePane === "botfather" ? (
+      <PrecisionBotFatherPane
+        agents={agents}
+        launch={localBotFatherLaunch}
+        onOpenChat={openAgentFromList}
+        onCreateFromDraft={onNewAgent ? () => onNewAgent() : undefined}
+      />
+    ) : managePane === "ops" ? (
       <PrecisionAgentOpsPane
         spaceId={activeSpaceObj ? (activeSpaceObj.localSpaceId ?? activeSpaceObj.id) : null}
         spaceName={activeSpaceObj?.name ?? resolvedOrgName}
@@ -1184,6 +1252,9 @@ export function PrecisionMobileShell({
         initialTab={opsTabRequest?.tab}
         requestedTab={opsTabRequest}
         onOpenChat={openAgentFromList}
+        onHandoffToBotFather={({ botId, handoffContext }) =>
+          openBotFather({ botId, mode: "debug", handoffContext })
+        }
       />
     ) : pageAgent ? (
       <PrecisionAgentPage
@@ -1207,6 +1278,7 @@ export function PrecisionMobileShell({
               }
             : undefined
         }
+        onOpenBotFather={(opts) => openBotFather(opts)}
         onNewTask={onNewTask}
       />
     ) : null;

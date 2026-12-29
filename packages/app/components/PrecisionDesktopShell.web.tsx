@@ -90,7 +90,12 @@ import {
   type PrecisionMessageColumnProps,
 } from "./PrecisionMessageColumn.web";
 import type { ImInboxRow } from "@/lib/imInboxModel";
-import { PrecisionAgentOpsPane, PrecisionAgentPage } from "./PrecisionAgentPage.web";
+import {
+  PrecisionAgentOpsPane,
+  PrecisionAgentPage,
+  PrecisionBotFatherPane,
+} from "./PrecisionAgentPage.web";
+import type { BotFatherLaunchRequest } from "./PrecisionBotFatherStudio.web";
 import type { TeamOpsTab } from "./PrecisionTeamOpsDashboard.web";
 import {
   CreateBotGroupDialog,
@@ -611,6 +616,8 @@ export interface PrecisionDesktopShellProps {
 
   /** Command palette (`⌘K`) trigger callback. */
   onOpenCommandPalette?: () => void;
+  /** Optional imperative launch request to open @botfather Studio with target bot/mode/context. */
+  botFatherLaunch?: BotFatherLaunchRequest | null;
 
   /** Render-prop slots */
   renderChat?: (ctx: {
@@ -742,6 +749,7 @@ export function PrecisionDesktopShell({
   chatAside,
   sidebarNotice,
   onOpenCommandPalette,
+  botFatherLaunch,
   paletteTasks,
   renderChat,
   renderNewChat,
@@ -1674,14 +1682,54 @@ export function PrecisionDesktopShell({
     tab: TeamOpsTab;
     seq: number;
   } | null>(null);
-  const pageAgent = agents.find((agent) => agent.id === agentPane) ?? null;
-  /** An agent's page, or the Ops dashboard, in place of a conversation. */
+  const botFatherSeqRef = useRef(0);
+  const lastExternalBotFatherSeqRef = useRef(0);
+  const [localBotFatherLaunch, setLocalBotFatherLaunch] =
+    useState<BotFatherLaunchRequest | null>(null);
+  const pageAgent =
+    agentPane === "ops" || agentPane === "botfather"
+      ? null
+      : (agents.find((agent) => agent.id === agentPane) ?? null);
+  /** An agent's page, BotFather Studio, or the Ops dashboard, in place of a conversation. */
   const openAgentPane = (pane: string) => {
     setNewChatOpen(false);
-    if (pane !== "ops") setSelectedAgentId(pane);
+    if (pane !== "ops" && pane !== "botfather") {
+      setSelectedAgentId(pane);
+    } else {
+      setAgentViewMode("office");
+    }
     setAgentPane(pane);
     handleSelectNav("bots");
   };
+  const openBotFather = (opts?: {
+    targetBotId?: string | null;
+    botId?: string | null;
+    mode?: "debug" | "tidy" | "create";
+    prompt?: string;
+    handoffContext?: string[];
+  }) => {
+    botFatherSeqRef.current += 1;
+    setLocalBotFatherLaunch({
+      targetBotId: opts?.targetBotId ?? opts?.botId ?? null,
+      mode: opts?.mode ?? "debug",
+      prompt: opts?.prompt,
+      handoffContext: opts?.handoffContext,
+      seq: botFatherSeqRef.current,
+    });
+    setMessageSegment("bots");
+    openAgentPane("botfather");
+  };
+  useEffect(() => {
+    const seq = botFatherLaunch?.seq ?? 0;
+    if (!seq || seq === lastExternalBotFatherSeqRef.current) return;
+    lastExternalBotFatherSeqRef.current = seq;
+    setLocalBotFatherLaunch(botFatherLaunch ?? null);
+    setMessageSegment("bots");
+    setNewChatOpen(false);
+    setAgentViewMode("office");
+    setAgentPane("botfather");
+    handleSelectNav("bots");
+  }, [botFatherLaunch, handleSelectNav, setNewChatOpen]);
   const openAgentOpsDebug = () => {
     setOpsTabRequest((prev) => ({ tab: "debug", seq: (prev?.seq ?? 0) + 1 }));
     setMessageSegment("bots");
@@ -1721,6 +1769,12 @@ export function PrecisionDesktopShell({
           },
         ]
       : []),
+    {
+      id: "botfather-create",
+      icon: <Sparkles />,
+      label: isZh ? "✨ 对话式起草 (@botfather)" : "✨ Draft with @botfather",
+      onSelect: () => openBotFather({ mode: "create" }),
+    },
     ...(onToggleQuickTerminal || onNewTerminal
       ? [
           {
@@ -1867,13 +1921,21 @@ export function PrecisionDesktopShell({
           threadLiveActivityById,
           selectedAgentId:
             activeNav === "bots" && agentViewMode === "office"
-              ? agentPane === "ops"
+              ? agentPane === "ops" || agentPane === "botfather"
                 ? null
                 : agentPane
               : selectedAgentId,
           groupOrder: activeSpace?.botGroupOrder,
           onSelectAgent: (agent) => openAgentPane(agent.id),
           onNewAgent,
+          onDraftAgentWithBotFather: () => openBotFather({ mode: "create" }),
+          botfather: {
+            active:
+              activeNav === "bots" &&
+              agentViewMode === "office" &&
+              agentPane === "botfather",
+            onOpen: () => openBotFather(),
+          },
           ops: {
             active: activeNav === "bots" && agentViewMode === "office" && agentPane === "ops",
             onOpen: () => {
@@ -2038,7 +2100,14 @@ export function PrecisionDesktopShell({
               data-testid="precision-agent-pane"
             >
               <DetailPane density="dense">
-                {agentPane === "ops" ? (
+                {agentPane === "botfather" ? (
+                  <PrecisionBotFatherPane
+                    agents={agents}
+                    launch={localBotFatherLaunch}
+                    onOpenChat={handleFeishuSelectAgent}
+                    onCreateFromDraft={onNewAgent ? () => onNewAgent() : undefined}
+                  />
+                ) : agentPane === "ops" ? (
                   <PrecisionAgentOpsPane
                     spaceId={activeSpace ? (activeSpace.localSpaceId ?? activeSpace.id) : null}
                     spaceName={activeSpace?.name ?? orgName?.trim() ?? (isZh ? "全部项目" : "All projects")}
@@ -2046,6 +2115,9 @@ export function PrecisionDesktopShell({
                     initialTab={opsTabRequest?.tab}
                     requestedTab={opsTabRequest}
                     onOpenChat={handleFeishuSelectAgent}
+                    onHandoffToBotFather={({ botId, handoffContext }) =>
+                      openBotFather({ botId, mode: "debug", handoffContext })
+                    }
                   />
                 ) : pageAgent ? (
                   <PrecisionAgentPage
@@ -2059,6 +2131,7 @@ export function PrecisionDesktopShell({
                     onOpenThread={(record) => handleFeishuSelectAgentThread(pageAgent, record)}
                     onStartThread={startAgentThread}
                     onOpenProfile={handleOpenAgentProfile}
+                    onOpenBotFather={(opts) => openBotFather(opts)}
                     onNewTask={onNewTask}
                   />
                 ) : (

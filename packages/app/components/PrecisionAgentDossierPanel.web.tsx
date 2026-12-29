@@ -18,6 +18,7 @@ import {
   Sparkles,
   Tag,
   Trash2,
+  Wrench,
   X,
 } from "lucide-react";
 import {
@@ -103,6 +104,12 @@ export interface PrecisionAgentDossierPanelProps {
   onPromptBot?: (prompt: string) => void;
   /** Opens the Edit Agent dialog for name, avatar, role, space, and sleep settings. */
   onEditProfile?: () => void;
+  /** Opens @botfather Studio focused on tuning or tidying this Bot's SOUL & Rules. */
+  onOpenBotFather?: (opts: {
+    botId: string;
+    mode?: "debug" | "tidy";
+    handoffContext?: string[];
+  }) => void;
 }
 
 type MemoryScopeFilter = "all" | "global" | string;
@@ -195,6 +202,7 @@ export function PrecisionAgentDossierPanel({
   section = "all",
   onPromptBot,
   onEditProfile,
+  onOpenBotFather,
 }: PrecisionAgentDossierPanelProps) {
   const { locale } = useI18n();
   const isZh = locale === "zh-CN";
@@ -739,6 +747,20 @@ export function PrecisionAgentDossierPanel({
               ? "定义智能体的角色定位、沟通风格与核心工作方式。"
               : "Defines this agent's identity, tone, and working style."
           }
+          action={
+            onOpenBotFather ? (
+              <Button
+                variant="outline"
+                size="xs"
+                data-testid="dossier-open-botfather-soul-btn"
+                onClick={() => onOpenBotFather({ botId: agent.id, mode: "debug" })}
+                className="gap-1"
+              >
+                <Wrench size={12} />
+                <span>{isZh ? "调试 / 整理" : "Debug / Tidy"}</span>
+              </Button>
+            ) : undefined
+          }
         >
           {loading ? (
             <div className="flex items-center gap-2 py-3 text-body text-foreground-muted">
@@ -756,6 +778,20 @@ export function PrecisionAgentDossierPanel({
             isZh
               ? "高优先级行为红线与交付标准，覆盖默认偏好与自学习经验。"
               : "High-priority standing instructions that override learned defaults."
+          }
+          action={
+            onOpenBotFather ? (
+              <Button
+                variant="outline"
+                size="xs"
+                data-testid="dossier-open-botfather-rules-btn"
+                onClick={() => onOpenBotFather({ botId: agent.id, mode: "tidy" })}
+                className="gap-1"
+              >
+                <Wrench size={12} />
+                <span>{isZh ? "调试 / 整理" : "Debug / Tidy"}</span>
+              </Button>
+            ) : undefined
           }
         >
           {loading ? (
@@ -794,11 +830,30 @@ export function PrecisionAgentDossierPanel({
               </span>
             ) : null}
           </div>
-          {notice ? (
-            <span className="shrink-0 text-xs font-medium text-brand">
-              {notice}
-            </span>
-          ) : null}
+          <div className="flex shrink-0 items-center gap-1.5">
+            {onOpenBotFather ? (
+              <Button
+                variant="outline"
+                size="xs"
+                data-testid="dossier-open-botfather-btn"
+                onClick={() =>
+                  onOpenBotFather({
+                    botId: agent.id,
+                    mode: subTab === "rules" ? "tidy" : "debug",
+                  })
+                }
+                className="gap-1"
+              >
+                <Wrench size={12} />
+                <span>{isZh ? "调试 / 整理" : "Debug / Tidy"}</span>
+              </Button>
+            ) : null}
+            {notice ? (
+              <span className="shrink-0 text-xs font-medium text-brand">
+                {notice}
+              </span>
+            ) : null}
+          </div>
         </div>
       ) : notice ? (
         <div className="text-xs font-medium text-brand">{notice}</div>

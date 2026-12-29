@@ -134,6 +134,8 @@ export interface PrecisionOpsDebugTabProps {
   bots: readonly PrecisionOpsDebugBotOption[];
   isZh?: boolean;
   onOpenBotChat?: (botId: string) => void;
+  /** Hand off the active bot + recent debug turns to @botfather for structured tuning. */
+  onHandoffToBotFather?: (opts: { botId: string; handoffContext: string[] }) => void;
   initialState?: PrecisionOpsDebugInitialState;
   /** When embedded inside an Agent's own Settings page: hide the redundant Bot selector and only show customer-replay mode if customer sessions actually exist. */
   lockedBot?: boolean;
@@ -464,6 +466,7 @@ export function PrecisionOpsDebugTab({
   bots,
   isZh = true,
   onOpenBotChat,
+  onHandoffToBotFather,
   initialState,
   lockedBot = false,
   className,
@@ -1030,6 +1033,23 @@ export function PrecisionOpsDebugTab({
   const showCustomerModeToggle = !lockedBot || customers.length > 0 || mode === "customer";
   const activeBotLabel = activeBot?.name || session?.botName || (isZh ? "目标 Bot" : "Bot");
 
+  const collectHandoffContext = useCallback(
+    (focusTurn?: DebugTurn): string[] => {
+      const selectedTurns = focusTurn ? [focusTurn] : turns.slice(-3);
+      return selectedTurns
+        .map((turn) => {
+          const parts: string[] = [];
+          if (turn.question.trim()) parts.push(`Q: ${turn.question.trim()}`);
+          if (turn.toolSummary?.trim()) parts.push(`Tools: ${turn.toolSummary.trim()}`);
+          if (turn.assistantReply.trim()) parts.push(`A: ${turn.assistantReply.trim()}`);
+          if (turn.errors.length > 0) parts.push(`Errors: ${turn.errors.join("; ")}`);
+          return parts.join("\n");
+        })
+        .filter(Boolean);
+    },
+    [turns],
+  );
+
   return (
     <div
       data-testid="ops-debug-console"
@@ -1150,8 +1170,28 @@ export function PrecisionOpsDebugTab({
               ) : null}
             </div>
 
-            {/* Right: 常用考题 Popover + 新开干净沙盒 */}
+            {/* Right: 常用考题 Popover + 交给 @botfather 调优 + 新开干净沙盒 */}
             <div className="flex flex-wrap items-center gap-1.5">
+              {onHandoffToBotFather && (session?.botId || activeBot?.id) ? (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="xs"
+                  data-testid="ops-debug-handoff-botfather-btn"
+                  onClick={() => {
+                    const targetBotId = session?.botId || activeBot?.id;
+                    if (!targetBotId) return;
+                    onHandoffToBotFather({
+                      botId: targetBotId,
+                      handoffContext: collectHandoffContext(),
+                    });
+                  }}
+                  className="gap-1.5"
+                >
+                  <Wrench className="size-3.5 text-brand" />
+                  <span>{isZh ? "交给 @botfather 调优" : "Tune in @botfather"}</span>
+                </Button>
+              ) : null}
               <Popover
                 open={savedPromptsOpen}
                 onOpenChange={setSavedPromptsOpen}
@@ -1576,6 +1616,30 @@ export function PrecisionOpsDebugTab({
                             <RotateCcw className="size-3.5 text-brand" />
                             <span>{isZh ? "重跑这题" : "Rerun Clean"}</span>
                           </Button>
+
+                          {onHandoffToBotFather && (session?.botId || activeBot?.id) ? (
+                            <Button
+                              type="button"
+                              variant="outline"
+                              size="xs"
+                              disabled={isStreaming}
+                              onClick={() => {
+                                const targetBotId = session?.botId || activeBot?.id;
+                                if (!targetBotId) return;
+                                onHandoffToBotFather({
+                                  botId: targetBotId,
+                                  handoffContext: collectHandoffContext(turn),
+                                });
+                              }}
+                              data-testid="ops-debug-turn-handoff-botfather-btn"
+                              className="gap-1 text-xs"
+                            >
+                              <Wrench className="size-3.5 text-brand" />
+                              <span>
+                                {isZh ? "交给 @botfather 调优" : "Tune in @botfather"}
+                              </span>
+                            </Button>
+                          ) : null}
 
                           <Button
                             type="button"

@@ -85,11 +85,18 @@ import { ALL_TASK_LISTS, useTaskListSelection } from "@/lib/useTaskListSelection
 import { personalTaskListId, taskListId } from "@/lib/taskListId";
 import { countOpenTasks, deriveProjects } from "@/lib/projects";
 import { resolveAgentPrimaryThread } from "@/lib/agentThreads";
-import { PrecisionAgentOpsPane, PrecisionAgentPage } from "./PrecisionAgentPage.web";
+import {
+  PrecisionAgentOpsPane,
+  PrecisionAgentPage,
+  PrecisionBotFatherPane,
+} from "./PrecisionAgentPage.web";
+import type { BotFatherLaunchRequest } from "./PrecisionBotFatherStudio.web";
 import type { NewProjectInput } from "./PrecisionNewProjectForm.web";
 
 /** In `projectsPlace.agentId`: 运营看板 is open where an AI employee's page would be. */
 const ROSTER_OPS = "__ops__";
+/** In `projectsPlace.agentId`: @botfather 调试工坊 is open where an AI employee's page would be. */
+const ROSTER_BOTFATHER = "__botfather__";
 
 import { PrecisionDesktopShell } from "./PrecisionDesktopShell.web";
 import { CreateBotGroupDialog } from "./PrecisionBotGroupChat.web";
@@ -466,6 +473,8 @@ export interface PrecisionWorkbenchProps {
   onStartAgentInFolder?: (machineId: string, folderPath: string) => void;
   /** Opens a thread in the Stacked Peek Chat Drawer without leaving the current view. */
   onPeekThread?: (threadId: string, fallbackAgentId?: string) => void;
+  /** External launch request to open @botfather Studio (e.g. from Bot Settings Drawer). */
+  botFatherLaunchRequest?: BotFatherLaunchRequest | null;
 }
 
 const TERMINAL_DARK_KEY = "offdesk:terminal-always-dark";
@@ -604,6 +613,7 @@ export function PrecisionWorkbench({
   onSendCanvasInstruction,
   onStartAgentInFolder,
   onPeekThread,
+  botFatherLaunchRequest,
 }: PrecisionWorkbenchProps) {
   const { width, height } = useViewportSize();
   const formFactor = resolveMobileFormFactor(width, height);
@@ -819,6 +829,53 @@ export function PrecisionWorkbench({
   } | null>(null);
   const [editingDossierAgent, setEditingDossierAgent] =
     useState<PrecisionAgentMember | null>(null);
+  const botFatherSeqRef = useRef(0);
+  const [botFatherLaunch, setBotFatherLaunch] =
+    useState<BotFatherLaunchRequest | null>(null);
+  const [shellBotFatherLaunch, setShellBotFatherLaunch] =
+    useState<BotFatherLaunchRequest | null>(null);
+  const lastExternalBotFatherSeqRef = useRef(0);
+
+  const openBotFather = useCallback(
+    (opts?: {
+      targetBotId?: string | null;
+      botId?: string | null;
+      mode?: "debug" | "tidy" | "create";
+      prompt?: string;
+      handoffContext?: string[];
+      inProjectsRoster?: boolean;
+    }) => {
+      botFatherSeqRef.current += 1;
+      const next: BotFatherLaunchRequest = {
+        targetBotId: opts?.targetBotId ?? opts?.botId ?? null,
+        mode: opts?.mode ?? "debug",
+        prompt: opts?.prompt,
+        handoffContext: opts?.handoffContext,
+        seq: botFatherSeqRef.current,
+      };
+      setBotFatherLaunch(next);
+      if (opts?.inProjectsRoster) {
+        useOdkUiStore
+          .getState()
+          .setProjectsPlace({ roster: true, agentId: ROSTER_BOTFATHER });
+      } else {
+        setShellBotFatherLaunch(next);
+      }
+    },
+    [],
+  );
+
+  useEffect(() => {
+    const seq = botFatherLaunchRequest?.seq ?? 0;
+    if (!seq || seq === lastExternalBotFatherSeqRef.current) return;
+    lastExternalBotFatherSeqRef.current = seq;
+    openBotFather({
+      targetBotId: botFatherLaunchRequest?.targetBotId,
+      mode: botFatherLaunchRequest?.mode,
+      prompt: botFatherLaunchRequest?.prompt,
+      handoffContext: botFatherLaunchRequest?.handoffContext,
+    });
+  }, [botFatherLaunchRequest, openBotFather]);
 
   useEffect(() => {
     if (!focusedTaskTarget?.seq) return;
@@ -918,6 +975,7 @@ export function PrecisionWorkbench({
         initialTab={focusedDossierTab?.tab}
         initialTabSeq={focusedDossierTab?.seq}
         onEditProfile={() => setEditingDossierAgent(agent)}
+        onOpenBotFather={(opts) => openBotFather(opts)}
       />
     )),
     renderAgentWorkspace: wrapLazySlot(({
@@ -954,6 +1012,7 @@ export function PrecisionWorkbench({
         onRenameThread={onRenameThread}
         onDeleteThread={onDeleteThread}
         onOpenArtifact={(draft) => useOdkUiStore.getState().focusDoc(draft.id)}
+        onOpenBotFather={(opts) => openBotFather(opts)}
         onDispatchToAgent={onDispatchToAgent}
         onStartNewSession={async (targetAgent, opts) => {
           if (onStartAgentSession) {
@@ -1257,6 +1316,10 @@ export function PrecisionWorkbench({
           onCloseAgent={() => useOdkUiStore.getState().setProjectsPlace({ agentId: null })}
           onNewAgent={onNewAgent}
           onOpenOps={() => useOdkUiStore.getState().setProjectsPlace({ agentId: ROSTER_OPS })}
+          onOpenBotFather={(opts) =>
+            openBotFather({ ...opts, inProjectsRoster: true })
+          }
+          botfatherActive={projectsPlace.agentId === ROSTER_BOTFATHER}
           agentActions={{
             onStartAgentThread: onStartAgentSession
               ? async (agent) => {
@@ -1272,12 +1335,27 @@ export function PrecisionWorkbench({
           archivedAgents={archivedAgents}
           onOpenProjectPeople={onOpenSpaceMembers}
           agentPage={
-            projectsPlace.agentId === ROSTER_OPS ? (
+            projectsPlace.agentId === ROSTER_BOTFATHER ? (
+              <PrecisionBotFatherPane
+                agents={agents ?? []}
+                launch={botFatherLaunch}
+                onOpenChat={openAgentChat}
+                onCreateFromDraft={onNewAgent ? () => onNewAgent() : undefined}
+              />
+            ) : projectsPlace.agentId === ROSTER_OPS ? (
               <PrecisionAgentOpsPane
                 spaceId={null}
                 spaceName={orgName?.trim() || (isZh ? "全部项目" : "All projects")}
                 agents={agents ?? []}
                 onOpenChat={openAgentChat}
+                onHandoffToBotFather={({ botId, handoffContext }) =>
+                  openBotFather({
+                    botId,
+                    mode: "debug",
+                    handoffContext,
+                    inProjectsRoster: true,
+                  })
+                }
               />
             ) : projectsAgent ? (
               <PrecisionAgentPage
@@ -1298,6 +1376,9 @@ export function PrecisionWorkbench({
                     : undefined
                 }
                 onOpenProfile={setEditingDossierAgent}
+                onOpenBotFather={(opts) =>
+                  openBotFather({ ...opts, inProjectsRoster: true })
+                }
                 onNewTask={onNewTask}
               />
             ) : null
@@ -1878,6 +1959,7 @@ export function PrecisionWorkbench({
           relay={resolvedRelay}
           onRelayClick={onRelayClick}
           focusNavRequest={focusNavRequest}
+          botFatherLaunch={shellBotFatherLaunch}
           {...sharedSlots}
         />
         {dossierEditDialog}
@@ -1959,6 +2041,7 @@ export function PrecisionWorkbench({
         sidebarNotice={sidebarNotice}
         onOpenCommandPalette={onOpenCommandPalette}
         focusNavRequest={focusNavRequest}
+        botFatherLaunch={shellBotFatherLaunch}
         {...sharedSlots}
       />
       {dossierEditDialog}
