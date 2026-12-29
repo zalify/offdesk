@@ -73,16 +73,15 @@ export function useDraftShareActive(targetId: string, hub: DraftSharesState): bo
 }
 
 const artifactPage = (artifactId: string, isZh: boolean): PublicPageSource => async () => {
-  const [{ artifact }, built] = await Promise.all([
-    getOpenArtifact(artifactId),
-    loadPublicArtifactPage(artifactId).catch((error: unknown) => {
-      if (error instanceof Error && error.message === "empty") {
-        throw new Error(isZh ? "页面还是空的" : "The page is still empty");
-      }
-      throw error;
-    }),
-  ]);
-  return { title: artifact.title.trim() || (isZh ? "未命名" : "Untitled"), ...built };
+  const { artifact } = await getOpenArtifact(artifactId);
+  const title = artifact.title.trim() || (isZh ? "未命名" : "Untitled");
+  const built = await loadPublicArtifactPage({ ...artifact, title }, isZh).catch((error: unknown) => {
+    if (error instanceof Error && error.message === "empty") {
+      throw new Error(isZh ? "里面还没有内容" : "There is nothing in it yet");
+    }
+    throw error;
+  });
+  return { title, ...built };
 };
 
 /**
