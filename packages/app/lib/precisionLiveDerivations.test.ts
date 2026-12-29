@@ -42,6 +42,37 @@ describe("deriveMergedListsAndTasks", () => {
     ]);
   });
 
+  it("shows the Hub's copy of a task kept on both until Cloud has something newer", () => {
+    const personal: CloudTaskList = { id: "me", orgSlug: "me", key: "ME", name: "Personal", kind: "personal", openCount: 1 };
+    const onCloud: CloudTaskItem = {
+      id: "t1", ref: "ME-1", listKey: "ME", teamId: null, title: "On Cloud", description: "old notes",
+      status: "in-progress", assigneeName: "Ada", updatedAt: new Date(2_000).toISOString(),
+    };
+    const todo = (over: Partial<TodoInfo>): TodoInfo => ({
+      id: "t1", cloud_id: "t1", cloud_ref: "ME-1", user_id: "u", title: "On the Hub", notes: "new notes",
+      status: "in-review", priority: 0, due_date: "2027-01-02", tags: ["a"], inline_tags: [],
+      project_group: "~", space_id: null, draft_id: null, source_terminal_id: null, completed_at: null,
+      created_at: 1, updated_at: 3_000, ...over,
+    });
+    const shown = (hubTodos: TodoInfo[]) =>
+      deriveMergedListsAndTasks({ hubTodos, cloudLists: [personal], cloudTasks: [onCloud], recordsCount: 0, isZh: false })
+        .mergedTasks;
+
+    // Written on the Hub after Cloud's copy: the Hub's words, in Cloud's row (one row, Cloud's id)
+    const newer = shown([todo({})]);
+    expect(newer).toHaveLength(1);
+    expect(newer[0]).toMatchObject({
+      id: "t1", ref: "ME-1", title: "On the Hub", description: "new notes", status: "in-review",
+      dueDate: "2027-01-02", tags: ["a"], assigneeName: "Ada", listId: "me",
+    });
+    // Found by its number too, when the Hub keeps it under an id of its own
+    expect(shown([todo({ id: "local-9", cloud_id: null })])[0]).toMatchObject({ id: "t1", status: "in-review" });
+    // Cloud changed since (the same change come round, or one made elsewhere): Cloud's copy
+    expect(shown([todo({ updated_at: 1_000 })])[0]).toMatchObject({ title: "On Cloud", status: "in-progress" });
+    // Without a copy on the Hub nothing changes
+    expect(shown([])[0]).toMatchObject({ title: "On Cloud", status: "in-progress" });
+  });
+
   it("puts tasks in their list by id, whatever their numbers start with", () => {
     const list = (id: string, key: string, kind: CloudTaskList["kind"]): CloudTaskList => ({
       id, key, kind, name: id, orgSlug: "acme", openCount: 0,

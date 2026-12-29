@@ -4397,7 +4397,7 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
     });
   }
 
-  test("A personal task kept on the Hub and on Cloud changes at the tap, on the copy that is shown", async ({ browser }) => {
+  test("A task kept on the Hub and on Cloud is written on the Hub and changes at the tap", async ({ browser }) => {
     const context = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, locale: "zh-CN" });
     const page = await context.newPage();
     await setupApiMocks(page);
@@ -4413,10 +4413,11 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
       if (one) {
         const body = route.request().postDataJSON();
         await new Promise<void>((done) => (answer = done));
-        Object.assign(todo, body);
+        Object.assign(todo, body, { updated_at: Date.now() });
       }
       return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(one ? todo : [todo]) });
     });
+    // Only the Hub is written to: it passes the change on to Cloud itself
     const toCloud: { id?: string; status?: string }[] = [];
     page.on("request", (req) => {
       if (req.method() === "PUT" && req.url() === "https://cloud.test/api/tasks") toCloud.push(req.postDataJSON());
@@ -4428,13 +4429,21 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
     await expect(row).toHaveCount(1);
     await row.getByRole("button", { name: "状态：未开始" }).click();
     await page.getByRole("menuitem", { name: "进行中" }).click();
-    // The Hub hasn't answered: the row has changed, and Cloud has been told
+    // The Hub hasn't answered: the row has changed already
     await expect(row.getByRole("button", { name: "状态：进行中" })).toBeVisible();
-    await expect.poll(() => toCloud.length).toBe(1);
-    expect(toCloud[0]).toMatchObject({ id: "task-RYA-1", status: "in-progress" });
     await expect.poll(() => answer).not.toBeNull();
     answer!();
     await expect(row.getByRole("button", { name: "状态：进行中" })).toBeVisible();
+    // Cloud's list read again still has the old status: the Hub's newer copy stays on the page
+    await page.waitForTimeout(1_500);
+    await expect(row.getByRole("button", { name: "状态：进行中" })).toBeVisible();
+    expect(toCloud).toEqual([]);
+
+    // The end of a repeating task takes the same road
+    await row.getByRole("button", { name: "状态：进行中" }).click();
+    await page.getByRole("menuitem", { name: "已完成" }).click();
+    await expect(row.getByRole("button", { name: "状态：进行中" })).toHaveCount(0);
+    expect(toCloud).toEqual([]);
     await context.close();
   });
 
