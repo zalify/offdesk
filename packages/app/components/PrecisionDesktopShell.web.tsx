@@ -1841,6 +1841,7 @@ export function PrecisionDesktopShell({
     onStartAgentThread: startAgentThread,
     onBranchThread,
     onOpenAgentProfile: handleOpenAgentProfile,
+    onNewAgent,
     onUnnestThread,
     onForkThreadToBot,
     onAdoptThread,

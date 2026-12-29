@@ -24,6 +24,14 @@ export interface ListPin {
   count?: number;
   /** For screen readers: 3 条未读. */
   countLabel?: string;
+  /** Under the name, what it is doing or waiting for: 工作中, 等你确认. */
+  status?: string;
+  /** `live`: at work; `attention`: it waits for the person. */
+  statusTone?: "live" | "attention";
+  /** The one that is open. */
+  active?: boolean;
+  /** Away or asleep: its picture is faint. */
+  dim?: boolean;
 }
 
 /** Something to do from the unfolded pins: 新智能体. */
@@ -79,7 +87,9 @@ export function ListPins({
   // Nothing pinned yet: the row shows who there is instead
   const lead = pins.length > 0 ? pins : others;
   const rest = pins.length > 0 ? others : [];
-  const folds = lead.length > FOLDED_PINS || rest.length > 0 || actions.length > 0;
+  // A row that isn't full has room for what can be done: no button to unfold it for that
+  const roomy = lead.length <= FOLDED_PINS && rest.length === 0;
+  const folds = !roomy;
   const first = lead.slice(0, FOLDED_PINS);
   const more = open ? lead.slice(FOLDED_PINS) : [];
   const shown = [...first, ...more];
@@ -160,7 +170,7 @@ export function ListPins({
             />
           ))
         : null}
-      {open && !sorting
+      {(open || roomy) && !sorting
         ? actions.map((action) => (
             <ActionTile key={action.id} testId={`${testId}-action-${action.id}`} {...action} />
           ))
@@ -171,7 +181,7 @@ export function ListPins({
 
 const TILE =
   "relative flex min-w-0 flex-col items-center gap-1.5 rounded-xl pt-1.5 pb-[5px] text-center transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring";
-const TILE_NAME = "w-full truncate px-[3px] text-xs leading-[1.35] text-muted-foreground";
+const TILE_NAME = "w-full truncate px-px text-xs leading-[1.35] text-muted-foreground";
 
 interface TileDrag {
   ref: (el: HTMLElement | null) => void;
@@ -220,6 +230,7 @@ function PinTile({
     >
       <UnstyledAction
         data-testid={testId}
+        data-active={pin.active ? "" : undefined}
         title={pin.title}
         aria-label={
           sorting
@@ -249,10 +260,11 @@ function PinTile({
           TILE,
           "w-full select-none [-webkit-touch-callout:none]",
           sorting ? "cursor-[inherit] bg-accent" : "hover:bg-accent active:bg-accent",
+          pin.active && !sorting && "bg-accent",
           drag?.dragging && "bg-card shadow-md/5 ring-1 ring-border",
         )}
       >
-        <span className="relative">
+        <span className={cn("relative", pin.dim && !pin.active && "opacity-50")}>
           {pin.picture}
           {count > 0 && !sorting ? (
             <span className="absolute -top-1.5 -right-1.5 flex rounded-full ring-2 ring-background-secondary">
@@ -260,7 +272,23 @@ function PinTile({
             </span>
           ) : null}
         </span>
-        <span className={TILE_NAME}>{pin.title}</span>
+        <span className={cn(TILE_NAME, pin.active && "font-medium text-foreground")}>
+          {pin.title}
+        </span>
+        {pin.status && !sorting ? (
+          <span
+            className={cn(
+              "-mt-1 w-full truncate px-[3px] text-tiny leading-[1.3]",
+              pin.statusTone === "attention"
+                ? "text-amber-700 dark:text-amber-400"
+                : pin.statusTone === "live"
+                  ? "text-brand"
+                  : "text-muted-foreground",
+            )}
+          >
+            {pin.status}
+          </span>
+        ) : null}
       </UnstyledAction>
     </div>
   );

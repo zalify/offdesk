@@ -217,7 +217,7 @@ describe("the messages page in PrecisionMobileShell", () => {
   it("shows the phone four pages, a count on 消息, and the account menu", () => {
     useOdkUiStore.setState({
       activeNav: "chat",
-      pinnedThreadIds: ["t-pin"],
+      pinnedThreadIds: ["t-pin", "t-plain"],
     });
 
     const html = renderToStaticMarkup(
@@ -226,7 +226,7 @@ describe("the messages page in PrecisionMobileShell", () => {
         children: createElement(PrecisionMobileShell, {
           viewportWidth: 390,
           viewportHeight: 844,
-          threads: [pinnedThread, approvalThread],
+          threads: [pinnedThread, approvalThread, plainThread],
           agents: [pinnedAgent, approvalAgent],
           botGroups: [group],
           activeThreadId: "t-pin",
@@ -245,7 +245,10 @@ describe("the messages page in PrecisionMobileShell", () => {
     at(html, "precision-nav-chat-badge");
     // AI employees are under 项目 › 全部成员
     expect(html).not.toContain('data-testid="messages-agents"');
-    at(html, "message-section-__pinned__");
+    // The agents are over the list; a pinned chat of the person's own is under 置顶
+    expect(at(html, "message-agents-a-pin")).toBeLessThan(at(html, "message-section-__pinned__"));
+    at(html, "message-row-t-plain");
+    expect(html).not.toContain('data-testid="message-row-t-pin"');
   });
 
   it("shows the list beside the chat on a foldable", () => {

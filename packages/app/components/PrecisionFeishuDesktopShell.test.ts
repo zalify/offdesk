@@ -172,9 +172,12 @@ describe("PrecisionDesktopShell Feishu 3-column mode", () => {
     expect(html).toContain('data-testid="precision-cmdk-trigger"');
     expect(html).toContain('data-testid="messages-more"');
     expect(html).toContain('data-testid="message-list"');
-    // All Bot primary, Bot sub-session, and regular chats are present in the unified stream
-    expect(html).toContain('data-testid="message-row-term-ops-main"');
-    expect(html).toContain('data-testid="message-row-term-ops-sub"');
+    // The agent is over the list; its other chat and regular chats are rows in one stream
+    expect(html).toContain('data-testid="message-agents-bot-ops"');
+    expect(html).not.toContain('data-testid="message-row-term-ops-main"');
+    // Its side chat, long quiet, is put away under the list
+    expect(html).toContain('data-testid="message-section-__older__"');
+    expect(html).not.toContain('data-testid="message-row-term-ops-sub"');
     expect(html).toContain('data-testid="message-row-term-adhoc"');
   });
 
@@ -221,7 +224,9 @@ describe("PrecisionDesktopShell Feishu 3-column mode", () => {
 
     // The side panel starts closed, and the chat has the width
     expect(receivedStageOpen).toBe(false);
-    expect(html).toContain('data-testid="message-section-__pinned__"');
+    // Agents are over the list, so pinning their own chats makes no section
+    expect(html).toContain('data-testid="message-agents-bot-ops"');
+    expect(html).not.toContain('data-testid="message-section-__pinned__"');
     expect(html).not.toContain('data-testid="precision-live-stage"');
     expect(html).toContain("odk-shell-chat--expanded");
   });

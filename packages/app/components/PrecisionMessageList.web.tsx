@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import {
   ArrowDown,
   ArrowUp,
+  ArrowUpDown,
   Check,
   CopyPlus,
   CornerLeftUp,
@@ -44,6 +45,7 @@ import {
   ListEmpty,
   ListLoading,
   ListNotice,
+  ListPins,
   ListRow,
   ListRows,
   ListSection,
@@ -78,7 +80,18 @@ import {
   type ImInboxCustomFoldersState,
   type InboxFilter,
 } from "@/lib/imInboxFolders";
+import {
+  IM_INBOX_AGENT_ORDER_KEY,
+  IM_INBOX_AGENTS_SECTION,
+  IM_INBOX_OLDER_SECTION,
+  agentOrderAfterMove,
+  orderInboxAgents,
+  parseAgentOrder,
+  splitOlderChats,
+  splitTaskRef,
+} from "@/lib/imInboxAgents";
 import { formatInboxTime, type ImInboxRow } from "@/lib/imInboxModel";
+import { useHubPref } from "@/lib/useHubPref";
 import {
   collectVisibleDeletableRows,
   isRowBatchDeletable,
@@ -120,6 +133,8 @@ export interface MessageRowHandlers {
   /** 新建分身 of a chat that has no agent: branches it. */
   onBranchThread?: (record: LocalAgentTaskRecord) => void;
   onOpenAgentProfile?: (agent: PrecisionAgentMember) => void;
+  /** 新增, after the agents over the list. */
+  onNewAgent?: () => void;
   /** 转为主对话, for a side chat. */
   onUnnestThread?: (record: LocalAgentTaskRecord) => void;
   /** An agent's conversation becomes an agent of its own. */
@@ -171,8 +186,10 @@ const PINNED = "__pinned__";
 const DONE = "__done__";
 
 /**
- * 消息: what waits for the person, what they pinned, and every conversation of the space
- * in one list by time. An agent's own chat, a task it is on and a plain chat are all rows of it.
+ * 消息: the agents as pictures (each opens its own chat), what waits for the person, what they
+ * pinned, and under those every other conversation of the space in one list by time: a task an
+ * agent is on, something asked on the side, a plain chat. Searched or narrowed to a group, it is
+ * one list again, the agents' own chats among the rows.
  */
 export function PrecisionMessageList({
   loading = false,
@@ -221,7 +238,51 @@ export function PrecisionMessageList({
     initialFolders: defaultCustomFolders,
     initialCollapsed: defaultCollapsedMap,
   });
-  const showPinned = !searching && filter === "all" && view.pins.length > 0;
+  const [agentOrderRaw, setAgentOrderRaw] = useHubPref(IM_INBOX_AGENT_ORDER_KEY);
+  const [sortingAgents, setSortingAgents] = useState(false);
+  const orderedAgents = useMemo(
+    () => orderInboxAgents(agents, parseAgentOrder(agentOrderRaw)),
+    [agents, agentOrderRaw],
+  );
+  const agentsOnTop = !searching && filter === "all" && orderedAgents.length > 0;
+  const ownRowByAgent = useMemo(() => {
+    const byAgent = new Map<string, ImInboxRow>();
+    for (const row of all) {
+      if (row.primary && row.agent && !byAgent.has(row.agent.id)) byAgent.set(row.agent.id, row);
+    }
+    return byAgent;
+  }, [all]);
+  // An agent's own chat is its picture on top, not also a row under it
+  const isOnTop = (row: ImInboxRow) =>
+    agentsOnTop && row.primary && Boolean(row.agent && ownRowByAgent.get(row.agent.id)?.id === row.id);
+  const listPins = useMemo(
+    () => (agentsOnTop ? view.pins.filter((row) => !isOnTop(row)) : view.pins),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [agentsOnTop, view.pins, ownRowByAgent],
+  );
+  const showPinned = !searching && filter === "all" && listPins.length > 0;
+  const isActive = (row: ImInboxRow): boolean => {
+    if (row.kind === "group") {
+      return Boolean(activeBotGroupId && row.group?.id === activeBotGroupId);
+    }
+    if (activeBotGroupId) return false;
+    if (activeThreadId) return row.thread?.id === activeThreadId || row.id === activeThreadId;
+    return Boolean(selectedAgentId && row.agent?.id === selectedAgentId);
+  };
+  // Under the agents: every other chat by time, the long-quiet side chats put away below
+  const { recent: listRows, older: olderRows } = useMemo(
+    () =>
+      agentsOnTop
+        ? splitOlderChats(
+            view.rows.filter((row) => !isOnTop(row)),
+            { nowMs, isActive },
+          )
+        : { recent: view.rows, older: [] as ImInboxRow[] },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [agentsOnTop, view.rows, ownRowByAgent, nowMs, activeBotGroupId, activeThreadId, selectedAgentId],
+  );
+  const olderFolded = collapsedMap[IM_INBOX_OLDER_SECTION] ?? true;
+  const agentsUnfolded = collapsedMap[IM_INBOX_AGENTS_SECTION] === false;
   const cloneSummaries = useMemo(
     () => buildBotCloneSummaries({ rows: all, doneIds, threadForks }),
     [all, doneIds, threadForks],
@@ -229,12 +290,16 @@ export function PrecisionMessageList({
   const pinnedCollapsed = Boolean(collapsedMap[PINNED]);
   const doneFolded = collapsedMap[DONE] ?? true;
   const jumpRows = useMemo(
-    () => (showPinned ? [...view.pins, ...view.rows] : view.rows),
-    [showPinned, view.pins, view.rows],
+    () => (showPinned ? [...listPins, ...listRows] : listRows),
+    [showPinned, listPins, listRows],
   );
   const activeTargetId = activeBotGroupId || activeThreadId || selectedAgentId || null;
+  const shownView = useMemo(
+    () => ({ pins: listPins, rows: listRows, done: view.done }),
+    [listPins, listRows, view.done],
+  );
   const { listRef, highlightedRowId } = useInboxJump(jumpRows, {
-    view,
+    view: shownView,
     all,
     showPinned,
     pinnedCollapsed,
@@ -271,11 +336,11 @@ export function PrecisionMessageList({
         showPinned,
         pinnedCollapsed,
         doneFolded,
-        pins: view.pins,
-        rows: view.rows,
+        pins: listPins,
+        rows: olderFolded ? listRows : [...listRows, ...olderRows],
         done: view.done,
       }),
-    [showPinned, pinnedCollapsed, doneFolded, view.pins, view.rows, view.done],
+    [showPinned, pinnedCollapsed, doneFolded, listPins, listRows, olderRows, olderFolded, view.done],
   );
   const visibleDeletableIds = useMemo(
     () => visibleDeletableRows.map((r) => r.id),
@@ -416,23 +481,15 @@ export function PrecisionMessageList({
 
   const pinnedSet = useMemo(() => new Set(pinnedThreadIds), [pinnedThreadIds]);
   const pinnedKeys = useMemo(
-    () => view.pins.map((row) => resolvePinnedRowKey(row, pinnedSet)),
-    [view.pins, pinnedSet],
+    () => listPins.map((row) => resolvePinnedRowKey(row, pinnedSet)),
+    [listPins, pinnedSet],
   );
-  const canReorderPinned = Boolean(handlers.onReorderPinnedThreads) && showPinned && view.pins.length > 1;
+  const canReorderPinned = Boolean(handlers.onReorderPinnedThreads) && showPinned && listPins.length > 1;
   const rowActionPinnedIndex =
     rowActions?.row.pinned && canReorderPinned
-      ? view.pins.findIndex((p) => p.id === rowActions.row.id)
+      ? listPins.findIndex((p) => p.id === rowActions.row.id)
       : -1;
 
-  const isActive = (row: ImInboxRow): boolean => {
-    if (row.kind === "group") {
-      return Boolean(activeBotGroupId && row.group?.id === activeBotGroupId);
-    }
-    if (activeBotGroupId) return false;
-    if (activeThreadId) return row.thread?.id === activeThreadId || row.id === activeThreadId;
-    return Boolean(selectedAgentId && row.agent?.id === selectedAgentId);
-  };
   const open = (row: ImInboxRow) => {
     if (row.kind === "group" && row.group) onSelectBotGroup?.(row.group);
     else if (row.thread) onSelectThread(row.thread, row.agent ?? null);
@@ -495,7 +552,8 @@ export function PrecisionMessageList({
         metaEnd={
           unread > 0 ? (
             <ListCount quiet count={unread} label={unreadLabel(unread, isZh)} />
-          ) : row.taskRef ? (
+          ) : row.taskRef && !(row.agent && !row.primary && splitTaskRef(row.taskRef)) ? (
+            // On the tile already when the row has one
             { label: row.taskRef }
           ) : undefined
         }
@@ -544,6 +602,39 @@ export function PrecisionMessageList({
     );
   };
 
+  const agentPins = agentsOnTop
+    ? orderedAgents.map((agent) => {
+        const row = ownRowByAgent.get(agent.id);
+        const working = row?.statusTone === "working" || row?.statusTone === "waking";
+        const unread = row ? unreadOf(row) : 0;
+        return {
+          id: agent.id,
+          title: agent.name,
+          picture: (
+            <ListAvatar size="lg" working={working}>
+              <AgentPortrait
+                agent={agent}
+                mood={row?.needsApproval ? "approval" : working ? "thinking" : "idle"}
+              />
+            </ListAvatar>
+          ),
+          count: unread,
+          countLabel: unread > 0 ? unreadLabel(unread, isZh) : undefined,
+          status: row?.needsApproval
+            ? isZh
+              ? "等你确认"
+              : "Needs you"
+            : row
+              ? workingLabel(row, isZh)
+              : undefined,
+          statusTone: row?.needsApproval ? ("attention" as const) : ("live" as const),
+          active: row
+            ? isActive(row)
+            : !activeBotGroupId && !activeThreadId && selectedAgentId === agent.id,
+          dim: row?.statusTone === "sleep",
+        };
+      })
+    : [];
   // Only the groups they made; 只看未读 comes from the pull-down, and shows here while it is on
   const chips = [
     ...(filter === "unread"
@@ -555,9 +646,11 @@ export function PrecisionMessageList({
       onOpenActions: (at: ActionsAt) => setFolderActions({ id: folder.id, name: folder.name, at }),
     })),
   ];
-  const pinnedUnread = view.pins.filter((row) => unreadOf(row) > 0).length;
+  const pinnedUnread = listPins.filter((row) => unreadOf(row) > 0).length;
   const narrowed = searching || filter !== "all";
-  const isEmpty = !showPinned && view.rows.length === 0 && view.done.length === 0;
+  // The agents over the list are something to open: with them there, it is not empty
+  const isEmpty =
+    !agentsOnTop && !showPinned && listRows.length === 0 && olderRows.length === 0 && view.done.length === 0;
 
   if (loading) {
     return (
@@ -592,6 +685,49 @@ export function PrecisionMessageList({
         top={
           <>
             <OfflineNotice connection={connection} onOpenConnection={onOpenConnection} />
+            {agentsOnTop ? (
+              <ListPins
+                testId="message-agents"
+                label={isZh ? "AI 员工" : "AI employees"}
+                pins={agentPins}
+                actions={
+                  handlers.onNewAgent
+                    ? [
+                        {
+                          id: "new",
+                          label: isZh ? "新增" : "New",
+                          icon: <Plus />,
+                          onSelect: handlers.onNewAgent,
+                        },
+                      ]
+                    : []
+                }
+                expanded={agentsUnfolded}
+                onToggle={() => toggleCollapsed(IM_INBOX_AGENTS_SECTION, !agentsUnfolded)}
+                onOpen={(id) => {
+                  const row = ownRowByAgent.get(id);
+                  const agent = orderedAgents.find((a) => a.id === id);
+                  if (row) open(row);
+                  else if (agent) onSelectAgent(agent);
+                }}
+                onOpenActions={(id, at) => {
+                  const row = ownRowByAgent.get(id);
+                  if (row) openActions(row, at);
+                }}
+                onReorder={(ids) =>
+                  setAgentOrderRaw(
+                    JSON.stringify(
+                      agentOrderAfterMove(
+                        orderedAgents.map((a) => a.id),
+                        ids,
+                      ),
+                    ),
+                  )
+                }
+                sorting={sortingAgents}
+                onSortingChange={setSortingAgents}
+              />
+            ) : null}
             {searching ? null : (
               <>
                 <WaitingCard
@@ -619,16 +755,16 @@ export function PrecisionMessageList({
             <ListSection
               testId="message-section-__pinned__"
               label={isZh ? "置顶" : "Pinned"}
-              count={view.pins.length}
+              count={listPins.length}
               unread={pinnedUnread}
               collapsed={pinnedCollapsed}
               onToggle={() => toggleCollapsed(PINNED, pinnedCollapsed)}
             >
-              {view.pins.map(renderRow)}
+              {listPins.map(renderRow)}
             </ListSection>
           </>
         ) : null}
-        <ListRows>{view.rows.map(renderRow)}</ListRows>
+        <ListRows>{listRows.map(renderRow)}</ListRows>
         {isEmpty ? (
           <ListEmpty
             testId="message-list-empty"
@@ -656,6 +792,17 @@ export function PrecisionMessageList({
                     ? "还没有对话，点上面的 + 开始"
                     : "No chats yet. Use + to start one"}
           </ListEmpty>
+        ) : null}
+        {olderRows.length > 0 ? (
+          <ListSection
+            testId="message-section-__older__"
+            label={isZh ? "更早的临时对话" : "Older side chats"}
+            count={olderRows.length}
+            collapsed={olderFolded}
+            onToggle={() => toggleCollapsed(IM_INBOX_OLDER_SECTION, olderFolded)}
+          >
+            {olderRows.map(renderRow)}
+          </ListSection>
         ) : null}
         {view.done.length > 0 ? (
           <ListSection
@@ -693,11 +840,21 @@ export function PrecisionMessageList({
 
       <MessageActions
         target={rowActions}
+        onSortAgents={
+          rowActions && isOnTop(rowActions.row) && orderedAgents.length > 1
+            ? () => {
+                // Every agent has to be there to be moved
+                if (!agentsUnfolded) toggleCollapsed(IM_INBOX_AGENTS_SECTION, true);
+                setSortingAgents(true);
+              }
+            : undefined
+        }
+        onTop={Boolean(rowActions && isOnTop(rowActions.row))}
         onClose={() => setRowActions(null)}
         threadForks={threadForks}
         folders={folders.customFolders}
         canMovePinUp={rowActionPinnedIndex > 0}
-        canMovePinDown={rowActionPinnedIndex >= 0 && rowActionPinnedIndex < view.pins.length - 1}
+        canMovePinDown={rowActionPinnedIndex >= 0 && rowActionPinnedIndex < listPins.length - 1}
         onMovePinUp={() => {
           if (rowActionPinnedIndex > 0) {
             handlers.onReorderPinnedThreads?.(
@@ -706,7 +863,7 @@ export function PrecisionMessageList({
           }
         }}
         onMovePinDown={() => {
-          if (rowActionPinnedIndex >= 0 && rowActionPinnedIndex < view.pins.length - 1) {
+          if (rowActionPinnedIndex >= 0 && rowActionPinnedIndex < listPins.length - 1) {
             handlers.onReorderPinnedThreads?.(
               moveItemInList(pinnedKeys, rowActionPinnedIndex, rowActionPinnedIndex + 1),
             );
@@ -1130,12 +1287,26 @@ function RowPicture({
     );
   }
   if (row.agent) {
+    const portrait = (
+      <AgentPortrait
+        agent={row.agent}
+        mood={row.needsApproval ? "approval" : working ? "thinking" : "idle"}
+      />
+    );
+    // The agent's face is its own chat. What it does for a task, or was asked on the side,
+    // is a card with the task's number (or a branch), and the face small on the corner.
+    if (!row.primary && row.kind === "thread") {
+      const whose = <span className="flex size-full overflow-hidden rounded-full">{portrait}</span>;
+      const code = row.taskRef ? splitTaskRef(row.taskRef) : null;
+      return code ? (
+        <ListAvatar size={size} working={working} code={code} mark={whose} />
+      ) : (
+        <ListAvatar size={size} working={working} icon={<GitBranch />} mark={whose} />
+      );
+    }
     return (
       <ListAvatar size={size} working={working}>
-        <AgentPortrait
-          agent={row.agent}
-          mood={row.needsApproval ? "approval" : working ? "thinking" : "idle"}
-        />
+        {portrait}
       </ListAvatar>
     );
   }
@@ -1244,7 +1415,12 @@ function MessageActions({
   clones,
   activeThreadId,
   onOpenRow,
+  onSortAgents,
+  onTop,
 }: {
+  /** The row is an agent over the list: it has an order of its own, and no pin or group. */
+  onTop: boolean;
+  onSortAgents?: () => void;
   /** The agent's other chats, when the row is the agent's own. */
   clones?: BotCloneSummary;
   activeThreadId: string | null;
@@ -1300,7 +1476,12 @@ function MessageActions({
     >
       {row ? (
         <>
-          {pinId && onTogglePinThread ? (
+          {onSortAgents ? (
+            <ActionsItem icon={<ArrowUpDown />} testId="message-sort-agents" onSelect={onSortAgents}>
+              {isZh ? "调整顺序" : "Reorder"}
+            </ActionsItem>
+          ) : null}
+          {pinId && onTogglePinThread && !onTop ? (
             <ActionsItem
               icon={row.pinned ? <PinOff /> : <Pin />}
               testId="message-pin"
@@ -1327,7 +1508,7 @@ function MessageActions({
               {isZh ? "下移" : "Move down"}
             </ActionsItem>
           ) : null}
-          {listed ? <ActionsGroup
+          {listed && !onTop ? <ActionsGroup
             icon={<FolderInput />}
             label={isZh ? "移入分组" : "Move to group"}
             value={folders.folders.find((f) => f.id === folderId)?.name}
@@ -1466,7 +1647,7 @@ function MessageActions({
           {thread && (onDelete || onStartBatchSelect) ? (
             <>
               <ActionsDivider />
-              {onStartBatchSelect ? (
+              {onStartBatchSelect && !onTop ? (
                 <ActionsItem
                   icon={<ListChecks />}
                   testId="message-batch-select"
