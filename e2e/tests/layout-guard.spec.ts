@@ -5707,8 +5707,12 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
     });
   };
 
-  // A page artifact's link is a copy on Cloud: the Hub's own points at this computer
-  test("A page artifact is shared to the web as a page on Cloud; a deck at home has no link", async ({ browser }) => {
+  // What Cloud serves a shared page with (offdesk-cloud src/shared-pages.ts), less the app's origins
+  const CLOUD_PAGE_CSP =
+    "default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval'; style-src 'unsafe-inline'; img-src data: blob: https:; connect-src 'none'; base-uri 'none'; form-action 'none'; sandbox allow-scripts allow-popups allow-popups-to-escape-sandbox";
+
+  // The link of a page or a deck is a copy on Cloud: the Hub's own points at this computer
+  test("A page artifact and a deck are shared to the web as pages on Cloud; a sheet at home has no link", async ({ browser }) => {
     const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, locale: "zh-CN" });
     const page = await context.newPage();
     await page.addInitScript(() => {
@@ -5719,36 +5723,51 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
     const now = new Date().toISOString();
     const made = { id: "oa_page0001", artifact_type: "page", title: "首页方案", created_at: now, updated_at: now };
     const deck = { id: "oa_deck", artifact_type: "slides", title: "增长方案", created_at: now, updated_at: now };
+    const sheet = { id: "oa_sheet", artifact_type: "sheets", title: "预算表", created_at: now, updated_at: now };
+    const deckFiles: Record<string, string> = {
+      "project/deck.json": JSON.stringify({ order: ["b", "a"], format: { shared: ["project/deck.css"] } }),
+      "project/deck.css": ".slide{width:1280px;height:720px;background:#0a7d32}body{margin:0}",
+      "project/slides/a.html": '<section style="background:#1d4ed8"><h1>单段</h1></section>',
+      "project/slides/b.html": '<!doctype html><html><head><link rel="stylesheet" href="../deck.css"></head><body><div class="slide">整页 "引号" &amp; <img src="/_blob/b1"></div></body></html>',
+    };
     const html = '<!doctype html><html><head><title>x</title></head><body><img src="/_blob/b1"><button onclick="window.offdesk.sendPrompt(1)">选 A</button></body></html>';
     await page.route(/\/api\/open-artifacts(\/|\?|$)/, async (route) => {
       const { pathname } = new URL(route.request().url());
-      const artifact = pathname.includes("oa_deck") ? deck : made;
-      if (pathname.endsWith("/open-artifacts")) return route.fulfill({ json: { artifacts: [made, deck] } });
-      if (pathname.endsWith("/files")) return route.fulfill({ json: { files: [] } });
-      if (pathname.endsWith("/file")) return route.fulfill({ body: html, contentType: "text/plain; charset=utf-8" });
+      const { searchParams } = new URL(route.request().url());
+      const artifact = pathname.includes("oa_deck") ? deck : pathname.includes("oa_sheet") ? sheet : made;
+      if (pathname.endsWith("/open-artifacts")) return route.fulfill({ json: { artifacts: [made, deck, sheet] } });
+      if (pathname.endsWith("/files")) {
+        const paths = artifact === deck ? Object.keys(deckFiles) : [];
+        return route.fulfill({ json: { files: paths.map((f) => ({ path: f, size: deckFiles[f].length, hash: f, updated_at: now })) } });
+      }
+      if (pathname.endsWith("/file")) {
+        const body = artifact === deck ? deckFiles[searchParams.get("path") ?? ""] : html;
+        return route.fulfill({ body, contentType: "text/plain; charset=utf-8" });
+      }
       if (pathname.endsWith("/blobs/b1")) return route.fulfill({ body: Buffer.from(TINY_PNG, "base64"), contentType: "image/png" });
       if (pathname.endsWith("/frame-token")) return route.fulfill({ json: { token: "t", artifact, editor_url: "/oa/page/" } });
       return route.fulfill({ json: { artifact, files: [] } });
     });
-    // A link the Hub made for the deck before
+    // A link the Hub made for the sheet before
     let old: Record<string, unknown>[] = [];
     await page.route(/\/api\/draft-shares/, (route) => {
       if (route.request().method() === "DELETE") old = [];
-      return route.fulfill({ json: route.request().url().includes("oa_deck") ? old : [] });
+      return route.fulfill({ json: route.request().url().includes("oa_sheet") ? old : [] });
     });
     type Shared = { title?: string; content?: string; expiresInDays?: number | null };
     const puts: Shared[] = [];
-    let shared: { publicToken: string; title: string; expiresAt: string | null; updatedAt: string } | null = null;
+    const shared: Record<string, { publicToken: string; title: string; expiresAt: string | null; updatedAt: string }> = {};
     await page.route("https://cloud.test/api/shared-pages/*", async (route) => {
       const headers = { "access-control-allow-origin": "*", "access-control-allow-headers": "*, authorization, content-type", "access-control-allow-methods": "*" };
       const method = route.request().method();
+      const source = route.request().url().split("/").pop()!;
       if (method === "OPTIONS") return route.fulfill({ status: 204, headers });
       if (method === "PUT") {
         const sent = route.request().postDataJSON() as Shared;
         puts.push(sent);
-        shared = { publicToken: "tok-oa", title: sent.title ?? "", updatedAt: new Date().toISOString(), expiresAt: null };
+        shared[source] = { publicToken: `tok-${source}`, title: sent.title ?? "", updatedAt: new Date().toISOString(), expiresAt: null };
       }
-      await route.fulfill({ status: 200, headers, json: { page: route.request().url().endsWith("/oa_page0001") ? shared : null } });
+      await route.fulfill({ status: 200, headers, json: { page: shared[source] ?? null } });
     });
 
     await page.goto(`${baseUrl}/?token=layout-guard`, { waitUntil: "domcontentloaded" });
@@ -5762,7 +5781,7 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
     await expect(panel.getByRole("combobox")).toHaveCount(0);
     await expect(panel.getByTestId("draft-share-create")).toHaveCount(0);
     await panel.getByTestId("draft-public-share-create").click();
-    await expect(panel.getByTestId("public-link-url")).toHaveValue("https://cloud.test/s/p/tok-oa");
+    await expect(panel.getByTestId("public-link-url")).toHaveValue("https://cloud.test/s/p/tok-oa_page0001");
     expect(puts[0].title).toBe("首页方案");
     // The page stands on its own: its upload is in it, and its buttons for the agent do nothing
     expect(puts[0].content).toContain(`<img src="data:image/png;base64,${TINY_PNG}">`);
@@ -5774,16 +5793,54 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
     if (process.env.LAYOUT_SHOTS) await page.screenshot({ path: path.join(process.env.LAYOUT_SHOTS, "share-page-artifact.png") });
     await page.keyboard.press("Escape");
 
-    // A deck has no page of its own, and this Hub's own link opens nowhere else
+    // A deck is one page: its slides in order, each in a frame of its own
     await page.getByTestId("output-row-open-artifact:oa_deck").getByRole("button").click();
-    await expect(stage).toContainText("增长方案");
+    await expect(page.getByTestId("slide-deck-slide")).toHaveCount(2);
+    await stage.getByTestId("draft-share-button").click();
+    await panel.getByTestId("draft-public-share-create").click();
+    await expect(panel.getByTestId("public-link-url")).toHaveValue("https://cloud.test/s/p/tok-oa_deck");
+    expect(puts[1].title).toBe("增长方案");
+    expect(puts[1].content).not.toContain("/_blob/");
+    await page.keyboard.press("Escape");
+
+    // As Cloud serves it, in a frame: both slides show whole and scaled to the width there is
+    for (const width of [1200, 390]) {
+      const visitor = await context.newPage();
+      await visitor.setViewportSize({ width, height: 900 });
+      await visitor.route("https://pages.test/**", (route) =>
+        route.request().url().endsWith("/deck")
+          ? route.fulfill({ body: puts[1].content!, contentType: "text/html; charset=utf-8", headers: { "content-security-policy": CLOUD_PAGE_CSP } })
+          : route.fulfill({ body: '<body style="margin:0"><iframe src="https://pages.test/deck" style="border:0;width:100vw;height:100vh"></iframe></body>', contentType: "text/html" }),
+      );
+      await visitor.goto("https://pages.test/");
+      const shown = visitor.frameLocator("iframe");
+      await expect(shown.locator(".slide")).toHaveCount(2);
+      await expect(shown.locator(".slide").nth(0).frameLocator("iframe").getByText("整页 \"引号\" &")).toBeVisible();
+      await expect(shown.locator(".slide").nth(1).frameLocator("iframe").getByText("单段")).toBeVisible();
+      await expect(shown.locator(".slide").nth(0).frameLocator("iframe").locator("img")).toHaveJSProperty("complete", true);
+      for (const i of [0, 1]) {
+        const box = (await shown.locator(".slide").nth(i).boundingBox())!;
+        const frame = (await shown.locator(".slide").nth(i).locator("iframe").boundingBox())!;
+        expect(box.width).toBeLessThanOrEqual(width);
+        expect(box.width / box.height).toBeCloseTo(16 / 9, 1);
+        // The slide fills its place: scaled, not cut off and not smaller
+        expect(Math.abs(frame.width - box.width)).toBeLessThanOrEqual(1);
+        expect(Math.abs(frame.height - box.height)).toBeLessThanOrEqual(1);
+      }
+      if (process.env.LAYOUT_SHOTS) await visitor.screenshot({ path: path.join(process.env.LAYOUT_SHOTS, `shared-deck-${width}.png`) });
+      await visitor.close();
+    }
+
+    // A sheet has no page of its own, and this Hub's own link opens nowhere else
+    await page.getByTestId("output-row-open-artifact:oa_sheet").getByRole("button").click();
+    await expect(stage).toContainText("预算表");
     await page.waitForTimeout(500);
     await expect(stage.getByTestId("draft-share-button")).toHaveCount(0);
 
     // A link made before is still there to turn off, and says where it opens
-    old = [{ id: "sh1", url: "http://localhost:4317/s/old-token", kind: "open_artifact", target_id: "oa_deck", target_title: "增长方案", mode: "snapshot", view_id: null, expires_at: null, created_at: Date.now() - 3_600_000, assets: [] }];
+    old = [{ id: "sh1", url: "http://localhost:4317/s/old-token", kind: "open_artifact", target_id: "oa_sheet", target_title: "预算表", mode: "snapshot", view_id: null, expires_at: null, created_at: Date.now() - 3_600_000, assets: [] }];
     await page.getByTestId("output-row-open-artifact:oa_page0001").getByRole("button").click();
-    await page.getByTestId("output-row-open-artifact:oa_deck").getByRole("button").click();
+    await page.getByTestId("output-row-open-artifact:oa_sheet").getByRole("button").click();
     await stage.getByTestId("draft-share-button").click();
     await expect(panel.getByTestId("public-link-url")).toHaveValue("http://localhost:4317/s/old-token");
     await expect(panel.getByTestId("draft-share-local")).toBeVisible();
