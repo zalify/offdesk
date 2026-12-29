@@ -2475,7 +2475,12 @@ export function PrecisionLiveBridge({
         tags?: string[];
       },
     ) => {
-      const existingTodo = hubTodos.find((item) => item.id === taskId) ?? null;
+      // A task kept on the Hub and on Cloud goes by Cloud's id on the page; it is written on the
+      // Hub, whose copy is the one shown from then on (deriveMergedListsAndTasks)
+      const existingTodo =
+        hubTodos.find((item) => item.id === taskId) ??
+        hubTodos.find((item) => item.cloud_id === taskId) ??
+        null;
       const existingLocalRecord =
         records.find((r) => r.id === taskId) ?? null;
 
@@ -2592,11 +2597,12 @@ export function PrecisionLiveBridge({
         patch.tags !== undefined
       ) {
         // The row changes at the tap; the Hub's answer then replaces it
+        const todoId = existingTodo?.id ?? taskId;
         const todosKey = odkQueryKeys.hubTodos();
         const putTodo = (next: TodoInfo) =>
           setSharedQueryData<TodoInfo[]>(
             todosKey,
-            (prev) => prev.map((t) => (t.id === taskId ? next : t)),
+            (prev) => prev.map((t) => (t.id === todoId ? next : t)),
             [],
           );
         if (existingTodo) {
@@ -2612,44 +2618,9 @@ export function PrecisionLiveBridge({
             updated_at: Date.now(),
           });
         }
-        // A personal task is kept twice, here and on Cloud, and signed in to Cloud it is Cloud's
-        // copy that is shown. The Hub passes the change on in its own time, seconds later, so
-        // that copy is changed now as well. Not what the Hub settles itself (who, which list,
-        // repeating) nor the end of a repeating task, which makes its next one: once is enough.
-        const shownOnCloud =
-          cloudWorkspace.status === "connected" && existingTodo
-            ? cloudWorkspace.tasks.find(
-                (t) =>
-                  t.id === (existingTodo.cloud_id ?? taskId) ||
-                  (existingTodo.cloud_ref ? t.ref === existingTodo.cloud_ref : false),
-              )
-            : undefined;
-        const endsRepeating =
-          Boolean(shownOnCloud?.recurrence || existingTodo?.recurrence) &&
-          (patch.status === "done" || patch.status === "canceled" || shownOnCloud?.status === "canceled");
-        if (
-          shownOnCloud &&
-          !endsRepeating &&
-          patch.assigneeId === undefined &&
-          patch.moveTo === undefined &&
-          patch.recurrence === undefined
-        ) {
-          void cloudWorkspace
-            .updateTask(shownOnCloud.id, {
-              teamId: shownOnCloud.teamId ?? null,
-              ...(patch.title !== undefined ? { title: patch.title } : {}),
-              ...(patch.notes !== undefined ? { description: patch.notes } : {}),
-              ...(patch.status !== undefined ? { status: patch.status } : {}),
-              ...(patch.startDate !== undefined ? { startDate: patch.startDate } : {}),
-              ...(patch.dueDate !== undefined ? { dueDate: patch.dueDate } : {}),
-              ...(patch.tags !== undefined ? { tags: patch.tags } : {}),
-            })
-            // The Hub's own sync brings Cloud to the same place if this one did not get through
-            .catch(() => {});
-        }
         let saved: TodoInfo;
         try {
-          saved = await patchTodo(taskId, {
+          saved = await patchTodo(todoId, {
           ...(patch.title !== undefined ? { title: patch.title } : {}),
           ...(patch.notes !== undefined ? { notes: patch.notes } : {}),
           ...(patch.status !== undefined ? { status: patch.status } : {}),
@@ -2664,7 +2635,7 @@ export function PrecisionLiveBridge({
           if (existingTodo) putTodo(existingTodo);
           throw err;
         }
-        if (saved && typeof saved === "object" && saved.id === taskId) putTodo(saved);
+        if (saved && typeof saved === "object" && saved.id === todoId) putTodo(saved);
         // What else the change moved (a repeating task's next one) follows by itself
         void syncFromRealHub({ todos: true });
         return;

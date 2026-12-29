@@ -246,6 +246,33 @@ export function deriveMergedListsAndTasks(params: {
     return { itemId: item.id, agentId: item.bot_id, agentName: botNames.get(item.bot_id) };
   };
 
+  // A task the Hub keeps too is written on the Hub alone, which passes it on to Cloud. What
+  // the Hub has is shown over Cloud's copy from the moment it is written, until Cloud has
+  // something newer (the same change come round, or one made elsewhere).
+  const todoByCloudId = new Map<string, TodoInfo>();
+  const todoByCloudRef = new Map<string, TodoInfo>();
+  for (const todo of hubTodos) {
+    if (todo.cloud_id) todoByCloudId.set(todo.cloud_id, todo);
+    if (todo.cloud_ref) todoByCloudRef.set(todo.cloud_ref, todo);
+  }
+  const hubCopyOver = (task: CloudTaskItem): Partial<CloudTaskItem> => {
+    const todo = todoByCloudId.get(task.id) ?? todoByCloudRef.get(task.ref);
+    if (!todo) return {};
+    const cloudAt = task.updatedAt ? Date.parse(task.updatedAt) : Number.NaN;
+    if (Number.isFinite(cloudAt) && cloudAt > todo.updated_at) return {};
+    return {
+      title: todo.title,
+      description: todo.notes,
+      status: mapTodoStatusToCloud(todo.status),
+      tags: todo.tags,
+      ...(todo.start_date !== undefined ? { startDate: todo.start_date } : {}),
+      dueDate: todo.due_date,
+      ...(todo.due_has_time !== undefined ? { dueHasTime: todo.due_has_time } : {}),
+      ...(todo.recurrence !== undefined ? { recurrence: todo.recurrence } : {}),
+      updatedAt: new Date(todo.updated_at).toISOString(),
+    };
+  };
+
   const todoTasks: CloudTaskItem[] = hubTodos
     .filter(
       (todo) =>
@@ -344,6 +371,7 @@ export function deriveMergedListsAndTasks(params: {
     ...hubTaskItems,
     ...cloudTasks.map((task) => ({
       ...task,
+      ...hubCopyOver(task),
       listId: task.teamId ?? personalListId,
       listKey: !task.teamId && cloudPersonalList ? cloudPersonalList.key : task.listKey,
     })),
