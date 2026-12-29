@@ -160,6 +160,7 @@ Both `BotChatWorkspace.web.tsx` and `TerminalChatOverlay.web.tsx` are **siblings
 5. **What Is In A Chat** (`odk-ui/chat.tsx`; a screen writes no bubble or card of its own):
    - The Agent's words are text on the chat's ground: no bubble, no card.
    - `ChatBubble`: what the person wrote, on their side, and only that. `about` is the question it answers.
+   - `ChatStart`, `ChatStartChoice`: before the first message. The question a new chat asks too, who it is with standing on a tray, and on it a few things to say, sent by pressing one. The bar has the name already, so it isn't said again, and no path or id is shown.
    - `ChatNote`: what comes from another Agent (its picture, its name, which opens its chat, what it wants in a word), a reminder, or several notices at once (`items`). A tray with that on its strip and the words on the panel, on the left. Never the raw line the Hub typed (`[offdesk orch … ]`, `[Offdesk] @… `): `parseOffdeskSystemNotice` reads those, and the message list shows only the words.
    - `ChatEventLine`: what one line says in full (ODK-12 已通过审核, 标记为完成, 档案已同步). In the middle, never a card.
    - `ChatOutputs`, `ChatOutput`: what a message made, all on one tray.

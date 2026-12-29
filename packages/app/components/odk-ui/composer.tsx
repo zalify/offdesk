@@ -101,6 +101,10 @@ export function ComposerSeat({
   );
 }
 
+/** The question over something that hasn't begun: here, and in `ChatStart`. */
+export const START_TITLE =
+  "text-[22px] leading-tight font-semibold tracking-tight text-balance text-foreground";
+
 /**
  * Around the composer of something that isn't there yet: what to say, who it goes to (a large
  * `AgentFigure` at the box's edge), the box, and below it other choices. Each of them scrolls into
@@ -128,7 +132,12 @@ export function ComposerStart({
       className="flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain [container:start/size]"
     >
       <div className="mt-auto flex shrink-0 flex-col pt-6 pb-[max(12px,6vh)] sm:mb-auto [@container_start_(max-height:460px)]:pt-4 [@container_start_(max-height:460px)]:pb-0">
-        <h2 className="mb-4 px-4 text-center text-[22px] leading-tight font-semibold tracking-tight text-balance text-foreground [@container_start_(max-height:460px)]:mb-3">
+        <h2
+          className={cn(
+            "mb-4 px-4 text-center [@container_start_(max-height:460px)]:mb-3",
+            START_TITLE,
+          )}
+        >
           {title}
         </h2>
         <div

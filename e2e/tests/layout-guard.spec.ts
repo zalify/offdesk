@@ -1445,6 +1445,55 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
   });
 
   for (const scr of [
+    { name: "phone", width: 360, height: 780, touch: true },
+    // What a keyboard leaves
+    { name: "phone-short", width: 360, height: 440, touch: true },
+    { name: "foldable", width: 820, height: 900, touch: true },
+    { name: "desktop", width: 1360, height: 860, touch: false },
+  ]) test(`A chat with nothing said in it yet offers what to say: ${scr.name}`, async ({ browser }) => {
+    const context = await browser.newContext({ viewport: { width: scr.width, height: scr.height }, hasTouch: scr.touch, isMobile: scr.touch, locale: "zh-CN", deviceScaleFactor: 2 });
+    const page = await context.newPage();
+    await setupApiMocks(page);
+    await hideFeedbackHint(page);
+    for (const [who, id] of [["agent", "term-2"], ["tool", "term-6"]] as const) {
+      for (const scheme of ["light", "dark"] as const) {
+        await page.emulateMedia({ colorScheme: scheme });
+        await page.goto(`${baseUrl}/?token=layout-guard`, { waitUntil: "networkidle" });
+        await page.locator(`[data-testid="message-row-${id}"] button`).first().click();
+        const start = page.getByTestId("precision-chat-empty-state");
+        await expect(start).toBeVisible();
+        await page.waitForTimeout(400);
+        if (process.env.LAYOUT_SHOTS) await page.screenshot({ path: path.join(process.env.LAYOUT_SHOTS, `chat-start-${who}-${scr.name}-${scheme}.png`) });
+        if (process.env.LAYOUT_DIST) continue;
+        expect(await auditLayout(page, `${scr.name}/chat-start-${who}-${scheme}`)).toEqual([]);
+        await expect(start.getByRole("heading")).toHaveText("今天要做什么？");
+        // In the middle of its room, all of it in view, with no path in it
+        const fits = await start.evaluate((el) => {
+          const scroller = el.parentElement!.parentElement!;
+          const room = scroller.getBoundingClientRect();
+          const parts = [...el.children].map((c) => c.getBoundingClientRect()).filter((r) => r.height > 0);
+          return {
+            scrolls: scroller.scrollHeight > scroller.clientHeight + 1,
+            off: Math.abs(parts[0].top - room.top - (room.bottom - parts[parts.length - 1].bottom)),
+          };
+        });
+        expect(fits.scrolls).toBe(false);
+        expect(fits.off).toBeLessThanOrEqual(24);
+        await expect(start).not.toContainText("/");
+        await expect(start.getByRole("button")).toHaveCount(3);
+      }
+    }
+    // One that works already isn't asked what to do
+    if (!process.env.LAYOUT_DIST) {
+      await page.goto(`${baseUrl}/?token=layout-guard`, { waitUntil: "networkidle" });
+      await page.locator('[data-testid="message-row-term-11"] button').first().click();
+      await expect(page.getByTestId("precision-live-chat")).toContainText("停下");
+      await expect(page.getByTestId("precision-chat-empty-state")).toHaveCount(0);
+    }
+    await context.close();
+  });
+
+  for (const scr of [
     { name: "phone", width: 390, height: 844, touch: true },
     { name: "foldable", width: 914, height: 1000, touch: true },
     { name: "desktop", width: 1360, height: 860, touch: false },

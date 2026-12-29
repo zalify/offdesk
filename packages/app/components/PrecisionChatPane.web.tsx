@@ -166,8 +166,6 @@ import type {
   FulfillBotAskSecretPayload,
 } from "@/lib/botAsksApi";
 import {
-  ActionChip,
-  Badge,
   Button,
   ComposerAsk,
   ComposerAskOption,
@@ -197,7 +195,6 @@ import {
 } from "@/components/odk-ui";
 import type { SessionUsageSummary } from "@/lib/composerEngineControls";
 import {
-  ConversationAgentLogo,
   resolveConversationAgent,
 } from "./PrecisionAgentIcon.web";
 import { PrecisionMcpErrorCard } from "./PrecisionMcpErrorCard.web";
@@ -223,6 +220,7 @@ import {
   resolveApprovalPromptPreview,
 } from "@/lib/chatApprovalAndMcp";
 import type { PrecisionAgentMember } from "./PrecisionDesktopShell.web";
+import { PrecisionChatStart } from "./PrecisionChatStart.web";
 import { PrecisionChatSeat, type ChatSeatState } from "./PrecisionChatSeat.web";
 import { PrecisionQuestionCard } from "./PrecisionQuestionCard.web";
 import { PrecisionRunAsk } from "./PrecisionRunAsk.web";
@@ -3345,90 +3343,9 @@ export function PrecisionChatPane({
             onImproveMessage={handleImproveMessage}
           />
         ))
-      ) : (
-        <div
-          className="flex min-h-[38vh] flex-col items-center justify-center gap-4 px-4 py-6 text-center"
-          data-testid="precision-chat-empty-state"
-        >
-          <div className="flex h-11 w-11 items-center justify-center rounded-2xl border border-border-outline bg-background shadow-xs">
-            {activeBotName ? (
-              <span className="text-base font-semibold text-foreground">
-                {(activeBotName.trim()[0] ?? "B").toUpperCase()}
-              </span>
-            ) : (
-              <ConversationAgentLogo
-                agent={resolveConversationAgent({
-                  agentKind: activeThread?.agentKind,
-                  title: activeThread?.title,
-                })}
-                size={22}
-              />
-            )}
-          </div>
-
-          <div className="flex max-w-[360px] flex-col items-center gap-1.5">
-            <h3 className="text-[15px] font-semibold tracking-tight text-foreground">
-              {activeBotName
-                ? isZh
-                  ? `向 ${activeBotName} 发起对话`
-                  : `Message ${activeBotName}`
-                : isZh
-                  ? "开始新对话"
-                  : "Start a new chat"}
-            </h3>
-            <div className="flex flex-wrap items-center justify-center gap-1.5">
-              <Badge variant="outline" size="sm" className="font-mono">
-                {displayRef}
-              </Badge>
-              {activeThread?.cwd ? (
-                <span className="max-w-[240px] truncate rounded-md border border-border-outline bg-background px-2 py-0.5 font-mono text-[11px] text-foreground-muted">
-                  {activeThread.cwd.replace(/^\/Users\/[^/]+/, "~")}
-                </span>
-              ) : null}
-            </div>
-          </div>
-
-          <div className="flex max-w-[440px] flex-wrap items-center justify-center gap-2 pt-1">
-            {(activeBotName
-              ? isZh
-                ? [
-                    "汇报一下当前进展",
-                    "梳理接下来的待办",
-                    "帮我起草一份方案",
-                  ]
-                : [
-                    "Give me a status update",
-                    "Review open tasks",
-                    "Draft a plan",
-                  ]
-              : isZh
-                ? [
-                    "概览当前目录结构",
-                    "查看最近代码改动",
-                    "帮我排查一个问题",
-                  ]
-                : [
-                    "Explore this workspace",
-                    "Review recent git changes",
-                    "Help me debug an issue",
-                  ]
-            ).map((prompt) => (
-              <ActionChip
-                key={prompt}
-                onClick={() => handleComposerSend(prompt)}
-                className="h-auto rounded-full px-3 py-1.5 text-xs font-normal text-foreground-secondary hover:text-foreground"
-              >
-                {prompt}
-              </ActionChip>
-            ))}
-          </div>
-        </div>
-      ),
+      ) : null,
     [
-      activeBotName,
-      activeThread?.agentKind,
       activeThread?.cwd,
-      activeThread?.title,
       answeredQuestions,
       answeredQuestionAt,
       askedMessage,
@@ -3436,9 +3353,7 @@ export function PrecisionChatPane({
       blocks,
       canImproveTranscriptMessage,
       cardsByMessage,
-      displayRef,
       expandedToolGroups,
-      handleComposerSend,
       handleImproveMessage,
       handleNudgeQuestionConfirmStable,
       handleOpenMedia,
@@ -3463,6 +3378,9 @@ export function PrecisionChatPane({
       visibleFallbackMessages,
     ],
   );
+
+  const nothingSaid =
+    !isLoadingTranscript && visibleBlocks.length === 0 && visibleFallbackMessages.length === 0;
 
   const working = useMemo(() => {
     const steps = extractLatestPlanSteps(transcriptMessages);
@@ -3586,6 +3504,9 @@ export function PrecisionChatPane({
   const showTrayStrip =
     hasSwarmTray || (hasBgWork && seatState?.pose !== "working");
 
+  // While it works already, its seat at the composer says so
+  const starting = nothingSaid && !seatState;
+
   const mcpDiagnostic = useMemo(
     () => detectMcpDisconnectError(transcriptMessages, agentActivity?.sendError),
     [agentActivity?.sendError, transcriptMessages],
@@ -3608,11 +3529,20 @@ export function PrecisionChatPane({
         <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
         <div
           ref={scrollRef}
-          className="relative min-h-0 flex-1 overflow-x-hidden overflow-y-auto px-3.5 pt-4 pb-5 sm:px-5 sm:pt-5 sm:pb-7 [overflow-anchor:none]"
+          className={cn(
+            "relative min-h-0 flex-1 overflow-x-hidden overflow-y-auto px-3.5 pt-4 pb-5 sm:px-5 sm:pt-5 sm:pb-7 [overflow-anchor:none]",
+            // `ChatStart` goes by the room there is
+            starting && "[container:start/size]",
+          )}
           style={{ overflowAnchor: "none" }}
           onScroll={handleScroll}
         >
-          <div className="odk-selectable mx-auto flex w-full min-w-0 max-w-[780px] flex-col gap-5">
+          <div
+            className={cn(
+              "odk-selectable mx-auto flex w-full min-w-0 max-w-[780px] flex-col gap-5",
+              starting && "min-h-full",
+            )}
+          >
             {hiddenTurnCount > 0 || earlierMessages !== "none" ? (
               <div className="flex justify-center py-1">
                 <Button
@@ -3643,6 +3573,16 @@ export function PrecisionChatPane({
             >
               {renderedMessages}
             </ChatScrollAnchor>
+
+            {starting ? (
+              <PrecisionChatStart
+                thread={activeThread}
+                agent={seatAgent ?? (activeBotName ? { name: activeBotName } : null)}
+                tool={seatTool}
+                onSend={handleComposerSend}
+                isZh={isZh}
+              />
+            ) : null}
 
             {contextResetNotice && contextResetNotice.trim() ? (
               <NoticeBanner
