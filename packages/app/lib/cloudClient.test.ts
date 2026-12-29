@@ -495,6 +495,54 @@ describe('createCloudWorkspaceController (useCloudWorkspace state machine)', () 
     controller.disconnect()
   })
 
+  it('keeps every task in place through a refresh, whichever list answers first', async () => {
+    const team = (id: string) => ({ id, name: id, key: id.toUpperCase(), slug: id })
+    const task = (id: string, teamId: string | null) => ({
+      id, ref: id, kind: 'task', name: id, status: 'not-started', team: teamId ? { id: teamId, name: teamId } : null,
+    })
+    const rows: Record<string, unknown[]> = {
+      '': [task('p-1', null), task('p-2', null)],
+      a: [task('a-1', 'a'), task('a-2', 'a')],
+      b: [task('b-1', 'b')],
+    }
+    // The order the lists answer in; the ones not named answer at once
+    let slowFirst: string[] = []
+    const controller = createCloudWorkspaceController({
+      storage: createMemoryStorage(),
+      fallbackToMock: false,
+      fetchImpl: vi.fn<CloudFetch>(async (input, init) => {
+        const url = String(input)
+        if (url.endsWith('/api/teams')) return jsonResponse({ teams: [team('a'), team('b')] })
+        if (url.includes('kind=doc')) return jsonResponse([])
+        if (url.includes('/api/tasks')) {
+          const list = new Headers(init?.headers).get('x-offdesk-team') ?? ''
+          const wait = slowFirst.indexOf(list)
+          if (wait >= 0) await new Promise((r) => setTimeout(r, 30 - wait * 10))
+          return jsonResponse(rows[list])
+        }
+        return jsonResponse({}, 404)
+      }),
+    })
+    const ids = () => controller.getSnapshot().tasks.map((t) => t.id)
+    await controller.connect({ baseUrl: 'https://cloud.example.com', token: 'tok' })
+    const settled = ['p-1', 'p-2', 'a-1', 'a-2', 'b-1']
+    expect(ids()).toEqual(settled)
+
+    // The person's own list answers last, then the first team: nothing moves, at any moment
+    slowFirst = ['', 'a']
+    const seen: string[][] = []
+    const stop = controller.subscribe(() => seen.push(ids()))
+    await controller.refresh({ silent: true })
+    stop()
+    expect(seen.length).toBeGreaterThan(0)
+    for (const order of seen) expect(order).toEqual(settled)
+
+    // One list alone, asked for again: it stays where it was among the others
+    await controller.fetchTasksForList('a')
+    expect(ids()).toEqual(settled)
+    controller.disconnect()
+  })
+
   it('falls back gracefully on offline errors and reports HTTP errors accurately', async () => {
     const storage = createMemoryStorage()
     const offlineFetch = vi.fn<CloudFetch>(async () => {

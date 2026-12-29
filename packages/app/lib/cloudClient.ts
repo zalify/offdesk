@@ -18,7 +18,7 @@ import { replaceEqualDeep } from '@tanstack/react-query'
 import { odkQueryClient, odkQueryKeys, setSharedQueryData } from './queryClient'
 import type { StorageAdapter } from './localTaskRefs'
 import { refreshCloudAccessToken } from './cloudOAuth'
-import { isInCloudList } from './taskListId'
+import { isInCloudList, orderTasksByList } from './taskListId'
 import { isTaskEnded, type TaskCancelScope } from './taskStatus'
 import {
   mapCloudTaskToUnifiedTask,
@@ -1904,9 +1904,13 @@ export function createCloudWorkspaceController(
       // Stage 1 (Fast First Paint): fetch tasks per list in parallel and
       // replace ONLY that list's slice as each response arrives — never
       // clearing other lists that are still loading or already cached.
+      // With tasks already showing, the lists are swapped in together once all have answered:
+      // one change on screen, not one per list. Either way a list keeps its place among the
+      // others, whichever answered first.
+      const hadTasks = snapshot.tasks.length > 0
       const publishTasks = () => {
         if (epoch !== requestEpoch) return
-        const currentTasks = Array.from(taskMap.values())
+        const currentTasks = orderTasksByList(Array.from(taskMap.values()), lists)
         setSnapshot({
           ...snapshot,
           status: 'connected',
@@ -1935,14 +1939,14 @@ export function createCloudWorkspaceController(
           .fetchTasks()
           .then((personalTasks) => {
             replaceListTasksInMap(personalListObj, personalTasks)
-            publishTasks()
+            if (!hadTasks) publishTasks()
           })
           .catch(() => {}),
         ...teamLists.map((team) =>
           fetchTeamTasksWithRetry(team)
             .then((tTasks) => {
               replaceListTasksInMap(team, tTasks)
-              publishTasks()
+              if (!hadTasks) publishTasks()
             })
             .catch(() => {}),
         ),
@@ -1995,8 +1999,7 @@ export function createCloudWorkspaceController(
         baseUrl: client.baseUrl,
         isSelfHosted: client.isSelfHosted,
         me,
-        lists: computeEnrichedLists(Array.from(taskMap.values())),
-        tasks: Array.from(taskMap.values()),
+        // Tasks and lists were published above; what the person changed since stays
         docs,
         canvases,
         membersByTeamId,
@@ -2077,10 +2080,13 @@ export function createCloudWorkspaceController(
     }))
 
     // Merge ONLY this list's slice into snapshot.tasks so other lists stay cached untouched
-    const nextTasks = [
-      ...snapshot.tasks.filter((existing) => !isInCloudList(existing, targetList)),
-      ...normalized,
-    ]
+    const nextTasks = orderTasksByList(
+      [
+        ...snapshot.tasks.filter((existing) => !isInCloudList(existing, targetList)),
+        ...normalized,
+      ],
+      snapshot.lists,
+    )
     const nextLists = snapshot.lists.map((list) => {
       if (list.id !== targetList.id) return list
       return {
