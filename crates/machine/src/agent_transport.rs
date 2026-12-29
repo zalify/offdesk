@@ -28,12 +28,23 @@ pub use crate::agent_daemon::{
     AgentDaemonPaths, AgentRelayMeta, AgentSessionSummary, ReattachSnapshot, SessionSignal,
 };
 use crate::agent_daemon::{AgentDaemonRequest, AgentDaemonResponse, AttachStreamEvent};
+#[cfg(unix)]
+use crate::agent_daemon::{
+    begin_drain_at, compute_current_binary_fingerprint, discover_live_generations_at,
+    ping_info_at, read_current_generation_pointer, write_current_generation_pointer,
+    CurrentGenerationPointer,
+};
 use crate::agent_io::{
     configure_process_group, kill_process_group, read_bounded_ndjson_line, send_sigint_group,
     BoundedLine, StderrRingBuffer, MAX_NDJSON_LINE_BYTES,
 };
 #[cfg(unix)]
-use crate::daemon_common::{read_json_frame_async, spawn_detached_command, write_json_frame_async};
+use crate::daemon_common::{
+    acquire_flock_exclusive_nonblocking, ensure_private_dir, read_json_frame_async,
+    spawn_detached_command, write_json_frame_async,
+};
+#[cfg(unix)]
+use std::path::PathBuf;
 #[cfg(unix)]
 use tokio::net::UnixStream;
 
@@ -106,11 +117,182 @@ impl AgentDaemonClient {
     }
 
     pub async fn ping(&self) -> Result<u32, String> {
+        #[cfg(unix)]
+        {
+            if let Some(ptr) = read_current_generation_pointer(&self.paths) {
+                if let Ok(pid) = crate::agent_daemon::ping_at(&ptr.socket_path).await {
+                    return Ok(pid);
+                }
+            }
+        }
         crate::agent_daemon::ping_at(&self.paths.socket_path).await
     }
 
-    /// Ensure `offdesk-node agent-daemon` is running on `self.paths`, spawning a
-    /// detached background daemon process if needed.
+    /// Ensure an up-to-date `offdesk-node agent-daemon` generation is running
+    /// and promoted as the default generation, returning its socket path.
+    ///
+    /// - Reuses the currently promoted generation when alive, non-draining, and
+    ///   matching the running binary's fingerprint.
+    /// - Preserves explicit single-socket daemons (e.g. in-process tests) whose
+    ///   binary fingerprint matches the current binary.
+    /// - When an outdated or legacy daemon is detected, starts a brand-new
+    ///   generation on its own socket, health-checks it BEFORE atomically
+    ///   updating `current.json`, and asks superseded generations to drain
+    ///   without disrupting any running sessions.
+    #[cfg(unix)]
+    pub(crate) async fn ensure_current_socket(&self) -> Result<PathBuf, String> {
+        let expected_fp = compute_current_binary_fingerprint();
+
+        // Fast path without taking the admission lock.
+        if let Some(ptr) = read_current_generation_pointer(&self.paths) {
+            if ptr.binary_fingerprint == expected_fp {
+                if let Ok(info) = ping_info_at(&ptr.socket_path).await {
+                    if !info.draining
+                        && info.binary_fingerprint.as_deref() == Some(expected_fp.as_str())
+                    {
+                        return Ok(ptr.socket_path);
+                    }
+                }
+            }
+        } else if let Ok(info) = ping_info_at(&self.paths.socket_path).await {
+            if !info.draining
+                && info.binary_fingerprint.as_deref() == Some(expected_fp.as_str())
+            {
+                return Ok(self.paths.socket_path.clone());
+            }
+        }
+
+        // Acquire the shared admission flock so concurrent promotions serialize
+        // cleanly and never spawn duplicate generations.
+        ensure_private_dir(&self.paths.generations_dir())?;
+        let admission_path = self.paths.admission_lock_path();
+        let mut admission_guard: Option<std::fs::File> = None;
+        for _ in 0..100 {
+            if let Some(file) = acquire_flock_exclusive_nonblocking(&admission_path)? {
+                admission_guard = Some(file);
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        let _admission_guard = admission_guard.ok_or_else(|| {
+            format!(
+                "timed out waiting for agent-daemon admission lock {:?}",
+                admission_path
+            )
+        })?;
+
+        // Re-check after acquiring the admission lock in case a sibling caller
+        // already promoted the new generation.
+        if let Some(ptr) = read_current_generation_pointer(&self.paths) {
+            if ptr.binary_fingerprint == expected_fp {
+                if let Ok(info) = ping_info_at(&ptr.socket_path).await {
+                    if !info.draining
+                        && info.binary_fingerprint.as_deref() == Some(expected_fp.as_str())
+                    {
+                        return Ok(ptr.socket_path);
+                    }
+                }
+            }
+        } else if let Ok(info) = ping_info_at(&self.paths.socket_path).await {
+            if !info.draining
+                && info.binary_fingerprint.as_deref() == Some(expected_fp.as_str())
+            {
+                return Ok(self.paths.socket_path.clone());
+            }
+        }
+
+        // Snapshot existing live generations so we can ask non-legacy ones to
+        // drain AFTER the replacement is healthy and promoted.
+        let prior_live = discover_live_generations_at(&self.paths).await;
+
+        let gen_id = format!(
+            "{:x}-{}",
+            (crate::daemon_common::now_ms() / 1000) as u64,
+            &uuid::Uuid::new_v4().to_string()[..6]
+        );
+        let gen_paths = self.paths.for_generation(&gen_id);
+        let exe = std::env::current_exe().map_err(|e| format!("current_exe failed: {}", e))?;
+        let mut cmd = std::process::Command::new(exe);
+        cmd.arg("agent-daemon")
+            .arg("--generation-id")
+            .arg(&gen_id)
+            .arg("--socket")
+            .arg(&gen_paths.socket_path)
+            .arg("--lock")
+            .arg(&gen_paths.lock_path)
+            .arg("--spool-dir")
+            .arg(&gen_paths.spool_dir)
+            .env("OFFDESK_AGENT_DAEMON_GENERATION_ID", &gen_id)
+            .env("OFFDESK_AGENT_DAEMON_SOCK", &gen_paths.socket_path)
+            .env("OFFDESK_AGENT_DAEMON_LOCK", &gen_paths.lock_path)
+            .env("OFFDESK_AGENT_SPOOL_DIR", &gen_paths.spool_dir)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+
+        if let Err(err) = spawn_detached_command(&mut cmd) {
+            return Err(format!("spawn replacement agent-daemon failed: {err}"));
+        }
+
+        // Health-check replacement BEFORE updating `current.json`: if startup
+        // fails, the previous generation remains untouched and authoritative!
+        let mut ready_info = None;
+        for _ in 0..100 {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            if let Ok(info) = ping_info_at(&gen_paths.socket_path).await {
+                if info.generation_id.as_deref() == Some(gen_id.as_str())
+                    && info.binary_fingerprint.as_deref() == Some(expected_fp.as_str())
+                {
+                    ready_info = Some(info);
+                    break;
+                }
+            }
+        }
+
+        let Some(info) = ready_info else {
+            let _ = std::fs::remove_file(&gen_paths.socket_path);
+            let _ = std::fs::remove_file(&gen_paths.lock_path);
+            return Err(format!(
+                "replacement agent-daemon generation '{}' did not become ready at {:?}",
+                gen_id, gen_paths.socket_path
+            ));
+        };
+
+        let ptr = CurrentGenerationPointer {
+            generation_id: gen_id.clone(),
+            socket_path: gen_paths.socket_path.clone(),
+            lock_path: gen_paths.lock_path.clone(),
+            binary_fingerprint: expected_fp,
+            pid: info.pid,
+            started_at_ms: info.started_at_ms,
+        };
+        write_current_generation_pointer(&self.paths, &ptr)?;
+
+        // Ask superseded non-legacy generations to enter draining mode so they
+        // stop admitting new spawns and retire automatically once empty.
+        for (old_sock, old_info, is_legacy) in prior_live {
+            if old_sock == gen_paths.socket_path || is_legacy || old_info.draining {
+                continue;
+            }
+            if let Err(err) = begin_drain_at(&old_sock).await {
+                tracing::debug!(
+                    socket = ?old_sock,
+                    "best-effort BeginDrain to superseded generation failed: {err}"
+                );
+            }
+        }
+
+        tracing::info!(
+            generation_id = %gen_id,
+            pid = info.pid,
+            socket = ?gen_paths.socket_path,
+            "promoted new agent-daemon generation"
+        );
+        Ok(gen_paths.socket_path)
+    }
+
+    /// Ensure `offdesk-node agent-daemon` is running on `self.paths`, spawning
+    /// and promoting a fresh generation if needed.
     pub async fn ensure_running(&self) -> Result<(), String> {
         #[cfg(not(unix))]
         {
@@ -119,37 +301,67 @@ impl AgentDaemonClient {
 
         #[cfg(unix)]
         {
-            if self.ping().await.is_ok() {
-                return Ok(());
-            }
-
-            let exe =
-                std::env::current_exe().map_err(|e| format!("current_exe failed: {}", e))?;
-            let mut cmd = std::process::Command::new(exe);
-            cmd.arg("agent-daemon")
-                .env("OFFDESK_AGENT_DAEMON_SOCK", &self.paths.socket_path)
-                .env("OFFDESK_AGENT_DAEMON_LOCK", &self.paths.lock_path)
-                .env("OFFDESK_AGENT_SPOOL_DIR", &self.paths.spool_dir)
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null());
-
-            let _ = spawn_detached_command(&mut cmd)?;
-
-            for _ in 0..100 {
-                tokio::time::sleep(Duration::from_millis(50)).await;
-                if self.ping().await.is_ok() {
-                    return Ok(());
-                }
-            }
-            Err(format!(
-                "agent-daemon did not become ready at {:?}",
-                self.paths.socket_path
-            ))
+            self.ensure_current_socket().await.map(|_| ())
         }
     }
 
-    /// List all live and recently-exited sessions currently held by `agent-daemon`.
+    /// Resolve the live owning daemon socket for an existing `session_id`
+    /// across current, draining, and legacy generations.
+    #[cfg(unix)]
+    async fn resolve_owner_socket(&self, session_id: &str) -> Result<PathBuf, String> {
+        // 1. Direct lookup via persisted `owner_socket_path` in `<session_id>.meta.json`.
+        let meta_path = self.paths.spool_dir.join(format!("{session_id}.meta.json"));
+        if let Ok(raw) = std::fs::read(&meta_path) {
+            if let Ok(meta) = serde_json::from_slice::<AgentRelayMeta>(&raw) {
+                if let Some(sock_str) = meta.owner_socket_path.as_deref() {
+                    let sock = PathBuf::from(sock_str);
+                    if sock.exists() {
+                        if let Ok(AgentDaemonResponse::Sessions { sessions }) =
+                            crate::agent_daemon::rpc_at(&sock, &AgentDaemonRequest::ListSessions)
+                                .await
+                        {
+                            if sessions.iter().any(|s| s.meta.session_id == session_id) {
+                                return Ok(sock);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // 2. Scan all live generations (preferring an alive owner over an exited one).
+        let live = discover_live_generations_at(&self.paths).await;
+        let mut exited_fallback: Option<PathBuf> = None;
+        for (sock, _, _) in live {
+            if let Ok(AgentDaemonResponse::Sessions { sessions }) =
+                crate::agent_daemon::rpc_at(&sock, &AgentDaemonRequest::ListSessions).await
+            {
+                if let Some(found) = sessions.iter().find(|s| s.meta.session_id == session_id) {
+                    if found.alive {
+                        return Ok(sock);
+                    }
+                    if exited_fallback.is_none() {
+                        exited_fallback = Some(sock);
+                    }
+                }
+            }
+        }
+        if let Some(sock) = exited_fallback {
+            return Ok(sock);
+        }
+
+        // 3. Fall back to promoted current socket or legacy socket so the caller
+        //    receives a normal "session not found" error from the daemon.
+        if let Some(ptr) = read_current_generation_pointer(&self.paths) {
+            if ptr.socket_path.exists() {
+                return Ok(ptr.socket_path);
+            }
+        }
+        Ok(self.paths.socket_path.clone())
+    }
+
+    /// List all live and recently-exited sessions currently held across every
+    /// live `agent-daemon` generation (current, draining, and legacy).
     pub async fn list_sessions(&self) -> Result<Vec<AgentSessionSummary>, String> {
         #[cfg(not(unix))]
         {
@@ -158,20 +370,47 @@ impl AgentDaemonClient {
 
         #[cfg(unix)]
         {
-            match crate::agent_daemon::rpc_at(
-                &self.paths.socket_path,
-                &AgentDaemonRequest::ListSessions,
-            )
-            .await?
-            {
-                AgentDaemonResponse::Sessions { sessions } => Ok(sessions),
-                AgentDaemonResponse::Err { message } => Err(message),
-                other => Err(format!("unexpected list_sessions response: {:?}", other)),
+            let live = discover_live_generations_at(&self.paths).await;
+            if live.is_empty() {
+                return Err(format!(
+                    "no live agent-daemon found for {:?}",
+                    self.paths.socket_path
+                ));
             }
+            let mut by_id: std::collections::HashMap<String, AgentSessionSummary> =
+                std::collections::HashMap::new();
+            for (sock, info, _) in live {
+                let Ok(resp) =
+                    crate::agent_daemon::rpc_at(&sock, &AgentDaemonRequest::ListSessions).await
+                else {
+                    continue;
+                };
+                let AgentDaemonResponse::Sessions { sessions } = resp else {
+                    continue;
+                };
+                let sock_str = sock.to_string_lossy().to_string();
+                for mut summary in sessions {
+                    if summary.meta.owner_socket_path.is_none() {
+                        summary.meta.owner_socket_path = Some(sock_str.clone());
+                    }
+                    if summary.meta.owner_generation_id.is_none() {
+                        summary.meta.owner_generation_id = info.generation_id.clone();
+                    }
+                    let sid = summary.meta.session_id.clone();
+                    match by_id.get(&sid) {
+                        Some(existing) if existing.alive && !summary.alive => {}
+                        _ => {
+                            by_id.insert(sid, summary);
+                        }
+                    }
+                }
+            }
+            Ok(by_id.into_values().collect())
         }
     }
 
-    /// Crash-only startup helper: lists sessions from a running `agent-daemon`,
+    /// Crash-only startup helper: lists sessions from any running `agent-daemon`
+    /// generation (promoting a fresh generation if the running one is outdated),
     /// or boots `agent-daemon` first if unrecovered `*.meta.json` files exist in
     /// `spool_dir`, or returns `Ok(vec![])` on a clean cold start.
     pub async fn list_sessions_for_recovery(&self) -> Result<Vec<AgentSessionSummary>, String> {
@@ -182,7 +421,23 @@ impl AgentDaemonClient {
 
         #[cfg(unix)]
         {
-            if self.ping().await.is_ok() {
+            let live = discover_live_generations_at(&self.paths).await;
+            if !live.is_empty() {
+                // Proactively promote a fresh generation if none of the live
+                // daemons matches our running binary fingerprint, while leaving
+                // existing sessions running on their owning generations.
+                let expected_fp = compute_current_binary_fingerprint();
+                let has_current = live.iter().any(|(_, info, _)| {
+                    !info.draining
+                        && info.binary_fingerprint.as_deref() == Some(expected_fp.as_str())
+                });
+                if !has_current {
+                    if let Err(err) = self.ensure_current_socket().await {
+                        tracing::warn!(
+                            "proactive agent-daemon generation promotion during recovery failed (keeping prior generation): {err}"
+                        );
+                    }
+                }
                 return self.list_sessions().await;
             }
             let has_spools = std::fs::read_dir(&self.paths.spool_dir)
@@ -204,7 +459,8 @@ impl AgentDaemonClient {
     }
 
     /// Spawn a new managed session (or attach to the already-live session with
-    /// the same `session_id`), returning `(handle, snapshot, reattached)`.
+    /// the same `session_id` on whichever generation owns it), returning
+    /// `(handle, snapshot, reattached)`.
     pub async fn spawn_or_attach(
         &self,
         spec: AgentSpawnSpec,
@@ -218,10 +474,35 @@ impl AgentDaemonClient {
 
         #[cfg(unix)]
         {
-            self.ensure_running().await?;
             let session_id = spec.session_id.clone();
+
+            // 1. Only when `<session_id>.meta.json` already exists on disk, check
+            //    whether an existing generation (current, draining, or legacy)
+            //    still owns a live copy of `session_id` so we reattach instead of
+            //    spawning a duplicate (zero extra RPC overhead on fresh spawns).
+            let existing_meta = self.paths.spool_dir.join(format!("{session_id}.meta.json"));
+            if existing_meta.exists() {
+                for (sock, _, _) in discover_live_generations_at(&self.paths).await {
+                    if let Ok(AgentDaemonResponse::Sessions { sessions }) =
+                        crate::agent_daemon::rpc_at(&sock, &AgentDaemonRequest::ListSessions).await
+                    {
+                        if sessions
+                            .iter()
+                            .any(|s| s.meta.session_id == session_id && s.alive)
+                        {
+                            let (handle, snapshot) = self
+                                .attach_existing_at(&sock, &session_id, after_spool_seq)
+                                .await?;
+                            return Ok((handle, snapshot, true));
+                        }
+                    }
+                }
+            }
+
+            // 2. Otherwise admit the new session on the promoted current generation.
+            let target_socket = self.ensure_current_socket().await?;
             let resp = crate::agent_daemon::rpc_at(
-                &self.paths.socket_path,
+                &target_socket,
                 &AgentDaemonRequest::SpawnSession {
                     session_id: spec.session_id,
                     agent_kind: spec.agent_kind,
@@ -244,12 +525,15 @@ impl AgentDaemonClient {
                 other => return Err(format!("unexpected spawn response: {:?}", other)),
             };
 
-            let (handle, snapshot) = self.attach_existing(&session_id, after_spool_seq).await?;
+            let (handle, snapshot) = self
+                .attach_existing_at(&target_socket, &session_id, after_spool_seq)
+                .await?;
             Ok((handle, snapshot, reattached))
         }
     }
 
-    /// Attach to an existing live or recently-exited session inside `agent-daemon`.
+    /// Attach to an existing live or recently-exited session on its owning
+    /// `agent-daemon` generation.
     pub async fn attach_existing(
         &self,
         session_id: &str,
@@ -263,89 +547,99 @@ impl AgentDaemonClient {
 
         #[cfg(unix)]
         {
-            let mut stream = UnixStream::connect(&self.paths.socket_path)
+            let owner_socket = self.resolve_owner_socket(session_id).await?;
+            self.attach_existing_at(&owner_socket, session_id, after_spool_seq)
                 .await
-                .map_err(|e| {
-                    format!(
-                        "connect agent-daemon {:?} failed: {}",
-                        self.paths.socket_path, e
-                    )
-                })?;
-
-            write_json_frame_async(
-                &mut stream,
-                &AgentDaemonRequest::AttachSession {
-                    session_id: session_id.to_string(),
-                    after_spool_seq,
-                },
-            )
-            .await
-            .map_err(|e| format!("attach handshake write failed: {}", e))?;
-
-            let snapshot = match read_json_frame_async::<_, AgentDaemonResponse>(&mut stream)
-                .await
-                .map_err(|e| format!("attach handshake read failed: {}", e))?
-            {
-                AgentDaemonResponse::Attached { snapshot } => snapshot,
-                AgentDaemonResponse::Err { message } => return Err(message),
-                other => return Err(format!("unexpected attach response: {:?}", other)),
-            };
-
-            let incarnation_id = snapshot.meta.incarnation_id.clone();
-            let pid = snapshot.meta.pid;
-            let last_spool_seq = Arc::new(AtomicU64::new(snapshot.meta.last_spool_seq));
-            let stderr_tail = Arc::new(Mutex::new(snapshot.stderr_tail.clone()));
-            let (line_tx, line_rx) =
-                mpsc::channel::<Result<(u64, String), String>>(TRANSPORT_LINE_CHANNEL_CAP);
-
-            let stderr_task = Arc::clone(&stderr_tail);
-            let reader_task = tokio::spawn(async move {
-                loop {
-                    match read_json_frame_async::<_, AttachStreamEvent>(&mut stream).await {
-                        Ok(AttachStreamEvent::Line { spool_seq, line }) => {
-                            if line_tx.send(Ok((spool_seq, line))).await.is_err() {
-                                break;
-                            }
-                        }
-                        Ok(AttachStreamEvent::Exited {
-                            reason,
-                            stderr_tail: tail,
-                        }) => {
-                            if let Ok(mut guard) = stderr_task.lock() {
-                                if !tail.is_empty() {
-                                    *guard = tail;
-                                }
-                            }
-                            let _ = line_tx.send(Err(reason)).await;
-                            break;
-                        }
-                        Ok(AttachStreamEvent::Detached) => {
-                            break;
-                        }
-                        Err(_) => {
-                            break;
-                        }
-                    }
-                }
-            });
-
-            let handle = RelayedAgentHandle {
-                paths: self.paths.clone(),
-                session_id: session_id.to_string(),
-                incarnation_id,
-                pid,
-                line_rx,
-                stderr_tail,
-                last_spool_seq,
-                reader_task: Some(reader_task),
-                detached_or_killed: false,
-            };
-
-            Ok((handle, snapshot))
         }
     }
 
-    /// Explicitly kill a managed session inside `agent-daemon`.
+    #[cfg(unix)]
+    async fn attach_existing_at(
+        &self,
+        owner_socket: &std::path::Path,
+        session_id: &str,
+        after_spool_seq: u64,
+    ) -> Result<(RelayedAgentHandle, ReattachSnapshot), String> {
+        let mut stream = UnixStream::connect(owner_socket).await.map_err(|e| {
+            format!(
+                "connect agent-daemon {:?} failed: {}",
+                owner_socket, e
+            )
+        })?;
+
+        write_json_frame_async(
+            &mut stream,
+            &AgentDaemonRequest::AttachSession {
+                session_id: session_id.to_string(),
+                after_spool_seq,
+            },
+        )
+        .await
+        .map_err(|e| format!("attach handshake write failed: {}", e))?;
+
+        let snapshot = match read_json_frame_async::<_, AgentDaemonResponse>(&mut stream)
+            .await
+            .map_err(|e| format!("attach handshake read failed: {}", e))?
+        {
+            AgentDaemonResponse::Attached { snapshot } => snapshot,
+            AgentDaemonResponse::Err { message } => return Err(message),
+            other => return Err(format!("unexpected attach response: {:?}", other)),
+        };
+
+        let incarnation_id = snapshot.meta.incarnation_id.clone();
+        let pid = snapshot.meta.pid;
+        let last_spool_seq = Arc::new(AtomicU64::new(snapshot.meta.last_spool_seq));
+        let stderr_tail = Arc::new(Mutex::new(snapshot.stderr_tail.clone()));
+        let (line_tx, line_rx) =
+            mpsc::channel::<Result<(u64, String), String>>(TRANSPORT_LINE_CHANNEL_CAP);
+
+        let stderr_task = Arc::clone(&stderr_tail);
+        let reader_task = tokio::spawn(async move {
+            loop {
+                match read_json_frame_async::<_, AttachStreamEvent>(&mut stream).await {
+                    Ok(AttachStreamEvent::Line { spool_seq, line }) => {
+                        if line_tx.send(Ok((spool_seq, line))).await.is_err() {
+                            break;
+                        }
+                    }
+                    Ok(AttachStreamEvent::Exited {
+                        reason,
+                        stderr_tail: tail,
+                    }) => {
+                        if let Ok(mut guard) = stderr_task.lock() {
+                            if !tail.is_empty() {
+                                *guard = tail;
+                            }
+                        }
+                        let _ = line_tx.send(Err(reason)).await;
+                        break;
+                    }
+                    Ok(AttachStreamEvent::Detached) => {
+                        break;
+                    }
+                    Err(_) => {
+                        break;
+                    }
+                }
+            }
+        });
+
+        let handle = RelayedAgentHandle {
+            owner_socket_path: owner_socket.to_path_buf(),
+            session_id: session_id.to_string(),
+            incarnation_id,
+            pid,
+            line_rx,
+            stderr_tail,
+            last_spool_seq,
+            reader_task: Some(reader_task),
+            detached_or_killed: false,
+        };
+
+        Ok((handle, snapshot))
+    }
+
+    /// Explicitly kill a managed session on whichever generation owns it.
     #[allow(dead_code)]
     pub async fn kill_session(&self, session_id: &str) -> Result<(), String> {
         #[cfg(not(unix))]
@@ -356,8 +650,9 @@ impl AgentDaemonClient {
 
         #[cfg(unix)]
         {
+            let owner_socket = self.resolve_owner_socket(session_id).await?;
             match crate::agent_daemon::rpc_at(
-                &self.paths.socket_path,
+                &owner_socket,
                 &AgentDaemonRequest::KillSession {
                     session_id: session_id.to_string(),
                 },
@@ -570,7 +865,8 @@ impl DirectAgentHandle {
 
 /// Attached client handle to a persistent session running inside `agent-daemon`.
 pub struct RelayedAgentHandle {
-    paths: AgentDaemonPaths,
+    #[cfg(unix)]
+    owner_socket_path: PathBuf,
     session_id: String,
     incarnation_id: String,
     #[allow(dead_code)]
@@ -583,6 +879,11 @@ pub struct RelayedAgentHandle {
 }
 
 impl RelayedAgentHandle {
+    #[cfg(unix)]
+    #[allow(dead_code)]
+    pub fn owner_socket_path(&self) -> &std::path::Path {
+        &self.owner_socket_path
+    }
     #[allow(dead_code)]
     pub fn session_id(&self) -> &str {
         &self.session_id
@@ -637,7 +938,7 @@ impl RelayedAgentHandle {
                 .map_err(|e| format!("stdin line is not valid UTF-8: {}", e))?
                 .to_string();
             match crate::agent_daemon::rpc_at(
-                &self.paths.socket_path,
+                &self.owner_socket_path,
                 &AgentDaemonRequest::WriteStdin {
                     session_id: self.session_id.clone(),
                     incarnation_id: self.incarnation_id.clone(),
@@ -690,7 +991,7 @@ impl RelayedAgentHandle {
         {
             let acked = self.last_spool_seq();
             match crate::agent_daemon::rpc_at(
-                &self.paths.socket_path,
+                &self.owner_socket_path,
                 &AgentDaemonRequest::AckCheckpoint {
                     session_id: self.session_id.clone(),
                     last_hub_seq,
@@ -717,7 +1018,7 @@ impl RelayedAgentHandle {
         #[cfg(unix)]
         {
             match crate::agent_daemon::rpc_at(
-                &self.paths.socket_path,
+                &self.owner_socket_path,
                 &AgentDaemonRequest::SignalSession {
                     session_id: self.session_id.clone(),
                     sig: SessionSignal::Interrupt,
@@ -745,7 +1046,7 @@ impl RelayedAgentHandle {
         #[cfg(unix)]
         {
             match crate::agent_daemon::rpc_at(
-                &self.paths.socket_path,
+                &self.owner_socket_path,
                 &AgentDaemonRequest::KillSession {
                     session_id: self.session_id.clone(),
                 },
@@ -775,7 +1076,7 @@ impl RelayedAgentHandle {
         #[cfg(unix)]
         {
             match crate::agent_daemon::rpc_at(
-                &self.paths.socket_path,
+                &self.owner_socket_path,
                 &AgentDaemonRequest::DetachClient {
                     session_id: self.session_id.clone(),
                 },

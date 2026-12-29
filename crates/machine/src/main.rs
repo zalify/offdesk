@@ -117,11 +117,31 @@ enum Command {
         socket: Option<std::path::PathBuf>,
     },
 
-    /// Run the standalone persistent structured-agent daemon (or emergency-stop all managed agents)
+    /// Run the standalone persistent structured-agent daemon (or inspect / emergency-stop managed agents)
     AgentDaemon {
         /// Emergency kill switch: stop all managed and flock-locked agent sessions and exit
         #[arg(long, default_value_t = false)]
         stop_all: bool,
+
+        /// Print active and draining daemon generations plus session retirement blockers
+        #[arg(long, default_value_t = false)]
+        status: bool,
+
+        /// Explicit generation ID (set internally when promoting a new daemon generation)
+        #[arg(long, hide = true)]
+        generation_id: Option<String>,
+
+        /// Override Unix domain socket path
+        #[arg(long, hide = true)]
+        socket: Option<std::path::PathBuf>,
+
+        /// Override daemon lock path
+        #[arg(long, hide = true)]
+        lock: Option<std::path::PathBuf>,
+
+        /// Override spool directory path
+        #[arg(long, hide = true)]
+        spool_dir: Option<std::path::PathBuf>,
     },
 }
 
@@ -201,9 +221,26 @@ async fn node_main() {
                 std::process::exit(1);
             }
         }
-        Some(Command::AgentDaemon { stop_all }) => {
+        Some(Command::AgentDaemon {
+            stop_all,
+            status,
+            generation_id,
+            socket,
+            lock,
+            spool_dir,
+        }) => {
+            let mut paths = agent_daemon::AgentDaemonPaths::from_env();
+            if let Some(s) = socket {
+                paths.socket_path = s;
+            }
+            if let Some(l) = lock {
+                paths.lock_path = l;
+            }
+            if let Some(sd) = spool_dir {
+                paths.spool_dir = sd;
+            }
             if stop_all {
-                match agent_daemon::stop_all_via_daemon().await {
+                match agent_daemon::stop_all_via_daemon_at(&paths).await {
                     Ok(count) => {
                         println!("Stopped {count} managed agent session(s).");
                     }
@@ -212,7 +249,47 @@ async fn node_main() {
                         std::process::exit(1);
                     }
                 }
-            } else if let Err(e) = agent_daemon::run_agent_daemon().await {
+            } else if status {
+                let gens = agent_daemon::list_generations_status_at(&paths).await;
+                if gens.is_empty() {
+                    println!("No live agent-daemon generations running.");
+                } else {
+                    for g in gens {
+                        let role = if g.is_current {
+                            "current"
+                        } else if g.is_legacy {
+                            "legacy-draining"
+                        } else if g.draining {
+                            "draining"
+                        } else {
+                            "standby"
+                        };
+                        println!(
+                            "generation={} role={} pid={} sessions={} socket={}",
+                            g.generation_id,
+                            role,
+                            g.pid,
+                            g.sessions.len(),
+                            g.socket_path
+                        );
+                        for s in g.sessions {
+                            println!(
+                                "  - {} kind={} alive={} attached={} pending={} unacked={} resumable={} blocker={}",
+                                s.session_id,
+                                s.agent_kind,
+                                s.alive,
+                                s.attached,
+                                s.pending_request_count,
+                                s.unacked_spool_lines,
+                                s.resumable,
+                                s.blocker_reason.as_deref().unwrap_or("none")
+                            );
+                        }
+                    }
+                }
+            } else if let Err(e) =
+                agent_daemon::run_agent_daemon_with_generation(paths, generation_id).await
+            {
                 eprintln!("error: agent-daemon failed: {}", e);
                 std::process::exit(1);
             }

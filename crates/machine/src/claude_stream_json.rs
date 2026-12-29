@@ -6423,6 +6423,9 @@ log({"event": "eof_exit"})
             exited_at_ms: None,
             pending_requests: Vec::new(),
             answered_request_ids: Vec::new(),
+            owner_generation_id: None,
+            owner_socket_path: None,
+            ownership_released: false,
         };
 
         // 1. Idle reattach: empty replayed_lines & pending_requests -> active_turn MUST stay false!
