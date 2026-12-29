@@ -25,6 +25,7 @@ import {
   exchangeCloudOAuthCode,
   loadPendingPkce,
   parseCloudOAuthCallback,
+  parseCloudOAuthCallbackError,
   resolveCloudOAuthRedirectUri,
   savePendingPkce,
 } from "@/lib/cloudOAuth";
@@ -341,13 +342,35 @@ function PrecisionCloudConnectPanelContent({
 
   // What the sign-in sheet came back to, when it hands that over itself (iOS)
   const handleCallbackRef = useRef<((rawUrl: string) => void) | null>(null);
+  const zh = locale === "zh-CN";
   useEffect(() => {
     if (typeof window === "undefined") return;
     const handleCallbackUrl = (rawUrl: string) => {
       const cb = parseCloudOAuthCallback(rawUrl);
-      if (!cb) return;
+      if (!cb) {
+        // Cloud sent the sign-in back without a code: say why, in its own words
+        const refused = parseCloudOAuthCallbackError(rawUrl);
+        if (refused) {
+          clearPendingPkce();
+          setOauthAwaitingCallback(false);
+          setOauthError(
+            `${zh ? "Cloud 拒绝了这次登录" : "Cloud refused the sign-in"}: ${refused.description ?? refused.error}`,
+          );
+        }
+        return;
+      }
       const pending = loadPendingPkce();
-      if (!pending || (cb.state && pending.state !== cb.state)) return;
+      if (!pending || (cb.state && pending.state !== cb.state)) {
+        // An answer to a sign-in this app no longer waits for (an older try, or another device)
+        if (isTauri()) {
+          setOauthError(
+            zh
+              ? "这次登录结果对不上当前的登录请求，请重新点「登录 Offdesk Cloud」。"
+              : "This answer does not match the sign-in in progress. Tap Sign in to Offdesk Cloud again.",
+          );
+        }
+        return;
+      }
       clearPendingPkce();
       setOauthAwaitingCallback(false);
       setOauthCallbackInput("");
@@ -411,7 +434,7 @@ function PrecisionCloudConnectPanelContent({
       disposed = true;
       unlisten?.();
     };
-  }, [workspace]);
+  }, [workspace, zh]);
 
   const handleConnect = useCallback(
     async (event: React.FormEvent<HTMLFormElement>) => {
@@ -727,6 +750,12 @@ function PrecisionCloudConnectPanelContent({
           </div>
         </div>
 
+        {/* Right under the button, where it is seen without scrolling */}
+        {oauthError ? (
+          <p className="font-sans text-[11.5px] text-danger" role="alert" data-testid="cloud-oauth-error">
+            {oauthError}
+          </p>
+        ) : null}
         {oauthAwaitingCallback && !isConnected ? (
           <div className="flex flex-col gap-1.5 border-t border-border-outline/70 pt-2">
             <p className="font-sans text-[11px] text-foreground-muted">
@@ -812,11 +841,6 @@ function PrecisionCloudConnectPanelContent({
           </div>
         ) : null}
 
-        {oauthError ? (
-          <p className="font-sans text-[11.5px] text-danger" role="alert">
-            {oauthError}
-          </p>
-        ) : null}
       </div>
       )}
 

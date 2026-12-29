@@ -11,6 +11,7 @@ import {
   CLOUD_OAUTH_IOS_REDIRECT,
   exchangeCloudOAuthCode,
   parseCloudOAuthCallback,
+  parseCloudOAuthCallbackError,
   type CloudOAuthTokenResponse,
 } from "./cloudOAuth";
 import { isTauriAndroid, isTauriIos } from "./platform";
@@ -108,7 +109,12 @@ export async function signInToCloudInApp(options: {
   const cameBackTo = await sheet(built.url, options.signal);
   if (!cameBackTo) throw new CloudSignInCancelled();
   const callback = parseCloudOAuthCallback(cameBackTo);
-  if (!callback) throw new Error("Sign-in did not finish");
+  if (!callback) {
+    const refused = parseCloudOAuthCallbackError(cameBackTo);
+    throw new Error(
+      refused ? `Cloud refused the sign-in: ${refused.description ?? refused.error}` : "Sign-in did not finish",
+    );
+  }
   if (callback.state !== built.state) throw new Error("Sign-in answer does not match this request");
   return exchangeCloudOAuthCode({
     baseUrl: options.baseUrl,
