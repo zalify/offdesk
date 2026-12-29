@@ -35,7 +35,7 @@ offdesk artifact push ./wireframe.html --id <oa_id>
 # Or live-reload on every file save:
 offdesk artifact watch ./wireframe.html --title "Checkout Wireframe"
 offdesk artifact ls                    # lists Open Artifacts (and any legacy #artifact drafts)
-offdesk artifact share <oa_id>         # create a public read-only /s/... link (only when user asks)
+offdesk artifact share <oa_id>         # public read-only link (only when user asks); a page is kept on Offdesk Cloud when `offdesk cloud login` was done, else the link opens only on this computer and the command says so
 ```
   - **Interactive feedback bridge**: Inside private HTML `page` artifacts, call `window.offdesk.sendPrompt("Use layout B with sticky header")` on buttons/choices so user clicks send structured feedback straight back into this terminal! (Also supports `window.offdesk.notify("Saved")`. Public `/s/...` shares never expose `window.offdesk`.)
   - Passing `--type mermaid` / `.mmd`, `--legacy-draft`, or an existing legacy draft `--id` preserves backward compatibility with legacy `#artifact` drafts.
@@ -50,7 +50,7 @@ offdesk oa pull <oa_id> ./my-deck                # inspect/edit files locally
 offdesk oa push <oa_id> ./my-deck                # live-reloads open editor in Offdesk
 offdesk oa write <oa_id> project/slides/s1.html --file ./s1.html
 offdesk oa comments <oa_id>                      # read user comments left on the artifact
-offdesk oa share <oa_id> [--mode snapshot|live] [--expires 7d]  # read-only public /s/... link (only when user asks)
+offdesk oa share <oa_id> [--mode snapshot|live] [--expires 7d]  # read-only public link (only when user asks); a `page` goes to Offdesk Cloud as a copy (share again to update it)
 offdesk oa shares [<oa_id>]                      # list active public share links
 offdesk oa unshare <share_id|oa_id>              # revoke share link immediately
 ```

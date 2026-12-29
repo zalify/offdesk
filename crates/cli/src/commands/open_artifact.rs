@@ -6,6 +6,7 @@ use serde_json::{json, Value};
 
 use crate::client::HubClient;
 use crate::commands::draft::resolve_space_id;
+use crate::commands::public_page;
 use crate::commands::share as share_cmd;
 use crate::commands::terminal_bots::terminal_id_from_env;
 use crate::commands::{json_pretty, out_line};
@@ -676,8 +677,33 @@ pub async fn share(
         None => None,
     };
     let id = resolve_oa_id(client, id_query).await?;
-    let body = share_cmd::build_create_body("open_artifact", &id, mode, None, expires_days);
-    share_cmd::create(client, &body, json_out).await
+    share_resolved(client, &id, mode, expires_days, json_out).await
+}
+
+/// A page goes to Offdesk Cloud when there is a key for it: the Hub's own link usually
+/// opens only on this computer. Everything else, and a page without a key, gets the Hub's.
+pub(crate) async fn share_resolved(
+    client: &HubClient,
+    id: &str,
+    mode: &str,
+    expires_days: Option<u32>,
+    json_out: bool,
+) -> Result<(), CliError> {
+    let resp = client.oa_get(id).await?;
+    let field = |key: &str| {
+        resp.pointer(&format!("/artifact/{key}"))
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string()
+    };
+    let artifact_type = field("artifact_type");
+    if artifact_type == "page" {
+        if let Some(cloud) = public_page::cloud_client() {
+            return public_page::share(client, &cloud, id, &field("title"), expires_days, json_out).await;
+        }
+    }
+    let body = share_cmd::build_create_body("open_artifact", id, mode, None, expires_days);
+    share_cmd::create_as(client, &body, Some(&artifact_type), json_out).await
 }
 
 pub async fn shares(
@@ -689,10 +715,65 @@ pub async fn shares(
         Some(q) => Some(resolve_oa_id(client, q).await?),
         None => None,
     };
-    share_cmd::list(client, "open_artifact", target_id.as_deref(), json_out).await
+    // Its page on Cloud first: the Hub knows nothing of it
+    let on_cloud = match target_id.as_deref() {
+        Some(id) => public_page::shared(id).await,
+        None => None,
+    };
+    let Some(page) = on_cloud else {
+        return share_cmd::list(client, "open_artifact", target_id.as_deref(), json_out).await;
+    };
+    if json_out {
+        let mut all = vec![page];
+        let hub = client.shares_list(target_id.as_deref()).await?;
+        all.extend(
+            hub.as_array()
+                .cloned()
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|s| s.get("kind").and_then(Value::as_str) == Some("open_artifact")),
+        );
+        out_line(&json_pretty(&Value::Array(all))?);
+        return Ok(());
+    }
+    out_line(&format!(
+        "{}  page on Offdesk Cloud  {}",
+        page.get("url").and_then(Value::as_str).unwrap_or(""),
+        share_cmd::expiry_text(page.get("expires_at").and_then(Value::as_i64), share_cmd::now_ms())
+    ));
+    let hub = client.shares_list(target_id.as_deref()).await?;
+    if hub.as_array().is_some_and(|shares| !shares.is_empty()) {
+        share_cmd::list(client, "open_artifact", target_id.as_deref(), false).await?;
+    }
+    Ok(())
 }
 
 pub async fn unshare(client: &HubClient, query: &str, json_out: bool) -> Result<(), CliError> {
+    // An artifact's page on Cloud goes too; a share id names only a link of the Hub's
+    let on_cloud = match resolve_oa_id(client, query).await {
+        Ok(id) => public_page::unshare(&id).await?,
+        Err(_) => None,
+    };
+    if let Some(page) = &on_cloud {
+        if json_out {
+            out_line(&json_pretty(page)?);
+        } else {
+            out_line(&format!(
+                "turned off the page on Offdesk Cloud \"{}\" ({})",
+                page.get("target_title").and_then(Value::as_str).unwrap_or(""),
+                page.get("url").and_then(Value::as_str).unwrap_or("")
+            ));
+        }
+    }
+    let hub = unshare_hub(client, query, json_out).await;
+    match hub {
+        // Nothing of the Hub's to revoke is fine when the page on Cloud was
+        Err(CliError::Usage(_)) if on_cloud.is_some() => Ok(()),
+        other => other,
+    }
+}
+
+async fn unshare_hub(client: &HubClient, query: &str, json_out: bool) -> Result<(), CliError> {
     share_cmd::unshare(client, "open_artifact", query, json_out, || async {
         let id = resolve_oa_id(client, query).await?;
         let resp = client.oa_get(&id).await?;
