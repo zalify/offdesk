@@ -7,8 +7,27 @@ import {
   OnePasswordSettingsCard,
   parseCommaSeparatedList,
 } from "./OnePasswordSettingsCard.web";
+import { normalizeOnePasswordStatus } from "@/lib/onepasswordApi";
 
 describe("OnePasswordSettingsCard helpers", () => {
+  it("normalizes empty or partial API responses safely", () => {
+    expect(normalizeOnePasswordStatus({})).toEqual({
+      connected: false,
+      masked_preview: null,
+      allowed_vaults: [],
+      allowed_machine_ids: [],
+      cached_vaults: [],
+      updated_at: null,
+    });
+    expect(normalizeOnePasswordStatus(null)).toEqual({
+      connected: false,
+      masked_preview: null,
+      allowed_vaults: [],
+      allowed_machine_ids: [],
+      cached_vaults: [],
+      updated_at: null,
+    });
+  });
   it("parses and deduplicates comma/newline/Chinese-comma separated vault lists", () => {
     expect(
       parseCommaSeparatedList("Shared with Offdesk, Staging，Shared with Offdesk\nProd"),

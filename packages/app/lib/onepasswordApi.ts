@@ -87,35 +87,83 @@ export function isOnePasswordNotSupportedError(err: unknown): boolean {
   return err instanceof ApiError && (err.status === 404 || err.status === 405);
 }
 
-export function getOnePasswordConfig(
+export function normalizeOnePasswordStatus(
+  raw: unknown,
+): OnePasswordConfigStatus {
+  const obj =
+    raw && typeof raw === "object"
+      ? (raw as Record<string, unknown>)
+      : {};
+  const asStrings = (v: unknown): string[] =>
+    Array.isArray(v)
+      ? v.filter((x): x is string => typeof x === "string" && x.trim().length > 0)
+      : [];
+  const cached_vaults: CachedOnePasswordVault[] = Array.isArray(
+    obj.cached_vaults,
+  )
+    ? obj.cached_vaults
+        .filter(
+          (v): v is Record<string, unknown> =>
+            Boolean(v) && typeof v === "object",
+        )
+        .map((v) => ({
+          id: typeof v.id === "string" ? v.id : "",
+          name: typeof v.name === "string" ? v.name : "",
+        }))
+        .filter((v) => v.id.length > 0 || v.name.length > 0)
+    : [];
+  return {
+    connected: obj.connected === true,
+    masked_preview:
+      typeof obj.masked_preview === "string" ? obj.masked_preview : null,
+    allowed_vaults: asStrings(obj.allowed_vaults),
+    allowed_machine_ids: asStrings(obj.allowed_machine_ids),
+    cached_vaults,
+    updated_at:
+      typeof obj.updated_at === "number" && Number.isFinite(obj.updated_at)
+        ? obj.updated_at
+        : null,
+  };
+}
+
+export async function getOnePasswordConfig(
   signal?: AbortSignal,
 ): Promise<OnePasswordConfigStatus> {
-  return opRequest<OnePasswordConfigStatus>(
+  const raw = await opRequest<unknown>(
     "GET",
     "/api/integrations/1password",
     undefined,
     signal,
   );
+  return normalizeOnePasswordStatus(raw);
 }
 
-export function saveOnePasswordConfig(
+export async function saveOnePasswordConfig(
   input: SaveOnePasswordInput,
 ): Promise<OnePasswordConfigStatus> {
-  return opRequest<OnePasswordConfigStatus>(
+  const raw = await opRequest<unknown>(
     "POST",
     "/api/integrations/1password",
     input,
   );
+  return normalizeOnePasswordStatus(raw);
 }
 
-export function testOnePasswordConfig(
+export async function testOnePasswordConfig(
   machineId: string,
 ): Promise<TestOnePasswordResponse> {
-  return opRequest<TestOnePasswordResponse>(
+  const raw = await opRequest<unknown>(
     "POST",
     "/api/integrations/1password/test",
     { machine_id: machineId },
   );
+  const obj =
+    raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
+  const normalized = normalizeOnePasswordStatus({ cached_vaults: obj.vaults });
+  return {
+    ok: obj.ok === true,
+    vaults: normalized.cached_vaults,
+  };
 }
 
 export function deleteOnePasswordConfig(): Promise<void> {
