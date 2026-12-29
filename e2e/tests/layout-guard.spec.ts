@@ -1455,18 +1455,25 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
     const page = await context.newPage();
     await setupApiMocks(page);
     await hideFeedbackHint(page);
-    for (const [who, id] of [["agent", "term-2"], ["tool", "term-6"]] as const) {
+    // Claude Code without an agent of the person's
+    const { bootstrap } = buildMockFixture();
+    const run = { ...bootstrap.agent_runs[1], id: "run-9", terminal_id: "term-9", agent: "claude" };
+    await page.route("**/api/bootstrap", (route) =>
+      route.fulfill({ json: { ...bootstrap, agent_runs: [...bootstrap.agent_runs, run] } }),
+    );
+    for (const [who, id] of [["agent", "term-2"], ["tool", "term-9"], ["terminal", "term-6"]] as const) {
       for (const scheme of ["light", "dark"] as const) {
         await page.emulateMedia({ colorScheme: scheme });
         await page.goto(`${baseUrl}/?token=layout-guard`, { waitUntil: "networkidle" });
         await page.locator(`[data-testid="message-row-${id}"] button`).first().click();
-        const start = page.getByTestId("precision-chat-empty-state");
+        const start = page.getByTestId(
+          who === "terminal" && !process.env.LAYOUT_DIST ? "precision-chat-empty-terminal" : "precision-chat-empty-state",
+        );
         await expect(start).toBeVisible();
         await page.waitForTimeout(400);
         if (process.env.LAYOUT_SHOTS) await page.screenshot({ path: path.join(process.env.LAYOUT_SHOTS, `chat-start-${who}-${scr.name}-${scheme}.png`) });
         if (process.env.LAYOUT_DIST) continue;
         expect(await auditLayout(page, `${scr.name}/chat-start-${who}-${scheme}`)).toEqual([]);
-        await expect(start.getByRole("heading")).toHaveText("今天要做什么？");
         // In the middle of its room, all of it in view, with no path in it
         const fits = await start.evaluate((el) => {
           const scroller = el.parentElement!.parentElement!;
@@ -1480,7 +1487,19 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
         expect(fits.scrolls).toBe(false);
         expect(fits.off).toBeLessThanOrEqual(24);
         await expect(start).not.toContainText("/");
-        await expect(start.getByRole("button")).toHaveCount(3);
+        // Nothing to say to a terminal nobody is known in: it would be typed into it
+        await expect(start.getByRole("button")).toHaveCount(who === "terminal" ? 1 : 3);
+        if (who !== "terminal") {
+          await expect(start.getByRole("heading")).toHaveText("今天要做什么？");
+        } else if (scheme === "dark") {
+          await start.getByRole("button", { name: "打开终端" }).click();
+          // The desktop shows it in place of the chat, the others in the side panel
+          await expect(
+            scr.touch
+              ? page.getByRole("tab", { name: "终端", selected: true })
+              : page.getByTestId("precision-main-terminal"),
+          ).toBeVisible();
+        }
       }
     }
     // One that works already isn't asked what to do

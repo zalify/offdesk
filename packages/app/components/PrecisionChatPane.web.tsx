@@ -3580,6 +3580,7 @@ export function PrecisionChatPane({
                 agent={seatAgent ?? (activeBotName ? { name: activeBotName } : null)}
                 tool={seatTool}
                 onSend={handleComposerSend}
+                onOpenTerminal={onOpenTerminal}
                 isZh={isZh}
               />
             ) : null}

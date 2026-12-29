@@ -1,8 +1,26 @@
 import type { ReactNode } from "react";
-import { Bug, FileText, FolderTree, GitCommitHorizontal, ListChecks, MessageSquareText } from "lucide-react";
+import {
+  Bug,
+  FileText,
+  FolderTree,
+  GitCommitHorizontal,
+  ListChecks,
+  MessageSquareText,
+  SquareTerminal,
+} from "lucide-react";
 import type { LocalAgentTaskRecord } from "@offdesk/shared";
 import { threadPlaceLine, threadProject } from "@/lib/imInboxModel";
-import { ChatStart, ChatStartChoice } from "@/components/odk-ui";
+import {
+  Button,
+  ChatStart,
+  ChatStartChoice,
+  EmptyContent,
+  EmptyDescription,
+  EmptyHeader,
+  EmptyMedia,
+  EmptyState,
+  EmptyTitle,
+} from "@/components/odk-ui";
 import { AgentFigure } from "./AgentFigure.web";
 import type { AgentPortraitAgent } from "./AgentPortrait.web";
 import type { ConversationAgentBrand } from "./PrecisionAgentIcon.web";
@@ -21,20 +39,54 @@ const TO_TOOL: readonly Suggestion[] = [
   [<Bug key="i" />, "帮我排查一个问题", "Help me debug an issue"],
 ];
 
-/** A chat before its first message. The bar over it says the name; here is what this one does. */
+/**
+ * A chat before its first message. The bar over it says the name; here is what this one does.
+ * A terminal with no agent known in it is nobody to ask: what is sent there is typed into it, so it
+ * gets no suggestions, only the way to what it shows.
+ */
 export function PrecisionChatStart({
   thread,
   agent,
   tool,
   onSend,
+  onOpenTerminal,
   isZh,
 }: {
   thread: LocalAgentTaskRecord | null;
   agent: AgentPortraitAgent | null;
   tool: ConversationAgentBrand;
   onSend: (text: string) => void;
+  onOpenTerminal?: () => void;
   isZh: boolean;
 }) {
+  if (!agent && tool === "terminal") {
+    return (
+      <EmptyState data-testid="precision-chat-empty-terminal" className="gap-5 py-4 md:py-4">
+        <EmptyHeader>
+          <EmptyMedia variant="icon">
+            <SquareTerminal aria-hidden="true" />
+          </EmptyMedia>
+          <EmptyTitle className="text-row">{isZh ? "还没有对话" : "No chat yet"}</EmptyTitle>
+          <EmptyDescription className="text-sub">
+            {isZh
+              ? "终端里没有发现智能体，打开看看。"
+              : "No agent was found in this terminal."}
+          </EmptyDescription>
+        </EmptyHeader>
+        {onOpenTerminal ? (
+          <EmptyContent>
+            <Button
+              variant="outline"
+              data-testid="precision-chat-empty-open-terminal"
+              onClick={onOpenTerminal}
+            >
+              {isZh ? "打开终端" : "Open terminal"}
+            </Button>
+          </EmptyContent>
+        ) : null}
+      </EmptyState>
+    );
+  }
   const folder = thread ? threadProject(thread) : null;
   const role = agent?.role?.trim();
   const about = agent

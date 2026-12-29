@@ -9,7 +9,7 @@
   },
   "components/AgentFigure.web.tsx": {
     "radius": 1,
-    "colour": 2
+    "colour": 1
   },
   "components/AppUpdateCard.web.tsx": {
     "shadow": 1
