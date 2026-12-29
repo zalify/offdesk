@@ -4397,6 +4397,47 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
     });
   }
 
+  test("A personal task kept on the Hub and on Cloud changes at the tap, on the copy that is shown", async ({ browser }) => {
+    const context = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, locale: "zh-CN" });
+    const page = await context.newPage();
+    await setupApiMocks(page);
+    await setupCloudMocks(page);
+    // The Hub's copy of Cloud's personal task; its save is held back
+    const todo = {
+      id: "task-RYA-1", cloud_id: "task-RYA-1", cloud_ref: "RYA-1", ref: "RYA-1", title: "个人任务 1", notes: "",
+      status: "not-started", due_date: null, tags: [], created_at: 1, updated_at: 1,
+    };
+    let answer: (() => void) | null = null;
+    await page.route(/\/api\/todos(\/task-RYA-1)?(\?|$)/, async (route) => {
+      const one = route.request().method() === "PATCH";
+      if (one) {
+        const body = route.request().postDataJSON();
+        await new Promise<void>((done) => (answer = done));
+        Object.assign(todo, body);
+      }
+      return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(one ? todo : [todo]) });
+    });
+    const toCloud: { id?: string; status?: string }[] = [];
+    page.on("request", (req) => {
+      if (req.method() === "PUT" && req.url() === "https://cloud.test/api/tasks") toCloud.push(req.postDataJSON());
+    });
+    await page.goto(`${baseUrl}/?token=layout-guard`, { waitUntil: "domcontentloaded" });
+    await page.locator('[data-testid="precision-nav-tasks"]').click();
+    await showTasksPage(page);
+    const row = page.getByTestId("task-row-RYA-1");
+    await expect(row).toHaveCount(1);
+    await row.getByRole("button", { name: "状态：未开始" }).click();
+    await page.getByRole("menuitem", { name: "进行中" }).click();
+    // The Hub hasn't answered: the row has changed, and Cloud has been told
+    await expect(row.getByRole("button", { name: "状态：进行中" })).toBeVisible();
+    await expect.poll(() => toCloud.length).toBe(1);
+    expect(toCloud[0]).toMatchObject({ id: "task-RYA-1", status: "in-progress" });
+    await expect.poll(() => answer).not.toBeNull();
+    answer!();
+    await expect(row.getByRole("button", { name: "状态：进行中" })).toBeVisible();
+    await context.close();
+  });
+
   test("A local task's status changes at the tap, before the Hub answers, and goes back if it fails", async ({ browser }) => {
     const context = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, locale: "zh-CN" });
     const page = await context.newPage();

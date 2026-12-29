@@ -2612,6 +2612,41 @@ export function PrecisionLiveBridge({
             updated_at: Date.now(),
           });
         }
+        // A personal task is kept twice, here and on Cloud, and signed in to Cloud it is Cloud's
+        // copy that is shown. The Hub passes the change on in its own time, seconds later, so
+        // that copy is changed now as well. Not what the Hub settles itself (who, which list,
+        // repeating) nor the end of a repeating task, which makes its next one: once is enough.
+        const shownOnCloud =
+          cloudWorkspace.status === "connected" && existingTodo
+            ? cloudWorkspace.tasks.find(
+                (t) =>
+                  t.id === (existingTodo.cloud_id ?? taskId) ||
+                  (existingTodo.cloud_ref ? t.ref === existingTodo.cloud_ref : false),
+              )
+            : undefined;
+        const endsRepeating =
+          Boolean(shownOnCloud?.recurrence || existingTodo?.recurrence) &&
+          (patch.status === "done" || patch.status === "canceled" || shownOnCloud?.status === "canceled");
+        if (
+          shownOnCloud &&
+          !endsRepeating &&
+          patch.assigneeId === undefined &&
+          patch.moveTo === undefined &&
+          patch.recurrence === undefined
+        ) {
+          void cloudWorkspace
+            .updateTask(shownOnCloud.id, {
+              teamId: shownOnCloud.teamId ?? null,
+              ...(patch.title !== undefined ? { title: patch.title } : {}),
+              ...(patch.notes !== undefined ? { description: patch.notes } : {}),
+              ...(patch.status !== undefined ? { status: patch.status } : {}),
+              ...(patch.startDate !== undefined ? { startDate: patch.startDate } : {}),
+              ...(patch.dueDate !== undefined ? { dueDate: patch.dueDate } : {}),
+              ...(patch.tags !== undefined ? { tags: patch.tags } : {}),
+            })
+            // The Hub's own sync brings Cloud to the same place if this one did not get through
+            .catch(() => {});
+        }
         let saved: TodoInfo;
         try {
           saved = await patchTodo(taskId, {
