@@ -2,8 +2,9 @@
  * The phone app for someone signed in to an Offdesk account with no computer of their
  * own: the same four pages as with a computer, filled from Cloud. Messages has the AI
  * employees other people shared with them (they run on that person's computer) and the
- * invitations waiting for them; Projects and Artifacts wait for a computer; Computer is
- * where they connect one.
+ * invitations waiting for them; Projects has the projects they were invited to and
+ * Artifacts those projects' docs (AccountProjects.web.tsx); Computer is where they
+ * connect one of their own.
  */
 import { useMemo, useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
@@ -15,6 +16,7 @@ import {
   type AccountSession,
 } from "@/lib/accountSession";
 import { CloudClient, type CloudMyInvitation } from "@/lib/cloudClient";
+import type { CloudTaskList } from "@offdesk/shared";
 import { useI18n } from "@/lib/i18n";
 import { odkQueryClient, odkQueryKeys } from "@/lib/queryClient";
 import { createSharedBotsApi, type SharedBot } from "@/lib/sharedBotsCloudApi";
@@ -34,6 +36,13 @@ import {
   StatusDot,
 } from "@/components/odk-ui";
 import { CloudWebSharedBotView, sharedBotKeys } from "@/components/cloud/CloudWebSharedBotViews.web";
+import {
+  AccountArtifactList,
+  AccountItemScreen,
+  AccountProjectList,
+  AccountProjectScreen,
+  type AccountItemRef,
+} from "./AccountProjects.web";
 import { MAIN_NAV_ITEMS, MainNavButton, type MainNavItem } from "@/components/PrecisionMainNav.web";
 
 type Page = MainNavItem["id"] | "account";
@@ -56,8 +65,8 @@ const copy = (isZh: boolean) => ({
   invited: (inv: CloudMyInvitation) =>
     isZh ? `${inv.inviter} 邀请你加入 ${inv.team}` : `${inv.inviter} invited you to join ${inv.team}`,
   invitedWhy: isZh
-    ? "加入后，就能用对方在这个项目里分享给你的 AI 员工。"
-    : "Once you join, you can use the AI employees they share with you in this project.",
+    ? "加入后，就能看到这个项目的任务和文档，用对方分享给你的 AI 员工。"
+    : "Once you join, you see the project’s tasks and docs and can use the AI employees they share with you.",
   accept: isZh ? "接受邀请" : "Accept",
   accepting: isZh ? "加入中…" : "Joining…",
   decline: isZh ? "暂不加入" : "Not now",
@@ -76,11 +85,6 @@ const copy = (isZh: boolean) => ({
   loadFailed: isZh ? "连不上 Offdesk，检查网络后再试" : "Can’t reach Offdesk. Check the connection and try again.",
   retry: isZh ? "重试" : "Try again",
   retrying: isZh ? "重试中…" : "Trying…",
-  needsComputer: isZh ? "连接电脑后可用" : "Available once a computer is connected",
-  needsComputerWhy: (page: Page) =>
-    page === "docs"
-      ? isZh ? "产出是 AI 员工在你自己电脑上做出来的东西。" : "Artifacts are what AI employees make on your own computer."
-      : isZh ? "项目和任务在你自己的电脑连上后出现在这里。" : "Projects and tasks show up here once your own computer is connected.",
   connectTitle: isZh ? "连接自己的电脑" : "Connect your own computer",
   connectWhy: isZh
     ? "在电脑上装好 Offdesk，就能有自己的 AI 员工，用这部手机随时派活。"
@@ -138,10 +142,12 @@ function InvitationCard({
   invitation,
   isZh,
   client,
+  baseUrl,
 }: {
   invitation: CloudMyInvitation;
   isZh: boolean;
   client: CloudClient;
+  baseUrl: string;
 }) {
   const t = copy(isZh);
   const answer = useMutation(
@@ -150,6 +156,7 @@ function InvitationCard({
       onSuccess: () => {
         void odkQueryClient.invalidateQueries({ queryKey: odkQueryKeys.cloudInvitations() });
         void odkQueryClient.invalidateQueries({ queryKey: sharedBotKeys.list() });
+        void odkQueryClient.invalidateQueries({ queryKey: odkQueryKeys.account(baseUrl) });
       },
     },
     odkQueryClient,
@@ -195,6 +202,8 @@ export function AccountHome({
   const t = copy(isZh);
   const [page, setPage] = useState<Page>("chat");
   const [openShareId, setOpenShareId] = useState<string | null>(null);
+  const [openTeam, setOpenTeam] = useState<CloudTaskList | null>(null);
+  const [openItem, setOpenItem] = useState<AccountItemRef | null>(null);
   const [copied, setCopied] = useState(false);
 
   const baseUrl = session.baseUrl;
@@ -235,6 +244,7 @@ export function AccountHome({
     odkQueryClient.removeQueries({ queryKey: sharedBotKeys.all() });
     odkQueryClient.removeQueries({ queryKey: odkQueryKeys.cloudInvitations() });
     odkQueryClient.removeQueries({ queryKey: odkQueryKeys.accountMe(baseUrl) });
+    odkQueryClient.removeQueries({ queryKey: odkQueryKeys.account(baseUrl) });
     clearAccountSession();
   };
 
@@ -248,6 +258,24 @@ export function AccountHome({
           <CloudWebSharedBotView api={api} shareId={openShareId} onNavigate={() => setOpenShareId(null)} />
         </div>
       </div>
+    );
+  }
+
+  if (openItem) {
+    return (
+      <AccountItemScreen client={client} baseUrl={baseUrl} item={openItem} isZh={isZh} onBack={() => setOpenItem(null)} />
+    );
+  }
+  if (openTeam) {
+    return (
+      <AccountProjectScreen
+        client={client}
+        baseUrl={baseUrl}
+        team={openTeam}
+        isZh={isZh}
+        onBack={() => setOpenTeam(null)}
+        onOpenItem={setOpenItem}
+      />
     );
   }
 
@@ -299,7 +327,7 @@ export function AccountHome({
               />
             ) : null}
             {invitations.map((invitation) => (
-              <InvitationCard key={invitation.id} invitation={invitation} isZh={isZh} client={client} />
+              <InvitationCard key={invitation.id} invitation={invitation} isZh={isZh} client={client} baseUrl={baseUrl} />
             ))}
             {bots.length > 0 ? <SharedBotRows bots={bots} isZh={isZh} onOpen={setOpenShareId} /> : null}
             {nothingYet ? (
@@ -329,16 +357,12 @@ export function AccountHome({
           </>
         ) : null}
 
-        {page === "tasks" || page === "docs" ? (
-          <EmptyState data-testid="account-needs-computer">
-            <EmptyHeader>
-              <EmptyTitle>{t.needsComputer}</EmptyTitle>
-              <EmptyDescription>{t.needsComputerWhy(page)}</EmptyDescription>
-            </EmptyHeader>
-            <Button variant="outline" onClick={() => setPage("files")}>
-              {t.connectTitle}
-            </Button>
-          </EmptyState>
+        {page === "tasks" ? (
+          <AccountProjectList client={client} baseUrl={baseUrl} isZh={isZh} onOpen={setOpenTeam} />
+        ) : null}
+
+        {page === "docs" ? (
+          <AccountArtifactList client={client} baseUrl={baseUrl} isZh={isZh} onOpenItem={setOpenItem} />
         ) : null}
 
         {page === "files" ? (
