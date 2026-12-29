@@ -389,7 +389,7 @@ describe("Wave 3: Bot runtime mode switching UI & structured Bot header", () => 
     expect(lockedConfirm?.props.disabled).toBe(true);
   });
 
-  it("shows subtle structured runtime badge on structured Bot header and keeps Open-in-Terminal confirmation intact", () => {
+  it("keeps how the Bot runs out of its chat's header, and Open-in-Terminal in it", () => {
     const structuredAgent: PrecisionAgentMember = {
       id: "bot-1",
       terminalId: "sess-struct-1",
@@ -419,35 +419,8 @@ describe("Wave 3: Bot runtime mode switching UI & structured Bot header", () => 
         }),
       }),
     );
-    expect(htmlStructured).toContain('data-testid="precision-header-runtime-mode-badge"');
-    expect(htmlStructured).toContain("结构化");
+    // It is in the Bot's settings; here it took the room of the name
+    expect(htmlStructured).not.toContain("结构化");
     expect(htmlStructured).toContain('data-testid="precision-header-open-terminal"');
-
-    // Default PTY Bot does NOT render the structured badge
-    const ptyAgent: PrecisionAgentMember = {
-      ...structuredAgent,
-      runtimeMode: "pty",
-      structuredSessionId: null,
-    };
-    const htmlPty = renderToStaticMarkup(
-      createElement(I18nProvider, {
-        initialPreference: "zh-CN",
-        children: createElement(PrecisionLiveChatHeader, {
-          activeThread: baseThread,
-          activeAgent: ptyAgent,
-          heading: chatHeading({
-            thread: baseThread,
-            agent: ptyAgent,
-            isZh: true,
-          }),
-          stageOpen: false,
-          hideHeader: false,
-          place: { density: "dense" },
-          onSelectStageTab: () => {},
-          onToggleStage: () => {},
-        }),
-      }),
-    );
-    expect(htmlPty).not.toContain('data-testid="precision-header-runtime-mode-badge"');
   });
 });

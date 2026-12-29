@@ -125,7 +125,6 @@ import {
   seedThreadForkLinks,
   stripRuntimeSuffix,
   useThreadForkLinks,
-  doneThreadIds,
 } from "@/lib/threadForks";
 import { seedAgentAvatarChoices } from "@/lib/agentAvatarChoice";
 import { seedAgentAvatarSet } from "@/lib/agentAvatarSets";
@@ -4881,7 +4880,6 @@ export function PrecisionLiveBridge({
               isZh,
             })
           : [],
-        doneIds: doneThreadIds(threadForks, thread.id),
         threads: records,
         origin,
         parent,

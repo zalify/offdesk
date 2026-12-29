@@ -108,8 +108,9 @@ describe("PrecisionLiveChatHeader (OFF-221, ODK-272)", () => {
   );
 
   it("has a button with its number to the task a chat is about, and says it once", () => {
+    // One of the agent's other chats, not its own
     const heading = chatHeading({
-      thread: { ...thread, title: "Fix the cart" },
+      thread: { ...thread, id: "term-222", title: "Fix the cart" },
       agent,
       displayRef: "ACM-12",
       isZh: true,
@@ -126,52 +127,45 @@ describe("PrecisionLiveChatHeader (OFF-221, ODK-272)", () => {
       const html = renderHeader({ ...props, heading, overview });
       expect(html).toContain('data-testid="precision-chat-task"');
       expect(html).toContain('aria-label="打开任务 ACM-12"');
+      // On touch the name needs the room: an icon, and the number under the name
       expect(html.replace(/<[^>]*>/g, " ").match(/ACM-12/g)).toHaveLength(1);
+      expect(buttons(html).find(({ attrs }) => attrs.includes('"precision-chat-task"'))?.text).toBe(
+        props === phone ? "" : "ACM-12",
+      );
       expect(
         renderHeader({ ...props, heading, overview: { ...overview!, tasks: [] } }),
       ).not.toContain('data-testid="precision-chat-task"');
     }
   });
 
-  it("lists an agent's tasks and other chats on its own chat only, without the finished ones", () => {
-    const threads = ["term-221", "t-a", "t-b", "t-done"].map((id) => ({ ...thread, id }));
-    const chats = threads.map(({ id }) => ({
-      terminalId: id,
-      label: `OFF-1 ${id}`,
-      isPrimary: id === "term-221",
-    }));
-    const overview = {
-      thread,
-      agent,
-      chats,
-      threads,
-      doneIds: new Set(["t-done"]),
-      tasks: [],
-    } as unknown as PrecisionLiveChatHeaderProps["overview"];
-    const own = chatHeading({ thread: { ...thread, title: "claude" }, agent, isZh: true });
-    expect(own.isPrimary).toBe(true);
-    const html = renderHeader({ ...desktop, heading: own, overview });
-    expect(html).toContain('data-testid="precision-chat-tasks"');
-    expect(html).toContain("2 个对话");
+  it("counts an agent's open tasks under its name on its own chat, with no button beside it", () => {
     const tasks = ["ACM-1", "ACM-2", "ACM-3"].map((ref) => ({
       ref,
       title: ref,
       taskId: null,
       status: "working" as const,
     }));
-    expect(renderHeader({ ...desktop, heading: own, overview: { ...overview!, tasks } })).toContain(
-      "3 个任务",
+    const overview = {
+      thread,
+      agent,
+      chats: [],
+      threads: [],
+      tasks,
+      onOpenTask: () => {},
+    } as unknown as PrecisionLiveChatHeaderProps["overview"];
+    const own = chatHeading({ thread: { ...thread, title: "claude" }, agent, isZh: true });
+    expect(own.isPrimary).toBe(true);
+    const words = (html: string) => html.replace(/<[^>]*>/g, " ");
+    const html = renderHeader({ ...phone, heading: own, overview });
+    expect(words(html)).toContain("3 个任务");
+    expect(ids(html)).toEqual(["detail-back", "precision-chat-title", "precision-header-more-menu"]);
+    // One is counted the same way, not turned into a button
+    const one = renderHeader({ ...phone, heading: own, overview: { ...overview!, tasks: tasks.slice(0, 1) } });
+    expect(words(one)).toContain("1 个任务");
+    expect(one).not.toContain('data-testid="precision-chat-task"');
+    expect(words(renderHeader({ ...phone, heading: own, overview: { ...overview!, tasks: [] } }))).not.toContain(
+      "个任务",
     );
-    expect(
-      renderHeader({ ...desktop, heading: { ...own, isPrimary: false }, overview }),
-    ).not.toContain('data-testid="precision-chat-tasks"');
-    expect(
-      renderHeader({
-        ...desktop,
-        heading: own,
-        overview: { ...overview!, chats: overview!.chats.slice(0, 1) },
-      }),
-    ).not.toContain('data-testid="precision-chat-tasks"');
   });
 
   it("keeps only what is used all the time out of the ⋯ menu", () => {

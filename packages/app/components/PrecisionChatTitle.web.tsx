@@ -1,13 +1,11 @@
 import React, { useEffect, useRef, useState } from "react";
-import { ChevronDown, Sparkles } from "lucide-react";
+import { ChevronDown } from "lucide-react";
 import type { LocalAgentTaskRecord } from "@offdesk/shared";
-import { isStructuredBot } from "@/lib/botRuntimeMode";
 import type { ChatHeading } from "@/lib/chatHeading";
 import { cn } from "@/lib/cn";
 import { isImeComposingEvent } from "@/lib/imeGuard";
 import { threadProject } from "@/lib/imInboxModel";
 import {
-  Badge,
   Input,
   ListAvatar,
   MenuPopoverPopup,
@@ -26,6 +24,8 @@ export interface PrecisionChatTitleProps {
   heading: ChatHeading;
   /** What the menu lists; without it the title is plain text. */
   overview?: ChatOverview | null;
+  /** The button to the task says its number, so the line under the name doesn't. */
+  refInBar?: boolean;
   onRename?: (nextTitle: string) => void;
   onShowSummary?: () => void;
   isZh: boolean;
@@ -36,13 +36,15 @@ const NO_DRAG = { WebkitAppRegion: "no-drag" } as React.CSSProperties;
 /**
  * An open conversation's title, the same on phone, foldable and desktop: who it is with and
  * what they are doing. Tapped, it opens everything about the conversation that used to sit
- * in bars around the chat: the agent's other chats, related ones, the outputs and progress.
+ * in bars around the chat: the agent's tasks and other chats, related ones, the outputs and
+ * progress. How the agent runs (structured or a terminal) is in its settings, not here.
  */
 export function PrecisionChatTitle({
   thread,
   agent,
   heading,
   overview,
+  refInBar = false,
   onRename,
   onShowSummary,
   isZh,
@@ -106,16 +108,14 @@ export function PrecisionChatTitle({
     );
   }
 
-  const showStructuredBadge = Boolean(
-    agent &&
-      isStructuredBot(agent) &&
-      agent.structuredSessionId === thread.id,
-  );
-  // The button to the task says its number already
-  const linked = overview?.tasks.length === 1 && overview.tasks[0].ref === heading.taskRef;
-  const under = [linked ? null : heading.taskRef, heading.agentName, heading.place].filter(
-    (part): part is string => Boolean(part),
-  );
+  const linked = refInBar && !heading.isPrimary && overview?.tasks[0]?.ref === heading.taskRef;
+  const openTasks = heading.isPrimary ? (overview?.tasks.length ?? 0) : 0;
+  const under = [
+    linked ? null : heading.taskRef,
+    heading.agentName,
+    heading.place,
+    openTasks > 0 ? (isZh ? `${openTasks} 个任务` : `${openTasks} task${openTasks === 1 ? "" : "s"}`) : null,
+  ].filter((part): part is string => Boolean(part));
   const text = (
     <>
       {avatar}
@@ -123,21 +123,10 @@ export function PrecisionChatTitle({
         <span className="flex min-w-0 items-center gap-1.5">
           <span
             data-testid="precision-header-thread-title"
-            className="min-w-0 truncate text-[14.5px] font-semibold leading-5 text-foreground"
+            className="min-w-0 truncate text-row font-semibold leading-5 text-foreground"
           >
             {heading.title}
           </span>
-          {showStructuredBadge ? (
-            <Badge
-              variant="outline"
-              size="sm"
-              data-testid="precision-header-runtime-mode-badge"
-              className="shrink-0 gap-1 px-1.5 text-[10.5px] font-normal text-foreground-secondary"
-            >
-              <Sparkles size={10} aria-hidden="true" />
-              <span>{isZh ? "结构化" : "Structured"}</span>
-            </Badge>
-          ) : null}
           {overview ? (
             <ChevronDown
               size={14}
@@ -200,6 +189,7 @@ export function PrecisionChatTitle({
       >
         <ChatTitleMenu
           overview={overview}
+          isOwn={heading.isPrimary}
           isZh={isZh}
           onClose={() => setOpen(false)}
           onRename={

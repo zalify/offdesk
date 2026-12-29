@@ -1387,6 +1387,64 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
   }
 
   for (const scr of [
+    { name: "phone", width: 360, height: 780, touch: true },
+    { name: "foldable", width: 820, height: 900, touch: true },
+    { name: "desktop", width: 1360, height: 860, touch: false },
+  ]) test(`An agent's own chat has room for its name, however many tasks it has: ${scr.name}`, async ({ browser }) => {
+    const context = await browser.newContext({ viewport: { width: scr.width, height: scr.height }, hasTouch: scr.touch, isMobile: scr.touch, locale: "zh-CN", deviceScaleFactor: 2 });
+    const page = await context.newPage();
+    await setupApiMocks(page);
+    await hideFeedbackHint(page);
+    const now = Date.now();
+    const statuses = ["needs_you", "working", "review", "review", "waiting", "planned"];
+    const items = Array.from({ length: 22 }, (_, i) => ({
+      id: `i-${i}`, number: 200 + i, ref: `ODK-${200 + i}`, bot_id: "bot-1", status: statuses[i % statuses.length], kind: "general",
+      title: ["修复画布在手机上空白", "设置页卡片统一排版", "成员管理方案", "撤回已发送的消息", "任务列表按类型排序", "临时文件到期提醒"][(i + Math.floor(i / 6)) % 6],
+      body: "", done_means: "", waiting_on: "", close_note: "", canceled_by_owner: false,
+      created_at: now - 3_600_000, updated_at: now - i * 60_000, stale: false, waited_days: 0, space_id: null,
+    }));
+    await page.route(/\/api\/work-items(\/|\?|$)/, (route) => {
+      const one = items.find((item) => new URL(route.request().url()).pathname.endsWith(`/${item.id}`));
+      return route.fulfill({ json: one ? { ...one, events: [] } : items });
+    });
+    const bots = buildMockFixture().bots.map((bot) =>
+      bot.id === "bot-1" ? { ...bot, name: "ODK Dev", runtime_mode: "structured", structured_session_id: "term-2" } : bot,
+    );
+    for (const name of ["bots", "terminal-bots"]) {
+      await page.route(`**/api/${name}`, (route) => route.fulfill({ json: bots }));
+    }
+    await page.goto(`${baseUrl}/?token=layout-guard`, { waitUntil: "networkidle" });
+    await page.locator('[data-testid="message-row-term-2"] button').first().click();
+    const header = page.locator('[data-testid="precision-live-chat"] [data-testid="detail-bar"]');
+    await expect(header).toContainText("22 个任务");
+    const shot = async (step: string) => {
+      await page.waitForTimeout(400);
+      if (process.env.LAYOUT_SHOTS) await page.screenshot({ path: path.join(process.env.LAYOUT_SHOTS, `own-chat-${scr.name}-${step}.png`) });
+    };
+    await shot("bar");
+    if (process.env.LAYOUT_DIST) return context.close();
+
+    const name = header.getByTestId("precision-header-thread-title");
+    await expect(name).toHaveText("ODK Dev");
+    expect(await name.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+    await expect(header.getByRole("button", { name: /个任务$/ })).toHaveCount(1);
+    expect(await auditLayout(page, `${scr.name}/own-chat`)).toEqual([]);
+
+    // The name opens them
+    await header.getByTestId("precision-chat-title").click();
+    const tasks = page.getByTestId("precision-chat-title-menu").getByTestId("precision-chat-tasks");
+    await expect(tasks.getByRole("button")).toHaveCount(4);
+    await shot("menu");
+    expect(await auditLayout(page, `${scr.name}/own-chat-menu`)).toEqual([]);
+    await tasks.getByTestId("precision-chat-tasks-more").click();
+    await expect(tasks.getByRole("button")).toHaveCount(22);
+    await tasks.getByTestId("precision-chat-task-ODK-200").click();
+    await expect(page.getByTestId("precision-chat-title-menu")).toHaveCount(0);
+    await expect(page.locator("[data-task-detail]")).toContainText("修复画布在手机上空白");
+    await context.close();
+  });
+
+  for (const scr of [
     { name: "phone", width: 390, height: 844, touch: true },
     { name: "foldable", width: 914, height: 1000, touch: true },
     { name: "desktop", width: 1360, height: 860, touch: false },
@@ -4326,7 +4384,8 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
       // From the chat to its task
       await page.getByTestId("message-row-term-1").click({ position: { x: 90, y: 20 } });
       const toTask = page.getByTestId("precision-chat-task");
-      await expect(toTask).toHaveText("OFF-2");
+      await expect(toTask).toHaveAccessibleName("打开任务 OFF-2");
+      await expect(page.locator('[data-testid="precision-live-chat"] [data-testid="detail-bar"]').getByText("OFF-2")).toHaveCount(1);
       await audit("chat");
       await toTask.click();
       const task = page.locator("[data-task-detail]");

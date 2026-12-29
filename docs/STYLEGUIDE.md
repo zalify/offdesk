@@ -137,7 +137,7 @@ A page is built from the named parts in `odk-ui/layout.tsx` and `odk-ui/actions.
 - Pass icons bare (`<Plus />`): the part gives them their size.
 - **Back is one step at a time**, however it is asked for: the arrow in the bar, Android's back button, or the swipe in from the left edge that `EdgeBack` adds in the iPhone app. The parts above register themselves; anything else that covers the page calls `useMobileBackHandler`.
 - See them all, on each end, on the dev server at `/examples/page-layout.html` (`packages/app/examples/page-layout.tsx`).
-- The chat's bar is `PrecisionLiveChatHeader` on every end; the shell only passes its `place`. A new chat action goes in its ⋯ once. The task a chat is about stands in it as a button with its number (`lib/chatTasks.ts`), and the task's way back leads to the chat.
+- The chat's bar is `PrecisionLiveChatHeader` on every end; the shell only passes its `place`. A new chat action goes in its ⋯ once. The task a chat is about stands in it as a button with its number (`lib/chatTasks.ts`), on touch as an icon with the number under the name, and the task's way back leads to the chat. An Agent's own chat has no such button: its open tasks are counted in the line under its name and listed when the title is pressed. Nothing else stands beside the name, so the name has the room.
 - `odk-ui-architecture.test.ts` keeps header rows made by hand out of screens.
 
 ## Keeping It One Look

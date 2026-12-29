@@ -144,9 +144,6 @@
   "components/PrecisionChatSummary.web.tsx": {
     "font-size": 6
   },
-  "components/PrecisionChatTitle.web.tsx": {
-    "font-size": 2
-  },
   "components/PrecisionCloudConnectPanel.web.tsx": {
     "font-size": 10
   },

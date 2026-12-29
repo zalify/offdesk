@@ -26,7 +26,6 @@ import {
 } from "@/lib/chatArtifacts";
 import { chatTaskStatusWord, type ChatTask } from "@/lib/chatTasks";
 import { cn } from "@/lib/cn";
-import { formatInboxTime, splitTaskRef } from "@/lib/imInboxModel";
 import type { ChatArtifactRequest } from "@/lib/odkUiStore";
 import {
   CREATABLE_OPEN_ARTIFACT_TYPES,
@@ -46,11 +45,10 @@ import { deriveThreadRecap } from "@/lib/threadTitleAndRecap";
 import { useChatArtifacts } from "@/lib/useChatArtifacts";
 import {
   Button,
+  DetailBarAction,
   DetailBarButton,
   IconButton,
   Menu,
-  MenuGroup,
-  MenuGroupLabel,
   MenuItem,
   MenuPopup,
   MenuSeparator,
@@ -72,8 +70,6 @@ export interface ChatOverview {
   agent: PrecisionAgentMember | null;
   /** The agent's conversations, this one included. */
   chats: readonly BotSessionTabItem[];
-  /** The ones that are over, folded away in the message list too. */
-  doneIds?: ReadonlySet<string>;
   threads: readonly LocalAgentTaskRecord[];
   origin: ThreadOrigin | null;
   parent: LocalAgentTaskRecord | null;
@@ -97,6 +93,7 @@ export interface ChatOverview {
 }
 
 /** How many of a list show before 展开 / 查看全部. */
+const MENU_TASKS = 3;
 const MENU_CHATS = 4;
 const MENU_DERIVED = 3;
 const MENU_ARTIFACTS = 3;
@@ -352,123 +349,106 @@ function stepProgress(steps: readonly TerminalPlanStep[]): string | null {
 }
 
 /**
- * In the chat's bar, the way to the task it is about, by its number. An agent's own chat has a
- * menu instead: what the agent has open, and its other chats that aren't over.
+ * In the chat's bar, the way to the one task it is about, by its number. On touch, where the
+ * name needs the room, it is an icon and the number stands under the name.
  */
-export function ChatTasksMenu({
+export function ChatTaskButton({
   overview,
-  isOwn,
+  iconOnly,
   isZh,
 }: {
   overview: ChatOverview;
-  isOwn: boolean;
+  iconOnly: boolean;
   isZh: boolean;
 }) {
-  const { chats, threads, doneIds, thread, tasks, onOpenTask } = overview;
-  const others = useMemo(() => {
-    if (!isOwn) return [];
-    const byId = new Map(threads.map((t) => [t.id, t]));
-    return orderAgentChats(
-      chats.filter(
-        (chat) =>
-          !chat.isPrimary &&
-          chat.terminalId !== thread.id &&
-          byId.has(chat.terminalId) &&
-          !doneIds?.has(chat.terminalId),
-      ),
-      threads,
-    ).map((chat) => ({
-      ...chat,
-      title: splitTaskRef(chat.label).title,
-      at: byId.get(chat.terminalId)?.updatedAt ?? 0,
-    }));
-  }, [chats, doneIds, isOwn, thread.id, threads]);
-  if (tasks.length === 0 && others.length === 0) return null;
-
-  const only = tasks.length === 1 && others.length === 0 ? tasks[0] : null;
-  if (only) {
+  const task = overview.tasks[0];
+  if (!task) return null;
+  if (iconOnly) {
     return (
-      <DetailBarButton
+      <DetailBarAction
         data-testid="precision-chat-task"
-        aria-label={isZh ? `打开任务 ${only.ref}` : `Open task ${only.ref}`}
-        title={only.title ?? undefined}
-        onClick={() => onOpenTask(only)}
+        label={isZh ? `打开任务 ${task.ref}` : `Open task ${task.ref}`}
+        onClick={() => overview.onOpenTask(task)}
       >
-        <CheckSquare aria-hidden="true" />
-        {only.ref}
-      </DetailBarButton>
+        <CheckSquare />
+      </DetailBarAction>
     );
   }
-  const counted = tasks.length || others.length;
-  const label = isZh
-    ? `${counted} 个${tasks.length > 0 ? "任务" : "对话"}`
-    : `${counted} ${tasks.length > 0 ? "task" : "chat"}${counted === 1 ? "" : "s"}`;
   return (
-    <Menu>
-      <MenuTrigger render={<DetailBarButton data-testid="precision-chat-tasks" />}>
-        {label}
-        <ChevronDown aria-hidden="true" />
-      </MenuTrigger>
-      <MenuPopup align="end" className="max-h-[min(420px,60dvh)] w-[300px] max-w-[calc(100vw-1rem)]">
-        {tasks.length > 0 ? (
-          <MenuGroup>
-            {others.length > 0 ? <MenuGroupLabel>{isZh ? "任务" : "Tasks"}</MenuGroupLabel> : null}
-            {tasks.map((task) => (
-              <MenuItem
-                key={task.ref}
-                data-testid={`precision-chat-task-${task.ref}`}
-                onClick={() => onOpenTask(task)}
-              >
-                <CheckSquare aria-hidden="true" />
-                <span className="min-w-0 flex-1 truncate font-medium">{task.title ?? task.ref}</span>
-                <span className="shrink-0 text-xs text-muted-foreground">
-                  {task.status ? chatTaskStatusWord(task.status, isZh) : task.title ? task.ref : null}
-                </span>
-              </MenuItem>
-            ))}
-          </MenuGroup>
-        ) : null}
-        {tasks.length > 0 && others.length > 0 ? <MenuSeparator /> : null}
-        {others.length > 0 ? (
-          <MenuGroup>
-            {tasks.length > 0 ? <MenuGroupLabel>{isZh ? "对话" : "Chats"}</MenuGroupLabel> : null}
-            {others.map((chat) => (
-              <MenuItem
-                key={chat.terminalId}
-                data-testid={`precision-chat-other-${chat.terminalId}`}
-                onClick={() => overview.onOpenChat(chat.terminalId)}
-              >
-                <MessageSquare aria-hidden="true" />
-                <span className="min-w-0 flex-1 truncate font-medium">{chat.title}</span>
-                <span className="shrink-0 text-xs text-muted-foreground">
-                  {chat.tone === "run"
-                    ? isZh
-                      ? "进行中"
-                      : "Working"
-                    : chat.tone === "wa"
-                      ? isZh
-                        ? "等你"
-                        : "Needs you"
-                      : formatInboxTime(chat.at, Date.now(), isZh)}
-                </span>
-              </MenuItem>
-            ))}
-          </MenuGroup>
-        ) : null}
-      </MenuPopup>
-    </Menu>
+    <DetailBarButton
+      data-testid="precision-chat-task"
+      aria-label={isZh ? `打开任务 ${task.ref}` : `Open task ${task.ref}`}
+      title={task.title ?? undefined}
+      onClick={() => overview.onOpenTask(task)}
+    >
+      <CheckSquare aria-hidden="true" />
+      {task.ref}
+    </DetailBarButton>
   );
 }
 
-/** What opens from the chat's title: the agent's other chats, related ones and the outputs. */
+/** What an agent has open, on its own chat: the line under its name counts them. */
+function TaskRows({
+  overview,
+  isZh,
+  onClose,
+}: {
+  overview: ChatOverview;
+  isZh: boolean;
+  onClose: () => void;
+}) {
+  const [all, setAll] = useState(false);
+  const { tasks } = overview;
+  if (tasks.length === 0) return null;
+  // One more row than the limit is shown instead of a row that says there is one more
+  const shown = all || tasks.length <= MENU_TASKS + 1 ? tasks : tasks.slice(0, MENU_TASKS);
+  return (
+    <div data-testid="precision-chat-tasks" className="flex flex-col">
+      <SectionLabel>{isZh ? "任务" : "Tasks"}</SectionLabel>
+      {shown.map((task) => (
+        <NavRow
+          key={task.ref}
+          data-testid={`precision-chat-task-${task.ref}`}
+          title={task.title ?? task.ref}
+          onClick={() => {
+            onClose();
+            overview.onOpenTask(task);
+          }}
+          className={ROW}
+          leading={<CheckSquare strokeWidth={1.8} className={ICON} />}
+          trailing={
+            <span className="shrink-0 text-xs text-foreground-muted">
+              {task.status ? chatTaskStatusWord(task.status, isZh) : task.title ? task.ref : null}
+            </span>
+          }
+        >
+          <span className="min-w-0 truncate">{task.title ?? task.ref}</span>
+        </NavRow>
+      ))}
+      {shown.length < tasks.length ? (
+        <MoreRow
+          data-testid="precision-chat-tasks-more"
+          count={tasks.length - shown.length}
+          isZh={isZh}
+          onClick={() => setAll(true)}
+        />
+      ) : null}
+    </div>
+  );
+}
+
+/** What opens from the chat's title: the agent's tasks and other chats, related ones, the outputs. */
 export function ChatTitleMenu({
   overview,
+  isOwn,
   isZh,
   onClose,
   onRename,
   onShowSummary,
 }: {
   overview: ChatOverview;
+  /** It is the agent's own chat: its tasks are listed. One about a task has `ChatTaskButton`. */
+  isOwn: boolean;
   isZh: boolean;
   onClose: () => void;
   onRename?: () => void;
@@ -494,6 +474,7 @@ export function ChatTitleMenu({
           <OriginRow overview={overview} isZh={isZh} onOpen={open} />
         </div>
       ) : null}
+      {isOwn ? <TaskRows overview={overview} isZh={isZh} onClose={onClose} /> : null}
       {overview.agent ? (
         <div className="flex flex-col">
           <SectionLabel>
