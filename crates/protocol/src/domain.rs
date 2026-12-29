@@ -71,14 +71,130 @@ pub fn registrable_domain(host: &str) -> String {
     labels[n - keep..].join(".")
 }
 
+/// The lower-cased scheme of a URL (`https://example.com` -> `Some("https")`).
+pub fn scheme_of_url(url: &str) -> Option<String> {
+    let scheme = url.trim().split_once("://")?.0.trim().to_ascii_lowercase();
+    (!scheme.is_empty()).then_some(scheme)
+}
+
+/// The lower-cased `host[:port]` authority (without userinfo or trailing dot).
+pub fn host_port_of_url(url: &str) -> Option<String> {
+    let rest = url.trim().split_once("://")?.1;
+    let authority = rest.split(['/', '?', '#']).next()?;
+    let authority = authority.rsplit('@').next()?;
+    let authority = authority.trim().to_ascii_lowercase();
+    (!authority.is_empty()).then_some(authority)
+}
+
 /// The registrable domain of a URL's host, `None` when it has no host.
 pub fn registrable_domain_of_url(url: &str) -> Option<String> {
     host_of_url(url).map(|host| registrable_domain(&host))
 }
 
+/// How well a saved 1Password URL matches a browser page URL:
+/// - `0`: no match, non-HTTP(S) scheme, or insecure downgrade (`https://` item on `http://` page).
+/// - `1`: same registrable domain (`eTLD+1`) on `https://`.
+/// - `2`: exact hostname match (for `http://` saved on `https://` page, or different port).
+/// - `3`: exact `host[:port]` match (same scheme or `http://` saved upgraded to `https://` page).
+pub fn url_match_rank(saved_url: &str, page_url: &str) -> u8 {
+    let Some(page_scheme) = scheme_of_url(page_url) else {
+        return 0;
+    };
+    let Some(saved_scheme) = scheme_of_url(saved_url) else {
+        return 0;
+    };
+    if !matches!(page_scheme.as_str(), "http" | "https")
+        || !matches!(saved_scheme.as_str(), "http" | "https")
+    {
+        return 0;
+    }
+    let (Some(page_host), Some(saved_host)) = (host_of_url(page_url), host_of_url(saved_url))
+    else {
+        return 0;
+    };
+    let (Some(page_hp), Some(saved_hp)) =
+        (host_port_of_url(page_url), host_port_of_url(saved_url))
+    else {
+        return 0;
+    };
+
+    // Never downgrade an HTTPS credential onto a plaintext HTTP page.
+    if page_scheme == "http" {
+        if saved_scheme != "http" {
+            return 0;
+        }
+        return if page_hp == saved_hp {
+            3
+        } else if page_host == saved_host {
+            2
+        } else {
+            0
+        };
+    }
+
+    // Page is HTTPS.
+    if saved_scheme == "http" {
+        // Allow upgrading an http:// saved entry ONLY on the exact same hostname.
+        return if page_host == saved_host { 2 } else { 0 };
+    }
+
+    if page_hp == saved_hp {
+        3
+    } else if page_host == saved_host {
+        2
+    } else if registrable_domain(&page_host) == registrable_domain(&saved_host) {
+        1
+    } else {
+        0
+    }
+}
+
+/// Whether `saved_url` is allowed to fill a page/frame at `page_url`.
+pub fn origin_matches_saved_url(saved_url: &str, page_url: &str) -> bool {
+    url_match_rank(saved_url, page_url) > 0
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn url_match_ranking_and_scheme_safety() {
+        assert_eq!(
+            url_match_rank("https://login.example.com/sign-in", "https://login.example.com/a"),
+            3
+        );
+        assert_eq!(
+            url_match_rank("https://login.example.com:8443/", "https://login.example.com/"),
+            2
+        );
+        assert_eq!(
+            url_match_rank("https://app.example.com/", "https://login.example.com/"),
+            1
+        );
+        // Never fill HTTPS creds on an HTTP page.
+        assert_eq!(
+            url_match_rank("https://login.example.com/", "http://login.example.com/"),
+            0
+        );
+        // HTTP saved entry matches exact HTTP host or upgraded HTTPS same host only.
+        assert_eq!(
+            url_match_rank("http://192.168.1.2:8080/", "http://192.168.1.2:8080/login"),
+            3
+        );
+        assert_eq!(
+            url_match_rank("http://example.com/", "https://example.com/login"),
+            2
+        );
+        assert_eq!(
+            url_match_rank("http://example.com/", "https://sub.example.com/login"),
+            0
+        );
+        assert_eq!(
+            url_match_rank("https://aliyun.com/", "https://aliyun.com.evil.example/"),
+            0
+        );
+    }
 
     #[test]
     fn registrable_domains() {

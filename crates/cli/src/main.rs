@@ -2651,17 +2651,23 @@ enum BrowserAction {
         #[arg(long)]
         json: bool,
     },
-    /// Log in with a 1Password item: fills username and password into the
-    /// page's form (iframes too); the secret is never printed
+    /// Log in with a 1Password item: fills username and password (or live 2FA
+    /// TOTP code) into the page's form (iframes too); the secret is never printed
     Login {
         /// Browser id or unique prefix
         browser: String,
         /// 1Password item id or exact title (see `logins`)
         #[arg(long)]
         item: String,
+        /// Optional 1Password vault id or name
+        #[arg(long)]
+        vault: Option<String>,
         /// Press Enter after filling
         #[arg(long)]
         submit: bool,
+        /// Fill the item's live TOTP 2FA code into the page's OTP input
+        #[arg(long)]
+        totp: bool,
     },
     /// Type text into an element from the latest snapshot
     Fill {
@@ -3320,8 +3326,13 @@ async fn run(cli: Cli) -> Result<(), CliError> {
             BrowserAction::Login {
                 browser,
                 item,
+                vault,
                 submit,
-            } => commands::browser::login(&hub_client, &browser, &item, submit).await,
+                totp,
+            } => {
+                commands::browser::login(&hub_client, &browser, &item, vault.as_deref(), submit, totp)
+                    .await
+            }
             BrowserAction::Fill {
                 browser,
                 element,

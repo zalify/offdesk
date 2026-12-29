@@ -460,15 +460,56 @@ async fn resolve_browser_info(
     Ok((machine.id.clone(), info.clone()))
 }
 
+fn is_unknown_variant_err(err: &CliError) -> bool {
+    let msg = err.to_string();
+    msg.contains("unknown variant")
+        && (msg.contains("one_password_logins") || msg.contains("one_password_login"))
+}
+
 /// The page's URL and the 1Password logins saved for its domain (no secrets).
+/// Uses the Hub->Node 1Password executor first (so Bots never need local tokens),
+/// falling back to CLI-local `op` only when talking to an older Hub/Node.
 pub async fn find_logins(
     client: &HubClient,
     browser: &str,
 ) -> Result<(String, Vec<onepassword::LoginItem>), CliError> {
-    let (_, info) = resolve_browser_info(client, browser).await?;
-    let domain = page_domain(&info.url)?;
-    let items = onepassword::matching(onepassword::list_login_items().await?, &domain);
-    Ok((info.url, items))
+    let (machine_id, info) = resolve_browser_info(client, browser).await?;
+    match call(
+        client,
+        &machine_id,
+        AgentBrowserCommand::OnePasswordLogins {
+            browser_id: info.id.clone(),
+            token: None,
+            allowed_vaults: Vec::new(),
+        },
+    )
+    .await
+    {
+        Ok(value) => {
+            let url = value["url"]
+                .as_str()
+                .unwrap_or(&info.url)
+                .to_string();
+            let items: Vec<onepassword::LoginItem> =
+                serde_json::from_value(value["items"].clone()).unwrap_or_default();
+            if let Some(skipped) = value["skipped"].as_array() {
+                for s in skipped {
+                    if let (Some(title), Some(reason)) =
+                        (s["title"].as_str(), s["reason"].as_str())
+                    {
+                        eprintln!("skipped 1Password login \"{title}\": {reason}");
+                    }
+                }
+            }
+            Ok((url, items))
+        }
+        Err(err) if is_unknown_variant_err(&err) => {
+            let domain = page_domain(&info.url)?;
+            let items = onepassword::matching(onepassword::list_login_items().await?, &domain);
+            Ok((info.url, items))
+        }
+        Err(err) => Err(err),
+    }
 }
 
 /// What the node reports about a login: field names and frame hosts only.
@@ -476,47 +517,75 @@ pub struct LoginOutcome {
     pub reply: Value,
 }
 
-/// Log in with a 1Password item: fetch its credentials, check the page is on
-/// one of the item's domains, and let the node fill the form (it re-checks
-/// every frame it fills).
+/// Log in with a 1Password item: fetches credentials on the Node (using Hub-managed
+/// Service Account token or local `op` desktop integration), verifies origin/domain,
+/// and fills username/password (or live TOTP on 2FA steps) via CDP.
 pub async fn login_with_item(
     client: &HubClient,
     browser: &str,
     item: &str,
+    vault: Option<&str>,
     submit: bool,
+    fill_totp: bool,
 ) -> Result<LoginOutcome, CliError> {
     let (machine_id, info) = resolve_browser_info(client, browser).await?;
-    let domain = page_domain(&info.url)?;
-    let credentials = onepassword::get_credentials(item).await?;
-    if credentials.domains.is_empty() {
-        return Err(CliError::Usage(
-            "that 1Password item has no website; add its URL in 1Password first".to_string(),
-        ));
-    }
-    if !credentials.domains.contains(&domain) {
-        return Err(CliError::Usage(format!(
-            "that 1Password item is for {}, but the browser is on {domain}; not filling it",
-            credentials.domains.join(", ")
-        )));
-    }
-    if credentials.username.is_none() && credentials.password.is_none() {
-        return Err(CliError::Usage(
-            "that 1Password item has no username or password".to_string(),
-        ));
-    }
-    let reply = call(
+    match call(
         client,
         &machine_id,
-        AgentBrowserCommand::Login {
-            browser_id: info.id,
-            username: credentials.username,
-            password: credentials.password,
-            allowed_domains: credentials.domains,
+        AgentBrowserCommand::OnePasswordLogin {
+            browser_id: info.id.clone(),
+            item: item.to_string(),
+            vault: vault.map(str::to_string),
             submit,
+            fill_totp,
+            token: None,
+            allowed_vaults: Vec::new(),
         },
     )
-    .await?;
-    Ok(LoginOutcome { reply })
+    .await
+    {
+        Ok(reply) => Ok(LoginOutcome { reply }),
+        Err(err) if is_unknown_variant_err(&err) => {
+            let domain = page_domain(&info.url)?;
+            let credentials = onepassword::get_credentials(item, vault).await?;
+            if credentials.domains.is_empty() {
+                return Err(CliError::Usage(
+                    "that 1Password item has no website; add its URL in 1Password first"
+                        .to_string(),
+                ));
+            }
+            if !credentials.domains.contains(&domain) {
+                return Err(CliError::Usage(format!(
+                    "that 1Password item is for {}, but the browser is on {domain}; not filling it",
+                    credentials.domains.join(", ")
+                )));
+            }
+            if credentials.username.is_none()
+                && credentials.password.is_none()
+                && credentials.totp.is_none()
+            {
+                return Err(CliError::Usage(
+                    "that 1Password item has no username, password, or totp".to_string(),
+                ));
+            }
+            let reply = call(
+                client,
+                &machine_id,
+                AgentBrowserCommand::Login {
+                    browser_id: info.id,
+                    username: credentials.username,
+                    password: credentials.password,
+                    totp: credentials.totp,
+                    allowed_domains: credentials.domains,
+                    submit,
+                    fill_totp,
+                },
+            )
+            .await?;
+            Ok(LoginOutcome { reply })
+        }
+        Err(err) => Err(err),
+    }
 }
 
 pub async fn fill_element(
@@ -894,9 +963,11 @@ pub async fn login(
     client: &HubClient,
     browser: &str,
     item: &str,
+    vault: Option<&str>,
     submit: bool,
+    fill_totp: bool,
 ) -> Result<(), CliError> {
-    let outcome = login_with_item(client, browser, item, submit).await?;
+    let outcome = login_with_item(client, browser, item, vault, submit, fill_totp).await?;
     super::out_line(&outcome.reply.to_string());
     print_dialog_note(browser, acted((), &outcome.reply).dialog.as_ref());
     Ok(())

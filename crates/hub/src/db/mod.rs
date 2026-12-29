@@ -45,6 +45,7 @@ pub mod machines;
 pub mod maintenance;
 pub mod messages;
 pub mod onboarding;
+pub mod onepassword;
 pub mod open_artifacts;
 pub mod orchestrations;
 pub mod prompt_queue;
@@ -213,6 +214,17 @@ pub fn init_db(conn: &Connection) -> rusqlite::Result<()> {
 
         CREATE INDEX IF NOT EXISTS idx_vault_secrets_user_proj
             ON vault_secrets(user_id, project_group, name);
+
+        CREATE TABLE IF NOT EXISTS user_onepassword_config (
+            user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+            token_enc TEXT NOT NULL,
+            masked_preview TEXT NOT NULL,
+            allowed_vaults_json TEXT NOT NULL DEFAULT '[]',
+            allowed_machine_ids_json TEXT NOT NULL DEFAULT '[]',
+            cached_vaults_json TEXT NOT NULL DEFAULT '[]',
+            created_at INTEGER NOT NULL,
+            updated_at INTEGER NOT NULL
+        );
 
         CREATE INDEX IF NOT EXISTS idx_agent_messages_user_created
             ON agent_messages(user_id, created_at DESC);

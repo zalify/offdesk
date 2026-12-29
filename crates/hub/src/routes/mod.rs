@@ -23,6 +23,7 @@ mod mcp_servers;
 mod messages;
 mod mode;
 pub(crate) mod onboarding;
+mod onepassword;
 pub(crate) mod open_artifacts;
 mod orchestrations;
 mod prompt_queue;
@@ -100,6 +101,7 @@ pub fn router() -> Router<AppState> {
         .merge(space_members::router())
         .merge(spaces::router())
         .merge(todos::router())
+        .merge(onepassword::router())
         .merge(vault::router())
         .merge(version::router())
 }

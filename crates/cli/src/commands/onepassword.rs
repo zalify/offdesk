@@ -22,13 +22,16 @@ turn on \"Integrate with 1Password CLI\" in the 1Password desktop app (Settings 
 or set OP_SERVICE_ACCOUNT_TOKEN, then try again.";
 
 /// A saved login as listed: no secrets.
-#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct LoginItem {
     pub id: String,
     pub title: String,
     pub username: String,
     pub vault: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub vault_id: String,
     /// Registrable domains of the item's websites.
+    #[serde(default)]
     pub domains: Vec<String>,
 }
 
@@ -36,6 +39,7 @@ pub struct LoginItem {
 pub struct Credentials {
     pub username: Option<Secret>,
     pub password: Option<Secret>,
+    pub totp: Option<Secret>,
     /// Registrable domains of the item's websites.
     pub domains: Vec<String>,
 }
@@ -73,6 +77,7 @@ pub fn parse_item_list(json: &str) -> Result<Vec<LoginItem>, CliError> {
                     .unwrap_or("")
                     .to_string(),
                 vault: item["vault"]["name"].as_str().unwrap_or("").to_string(),
+                vault_id: item["vault"]["id"].as_str().unwrap_or("").to_string(),
                 domains: domains_of(item),
             })
         })
@@ -109,9 +114,21 @@ pub fn parse_item_get(json: &str) -> Result<Credentials, CliError> {
             .filter(|v| !v.is_empty())
             .map(Secret::new)
     };
+    let totp = fields
+        .iter()
+        .find(|f| {
+            f["type"]
+                .as_str()
+                .is_some_and(|t| t.eq_ignore_ascii_case("OTP"))
+        })
+        .and_then(|f| f["totp"].as_str())
+        .map(str::trim)
+        .filter(|code| !code.is_empty() && code.chars().all(|c| c.is_ascii_alphanumeric()))
+        .map(Secret::new);
     Ok(Credentials {
         username: find("USERNAME", "username"),
         password: find("PASSWORD", "password"),
+        totp,
         domains: domains_of(&item),
     })
 }
@@ -167,14 +184,30 @@ pub async fn list_login_items() -> Result<Vec<LoginItem>, CliError> {
         .and_then(|text| parse_item_list(&text))
 }
 
-/// The credentials of one item, by id or exact title.
-pub async fn get_credentials(item: &str) -> Result<Credentials, CliError> {
+/// The credentials of one item, by id or exact title (with optional vault for Service Accounts).
+pub async fn get_credentials(item: &str, vault: Option<&str>) -> Result<Credentials, CliError> {
     if item.is_empty() || item.starts_with('-') {
         return Err(CliError::Usage(
             "--item must be an item id or exact title".to_string(),
         ));
     }
-    let out = run_op(&["item", "get", item, "--format", "json", "--reveal"]).await?;
+    let resolved_vault = match vault.map(str::trim).filter(|v| !v.is_empty()) {
+        Some(v) => Some(v.to_string()),
+        None if std::env::var_os("OP_SERVICE_ACCOUNT_TOKEN").is_some() => {
+            // 1Password Service Accounts require `--vault` on `op item get`.
+            let list = list_login_items().await?;
+            list.into_iter()
+                .find(|i| i.id == item || i.title == item)
+                .map(|i| i.vault_id)
+                .filter(|v| !v.is_empty())
+        }
+        None => None,
+    };
+    let out = if let Some(ref v) = resolved_vault {
+        run_op(&["item", "get", item, "--vault", v, "--format", "json", "--reveal"]).await?
+    } else {
+        run_op(&["item", "get", item, "--format", "json", "--reveal"]).await?
+    };
     match String::from_utf8(out) {
         Ok(text) => {
             let parsed = parse_item_get(&text);

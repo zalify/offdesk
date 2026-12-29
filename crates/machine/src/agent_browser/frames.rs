@@ -176,6 +176,78 @@ const LOGIN_FIELDS_JS: &str = r#"(function () {
   return { username: user, password: pw, origin };
 })()"#;
 
+const OTP_FIELDS_JS: &str = r#"(function () {
+  const origin = window.origin;
+  if (innerWidth < 2 || innerHeight < 2) return { origin };
+  const vis = el => {
+    const r = el.getBoundingClientRect();
+    if (r.width < 1 || r.height < 1 || el.disabled || el.readOnly) return false;
+    const cs = getComputedStyle(el);
+    return cs.visibility !== 'hidden' && cs.display !== 'none';
+  };
+  const inputs = [];
+  const collect = root => {
+    for (const el of root.querySelectorAll('*')) {
+      if (el.shadowRoot) collect(el.shadowRoot);
+      if (el.tagName === 'INPUT') inputs.push(el);
+    }
+  };
+  collect(document);
+  const labelText = el => {
+    const parts = [];
+    if (el.id) {
+      const lbl = document.querySelector('label[for="' + CSS.escape(el.id) + '"]');
+      if (lbl) parts.push(lbl.innerText || '');
+    }
+    const parentLabel = el.closest && el.closest('label');
+    if (parentLabel) parts.push(parentLabel.innerText || '');
+    return parts.join(' ');
+  };
+  const hint = el => [
+    el.autocomplete,
+    el.name,
+    el.id,
+    el.placeholder,
+    el.getAttribute('aria-label'),
+    labelText(el),
+  ].join(' ');
+  const textish = el => /^(text|tel|number)$/i.test(el.type || 'text') && vis(el);
+  const excluded = el => /search|amount|price|qty|quantity|money|currency|zip|postal|card|cvv|phone|mobile|email|user|pass/i.test(
+    [el.name, el.id, el.placeholder, el.getAttribute('aria-label')].join(' ')
+  );
+  const strongOtp = el => {
+    if (!textish(el) || excluded(el)) return false;
+    if ((el.autocomplete || '').toLowerCase() === 'one-time-code') return true;
+    return /\b(otp|totp|2fa|mfa|two[-_ ]?factor|one[-_ ]?time|authenticator|passcode|verification[-_ ]?code|security[-_ ]?code|auth[-_ ]?code)\b|验证码|动态码|动态口令|安全码/i.test(hint(el));
+  };
+
+  // Detect segmented 6-box OTP inputs (6 contiguous maxLength===1 visible inputs in the same container/form).
+  const oneChar = inputs.filter(el => textish(el) && el.maxLength === 1 && !excluded(el));
+  if (oneChar.length === 6) {
+    const p0 = oneChar[0].form || oneChar[0].parentElement;
+    const sameGroup = oneChar.every(el => (el.form || el.parentElement) === p0);
+    const hasOtpSignal = oneChar.some(strongOtp)
+      || /\b(otp|totp|2fa|mfa|code|verify|authenticator)\b|验证码|动态码/i.test((p0 && p0.innerText) || '');
+    if (sameGroup && hasOtpSignal) {
+      return {
+        origin,
+        segmented: true,
+        otp0: oneChar[0], otp1: oneChar[1], otp2: oneChar[2],
+        otp3: oneChar[3], otp4: oneChar[4], otp5: oneChar[5],
+      };
+    }
+  }
+
+  const single = inputs.filter(el => strongOtp(el) && el.maxLength !== 1);
+  if (single.length === 1) {
+    return { origin, otp: single[0] };
+  }
+  if (single.length > 1) {
+    return { origin, ambiguous: true };
+  }
+  return { origin };
+})()"#;
+
 fn flatten_tree(
     tree: &Value,
     parent: Option<&str>,
@@ -841,23 +913,44 @@ impl Tab {
         &self,
         username: Option<&str>,
         password: Option<&str>,
+        totp: Option<&str>,
         allowed_domains: &[String],
+        allowed_urls: Option<&[String]>,
         submit: bool,
+        fill_totp: bool,
     ) -> Result<Value, String> {
-        if username.is_none() && password.is_none() {
-            return Err("login needs a username or a password".to_string());
+        if username.is_none() && password.is_none() && totp.is_none() {
+            return Err("login needs a username, password, or totp code".to_string());
         }
         let allowed: HashSet<String> = allowed_domains
             .iter()
             .map(|d| domain::registrable_domain(d))
             .collect();
-        if allowed.is_empty() {
+        if allowed.is_empty() && allowed_urls.is_none_or(|u| u.is_empty()) {
             return Err("login needs at least one allowed domain".to_string());
         }
+        let origin_allowed = |origin: &str| -> bool {
+            if let Some(urls) = allowed_urls.filter(|u| !u.is_empty()) {
+                return urls.iter().any(|saved| domain::origin_matches_saved_url(saved, origin));
+            }
+            frame_host(origin)
+                .map(|h| domain::registrable_domain(&h))
+                .is_some_and(|d| allowed.contains(&d))
+        };
         let frames = self.enumerate_frames().await?;
 
+        // If explicitly filling TOTP, go straight to strict OTP field detection.
+        if fill_totp {
+            let code = totp.ok_or_else(|| {
+                "this 1Password item does not have a live TOTP/2FA code".to_string()
+            })?;
+            return self
+                .fill_totp_in_frames(&frames, code, &origin_allowed, &allowed, submit)
+                .await;
+        }
+
         // Every frame's form. Prefer a form (with a password field first) in
-        // a frame whose domain is allowed; else refuse, naming the domain of
+        // a frame whose origin is allowed; else refuse, naming the domain of
         // the first form that was found.
         struct Candidate {
             frame: FrameMeta,
@@ -887,33 +980,38 @@ impl Tab {
             });
         }
         if candidates.is_empty() {
+            // If no username/password fields exist and the item has a TOTP code,
+            // check for an unambiguous 2FA/OTP step on an allowed frame.
+            if let Some(code) = totp {
+                if let Ok(otp_reply) = self
+                    .fill_totp_in_frames(&frames, code, &origin_allowed, &allowed, submit)
+                    .await
+                {
+                    return Ok(otp_reply);
+                }
+            }
             return Err(format!(
                 "no visible login form found (looked in {} frame{})",
                 frames.len(),
                 if frames.len() == 1 { "" } else { "s" }
             ));
         }
-        let host_allowed = |origin: &str| {
-            frame_host(origin)
-                .map(|h| domain::registrable_domain(&h))
-                .is_some_and(|d| allowed.contains(&d))
-        };
         let chosen = candidates
             .iter()
-            .position(|c| c.pass.is_some() && host_allowed(&c.origin))
+            .position(|c| c.pass.is_some() && origin_allowed(&c.origin))
             .or_else(|| {
                 // A username-only (two-step) form, but never when a password
                 // form exists elsewhere on an allowed domain.
                 candidates
                     .iter()
-                    .position(|c| c.pass.is_none() && host_allowed(&c.origin))
+                    .position(|c| c.pass.is_none() && origin_allowed(&c.origin))
             });
         let Some(chosen) = chosen else {
             let first = &candidates[0];
             let mut list: Vec<&String> = allowed.iter().collect();
             list.sort();
             return Err(format!(
-                "refusing to fill a login: the form is in a frame on {}, which is not one of this login's domains ({})",
+                "refusing to fill a login: the form is in a frame on {}, which is not allowed for this login ({})",
                 frame_host(&first.origin).as_deref().unwrap_or("an opaque origin"),
                 list.iter().map(|d| d.as_str()).collect::<Vec<_>>().join(", ")
             ));
@@ -925,6 +1023,10 @@ impl Tab {
             origin,
         } = candidates.swap_remove(chosen);
         let host = frame_host(&origin);
+
+        // Revalidate frame origin immediately before typing secrets (guards against navigation races).
+        self.assert_frame_origin_allowed(&frame, &origin_allowed)
+            .await?;
 
         let mut filled = Vec::new();
         let mut last: Option<LoginField> = None;
@@ -938,6 +1040,8 @@ impl Tab {
             last = Some(field);
         }
         if let (Some(text), Some(object_id)) = (password, pass_field) {
+            self.assert_frame_origin_allowed(&frame, &origin_allowed)
+                .await?;
             let field = LoginField {
                 frame: frame.clone(),
                 object_id,
@@ -969,6 +1073,185 @@ impl Tab {
             "filled": filled,
             "frames": [host.unwrap_or_default()],
             "submitted": submitted,
+            "has_totp": totp.is_some(),
+        }))
+    }
+
+    async fn assert_frame_origin_allowed<F>(
+        &self,
+        frame: &FrameMeta,
+        origin_allowed: &F,
+    ) -> Result<(), String>
+    where
+        F: Fn(&str) -> bool,
+    {
+        let current = self
+            .eval_props(frame, "({ origin: window.origin })")
+            .await
+            .ok()
+            .flatten()
+            .and_then(|props| {
+                props
+                    .get("origin")
+                    .and_then(|(_, v)| v.as_str().map(str::to_string))
+            })
+            .unwrap_or_default();
+        if !origin_allowed(&current) {
+            return Err(format!(
+                "refusing to fill secret: frame navigated to disallowed origin {}",
+                frame_host(&current).as_deref().unwrap_or("unknown")
+            ));
+        }
+        Ok(())
+    }
+
+    async fn fill_totp_in_frames<F>(
+        &self,
+        frames: &[FrameMeta],
+        totp: &str,
+        origin_allowed: &F,
+        allowed: &HashSet<String>,
+        submit: bool,
+    ) -> Result<Value, String>
+    where
+        F: Fn(&str) -> bool,
+    {
+        enum OtpTarget {
+            Single(String),
+            Segmented(Vec<String>),
+        }
+        struct OtpCandidate {
+            frame: FrameMeta,
+            origin: String,
+            target: OtpTarget,
+        }
+        let mut candidates: Vec<OtpCandidate> = Vec::new();
+        let mut saw_ambiguous = false;
+        for frame in frames {
+            let Ok(Some(props)) = self.eval_props(frame, OTP_FIELDS_JS).await else {
+                continue;
+            };
+            let origin = props
+                .get("origin")
+                .and_then(|(_, v)| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            if props
+                .get("ambiguous")
+                .and_then(|(_, v)| v.as_bool())
+                .unwrap_or(false)
+            {
+                saw_ambiguous = true;
+                continue;
+            }
+            if props
+                .get("segmented")
+                .and_then(|(_, v)| v.as_bool())
+                .unwrap_or(false)
+            {
+                let mut boxes = Vec::with_capacity(6);
+                for idx in 0..6 {
+                    if let Some((Some(oid), _)) = props.get(&format!("otp{idx}")) {
+                        boxes.push(oid.clone());
+                    }
+                }
+                if boxes.len() == 6 {
+                    candidates.push(OtpCandidate {
+                        frame: frame.clone(),
+                        origin,
+                        target: OtpTarget::Segmented(boxes),
+                    });
+                }
+            } else if let Some((Some(oid), _)) = props.get("otp") {
+                candidates.push(OtpCandidate {
+                    frame: frame.clone(),
+                    origin,
+                    target: OtpTarget::Single(oid.clone()),
+                });
+            }
+        }
+        if candidates.is_empty() {
+            if saw_ambiguous {
+                return Err(
+                    "refusing to fill TOTP: multiple ambiguous verification inputs found on the page"
+                        .to_string(),
+                );
+            }
+            return Err("no unambiguous 2FA/OTP input field found on the page".to_string());
+        }
+        let allowed_candidates: Vec<OtpCandidate> = candidates
+            .into_iter()
+            .filter(|c| origin_allowed(&c.origin))
+            .collect();
+        if allowed_candidates.is_empty() {
+            let mut list: Vec<&String> = allowed.iter().collect();
+            list.sort();
+            return Err(format!(
+                "refusing to fill TOTP: OTP form is not on an allowed origin ({})",
+                list.iter().map(|d| d.as_str()).collect::<Vec<_>>().join(", ")
+            ));
+        }
+        if allowed_candidates.len() > 1 {
+            return Err(
+                "refusing to fill TOTP: multiple OTP forms found across frames".to_string(),
+            );
+        }
+        let chosen = &allowed_candidates[0];
+        let host = frame_host(&chosen.origin);
+        self.assert_frame_origin_allowed(&chosen.frame, origin_allowed)
+            .await?;
+
+        let last_field = match &chosen.target {
+            OtpTarget::Single(oid) => {
+                let field = LoginField {
+                    frame: chosen.frame.clone(),
+                    object_id: oid.clone(),
+                };
+                self.fill_login_field(&field, totp, "totp").await?;
+                field
+            }
+            OtpTarget::Segmented(boxes) => {
+                let chars: Vec<char> = totp.chars().collect();
+                if chars.len() != boxes.len() {
+                    return Err(format!(
+                        "TOTP length ({}) does not match segmented input boxes ({})",
+                        chars.len(),
+                        boxes.len()
+                    ));
+                }
+                let mut last = None;
+                for (oid, ch) in boxes.iter().zip(chars.iter()) {
+                    let field = LoginField {
+                        frame: chosen.frame.clone(),
+                        object_id: oid.clone(),
+                    };
+                    let mut buf = [0u8; 4];
+                    let s = ch.encode_utf8(&mut buf);
+                    self.fill_login_field(&field, s, "totp").await?;
+                    last = Some(field);
+                }
+                last.expect("6 segmented boxes")
+            }
+        };
+
+        let mut submitted = false;
+        if submit {
+            self.client
+                .call(
+                    Some(&last_field.frame.session),
+                    "DOM.focus",
+                    json!({"objectId": last_field.object_id}),
+                )
+                .await
+                .map_err(|e| format!("could not focus the OTP field to submit: {e}"))?;
+            self.dispatch_key(&keys::parse_key("Enter")?).await?;
+            submitted = true;
+        }
+        Ok(json!({
+            "filled": ["totp"],
+            "frames": [host.unwrap_or_default()],
+            "submitted": submitted,
+            "has_totp": true,
         }))
     }
 
@@ -1547,8 +1830,10 @@ u.addEventListener('input', () => { document.getElementById('echo').textContent 
             browser_id: browser_id.into(),
             username: Some(Secret::new("alice@example.com")),
             password: Some(Secret::new(PASSWORD)),
+            totp: None,
             allowed_domains: domains.iter().map(|d| d.to_string()).collect(),
             submit,
+            fill_totp: false,
         }
     }
 

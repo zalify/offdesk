@@ -61,6 +61,7 @@ import type { OutputMaker } from "./PrecisionOutputsParts.web";
 import { PrecisionSettingsView } from "./PrecisionSettingsView.web";
 import { PrecisionDesktopUpdateCard } from "./PrecisionDesktopUpdateCard.web";
 import { PrecisionUiUpdateCard } from "./PrecisionUiUpdateCard.web";
+import { OnePasswordSettingsCard } from "./OnePasswordSettingsCard.web";
 import { SecondBrainSettingsCard } from "./SecondBrainSettingsCard.web";
 import { RemoteAccessCard } from "./RemoteAccessCard.web";
 import {
@@ -1771,6 +1772,7 @@ export function PrecisionWorkbench({
               />
             </Suspense>
             <SecondBrainSettingsCard isZh={isZh} />
+            <OnePasswordSettingsCard isZh={isZh} machines={filesMachines} />
           </>
         }
       />

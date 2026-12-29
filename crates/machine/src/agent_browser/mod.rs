@@ -12,6 +12,7 @@ mod frames;
 mod human;
 mod input;
 mod keys;
+mod onepassword;
 mod snapshot;
 mod xvfb;
 
@@ -410,15 +411,81 @@ impl AgentBrowserManager {
                 browser_id,
                 username,
                 password,
+                totp,
                 allowed_domains,
                 submit,
+                fill_totp,
             } => {
                 let tab = self.page_tab(&browser_id).await?;
                 tab.act(tab.login(
                     username.as_ref().map(|s| s.expose()),
                     password.as_ref().map(|s| s.expose()),
+                    totp.as_ref().map(|s| s.expose()),
                     &allowed_domains,
+                    None,
                     submit,
+                    fill_totp,
+                ))
+                .await
+            }
+            C::OnePasswordVerify { token } => {
+                let vaults = onepassword::verify_token(token.as_ref()).await?;
+                Ok(json!({ "vaults": vaults }))
+            }
+            C::OnePasswordLogins {
+                browser_id,
+                token,
+                allowed_vaults,
+            } => {
+                let tab = self.page_tab(&browser_id).await?;
+                let info = tab.info().await?;
+                let items = onepassword::list_login_items(token.as_ref(), &allowed_vaults).await?;
+                let report = onepassword::match_logins_for_url(items, &info.url);
+                Ok(json!(report))
+            }
+            C::OnePasswordLogin {
+                browser_id,
+                item,
+                vault,
+                submit,
+                fill_totp,
+                token,
+                allowed_vaults,
+            } => {
+                let tab = self.page_tab(&browser_id).await?;
+                let info = tab.info().await?;
+                let creds = onepassword::get_credentials(
+                    token.as_ref(),
+                    &item,
+                    vault.as_deref(),
+                    &allowed_vaults,
+                )
+                .await?;
+                if creds.urls.is_empty() {
+                    return Err(
+                        "that 1Password item has no website; add its URL in 1Password first"
+                            .to_string(),
+                    );
+                }
+                if !creds
+                    .urls
+                    .iter()
+                    .any(|saved| offdesk_protocol::domain::origin_matches_saved_url(saved, &info.url))
+                {
+                    return Err(format!(
+                        "that 1Password item is for {}, which is not allowed for {}; not filling it",
+                        creds.domains.join(", "),
+                        info.url
+                    ));
+                }
+                tab.act(tab.login(
+                    creds.username.as_ref().map(|s| s.expose()),
+                    creds.password.as_ref().map(|s| s.expose()),
+                    creds.totp.as_ref().map(|s| s.expose()),
+                    &creds.domains,
+                    Some(&creds.urls),
+                    submit,
+                    fill_totp,
                 ))
                 .await
             }
