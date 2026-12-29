@@ -131,6 +131,41 @@ export interface GalleryNavState {
   nextPath: string | null;
 }
 
+/**
+ * Decide whether an inline-media load failure (PDF, image, video, audio, Office)
+ * should surface an explicit error banner instead of silently falling back to the
+ * binary-installer download screen. Only `too_large` (or unknown non-RemoteFileError
+ * codec/parse failures) should degrade to the download button.
+ */
+export function resolveInlineMediaLoadError(
+  err: unknown,
+  path: string,
+): string | null {
+  if (err instanceof RemoteFileError) {
+    if (err.code === "too_large") return null;
+    return describeFetchError(err, path);
+  }
+  return null;
+}
+
+/**
+ * Whether `fs/read_range` failure should fall back to single-shot `fs/read`.
+ * Definitive access/missing errors (`permission_denied`, `not_found`, etc.)
+ * must propagate immediately instead of retrying the same denied path.
+ */
+export function shouldFallbackInlineReadToFullFile(err: unknown): boolean {
+  if (err instanceof RemoteFileError) {
+    return (
+      err.code !== "permission_denied" &&
+      err.code !== "not_found" &&
+      err.code !== "machine_not_found" &&
+      err.code !== "machine_disconnected" &&
+      err.code !== "bad_request"
+    );
+  }
+  return true;
+}
+
 export function resolveGalleryNav(
   galleryPaths: readonly string[] | undefined,
   currentPath: string,
@@ -373,7 +408,10 @@ export function PrecisionRemoteFilePreview({
             size: 0,
             api: { readRange: apiReadRange },
           });
-        } catch {
+        } catch (rangeErr) {
+          if (!shouldFallbackInlineReadToFullFile(rangeErr)) {
+            throw rangeErr;
+          }
           const file = await apiReadFile(machineId, path, cwd);
           const binary = atob(file.data_base64);
           const bytes = new Uint8Array(binary.length);
@@ -403,8 +441,14 @@ export function PrecisionRemoteFilePreview({
           });
           setLoading(false);
         })
-        .catch(() => {
+        .catch((err) => {
           if (cancelled) return;
+          const explicitError = resolveInlineMediaLoadError(err, path);
+          if (explicitError) {
+            setError(explicitError);
+            setLoading(false);
+            return;
+          }
           setPreview({
             path,
             name: fileName,
