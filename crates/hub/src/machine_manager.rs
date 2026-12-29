@@ -2444,6 +2444,20 @@ impl MachineManager {
         );
     }
 
+    pub fn publish_settings_updated(
+        &self,
+        user_id: &str,
+        settings: std::collections::HashMap<String, String>,
+    ) {
+        if settings.is_empty() {
+            return;
+        }
+        self.send_event(
+            Some(user_id.to_string()),
+            BrowserEvent::SettingsUpdated { settings },
+        );
+    }
+
     /// Keep a connected machine's in-memory info in sync when its production
     /// flag changes (offline machines are rebuilt from the DB at snapshot
     /// time, so they need nothing here).

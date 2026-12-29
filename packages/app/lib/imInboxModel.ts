@@ -440,7 +440,19 @@ export function buildImInboxRows(params: {
     const personSpokeLast =
       preview === formattedLastMessage && /^(你：|You: )/.test(formattedLastMessage);
 
-    const pinIndex = pinOrder.get(id) ?? Number.POSITIVE_INFINITY;
+    const pinIndex =
+      isPrimaryForAgent && agent
+        ? Math.min(
+            pinOrder.get(id) ?? Number.POSITIVE_INFINITY,
+            pinOrder.get(agent.id) ?? Number.POSITIVE_INFINITY,
+            agent.terminalId
+              ? (pinOrder.get(agent.terminalId) ?? Number.POSITIVE_INFINITY)
+              : Number.POSITIVE_INFINITY,
+            agent.structuredSessionId
+              ? (pinOrder.get(agent.structuredSessionId) ?? Number.POSITIVE_INFINITY)
+              : Number.POSITIVE_INFINITY,
+          )
+        : (pinOrder.get(id) ?? Number.POSITIVE_INFINITY);
     const lastActivityMs = Math.max(
       thread.updatedAt || 0,
       thread.createdAt || 0,
@@ -557,6 +569,12 @@ export function buildImInboxRows(params: {
     const pinIndex = Math.min(
       pinOrder.get(rowId) ?? Number.POSITIVE_INFINITY,
       pinOrder.get(agent.id) ?? Number.POSITIVE_INFINITY,
+      agent.terminalId
+        ? (pinOrder.get(agent.terminalId) ?? Number.POSITIVE_INFINITY)
+        : Number.POSITIVE_INFINITY,
+      agent.structuredSessionId
+        ? (pinOrder.get(agent.structuredSessionId) ?? Number.POSITIVE_INFINITY)
+        : Number.POSITIVE_INFINITY,
     );
 
     entries.push({

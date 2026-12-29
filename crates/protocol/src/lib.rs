@@ -4723,6 +4723,14 @@ pub enum BrowserEvent {
         session_id: String,
         last_seen_seq: u64,
     },
+    /// Cross-device user settings sync: another device updated per-user
+    /// settings (`PUT /api/settings`). Non-secret changed key-value pairs
+    /// (empty string means deleted) are carried inline so connected devices
+    /// stay in sync immediately without polling.
+    #[serde(rename = "settings_updated")]
+    SettingsUpdated {
+        settings: std::collections::HashMap<String, String>,
+    },
     /// An agent run started, changed status, or ended.
     #[serde(rename = "agent_run_updated")]
     AgentRunUpdated { run: AgentRunInfo },
