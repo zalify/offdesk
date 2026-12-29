@@ -136,6 +136,29 @@ export function parseCloudOAuthCallback(rawUrl: string): {
   }
 }
 
+/**
+ * What Cloud says when it sends the sign-in back without a code (`error`, and its own
+ * words in `error_description`), or null when the address carries no refusal.
+ */
+export function parseCloudOAuthCallbackError(rawUrl: string): {
+  error: string;
+  description: string | null;
+  state: string | null;
+} | null {
+  try {
+    const parsed = new URL(rawUrl);
+    const error = parsed.searchParams.get("error")?.trim();
+    if (!error) return null;
+    return {
+      error,
+      description: parsed.searchParams.get("error_description")?.trim() || null,
+      state: parsed.searchParams.get("state")?.trim() ?? null,
+    };
+  } catch {
+    return null;
+  }
+}
+
 function parseTokenPayload(data: Record<string, unknown>): CloudOAuthTokenResponse {
   const accessToken = typeof data.access_token === "string" ? data.access_token.trim() : "";
   if (!accessToken) {

@@ -6,6 +6,7 @@ import {
   CLOUD_OAUTH_DESKTOP_REDIRECT,
   exchangeCloudOAuthCode,
   parseCloudOAuthCallback,
+  parseCloudOAuthCallbackError,
   refreshCloudAccessToken,
 } from "./cloudOAuth";
 
@@ -73,5 +74,20 @@ describe("cloudOAuth", () => {
       fetchImpl,
     });
     expect(refreshed.accessToken).toBe("jwt-access-1");
+  });
+
+  it("reads why Cloud sent the sign-in back without a code", () => {
+    expect(
+      parseCloudOAuthCallbackError(
+        "dev.offdesk.odk:/oauth/callback?error=invalid_target&error_description=client+offdesk-app+is+not+linked&state=abc",
+      ),
+    ).toEqual({ error: "invalid_target", description: "client offdesk-app is not linked", state: "abc" });
+    expect(parseCloudOAuthCallbackError("dev.offdesk.odk:/oauth/callback?error=access_denied")).toEqual({
+      error: "access_denied",
+      description: null,
+      state: null,
+    });
+    expect(parseCloudOAuthCallbackError("dev.offdesk.odk:/oauth/callback?code=abc&state=x")).toBeNull();
+    expect(parseCloudOAuthCallbackError("not a url")).toBeNull();
   });
 });
