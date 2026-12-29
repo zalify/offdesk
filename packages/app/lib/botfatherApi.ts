@@ -4,7 +4,140 @@
 import { ApiError, eventsWsUrl, getAuthToken, getBaseUrl } from "./api";
 import { isSecureConnection, secureFetch } from "./secureTransport";
 
-export type BotFatherMode = "debug" | "tidy" | "create";
+export type BotFatherMode = "debug" | "tidy" | "create" | "ruminate";
+
+export type FailureOrigin =
+  | "infrastructure"
+  | "engine"
+  | "bot_mistake"
+  | "user_config"
+  | "unknown";
+
+export type FailureScope = "system" | "space" | "bot" | "routine" | "session";
+
+export type FailureRecoverability = "hard" | "recoverable" | "degrade";
+
+export type RoutineIncidentStatus = "open" | "resolved" | (string & {});
+
+export type ActionApprovalStatus =
+  | "pending"
+  | "approved"
+  | "rejected"
+  | "expired"
+  | "executed"
+  | (string & {});
+
+export interface RoutineIncidentSummary {
+  id: string;
+  space_id: string | null;
+  bot_id: string;
+  bot_name: string;
+  bot_handle: string | null;
+  routine_id: string;
+  routine_name: string;
+  status: RoutineIncidentStatus;
+  consecutive_failures: number;
+  failure_origin: FailureOrigin;
+  failure_scope: FailureScope;
+  failure_recoverability: FailureRecoverability;
+  failure_code: string;
+  latest_run_id: string | null;
+  latest_error: string | null;
+  first_failed_at: number;
+  last_failed_at: number;
+  notified_at: number | null;
+  resolved_at: number | null;
+}
+
+export interface ActionApprovalView {
+  id: string;
+  space_id: string | null;
+  bot_id: string;
+  bot_name: string;
+  bot_handle: string | null;
+  action_kind: string;
+  target_summary: string;
+  payload_hash: string;
+  expected_revision: number | null;
+  status: ActionApprovalStatus;
+  reason: string | null;
+  created_at: number;
+  expires_at: number;
+  decided_at: number | null;
+  decided_by: string | null;
+  executed_at: number | null;
+}
+
+export interface BotFatherTranscriptSummary {
+  session_id: string;
+  title: string;
+  message_count: number;
+  updated_at: number;
+  preview: string;
+}
+
+export interface BotFatherListTranscriptsResponse {
+  transcripts: BotFatherTranscriptSummary[];
+}
+
+export interface ActionApprovalListResponse {
+  approvals: ActionApprovalView[];
+}
+
+export interface SpaceMiseActiveBot {
+  bot_id: string;
+  name: string;
+  handle: string | null;
+  sleep_state: string;
+  dossier_version: number;
+  needs_tidy: boolean;
+  open_incidents_count: number;
+}
+
+export interface SpaceMiseTopTaskItem {
+  id: string;
+  title: string;
+  status: string;
+  assignee_bot_id: string | null;
+}
+
+export interface SpaceMiseOpenTasksSummary {
+  open_count: number;
+  waiting_count: number;
+  working_count: number;
+  top_items: SpaceMiseTopTaskItem[];
+}
+
+export interface SpaceMiseRecentRoutineRun {
+  run_id: string;
+  routine_id: string;
+  routine_name: string;
+  bot_id: string;
+  bot_name: string;
+  kind: string;
+  status: string;
+  started_at: number;
+  finished_at: number | null;
+  failure_origin: FailureOrigin | null;
+  failure_scope: FailureScope | null;
+  failure_recoverability: FailureRecoverability | null;
+  failure_code: string | null;
+  result_preview: string;
+}
+
+export interface SpaceMiseSnapshot {
+  space_id: string | null;
+  space_name: string;
+  generated_at: number;
+  stale_after_ms: number;
+  active_bots: SpaceMiseActiveBot[];
+  open_tasks_summary: SpaceMiseOpenTasksSummary;
+  recent_routine_runs: SpaceMiseRecentRoutineRun[];
+  active_incidents: RoutineIncidentSummary[];
+  pending_approvals: ActionApprovalView[];
+  hygiene_alerts: BotHygieneSummary[];
+  warnings: string[];
+}
 
 export type BotFatherSessionStatus =
   | "draft"
@@ -61,6 +194,10 @@ export interface BotFatherOverviewResponse {
   bot_hygiene: BotHygieneSummary[];
   recent_sessions: BotFatherSessionSummary[];
   needs_tidy_count: number;
+  active_incidents: RoutineIncidentSummary[];
+  pending_approvals: ActionApprovalView[];
+  open_incidents_count: number;
+  pending_approvals_count: number;
 }
 
 export interface BotFatherBaseRule {
@@ -170,6 +307,7 @@ export interface CreateBotFatherSessionInput {
   target_bot_id?: string | null;
   prompt?: string;
   handoff_context?: string[];
+  source_session_ids?: string[];
 }
 
 export interface ApplyBotFatherPatchInput {
@@ -310,8 +448,223 @@ function asStringArray(v: unknown): string[] {
 }
 
 function normalizeMode(v: unknown): BotFatherMode {
-  if (v === "debug" || v === "tidy" || v === "create") return v;
+  if (v === "debug" || v === "tidy" || v === "create" || v === "ruminate") {
+    return v;
+  }
   return "debug";
+}
+
+function normalizeFailureOrigin(v: unknown): FailureOrigin {
+  if (
+    v === "infrastructure" ||
+    v === "engine" ||
+    v === "bot_mistake" ||
+    v === "user_config" ||
+    v === "unknown"
+  ) {
+    return v;
+  }
+  return "unknown";
+}
+
+function normalizeFailureScope(v: unknown): FailureScope {
+  if (
+    v === "system" ||
+    v === "space" ||
+    v === "bot" ||
+    v === "routine" ||
+    v === "session"
+  ) {
+    return v;
+  }
+  return "routine";
+}
+
+function normalizeFailureRecoverability(v: unknown): FailureRecoverability {
+  if (v === "hard" || v === "recoverable" || v === "degrade") {
+    return v;
+  }
+  return "hard";
+}
+
+export function normalizeRoutineIncidentSummary(
+  raw: unknown,
+): RoutineIncidentSummary {
+  const obj = asRecord(raw);
+  return {
+    id: asString(obj.id),
+    space_id: asNullableString(obj.space_id),
+    bot_id: asString(obj.bot_id),
+    bot_name: asString(obj.bot_name),
+    bot_handle: asNullableString(obj.bot_handle),
+    routine_id: asString(obj.routine_id),
+    routine_name: asString(obj.routine_name),
+    status: asString(obj.status, "open"),
+    consecutive_failures: asNumber(obj.consecutive_failures, 0),
+    failure_origin: normalizeFailureOrigin(obj.failure_origin),
+    failure_scope: normalizeFailureScope(obj.failure_scope),
+    failure_recoverability: normalizeFailureRecoverability(
+      obj.failure_recoverability,
+    ),
+    failure_code: asString(obj.failure_code),
+    latest_run_id: asNullableString(obj.latest_run_id),
+    latest_error: asNullableString(obj.latest_error),
+    first_failed_at: asNumber(obj.first_failed_at, 0),
+    last_failed_at: asNumber(obj.last_failed_at, 0),
+    notified_at: asNullableNumber(obj.notified_at),
+    resolved_at: asNullableNumber(obj.resolved_at),
+  };
+}
+
+export function normalizeActionApprovalView(raw: unknown): ActionApprovalView {
+  const obj = asRecord(raw);
+  return {
+    id: asString(obj.id),
+    space_id: asNullableString(obj.space_id),
+    bot_id: asString(obj.bot_id),
+    bot_name: asString(obj.bot_name),
+    bot_handle: asNullableString(obj.bot_handle),
+    action_kind: asString(obj.action_kind),
+    target_summary: asString(obj.target_summary),
+    payload_hash: asString(obj.payload_hash),
+    expected_revision: asNullableNumber(obj.expected_revision),
+    status: asString(obj.status, "pending"),
+    reason: asNullableString(obj.reason),
+    created_at: asNumber(obj.created_at, 0),
+    expires_at: asNumber(obj.expires_at, 0),
+    decided_at: asNullableNumber(obj.decided_at),
+    decided_by: asNullableString(obj.decided_by),
+    executed_at: asNullableNumber(obj.executed_at),
+  };
+}
+
+export function normalizeBotFatherTranscriptSummary(
+  raw: unknown,
+): BotFatherTranscriptSummary {
+  const obj = asRecord(raw);
+  return {
+    session_id: asString(obj.session_id ?? obj.id),
+    title: asString(obj.title),
+    message_count: asNumber(obj.message_count, 0),
+    updated_at: asNumber(obj.updated_at, 0),
+    preview: asString(obj.preview),
+  };
+}
+
+export function normalizeSpaceMiseSnapshot(raw: unknown): SpaceMiseSnapshot {
+  const obj = asRecord(raw);
+  const active_bots = Array.isArray(obj.active_bots)
+    ? obj.active_bots
+        .map((item): SpaceMiseActiveBot | null => {
+          const b = asRecord(item);
+          const bot_id = asString(b.bot_id);
+          const name = asString(b.name);
+          if (!bot_id && !name) return null;
+          return {
+            bot_id,
+            name,
+            handle: asNullableString(b.handle),
+            sleep_state: asString(b.sleep_state, "awake"),
+            dossier_version: asNumber(b.dossier_version, 0),
+            needs_tidy: asBool(b.needs_tidy, false),
+            open_incidents_count: asNumber(b.open_incidents_count, 0),
+          };
+        })
+        .filter((x): x is SpaceMiseActiveBot => x !== null)
+    : [];
+
+  const rawTasks = asRecord(obj.open_tasks_summary);
+  const top_items = Array.isArray(rawTasks.top_items)
+    ? rawTasks.top_items
+        .map((item): SpaceMiseTopTaskItem | null => {
+          const t = asRecord(item);
+          const id = asString(t.id);
+          const title = asString(t.title);
+          if (!id && !title) return null;
+          return {
+            id,
+            title,
+            status: asString(t.status, "open"),
+            assignee_bot_id: asNullableString(t.assignee_bot_id),
+          };
+        })
+        .filter((x): x is SpaceMiseTopTaskItem => x !== null)
+    : [];
+
+  const open_tasks_summary: SpaceMiseOpenTasksSummary = {
+    open_count: asNumber(rawTasks.open_count, 0),
+    waiting_count: asNumber(rawTasks.waiting_count, 0),
+    working_count: asNumber(rawTasks.working_count, 0),
+    top_items,
+  };
+
+  const recent_routine_runs = Array.isArray(obj.recent_routine_runs)
+    ? obj.recent_routine_runs
+        .map((item): SpaceMiseRecentRoutineRun | null => {
+          const r = asRecord(item);
+          const run_id = asString(r.run_id ?? r.id);
+          const routine_id = asString(r.routine_id);
+          if (!run_id && !routine_id) return null;
+          return {
+            run_id,
+            routine_id,
+            routine_name: asString(r.routine_name),
+            bot_id: asString(r.bot_id),
+            bot_name: asString(r.bot_name),
+            kind: asString(r.kind),
+            status: asString(r.status),
+            started_at: asNumber(r.started_at, 0),
+            finished_at: asNullableNumber(r.finished_at),
+            failure_origin:
+              r.failure_origin != null
+                ? normalizeFailureOrigin(r.failure_origin)
+                : null,
+            failure_scope:
+              r.failure_scope != null
+                ? normalizeFailureScope(r.failure_scope)
+                : null,
+            failure_recoverability:
+              r.failure_recoverability != null
+                ? normalizeFailureRecoverability(r.failure_recoverability)
+                : null,
+            failure_code: asNullableString(r.failure_code),
+            result_preview: asString(r.result_preview),
+          };
+        })
+        .filter((x): x is SpaceMiseRecentRoutineRun => x !== null)
+    : [];
+
+  const active_incidents = Array.isArray(obj.active_incidents)
+    ? obj.active_incidents
+        .map(normalizeRoutineIncidentSummary)
+        .filter((item) => item.id.length > 0 || item.routine_id.length > 0)
+    : [];
+
+  const pending_approvals = Array.isArray(obj.pending_approvals)
+    ? obj.pending_approvals
+        .map(normalizeActionApprovalView)
+        .filter((item) => item.id.length > 0)
+    : [];
+
+  const hygiene_alerts = Array.isArray(obj.hygiene_alerts)
+    ? obj.hygiene_alerts
+        .map(normalizeBotHygieneSummary)
+        .filter((item) => item.bot_id.length > 0 || item.bot_name.length > 0)
+    : [];
+
+  return {
+    space_id: asNullableString(obj.space_id),
+    space_name: asString(obj.space_name),
+    generated_at: asNumber(obj.generated_at, 0),
+    stale_after_ms: asNumber(obj.stale_after_ms, 60_000),
+    active_bots,
+    open_tasks_summary,
+    recent_routine_runs,
+    active_incidents,
+    pending_approvals,
+    hygiene_alerts,
+    warnings: asStringArray(obj.warnings),
+  };
 }
 
 function normalizeRuleOpKind(v: unknown): BotFatherRuleOpKind {
@@ -421,10 +774,43 @@ export function normalizeBotFatherOverview(
       ? obj.needs_tidy_count
       : computedNeedsTidy;
 
+  const active_incidents = Array.isArray(obj.active_incidents)
+    ? obj.active_incidents
+        .map(normalizeRoutineIncidentSummary)
+        .filter((item) => item.id.length > 0 || item.routine_id.length > 0)
+    : [];
+  const pending_approvals = Array.isArray(obj.pending_approvals)
+    ? obj.pending_approvals
+        .map(normalizeActionApprovalView)
+        .filter((item) => item.id.length > 0)
+    : [];
+
+  const computedOpenIncidents = active_incidents.filter(
+    (inc) => inc.status === "open",
+  ).length;
+  const open_incidents_count =
+    typeof obj.open_incidents_count === "number" &&
+    Number.isFinite(obj.open_incidents_count)
+      ? obj.open_incidents_count
+      : computedOpenIncidents;
+
+  const computedPendingApprovals = pending_approvals.filter(
+    (ap) => ap.status === "pending",
+  ).length;
+  const pending_approvals_count =
+    typeof obj.pending_approvals_count === "number" &&
+    Number.isFinite(obj.pending_approvals_count)
+      ? obj.pending_approvals_count
+      : computedPendingApprovals;
+
   return {
     bot_hygiene,
     recent_sessions,
     needs_tidy_count,
+    active_incidents,
+    pending_approvals,
+    open_incidents_count,
+    pending_approvals_count,
   };
 }
 
@@ -831,4 +1217,97 @@ export async function runBotFatherTidyScan(
     signal,
   );
   return normalizeBotFatherOverview(raw);
+}
+
+export async function listBotFatherTranscripts(
+  botId: string,
+  signal?: AbortSignal,
+): Promise<BotFatherListTranscriptsResponse> {
+  const raw = await botfatherRequest<unknown>(
+    "GET",
+    `/api/botfather/bots/${encodeURIComponent(botId)}/transcripts`,
+    undefined,
+    signal,
+  );
+  const rawList = Array.isArray(raw)
+    ? raw
+    : Array.isArray(asRecord(raw).transcripts)
+      ? (asRecord(raw).transcripts as unknown[])
+      : [];
+  return {
+    transcripts: rawList
+      .map(normalizeBotFatherTranscriptSummary)
+      .filter((t) => t.session_id.length > 0),
+  };
+}
+
+export async function listActionApprovals(
+  opts?: { status?: string; botId?: string; spaceId?: string },
+  signal?: AbortSignal,
+): Promise<ActionApprovalListResponse> {
+  const params = new URLSearchParams();
+  if (opts?.status?.trim()) params.set("status", opts.status.trim());
+  if (opts?.botId?.trim()) params.set("bot_id", opts.botId.trim());
+  if (opts?.spaceId?.trim()) params.set("space_id", opts.spaceId.trim());
+  const qs = params.toString();
+  const raw = await botfatherRequest<unknown>(
+    "GET",
+    `/api/action-approvals${qs ? `?${qs}` : ""}`,
+    undefined,
+    signal,
+  );
+  const obj = asRecord(raw);
+  const rawList = Array.isArray(raw)
+    ? raw
+    : Array.isArray(obj.approvals)
+      ? (obj.approvals as unknown[])
+      : Array.isArray(obj.items)
+        ? (obj.items as unknown[])
+        : [];
+  return {
+    approvals: rawList
+      .map(normalizeActionApprovalView)
+      .filter((item) => item.id.length > 0),
+  };
+}
+
+export async function approveActionApproval(
+  id: string,
+  signal?: AbortSignal,
+): Promise<ActionApprovalView> {
+  const raw = await botfatherRequest<unknown>(
+    "POST",
+    `/api/action-approvals/${encodeURIComponent(id)}/approve`,
+    {},
+    signal,
+  );
+  const obj = asRecord(raw);
+  return normalizeActionApprovalView(obj.approval ?? raw);
+}
+
+export async function rejectActionApproval(
+  id: string,
+  signal?: AbortSignal,
+): Promise<ActionApprovalView> {
+  const raw = await botfatherRequest<unknown>(
+    "POST",
+    `/api/action-approvals/${encodeURIComponent(id)}/reject`,
+    {},
+    signal,
+  );
+  const obj = asRecord(raw);
+  return normalizeActionApprovalView(obj.approval ?? raw);
+}
+
+export async function getSpaceMise(
+  spaceId: string,
+  signal?: AbortSignal,
+): Promise<SpaceMiseSnapshot> {
+  const raw = await botfatherRequest<unknown>(
+    "GET",
+    `/api/spaces/${encodeURIComponent(spaceId)}/mise`,
+    undefined,
+    signal,
+  );
+  return normalizeSpaceMiseSnapshot(raw);
 }

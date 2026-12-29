@@ -90,7 +90,7 @@ export interface PrecisionProjectsViewProps {
   /** BotFather Studio, in place of the roster (pinned entry + conversational create). */
   onOpenBotFather?: (opts?: {
     targetBotId?: string | null;
-    mode?: "debug" | "tidy" | "create";
+    mode?: "debug" | "tidy" | "create" | "ruminate";
     handoffContext?: string[];
   }) => void;
   botfatherActive?: boolean;
@@ -807,7 +807,7 @@ function Roster({
   onOpenOps?: () => void;
   onOpenBotFather?: (opts?: {
     targetBotId?: string | null;
-    mode?: "debug" | "tidy" | "create";
+    mode?: "debug" | "tidy" | "create" | "ruminate";
     handoffContext?: string[];
   }) => void;
   botfatherActive?: boolean;

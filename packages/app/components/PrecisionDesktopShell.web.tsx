@@ -1705,7 +1705,7 @@ export function PrecisionDesktopShell({
   const openBotFather = (opts?: {
     targetBotId?: string | null;
     botId?: string | null;
-    mode?: "debug" | "tidy" | "create";
+    mode?: "debug" | "tidy" | "create" | "ruminate";
     prompt?: string;
     handoffContext?: string[];
   }) => {

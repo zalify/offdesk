@@ -5,12 +5,16 @@ import { TestProviders } from "@/lib/testProviders";
 import type {
   BotFatherOverviewResponse,
   BotFatherSessionDetail,
+  BotFatherTranscriptSummary,
+  RoutineIncidentSummary,
 } from "@/lib/botfatherApi";
 import type { PrecisionAgentMember } from "./PrecisionDesktopShell.web";
 import {
   PrecisionBotFatherStudio,
   buildCreateDraftFromSession,
+  buildIncidentHandoffContext,
   formatDraftForClipboard,
+  shortPayloadHash,
 } from "./PrecisionBotFatherStudio.web";
 import { PrecisionAgentList } from "./PrecisionAgentList.web";
 import { PrecisionAgentPage } from "./PrecisionAgentPage.web";
@@ -40,8 +44,97 @@ const SAMPLE_AGENTS: PrecisionAgentMember[] = [
   },
 ];
 
+const SAMPLE_INCIDENTS: RoutineIncidentSummary[] = [
+  {
+    id: "inc-engine",
+    space_id: "sp-1",
+    bot_id: "bot-sales",
+    bot_name: "销售助手",
+    bot_handle: "sales-bot",
+    routine_id: "rt-quote",
+    routine_name: "每小时询盘跟进",
+    status: "open",
+    consecutive_failures: 3,
+    failure_origin: "engine",
+    failure_scope: "routine",
+    failure_recoverability: "hard",
+    failure_code: "unknown_model_key",
+    latest_run_id: "run-3",
+    latest_error: "failed to construct executor: unknown model key MODEL_PLACEHOLDER_M532",
+    first_failed_at: 1700000010,
+    last_failed_at: 1700000090,
+    notified_at: 1700000050,
+    resolved_at: null,
+  },
+  {
+    id: "inc-bot",
+    space_id: "sp-1",
+    bot_id: "bot-ops",
+    bot_name: "运营巡检",
+    bot_handle: "ops-bot",
+    routine_id: "rt-audit",
+    routine_name: "每日对账巡检",
+    status: "open",
+    consecutive_failures: 2,
+    failure_origin: "bot_mistake",
+    failure_scope: "routine",
+    failure_recoverability: "recoverable",
+    failure_code: "invalid_json",
+    latest_run_id: "run-8",
+    latest_error: "invalid json output from audit summary",
+    first_failed_at: 1700000110,
+    last_failed_at: 1700000190,
+    notified_at: 1700000150,
+    resolved_at: null,
+  },
+  {
+    id: "inc-unknown",
+    space_id: "sp-1",
+    bot_id: "bot-ops",
+    bot_name: "运营巡检",
+    bot_handle: "ops-bot",
+    routine_id: "rt-sync",
+    routine_name: "订单状态同步",
+    status: "open",
+    consecutive_failures: 2,
+    failure_origin: "unknown",
+    failure_scope: "routine",
+    failure_recoverability: "hard",
+    failure_code: "unclassified_error",
+    latest_run_id: "run-12",
+    latest_error: "unexpected exit code 137",
+    first_failed_at: 1700000210,
+    last_failed_at: 1700000290,
+    notified_at: 1700000250,
+    resolved_at: null,
+  },
+];
+
 const SAMPLE_OVERVIEW: BotFatherOverviewResponse = {
   needs_tidy_count: 1,
+  open_incidents_count: 3,
+  pending_approvals_count: 1,
+  active_incidents: SAMPLE_INCIDENTS,
+  pending_approvals: [
+    {
+      id: "apr-1",
+      space_id: "sp-1",
+      bot_id: "bot-sales",
+      bot_name: "销售助手",
+      bot_handle: "sales-bot",
+      action_kind: "send_bulk_email",
+      target_summary: "向 42 位大客户发送 Q4 报价邮件",
+      payload_hash: "sha256:abcdef1234567890",
+      expected_revision: 5,
+      status: "pending",
+      reason: "批量外发需 Owner 审批",
+      created_at: 1700000100,
+      expires_at: 1700003700,
+      decided_at: null,
+      decided_by: null,
+      executed_at: null,
+    },
+  ],
   bot_hygiene: [
     {
       bot_id: "bot-sales",
@@ -224,6 +317,36 @@ const CREATE_SESSION: BotFatherSessionDetail = {
   ],
 };
 
+const SAMPLE_TRANSCRIPTS: BotFatherTranscriptSummary[] = [
+  {
+    session_id: "sess-hist-1",
+    title: "美国海运报价反复修正",
+    message_count: 14,
+    updated_at: 1700000400,
+    preview: "Owner: 以后凡是超过 100kg 都先问箱重和邮编，不要直接估价。",
+  },
+  {
+    session_id: "sess-hist-2",
+    title: "邮件回复语气精简",
+    message_count: 8,
+    updated_at: 1700000500,
+    preview: "Owner: 英文邮件控制在 5 句以内，去掉多余寒暄。",
+  },
+];
+
+const RUMINATE_SESSION: BotFatherSessionDetail = {
+  ...DEBUG_SESSION,
+  id: "bf-ruminate-1",
+  mode: "ruminate",
+  title: "复盘 2 条历史会话提炼 SOUL & Rules 提案",
+  revision_stale: false,
+  applied_patch_id: null,
+  patches: [],
+  diagnosis_findings: [
+    "从 2 条历史会话中提取出 2 条跨会话高频纠正偏好（仅提案，未自动应用）",
+  ],
+};
+
 describe("PrecisionBotFatherStudio", () => {
   it("renders debug mode with security banner, hygiene bar, 4-step workflow, protected rule, revision_stale, and rollback", () => {
     const html = renderToStaticMarkup(
@@ -252,6 +375,63 @@ describe("PrecisionBotFatherStudio", () => {
     expect(html).toContain("🔒 锁定保护");
     expect(html).toContain('data-testid="botfather-revision-stale-banner"');
     expect(html).toContain('data-testid="botfather-rollback-btn"');
+    // Overview incidents & pending approvals panels
+    expect(html).toContain('data-testid="botfather-incidents-section"');
+    expect(html).toContain('data-testid="botfather-incident-item-inc-engine"');
+    expect(html).toContain('data-testid="botfather-incident-origin-engine"');
+    expect(html).toContain('data-testid="botfather-incident-origin-bot_mistake"');
+    expect(html).toContain('data-testid="botfather-incident-origin-unknown"');
+    expect(html).toContain('data-testid="botfather-incident-recoverability-hard"');
+    expect(html).toContain('data-testid="botfather-incident-recoverability-recoverable"');
+    expect(html).toContain('data-testid="botfather-incident-diagnose-inc-engine"');
+    expect(html).toContain("交给 @botfather 诊断");
+    expect(html).toContain("连续失败 3 次");
+    expect(html).toContain('data-testid="botfather-approvals-section"');
+    expect(html).toContain('data-testid="botfather-approval-item-apr-1"');
+    expect(html).toContain('data-testid="botfather-approval-hash-apr-1"');
+    expect(html).toContain("#abcdef1234…");
+    expect(html).toContain('data-testid="botfather-approve-btn-apr-1"');
+    expect(html).toContain('data-testid="botfather-reject-btn-apr-1"');
+    expect(html).toContain("批准");
+    expect(html).toContain("拒绝");
+
+    expect(shortPayloadHash("sha256:abcdef1234567890")).toBe("abcdef1234…");
+    expect(buildIncidentHandoffContext(SAMPLE_INCIDENTS[0])).toEqual([
+      "failed to construct executor: unknown model key MODEL_PLACEHOLDER_M532",
+      "unknown_model_key",
+      "engine",
+    ]);
+  });
+
+  it("renders ruminate mode transcript picker and proposal-only badge in Step 1-4 workflow", () => {
+    const html = renderToStaticMarkup(
+      createElement(TestProviders, {
+        initialPreference: "zh-CN",
+        children: createElement(PrecisionBotFatherStudio, {
+          agents: SAMPLE_AGENTS,
+          isZh: true,
+          initialOverview: SAMPLE_OVERVIEW,
+          initialSession: RUMINATE_SESSION,
+          initialTranscripts: SAMPLE_TRANSCRIPTS,
+        }),
+      }),
+    );
+
+    expect(html).toContain('data-mode="ruminate"');
+    expect(html).toContain('data-testid="botfather-mode-ruminate"');
+    expect(html).toContain("历史复盘");
+    expect(html).toContain('data-testid="botfather-ruminate-panel"');
+    expect(html).toContain('data-testid="botfather-ruminate-safety-badge"');
+    expect(html).toContain('data-testid="botfather-ruminate-proposal-badge"');
+    expect(html).toContain("仅生成待审提案 · 绝不自动改写档案");
+    expect(html).toContain('data-testid="botfather-transcript-row-sess-hist-1"');
+    expect(html).toContain('data-testid="botfather-transcript-row-sess-hist-2"');
+    expect(html).toContain("美国海运报价反复修正");
+    expect(html).toContain("14 条消息");
+    expect(html).toContain('data-testid="botfather-start-ruminate-btn"');
+    expect(html).toContain("开始复盘挖矿");
+    expect(html).toContain('data-testid="botfather-step-1"');
+    expect(html).toContain('data-testid="botfather-step-4"');
   });
 
   it("renders tidy mode with merge rule diff and size comparisons", () => {
@@ -311,6 +491,10 @@ describe("PrecisionBotFatherStudio", () => {
             bot_hygiene: [],
             recent_sessions: [],
             needs_tidy_count: 0,
+            active_incidents: [],
+            pending_approvals: [],
+            open_incidents_count: 0,
+            pending_approvals_count: 0,
           },
           initialSession: null,
           initialError: "安全拦截：仅限人类 Owner 直接调用 @botfather",
