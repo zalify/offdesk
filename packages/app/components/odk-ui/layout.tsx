@@ -1843,6 +1843,8 @@ export function ListAvatar({
   plain = false,
   tint,
   text,
+  code,
+  icon,
   mark,
   size = "md",
   children,
@@ -1854,7 +1856,11 @@ export function ListAvatar({
   tint?: string;
   /** In place of a portrait, a name: the folder a chat works in. */
   text?: string;
-  /** With `text`: a small picture on the corner. */
+  /** In place of a portrait, a task's number in two lines: its list, then the number. */
+  code?: { list: string; number: string };
+  /** In place of a portrait, an icon on a card, which `mark` says whose it is. */
+  icon?: React.ReactNode;
+  /** With `text`, `code` or `icon`: a small picture on the corner. */
   mark?: React.ReactNode;
   /** `line` in a row's second line (`who`), `xs` in a `ListTile`, `sm` in a card, `lg` in `ListPins`. */
   size?: "line" | "xs" | "sm" | "md" | "lg";
@@ -1863,8 +1869,8 @@ export function ListAvatar({
   const { density } = usePageFrame();
   const px = AVATAR_SIZE[density][size];
   const box = { width: px, height: px, borderRadius: Math.round(px * 0.27) };
-  if (text !== undefined) {
-    const letters = shortPlaceName(text);
+  if (text !== undefined || code || icon) {
+    const letters = text !== undefined ? shortPlaceName(text) : "";
     const widths = Array.from(letters).reduce((sum, ch) => sum + (ch > "\u2e80" ? 1 : 0.58), 0);
     const markPx = Math.round(px * 0.42);
     return (
@@ -1873,15 +1879,49 @@ export function ListAvatar({
         style={box}
         className="relative flex shrink-0 items-center justify-center border border-border bg-card font-semibold tracking-tight text-foreground shadow-xs/5"
       >
-        <span
-          aria-hidden="true"
-          className="leading-none"
-          style={{ fontSize: Math.min(px * 0.29, (px * 0.84) / Math.max(widths, 1)) }}
-        >
-          {letters}
-        </span>
+        {code ? (
+          // Up and left a little, clear of the picture on the corner
+          <span
+            aria-hidden="true"
+            data-list-avatar-code=""
+            className="flex -translate-x-px -translate-y-0.5 flex-col items-center font-mono leading-none tabular-nums"
+          >
+            <span
+              className="text-muted-foreground"
+              style={{ fontSize: Math.min(px * 0.22, (px * 0.9) / Math.max(code.list.length, 3)) }}
+            >
+              {code.list}
+            </span>
+            <span
+              style={{
+                fontSize: Math.min(px * 0.31, (px * 1.25) / Math.max(code.number.length, 3)),
+                marginTop: Math.round(px * 0.05),
+              }}
+            >
+              {code.number}
+            </span>
+          </span>
+        ) : icon ? (
+          <span
+            aria-hidden="true"
+            data-list-avatar-icon=""
+            className="flex -translate-x-px -translate-y-0.5 text-muted-foreground [&_svg]:size-[1em] [&_svg]:stroke-[1.8]"
+            style={{ fontSize: Math.round(px * 0.42) }}
+          >
+            {icon}
+          </span>
+        ) : (
+          <span
+            aria-hidden="true"
+            className="leading-none"
+            style={{ fontSize: Math.min(px * 0.29, (px * 0.84) / Math.max(widths, 1)) }}
+          >
+            {letters}
+          </span>
+        )}
         {mark ? (
           <span
+            data-list-avatar-mark=""
             style={{ width: markPx, height: markPx }}
             className="absolute -right-[3px] -bottom-[3px] flex items-center justify-center rounded-full border border-border bg-card [&_svg]:size-[72%]"
           >

@@ -1131,6 +1131,7 @@ export function PrecisionMobileShell({
           onStartAgentThread: startAgentSession,
           onBranchThread,
           onOpenAgentProfile: canOpenProfile ? openAgentProfile : undefined,
+          onNewAgent,
           onUnnestThread,
           onForkThreadToBot,
           onAdoptThread,

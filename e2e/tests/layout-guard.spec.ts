@@ -1414,7 +1414,7 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
       await page.route(`**/api/${name}`, (route) => route.fulfill({ json: bots }));
     }
     await page.goto(`${baseUrl}/?token=layout-guard`, { waitUntil: "networkidle" });
-    await page.locator('[data-testid="message-row-term-2"] button').first().click();
+    await page.getByTestId("message-agents-bot-1").click();
     const header = page.locator('[data-testid="precision-live-chat"] [data-testid="detail-bar"]');
     await expect(header).toContainText("22 个任务");
     const shot = async (step: string) => {
@@ -1465,7 +1465,11 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
       for (const scheme of ["light", "dark"] as const) {
         await page.emulateMedia({ colorScheme: scheme });
         await page.goto(`${baseUrl}/?token=layout-guard`, { waitUntil: "networkidle" });
-        await page.locator(`[data-testid="message-row-${id}"] button`).first().click();
+        // An agent's own chat is its picture over the list; the others are rows
+        await (who === "agent"
+          ? page.getByTestId("message-agents-bot-1")
+          : page.locator(`[data-testid="message-row-${id}"] button`).first()
+        ).click();
         const start = page.getByTestId(
           who === "terminal" && !process.env.LAYOUT_DIST ? "precision-chat-empty-terminal" : "precision-chat-empty-state",
         );
@@ -1659,7 +1663,7 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
       }
       expect(await auditLayout(page, `${scr.name}/stream-${name}`)).toEqual([]);
     };
-    await page.locator('[data-testid="message-row-term-2"] button').first().click();
+    await page.getByTestId("message-agents-bot-1").click();
 
     // Time lines only at the start and after the pause; one card for a document named twice
     const times = page.locator('[data-testid="precision-chat-time"]');
@@ -1735,8 +1739,8 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
         await page.screenshot({ path: path.join(process.env.LAYOUT_SHOTS, `avatar-set-${screen.name}-${label}.png`) });
       };
       await page.goto(`${baseUrl}/?token=layout-guard`, { waitUntil: "networkidle" });
-      const row = page.locator('[data-testid="message-row-term-2"]');
-      // In the list an Agent is its character, square, and drawn: the canvas, or where there is
+      const row = page.getByTestId("message-agents-bot-1");
+      // Over the list an Agent is its character, square, and drawn: the canvas, or where there is
       // no WebGL 2 the plain shape
       const who = row.locator('[data-avatar^="bloub:"]').first();
       await expect(who).toBeVisible();
@@ -1767,7 +1771,7 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
       await page.goto(`${baseUrl}/?token=layout-guard`, { waitUntil: "networkidle" });
       await expect(row.locator('[data-bloub-material="plush"]').first()).toBeVisible();
       await page.route(/\/api\/terminal-bots\/[^/]+\/routines/, (route) => route.fulfill({ json: [] }));
-      await row.locator("button").first().click();
+      await row.click();
       await page.locator('[data-testid="precision-header-more-menu"]').click();
       await page.locator('[data-testid="precision-header-agent-settings-item"]').click();
       await page.locator('[data-testid="bot-drawer-edit-profile"]').click();
@@ -2133,7 +2137,7 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
 
     // Another chat starts folded, and shows its model once the box is in use
     await page.locator('[data-testid="precision-live-chat"] [data-testid="detail-bar"] button').first().tap();
-    await page.locator('[data-testid="message-row-term-2"] button').click();
+    await page.getByTestId("message-agents-bot-1").click();
     await expect(card).toHaveAttribute("data-compact", "");
     await expect(model).toBeHidden();
     await box.tap();
@@ -3369,7 +3373,7 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
     allFindings.push(...(await auditLayout(page, "foldable/chat-initial")));
 
     // Beside the list the header is the title, 展开 and ⋯, so the title keeps its room
-    await page.locator('[data-testid="message-row-term-2"] button').click();
+    await page.getByTestId("message-agents-bot-1").click();
     const chatTitle = page.locator('[data-testid="precision-chat-title"]');
     await expect(chatTitle).toContainText("ODK开发");
     const headerText = page.locator('[data-testid="precision-header-thread-title"]').first();
@@ -4918,7 +4922,9 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
         Object.assign(window, { __seen: seen });
         const look = () => {
           const rows = [...document.querySelectorAll<HTMLElement>('[data-testid^="message-row-"][role="listitem"]')];
-          const list = rows
+          // With the agents over the rows: their names and pictures are part of the look
+          const faces = [...document.querySelectorAll<HTMLElement>('[data-testid^="message-agents-"]')];
+          const list = [...faces, ...rows]
             .map((r) => `${r.innerText.replace(/\s+/g, " ").replace(/\d+ 分钟/, "分钟")} ${r.querySelector("[data-bloub-color]")?.getAttribute("data-bloub-color") ?? ""}`)
             .join("\n");
           if (rows.length > 0 && seen.lists.at(-1) !== list) seen.lists.push(list);
@@ -6398,18 +6404,22 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
     });
   }
 
-  // An agent's other chats: the row at rest says nothing of them, so both its lines are whole
+  // An agent's own chat is its picture over the list; its other chats are rows under it, each
+  // showing what it is for: a task's number, or a branch for one without a task
   for (const screen of [
     { name: "desktop", width: 1280, height: 800, touch: false },
     { name: "foldable", width: 820, height: 900, touch: true },
     { name: "phone", width: 390, height: 844, touch: true },
+    { name: "phone-dark", width: 390, height: 844, touch: true, dark: true },
   ]) {
-    test(`An agent's other chats are under the pointer or in its actions, on ${screen.name}`, async ({ browser }) => {
+    test(`An agent is over the list and its other chats are rows, on ${screen.name}`, async ({ browser }) => {
       const context = await browser.newContext({
         viewport: { width: screen.width, height: screen.height },
         hasTouch: screen.touch,
         isMobile: screen.touch,
         locale: "zh-CN",
+        colorScheme: screen.dark ? "dark" : "light",
+        deviceScaleFactor: 2,
       });
       const page = await context.newPage();
       await setupApiMocks(page);
@@ -6419,65 +6429,132 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
         ...f.bots[0],
         sessions: [
           { terminal_id: "term-1", title: "editor 重构", task_ref: "ODK-34", created_at: 1 },
-          { terminal_id: "term-3", title: "增长方案", created_at: 2 },
+          { terminal_id: "term-5", title: "升级报 404", created_at: 2 },
         ],
       };
       await page.route(/\/api\/(terminal-bots|bots|agent-sessions)$/, (route) =>
         route.fulfill({ json: [bot, ...f.bots.slice(1)] }),
       );
       await page.goto(`${baseUrl}/?token=layout-guard`, { waitUntil: "networkidle" });
-      const row = page.getByTestId("message-row-term-2");
-      const pill = page.getByTestId("bot-clones-pill-bot-1");
+      const strip = page.getByTestId("message-agents");
+      const face = page.getByTestId("message-agents-bot-1");
       const shot = async (label: string) => {
         await page.waitForTimeout(350);
         if (process.env.LAYOUT_SHOTS) {
-          await page.screenshot({ path: path.join(process.env.LAYOUT_SHOTS, `clones-${screen.name}-${label}.png`) });
+          await page.screenshot({ path: path.join(process.env.LAYOUT_SHOTS, `agents-${screen.name}-${label}.png`) });
         }
       };
-      await expect(row).toBeVisible();
+      await expect(face).toBeVisible();
       await shot("rest");
+      if (process.env.LAYOUT_DIST) return context.close();
 
-      if (!screen.touch) {
-        // At rest the row's words reach its right edge
-        await expect(pill).toBeHidden();
-        const body = (await row.locator("button").first().boundingBox())!;
-        const whole = (await row.boundingBox())!;
-        expect(Math.abs(body.x + body.width - (whole.x + whole.width))).toBeLessThanOrEqual(1);
-        // Under the pointer it is at the end of the second line, inside the row
-        await row.hover();
-        await expect(pill).toBeVisible();
-        const at = (await pill.boundingBox())!;
-        expect(at.x + at.width).toBeLessThanOrEqual(whole.x + whole.width - 4);
-        expect(at.y + at.height).toBeLessThanOrEqual(whole.y + whole.height - 2);
-        expect(at.y).toBeGreaterThan(whole.y + whole.height / 2 - 4);
-        await shot("hover");
-        // It stays while its list is open, also with the pointer gone
-        await pill.click();
-        await page.mouse.move(900, 600);
-        await expect(page.getByTestId("bot-clone-picker-bot-1")).toBeVisible();
-        await expect(pill).toBeVisible();
-        await shot("open");
-        await page.getByTestId("bot-clone-picker-item-term-3").click();
-        await expect(page.getByTestId("bot-clone-picker-bot-1")).toHaveCount(0);
-      } else {
-        await expect(pill).toHaveCount(0);
-        const target = row.locator("button").first();
-        const box = (await target.boundingBox())!;
-        const at = { clientX: box.x + 80, clientY: box.y + box.height / 2, pointerId: 7, pointerType: "touch", isPrimary: true, bubbles: true };
-        await target.dispatchEvent("pointerdown", at);
+      // Its own chat is not also a row
+      await expect(page.getByTestId("message-row-term-2")).toHaveCount(0);
+      // The one for a task shows the task, with the agent's face on its corner
+      const forTask = page.getByTestId("message-row-term-1");
+      await expect(forTask.locator("[data-list-avatar-code]")).toHaveText(/ODK\s*34/);
+      await expect(forTask.locator("[data-list-avatar-mark]")).toHaveCount(1);
+      // The one without a task shows that it is a side chat
+      const side = page.getByTestId("message-row-term-5");
+      await expect(side.locator("[data-list-avatar-icon]")).toHaveCount(1);
+      // The pictures are one row, inside the column, above every row
+      const stripBox = (await strip.boundingBox())!;
+      const firstRow = (await page.locator('[data-testid^="message-row-"][role="listitem"]').first().boundingBox())!;
+      expect(stripBox.y + stripBox.height).toBeLessThanOrEqual(firstRow.y + 1);
+      const tiles = await strip.locator('[data-testid^="message-agents-"]').evaluateAll((els) =>
+        els.map((el) => { const r = el.getBoundingClientRect(); return { y: Math.round(r.y), w: Math.round(r.width), right: r.right }; }),
+      );
+      expect(new Set(tiles.map((t) => t.y)).size).toBe(1);
+      expect(new Set(tiles.map((t) => t.w)).size).toBe(1);
+      for (const t of tiles) expect(t.right).toBeLessThanOrEqual(stripBox.x + stripBox.width + 1);
+      expect(await auditLayout(page, `${screen.name}/agents`)).toEqual([]);
+
+      // Held (or right-clicked), it gives the agent's actions: its order, and every chat it has
+      if (screen.touch) {
+        const box = (await face.boundingBox())!;
+        const at = { clientX: box.x + box.width / 2, clientY: box.y + box.height / 2, pointerId: 7, pointerType: "touch", isPrimary: true, bubbles: true };
+        await face.dispatchEvent("pointerdown", at);
         await page.waitForTimeout(600);
-        await target.dispatchEvent("pointerup", at);
-        await target.dispatchEvent("click", at);
-        const sheet = page.getByTestId("message-actions");
-        await expect(sheet).toBeVisible();
-        await expect(sheet.getByTestId("message-clones")).toContainText("全部对话");
-        await shot("actions");
-        await sheet.getByTestId("message-clones").click();
-        await expect(sheet.getByTestId("message-clones-term-3")).toBeVisible();
-        await shot("chats");
-        await sheet.getByTestId("message-clones-term-3").click();
-        await expect(sheet).toHaveCount(0);
+        await face.dispatchEvent("pointerup", at);
+        await face.dispatchEvent("click", at);
+      } else {
+        await face.click({ button: "right" });
       }
+      const sheet = page.getByTestId("message-actions");
+      await expect(sheet).toBeVisible();
+      await expect(sheet.getByTestId("message-pin")).toHaveCount(0);
+      await expect(sheet.getByTestId("message-sort-agents")).toBeVisible();
+      await expect(sheet.getByTestId("message-clones")).toContainText("全部对话");
+      await shot("actions");
+      await sheet.getByTestId("message-clones").click();
+      await expect(page.getByTestId("message-clones-term-5")).toBeVisible();
+      await page.getByTestId("message-clones-term-5").click();
+      await expect(sheet).toHaveCount(0);
+      if (screen.width >= 700) {
+        // Open, a side chat is marked in the list and the agent is not
+        await expect(side).toHaveAttribute("data-active", "");
+        await expect(face).not.toHaveAttribute("data-active");
+        await face.click();
+        await expect(face).toHaveAttribute("data-active", "");
+        await shot("own-open");
+      }
+      await context.close();
+    });
+  }
+
+  // More agents than a row holds: four and a way to the rest, which then stay open
+  for (const screen of [
+    { name: "desktop", width: 1280, height: 800, touch: false },
+    { name: "phone", width: 390, height: 844, touch: true },
+  ]) {
+    test(`Past four, the agents over the list fold and unfold, on ${screen.name}`, async ({ browser }) => {
+      const context = await browser.newContext({
+        viewport: { width: screen.width, height: screen.height },
+        hasTouch: screen.touch,
+        isMobile: screen.touch,
+        locale: "zh-CN",
+        deviceScaleFactor: 2,
+      });
+      const page = await context.newPage();
+      await setupApiMocks(page);
+      await hideFeedbackHint(page);
+      const f = buildMockFixture();
+      const extra = ["设计", "客服", "数据分析"].map((name, i) => ({
+        ...f.bots[f.bots.length - 1],
+        id: `bot-more-${i}`,
+        name,
+        terminal_id: null,
+        structured_session_id: null,
+        sessions: [],
+      }));
+      await page.route(/\/api\/(terminal-bots|bots|agent-sessions)$/, (route) =>
+        route.fulfill({ json: [...f.bots, ...extra] }),
+      );
+      await page.goto(`${baseUrl}/?token=layout-guard`, { waitUntil: "networkidle" });
+      const strip = page.getByTestId("message-agents");
+      const faces = strip.locator('[data-testid^="message-agents-bot-"]');
+      const shot = async (label: string) => {
+        await page.waitForTimeout(350);
+        if (process.env.LAYOUT_SHOTS) {
+          await page.screenshot({ path: path.join(process.env.LAYOUT_SHOTS, `agents-many-${screen.name}-${label}.png`) });
+        }
+      };
+      await expect(faces).toHaveCount(4);
+      await expect(page.getByTestId("message-agents-action-new")).toHaveCount(0);
+      await shot("folded");
+      expect(await auditLayout(page, `${screen.name}/agents-folded`)).toEqual([]);
+      await page.getByTestId("message-agents-toggle").click();
+      await expect(faces).toHaveCount(f.bots.length + extra.length);
+      await expect(page.getByTestId("message-agents-action-new")).toBeVisible();
+      await shot("open");
+      expect(await auditLayout(page, `${screen.name}/agents-open`)).toEqual([]);
+      // Every picture is as wide as the next, and none leaves the column
+      const box = (await strip.boundingBox())!;
+      const tiles = await faces.evaluateAll((els) => els.map((el) => { const r = el.getBoundingClientRect(); return { w: Math.round(r.width), right: r.right }; }));
+      expect(new Set(tiles.map((t) => t.w)).size).toBe(1);
+      for (const t of tiles) expect(t.right).toBeLessThanOrEqual(box.x + box.width + 1);
+      await page.getByTestId("message-agents-toggle").click();
+      await expect(faces).toHaveCount(4);
       await context.close();
     });
   }
