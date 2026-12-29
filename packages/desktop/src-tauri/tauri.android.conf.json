@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/android-schema.json",
   "productName": "Offdesk",
-  "version": "2026.1226.0",
+  "version": "2026.1229.0",
   "build": {
     "beforeBuildCommand": "",
     "beforeDevCommand": ""
@@ -22,7 +22,9 @@
     "deep-link": {
       "mobile": [
         {
-          "scheme": ["dev.offdesk.odk"],
+          "scheme": [
+            "dev.offdesk.odk"
+          ],
           "appLink": false
         }
       ]
@@ -30,7 +32,7 @@
   },
   "bundle": {
     "android": {
-      "versionCode": 26122600
+      "versionCode": 26122900
     }
   }
 }
