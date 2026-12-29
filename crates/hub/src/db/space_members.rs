@@ -896,6 +896,53 @@ pub fn member_file_scope(
     Ok(scope)
 }
 
+fn shared_session_ids(
+    conn: &Connection,
+    user_id: &str,
+    machine_id: &str,
+) -> rusqlite::Result<Vec<String>> {
+    // Collect every session/terminal ID on `machine_id` visible to `user_id` via joined Spaces:
+    // both active Bots (and their secondary/clone sessions) and Space-scoped `agent_sessions`.
+    let mut session_ids = member_file_scope(conn, user_id, machine_id)?.terminal_ids;
+    let mut space_sess_stmt = conn.prepare(
+        "SELECT a.id
+         FROM agent_sessions a
+         JOIN space_members sm ON sm.space_id = a.space_id
+         JOIN spaces s ON s.id = a.space_id
+         WHERE sm.user_id = ?1
+           AND a.machine_id = ?2
+           AND a.user_id = s.user_id
+           AND NOT EXISTS (
+               SELECT 1 FROM terminal_bots tb
+               WHERE tb.archived_at IS NOT NULL
+                 AND tb.user_id = a.user_id
+                 AND (tb.structured_session_id = a.id OR tb.terminal_id = a.id)
+           )",
+    )?;
+    for row in space_sess_stmt.query_map(params![user_id, machine_id], |r| r.get::<_, String>(0))? {
+        let sid = row?;
+        if !session_ids.contains(&sid) {
+            session_ids.push(sid);
+        }
+    }
+    Ok(session_ids)
+}
+
+fn percent_encode_path_for_search(path: &str) -> String {
+    let mut out = String::with_capacity(path.len());
+    for byte in path.bytes() {
+        let unreserved = byte.is_ascii_alphanumeric()
+            || matches!(byte, b'-' | b'_' | b'.' | b'~' | b'/');
+        if unreserved {
+            out.push(byte as char);
+        } else {
+            use std::fmt::Write;
+            let _ = write!(out, "%{byte:02X}");
+        }
+    }
+    out
+}
+
 /// Returns true when `clean_path` is a direct child of `/tmp/` and appears as an
 /// `[Attached image: ...]` or `[Attached file: ...]` reference in a chat/session,
 /// bot group, or queued prompt belonging to a Space that `user_id` is a member of.
@@ -923,31 +970,7 @@ pub fn member_shared_attachment_visible(
 
     let img_marker = format!("[Attached image: {clean_path}]");
     let file_marker = format!("[Attached file: {clean_path}]");
-
-    // Collect every session/terminal ID on `machine_id` visible to `user_id` via joined Spaces:
-    // both active Bots (and their secondary/clone sessions) and Space-scoped `agent_sessions`.
-    let mut session_ids = member_file_scope(conn, user_id, machine_id)?.terminal_ids;
-    let mut space_sess_stmt = conn.prepare(
-        "SELECT a.id
-         FROM agent_sessions a
-         JOIN space_members sm ON sm.space_id = a.space_id
-         JOIN spaces s ON s.id = a.space_id
-         WHERE sm.user_id = ?1
-           AND a.machine_id = ?2
-           AND a.user_id = s.user_id
-           AND NOT EXISTS (
-               SELECT 1 FROM terminal_bots tb
-               WHERE tb.archived_at IS NOT NULL
-                 AND tb.user_id = a.user_id
-                 AND (tb.structured_session_id = a.id OR tb.terminal_id = a.id)
-           )",
-    )?;
-    for row in space_sess_stmt.query_map(params![user_id, machine_id], |r| r.get::<_, String>(0))? {
-        let sid = row?;
-        if !session_ids.contains(&sid) {
-            session_ids.push(sid);
-        }
-    }
+    let session_ids = shared_session_ids(conn, user_id, machine_id)?;
 
     // 1. Check durable `agent_session_events` for any of those shared sessions.
     let mut event_stmt = conn.prepare(
@@ -1003,6 +1026,142 @@ pub fn member_shared_attachment_visible(
         )
         .optional()?;
     Ok(group_found.is_some())
+}
+
+/// Returns true when `clean_path` is strictly inside `<home>/Offdesk/outputs/` and either
+/// that exact deliverable or an ancestor topic folder strictly inside `<home>/Offdesk/outputs/`
+/// was explicitly referenced in a chat/session, bot group, queued prompt, or Space Note (`drafts`)
+/// belonging to a Space that `user_id` is a member of.
+///
+/// Offdesk's built-in skill instructs Bots to save deliverables in `~/Offdesk/outputs/<topic>/`.
+/// Requiring both the dedicated `Offdesk/outputs/` prefix AND a reference inside a Space the
+/// member joined keeps private folders (`~/.ssh`, other Spaces' outputs, etc.) strictly isolated.
+pub fn member_shared_output_visible(
+    conn: &Connection,
+    user_id: &str,
+    machine_id: &str,
+    home: &str,
+    clean_path: &str,
+) -> rusqlite::Result<bool> {
+    let home = home.trim().trim_end_matches('/');
+    if home.is_empty() || !home.starts_with('/') {
+        return Ok(false);
+    }
+    let outputs_prefix = format!("{home}/Offdesk/outputs/");
+    let Some(rel) = clean_path.strip_prefix(&outputs_prefix) else {
+        return Ok(false);
+    };
+    if rel.is_empty()
+        || rel.contains(['\\', '\0'])
+        || rel.split('/').any(|seg| seg.is_empty() || seg == "." || seg == "..")
+    {
+        return Ok(false);
+    }
+
+    let mut needles: Vec<String> = Vec::new();
+    let mut push_needle = |s: String| {
+        if !s.is_empty() && !needles.contains(&s) {
+            needles.push(s);
+        }
+    };
+    // Exact path (absolute, tilde, and URL percent-encoded forms).
+    push_needle(clean_path.to_string());
+    push_needle(format!("~/Offdesk/outputs/{rel}"));
+    let encoded_exact = percent_encode_path_for_search(clean_path);
+    push_needle(encoded_exact);
+    // Also match directory references with trailing slash for this path itself and every
+    // ancestor folder strictly inside `Offdesk/outputs/` (never `Offdesk/outputs/` itself).
+    let segments: Vec<&str> = rel.split('/').collect();
+    for depth in 1..=segments.len() {
+        let sub = segments[..depth].join("/");
+        let abs_dir = format!("{outputs_prefix}{sub}/");
+        let encoded_dir = percent_encode_path_for_search(&abs_dir);
+        push_needle(abs_dir);
+        push_needle(format!("~/Offdesk/outputs/{sub}/"));
+        push_needle(encoded_dir);
+    }
+
+    let session_ids = shared_session_ids(conn, user_id, machine_id)?;
+
+    // 1. Check durable `agent_session_events` for shared sessions on `machine_id`.
+    let mut event_stmt = conn.prepare(
+        "SELECT 1
+         FROM agent_session_events
+         WHERE session_id = ?1
+           AND INSTR(event_json, ?2) > 0
+         LIMIT 1",
+    )?;
+    for sid in &session_ids {
+        for needle in &needles {
+            let found: Option<i64> = event_stmt
+                .query_row(params![sid, needle], |r| r.get(0))
+                .optional()?;
+            if found.is_some() {
+                return Ok(true);
+            }
+        }
+    }
+
+    // 2. Check queued prompts for those shared sessions.
+    let mut queue_stmt = conn.prepare(
+        "SELECT 1
+         FROM terminal_prompt_queue
+         WHERE terminal_id = ?1
+           AND machine_id = ?2
+           AND INSTR(body, ?3) > 0
+         LIMIT 1",
+    )?;
+    for sid in &session_ids {
+        for needle in &needles {
+            let found: Option<i64> = queue_stmt
+                .query_row(params![sid, machine_id, needle], |r| r.get(0))
+                .optional()?;
+            if found.is_some() {
+                return Ok(true);
+            }
+        }
+    }
+
+    // 3. Check `bot_group_messages` in active Bot Groups belonging to Spaces `user_id` joined.
+    let mut group_stmt = conn.prepare(
+        "SELECT 1
+         FROM bot_group_messages bgm
+         JOIN bot_groups bg ON bg.id = bgm.group_id
+         JOIN space_members sm ON sm.space_id = bg.space_id
+         WHERE sm.user_id = ?1
+           AND bg.archived_at IS NULL
+           AND INSTR(bgm.text, ?2) > 0
+         LIMIT 1",
+    )?;
+    for needle in &needles {
+        let found: Option<i64> = group_stmt
+            .query_row(params![user_id, needle], |r| r.get(0))
+            .optional()?;
+        if found.is_some() {
+            return Ok(true);
+        }
+    }
+
+    // 4. Check shared Space Notes (`drafts`) belonging to Spaces `user_id` joined.
+    let mut draft_stmt = conn.prepare(
+        "SELECT 1
+         FROM drafts d
+         JOIN space_members sm ON sm.space_id = d.space_id
+         WHERE sm.user_id = ?1
+           AND d.archived = 0
+           AND INSTR(d.content, ?2) > 0
+         LIMIT 1",
+    )?;
+    for needle in &needles {
+        let found: Option<i64> = draft_stmt
+            .query_row(params![user_id, needle], |r| r.get(0))
+            .optional()?;
+        if found.is_some() {
+            return Ok(true);
+        }
+    }
+
+    Ok(false)
 }
 
 /// Returns true when `user_id` is a Space Member of at least one Space whose

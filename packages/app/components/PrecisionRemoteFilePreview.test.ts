@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
+import { RemoteFileError } from "@/lib/api";
 import { I18nProvider } from "@/lib/i18n";
 import {
   MAX_IMAGE_ZOOM,
@@ -15,7 +16,9 @@ import {
   clampImageZoom,
   nextImageRotation,
   resolveGalleryNav,
+  resolveInlineMediaLoadError,
   resolveInlineMediaMime,
+  shouldFallbackInlineReadToFullFile,
   stepImageZoom,
 } from "./PrecisionRemoteFilePreview.web";
 
@@ -91,6 +94,30 @@ describe("PrecisionRemoteFilePreview helpers", () => {
       prevPath: "/img/2.png",
       nextPath: null,
     });
+  });
+
+  it("surfaces permission/missing errors for inline PDFs instead of falling back to binary download", () => {
+    const denied = new RemoteFileError(
+      403,
+      "permission_denied",
+      "Members can only open files in this project's folders",
+    );
+    expect(
+      resolveInlineMediaLoadError(
+        denied,
+        "/home/u/Offdesk/outputs/dglanli-logo/lanli-clothing-logo-proposal-A4.pdf",
+      ),
+    ).toBe("No permission to read lanli-clothing-logo-proposal-A4.pdf");
+    expect(shouldFallbackInlineReadToFullFile(denied)).toBe(false);
+
+    const tooLarge = new RemoteFileError(
+      413,
+      "too_large",
+      "too big",
+      30 * 1024 * 1024,
+    );
+    expect(resolveInlineMediaLoadError(tooLarge, "/a/big.pdf")).toBeNull();
+    expect(shouldFallbackInlineReadToFullFile(tooLarge)).toBe(true);
   });
 });
 

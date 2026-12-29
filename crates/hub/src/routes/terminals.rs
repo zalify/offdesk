@@ -1235,24 +1235,72 @@ impl MemberFiles {
     }
 
     /// The cleaned path when the member may read it: inside a project folder,
-    /// or a file handed to them (their own attachment, a zip they asked for).
+    /// or a file handed to them (their own attachment, a zip they asked for,
+    /// or a shared deliverable inside `<home>/Offdesk/outputs/...`).
     fn readable(&self, path: &str, cwd: Option<&str>) -> Option<String> {
         self.in_project(path, cwd).or_else(|| {
-            let path = clean_absolute(path, cwd, &self.home)?;
-            self.granted("path", &path).then_some(path)
+            let clean = clean_absolute(path, cwd, &self.home)?;
+            if self.granted("path", &clean) {
+                return Some(clean);
+            }
+            if is_offdesk_output_path(&clean, &self.home) {
+                let outputs_prefix = format!("{}/Offdesk/outputs/", self.home.trim_end_matches('/'));
+                if let Some(rel) = clean.strip_prefix(&outputs_prefix) {
+                    let segments: Vec<&str> = rel.split('/').collect();
+                    for depth in 1..=segments.len() {
+                        let ancestor = format!("{outputs_prefix}{}", segments[..depth].join("/"));
+                        if self.granted("dir", &ancestor) {
+                            return Some(clean);
+                        }
+                    }
+                }
+            }
+            None
         })
     }
 }
 
-/// Grant a Space Member read access to `/tmp/<plain_name>` attachments referenced
-/// inside chat messages served to them (covers PTY Bot transcripts whose messages
-/// live on disk rather than `agent_session_events`).
+fn is_offdesk_output_path(clean: &str, home: &str) -> bool {
+    let Some(clean_home) = clean_absolute(home, None, "").filter(|h| h != "/") else {
+        return false;
+    };
+    let prefix = format!("{clean_home}/Offdesk/outputs/");
+    clean
+        .strip_prefix(&prefix)
+        .is_some_and(|rel| !rel.is_empty())
+}
+
+fn percent_decode_path(raw: &str) -> String {
+    let bytes = raw.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let (Some(hi), Some(lo)) = (
+                (bytes[i + 1] as char).to_digit(16),
+                (bytes[i + 2] as char).to_digit(16),
+            ) {
+                out.push(((hi << 4) | lo) as u8);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8(out).unwrap_or_else(|_| raw.to_string())
+}
+
+/// Grant a Space Member read access to `/tmp/<plain_name>` attachments and
+/// `.../Offdesk/outputs/<...>` deliverables referenced inside chat messages
+/// served to them (covers PTY Bot transcripts whose messages live on disk
+/// rather than `agent_session_events`).
 pub(crate) fn grant_member_attachment_paths<'a>(
     user_id: &str,
     machine_id: &str,
     texts: impl IntoIterator<Item = &'a str>,
 ) {
-    let mut paths = Vec::new();
+    let mut path_grants: Vec<(&'static str, String)> = Vec::new();
     for text in texts {
         for prefix in ["[Attached image: ", "[Attached file: "] {
             let mut rest = text;
@@ -1267,19 +1315,73 @@ pub(crate) fn grant_member_attachment_paths<'a>(
                         .strip_prefix("/tmp/")
                         .is_some_and(|name| !name.is_empty() && !name.contains('/'))
                     {
-                        paths.push(clean);
+                        path_grants.push(("path", clean));
                     }
                 }
                 rest = &after[end + 1..];
             }
         }
+        // Also extract explicit `<home>/Offdesk/outputs/<...>` deliverables/folders
+        // mentioned in PTY transcripts (plain paths, markdown links, or `file://` URLs).
+        let marker = "/Offdesk/outputs/";
+        let mut search_from = 0usize;
+        while let Some(rel_idx) = text[search_from..].find(marker) {
+            let marker_start = search_from + rel_idx;
+            let before = &text[..marker_start];
+            // Walk backwards to the start of the absolute path (first `/` after delimiter).
+            let path_start = before
+                .rfind(|c: char| {
+                    c.is_whitespace()
+                        || matches!(
+                            c,
+                            '(' | '[' | '<' | '"' | '\'' | '`' | ',' | ';' | ':' | '=' | '{' | '}'
+                        )
+                })
+                .map(|i| i + 1)
+                .unwrap_or(0);
+            let mut prefix_slice = &text[path_start..marker_start];
+            // Handle `file://<host>/Users/me/Offdesk/outputs/...`, `file:///Users/me/...`,
+            // and plain `/Users/me/Offdesk/outputs/...`.
+            if let Some(after_slashes) = prefix_slice.strip_prefix("//") {
+                if let Some(path_idx) = after_slashes.find('/') {
+                    prefix_slice = &after_slashes[path_idx..];
+                } else {
+                    prefix_slice = "";
+                }
+            } else if let Some(first_slash) = prefix_slice.find('/') {
+                prefix_slice = &prefix_slice[first_slash..];
+            }
+            if prefix_slice.starts_with('/') {
+                let after_marker = &text[marker_start + marker.len()..];
+                let end_rel = after_marker
+                    .find(|c: char| {
+                        c.is_whitespace()
+                            || matches!(
+                                c,
+                                ')' | ']' | '>' | '"' | '\'' | '`' | ',' | ';' | '{' | '}' | '?' | '#'
+                            )
+                    })
+                    .unwrap_or(after_marker.len());
+                let raw_tail = &after_marker[..end_rel];
+                if !raw_tail.is_empty() {
+                    let is_dir = raw_tail.ends_with('/');
+                    let decoded = percent_decode_path(&format!("{prefix_slice}{marker}{raw_tail}"));
+                    if let Some(clean) = clean_absolute(&decoded, None, "") {
+                        if clean.contains(marker) && !clean.ends_with("/Offdesk/outputs") {
+                            path_grants.push((if is_dir { "dir" } else { "path" }, clean));
+                        }
+                    }
+                }
+            }
+            search_from = marker_start + marker.len();
+        }
     }
-    if paths.is_empty() {
+    if path_grants.is_empty() {
         return;
     }
     let mut grants = MEMBER_GRANTS.lock().unwrap_or_else(|e| e.into_inner());
-    for path in paths {
-        let key = format!("{user_id}\n{machine_id}\npath:{path}");
+    for (kind, path) in path_grants {
+        let key = format!("{user_id}\n{machine_id}\n{kind}:{path}");
         if grants.contains(&key) {
             continue;
         }
@@ -1291,8 +1393,9 @@ pub(crate) fn grant_member_attachment_paths<'a>(
 }
 
 /// Resolve a Space Member's readable path: first checks project folders & in-memory
-/// grants, then falls back to verifying whether a `/tmp/<plain_name>` attachment was
-/// posted in a shared Space chat/session/group visible to this member.
+/// grants, then falls back to verifying whether a `/tmp/<plain_name>` attachment or
+/// `<home>/Offdesk/outputs/<...>` deliverable was referenced in a shared Space
+/// chat/session/group/note visible to this member.
 async fn member_readable_path(
     state: &AppState,
     member: &MemberFiles,
@@ -1306,17 +1409,26 @@ async fn member_readable_path(
     let is_tmp_child = clean
         .strip_prefix("/tmp/")
         .is_some_and(|name| !name.is_empty() && !name.contains('/'));
-    if !is_tmp_child {
+    let is_output = is_offdesk_output_path(&clean, &member.home);
+    if !is_tmp_child && !is_output {
         return None;
     }
     let db = state.db.clone();
     let uid = member.user_id.clone();
     let mid = member.machine_id.clone();
+    let home = member.home.clone();
     let candidate = clean.clone();
     let visible = tokio::task::spawn_blocking(move || {
         let conn = db.get().ok()?;
-        crate::db::space_members::member_shared_attachment_visible(&conn, &uid, &mid, &candidate)
+        if is_tmp_child {
+            crate::db::space_members::member_shared_attachment_visible(&conn, &uid, &mid, &candidate)
+                .ok()
+        } else {
+            crate::db::space_members::member_shared_output_visible(
+                &conn, &uid, &mid, &home, &candidate,
+            )
             .ok()
+        }
     })
     .await
     .ok()
@@ -1407,10 +1519,25 @@ async fn list_directory(
     let path = match file_access(&state, &auth_user.user_id, &machine_id).await {
         None => return Err((StatusCode::NOT_FOUND, "Machine not found".to_string())),
         Some(FileAccess::Owner) => path.to_string(),
-        Some(FileAccess::Member(member)) => member.in_project(path, None).ok_or((
-            StatusCode::FORBIDDEN,
-            "Members can only open files in this project's folders".to_string(),
-        ))?,
+        Some(FileAccess::Member(member)) => {
+            if let Some(allowed) = member.in_project(path, None) {
+                allowed
+            } else if clean_absolute(path, None, &member.home)
+                .is_some_and(|c| is_offdesk_output_path(&c, &member.home))
+            {
+                member_readable_path(&state, &member, path, None)
+                    .await
+                    .ok_or((
+                        StatusCode::FORBIDDEN,
+                        "Members can only open files in this project's folders".to_string(),
+                    ))?
+            } else {
+                return Err((
+                    StatusCode::FORBIDDEN,
+                    "Members can only open files in this project's folders".to_string(),
+                ));
+            }
+        }
     };
     let path = path.as_str();
     let show_hidden = matches!(
@@ -1971,7 +2098,7 @@ async fn fs_zip(
     if let Some(member) = &member {
         let mut paths = Vec::with_capacity(body.paths.len());
         for path in &body.paths {
-            match member.in_project(path, None) {
+            match member_readable_path(&state, member, path, None).await {
                 Some(path) => paths.push(path),
                 None => return outside_project(),
             }
@@ -4648,6 +4775,230 @@ mod tests {
             Some("/tmp/odk-pty-shot.png")
         );
         assert_eq!(member_b.readable("/etc/passwd", None), None);
+
+        machine_side.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn space_member_can_read_shared_offdesk_outputs_but_not_private_or_other_folders() {
+        let (state, mut commands) = state_with_space_member().await;
+        let base = "/api/machines/machine-a/fs";
+        {
+            let conn = state.db.get().unwrap();
+            conn.execute(
+                "INSERT INTO agent_sessions (id, user_id, machine_id, space_id, agent_kind, cwd, title, status, created_at, updated_at)
+                 VALUES ('sess-shared', 'user-a', 'machine-a', 'space-1', 'antigravity', '/home/u/proj', 'Logo Chat', 'idle', 1, 1)",
+                [],
+            )
+            .unwrap();
+            conn.execute(
+                "UPDATE terminal_bots SET structured_session_id = 'sess-shared' WHERE id = 'bot-1'",
+                [],
+            )
+            .unwrap();
+            // Shared session references a deliverable PDF in ~/Offdesk/outputs/<topic>/ AND a private ~/.ssh file (must stay blocked!).
+            conn.execute(
+                "INSERT INTO agent_session_events (session_id, seq, event_json, created_at)
+                 VALUES ('sess-shared', 1, ?1, 1)",
+                rusqlite::params![
+                    serde_json::json!({
+                        "type": "assistant_message",
+                        "text": "Done: /home/u/Offdesk/outputs/dglanli-logo/lanli-clothing-logo-proposal-A4.pdf and /home/u/.ssh/id_rsa"
+                    })
+                    .to_string()
+                ],
+            )
+            .unwrap();
+            // Shared Bot Group references a topic folder with trailing slash.
+            conn.execute(
+                "INSERT INTO bot_groups (id, user_id, space_id, name, created_at, updated_at)
+                 VALUES ('grp-1', 'user-a', 'space-1', 'Design Group', 1, 1)",
+                [],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO bot_group_messages
+                    (id, group_id, seq, author_kind, author_name, text, created_at)
+                 VALUES ('gm-1', 'grp-1', 1, 'bot', 'Design Bot', 'all assets in /home/u/Offdesk/outputs/batch-pack/', 1)",
+                [],
+            )
+            .unwrap();
+            // Shared Space Note (`drafts`) references another deliverable in ~/Offdesk/outputs/.
+            conn.execute(
+                "INSERT INTO drafts (id, user_id, title, content, project_group, space_id, archived, created_at, updated_at)
+                 VALUES ('draft-1', 'user-a', 'Delivery', 'PDF: ~/Offdesk/outputs/note-deck/proposal.pdf', '~', 'space-1', 0, 1, 1)",
+                [],
+            )
+            .unwrap();
+            // Private Space references a different deliverable in ~/Offdesk/outputs/ (must stay blocked for user-b!).
+            crate::db::spaces::create_space(
+                &conn,
+                "space-priv",
+                "user-a",
+                "Private",
+                None,
+                None,
+                Some("/home/u/priv"),
+                1,
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO drafts (id, user_id, title, content, project_group, space_id, archived, created_at, updated_at)
+                 VALUES ('draft-priv', 'user-a', 'Secret', '/home/u/Offdesk/outputs/private-client/secret.pdf', '~', 'space-priv', 0, 1, 1)",
+                [],
+            )
+            .unwrap();
+        }
+
+        let machine_side = {
+            let manager = state.manager.clone();
+            tokio::spawn(async move {
+                // 1) FsReadRange for shared PDF
+                let Some(HubToMachine::FsReadRange { request_id, path, .. }) =
+                    commands.recv().await
+                else {
+                    panic!("expected FsReadRange");
+                };
+                assert_eq!(
+                    path,
+                    "/home/u/Offdesk/outputs/dglanli-logo/lanli-clothing-logo-proposal-A4.pdf"
+                );
+                manager
+                    .handle_machine_message(
+                        "machine-a",
+                        MachineToHub::FsReadRangeResult {
+                            request_id,
+                            size: 4,
+                            data_base64: "JVBERg==".into(),
+                            eof: true,
+                        },
+                    )
+                    .await;
+
+                // 2) FsReadFile for nested file inside shared topic folder
+                let Some(HubToMachine::FsReadFile { request_id, path, .. }) =
+                    commands.recv().await
+                else {
+                    panic!("expected FsReadFile for batch-pack");
+                };
+                assert_eq!(path, "/home/u/Offdesk/outputs/batch-pack/png/logo.png");
+                manager
+                    .handle_machine_message(
+                        "machine-a",
+                        MachineToHub::FsReadResult {
+                            request_id,
+                            name: "logo.png".into(),
+                            path,
+                            mime: "image/png".into(),
+                            size: 3,
+                            data_base64: "YWJj".into(),
+                            sha256: None,
+                        },
+                    )
+                    .await;
+
+                // 3) FsReadFile for deliverable referenced in shared Space Note
+                let Some(HubToMachine::FsReadFile { request_id, path, .. }) =
+                    commands.recv().await
+                else {
+                    panic!("expected FsReadFile for note-deck");
+                };
+                assert_eq!(path, "/home/u/Offdesk/outputs/note-deck/proposal.pdf");
+                manager
+                    .handle_machine_message(
+                        "machine-a",
+                        MachineToHub::FsReadResult {
+                            request_id,
+                            name: "proposal.pdf".into(),
+                            path,
+                            mime: "application/pdf".into(),
+                            size: 4,
+                            data_base64: "JVBERg==".into(),
+                            sha256: None,
+                        },
+                    )
+                    .await;
+            })
+        };
+
+        // Shared chat deliverable via read_range -> ALLOWED.
+        let (status, _) = fs_request_as(
+            &state,
+            "user-b",
+            Method::GET,
+            &format!("{base}/read_range?path=/home/u/Offdesk/outputs/dglanli-logo/lanli-clothing-logo-proposal-A4.pdf&offset=0&length=1024"),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+
+        // File inside shared topic folder -> ALLOWED.
+        let (status, _) = fs_request_as(
+            &state,
+            "user-b",
+            Method::GET,
+            &format!("{base}/read?path=/home/u/Offdesk/outputs/batch-pack/png/logo.png"),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+
+        // Deliverable referenced via ~/Offdesk/outputs/... in shared Space Note -> ALLOWED.
+        let (status, _) = fs_request_as(
+            &state,
+            "user-b",
+            Method::GET,
+            &format!("{base}/read?path=/home/u/Offdesk/outputs/note-deck/proposal.pdf"),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+
+        // Unshared outputs folder, private Space output, non-outputs secret, and outputs root -> FORBIDDEN.
+        for bad in [
+            "/home/u/Offdesk/outputs/other-client/leak.pdf",
+            "/home/u/Offdesk/outputs/private-client/secret.pdf",
+            "/home/u/.ssh/id_rsa",
+            "/home/u/Offdesk/outputs",
+        ] {
+            let (status, _) = fs_request_as(
+                &state,
+                "user-b",
+                Method::GET,
+                &format!("{base}/read?path={bad}"),
+                None,
+            )
+            .await;
+            assert_eq!(status, StatusCode::FORBIDDEN, "must reject {bad}");
+        }
+
+        // PTY transcript extractor grants explicit Offdesk/outputs files & dirs only.
+        super::grant_member_attachment_paths(
+            "user-b",
+            "machine-a",
+            [
+                "see [pdf](file://mac/home/u/Offdesk/outputs/pty-topic/a%20b.pdf) and /home/u/Offdesk/outputs/pty-dir/ and /home/u/.ssh/id_rsa",
+            ],
+        );
+        let member_b = super::MemberFiles {
+            user_id: "user-b".into(),
+            machine_id: "machine-a".into(),
+            home: "/home/u".into(),
+            roots: vec![],
+        };
+        assert_eq!(
+            member_b
+                .readable("/home/u/Offdesk/outputs/pty-topic/a b.pdf", None)
+                .as_deref(),
+            Some("/home/u/Offdesk/outputs/pty-topic/a b.pdf")
+        );
+        assert_eq!(
+            member_b
+                .readable("/home/u/Offdesk/outputs/pty-dir/nested/c.png", None)
+                .as_deref(),
+            Some("/home/u/Offdesk/outputs/pty-dir/nested/c.png")
+        );
+        assert_eq!(member_b.readable("/home/u/.ssh/id_rsa", None), None);
 
         machine_side.await.unwrap();
     }
