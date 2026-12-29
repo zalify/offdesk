@@ -424,4 +424,65 @@ describe("PrecisionMessageList", () => {
     expect(html).not.toContain('data-testid="message-selection-bar"');
     expect(html).not.toContain('data-testid="message-selection-footer"');
   });
+
+  it("falls back to classic chronological rows with full agent portraits when agents exceed the top-bar threshold or user prefers list mode", () => {
+    const extraAgents = Array.from({ length: 6 }, (_, i) =>
+      makeAgent({
+        id: `bot-extra-${i}`,
+        terminalId: `term-extra-${i}`,
+        name: `额外员工 ${i + 1}`,
+        status: "idle",
+      }),
+    );
+    const cloneBranch = makeThread({
+      id: "term-alpha-branch",
+      ref: "ODK-10",
+      title: "排查 OTA 问题",
+      updatedAt: NOW - 20_000,
+    });
+    const agentWithClone = makeAgent({
+      ...agentAlpha,
+      sessionIds: ["term-alpha", "term-alpha-branch"],
+    });
+
+    // 10 agents (> 8) under default "auto": classic chronological rows, no top picture grid
+    const manyHtml = render({
+      threads: [threadA, threadB, threadC, threadD, cloneBranch],
+      agents: [agentWithClone, agentBeta, agentGamma, agentDelta, ...extraAgents],
+      botGroups: [groupRoom],
+      pinnedThreadIds: ["term-gamma", "term-alpha"],
+      threadForks: new Map([["term-alpha-branch", { parentId: "term-alpha", kind: "branch" }]]),
+    });
+    expect(manyHtml).not.toContain('data-testid="message-agents"');
+    at(manyHtml, "message-section-__pinned__");
+    at(manyHtml, "message-row-term-gamma");
+    at(manyHtml, "message-row-term-alpha");
+    at(manyHtml, "message-row-term-delta");
+    const cloneRow = manyHtml
+      .slice(at(manyHtml, "message-row-term-alpha-branch"))
+      .split('role="listitem"')[0];
+    // Option A: classic full agent portraits (no grey branch tile or corner mark)
+    expect(cloneRow).not.toContain("data-list-avatar-icon");
+    expect(cloneRow).not.toContain("data-list-avatar-mark");
+
+    // Explicit "list" preference also restores classic rows for smaller teams
+    const listPrefHtml = render({
+      agentsLayoutPref: "list",
+      pinnedThreadIds: ["term-gamma", "term-alpha"],
+    });
+    expect(listPrefHtml).not.toContain('data-testid="message-agents"');
+    at(listPrefHtml, "message-section-__pinned__");
+    at(listPrefHtml, "message-row-term-gamma");
+    at(listPrefHtml, "message-row-term-alpha");
+
+    // Explicit "top" preference still allows showing the picture bar for larger teams
+    const topPrefHtml = render({
+      agentsLayoutPref: "top",
+      threads: [threadA, threadB, threadC, threadD, cloneBranch],
+      agents: [agentWithClone, agentBeta, agentGamma, agentDelta, ...extraAgents],
+    });
+    at(topPrefHtml, "message-agents");
+    at(topPrefHtml, "message-agents-bot-alpha");
+    expect(topPrefHtml).not.toContain('data-testid="message-row-term-alpha"');
+  });
 });

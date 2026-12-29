@@ -1,9 +1,13 @@
 import { describe, expect, it } from "vitest";
 import {
+  IM_INBOX_AGENTS_OVER_LIST_MAX,
   agentOrderAfterMove,
+  nextAgentsLayoutPref,
   orderInboxAgents,
   OLDER_CHAT_AFTER_MS,
   parseAgentOrder,
+  parseAgentsLayoutPref,
+  shouldShowAgentsOnTop,
   splitOlderChats,
   splitTaskRef,
 } from "./imInboxAgents";
@@ -74,5 +78,63 @@ describe("a task's number on its tile", () => {
     expect(splitTaskRef(" me-476 ")).toEqual({ list: "ME", number: "476" });
     expect(splitTaskRef("229")).toBeNull();
     expect(splitTaskRef("OFF-229 · title")).toBeNull();
+  });
+});
+
+describe("adaptive agents-over-list layout", () => {
+  it("parses persisted preference values safely", () => {
+    expect(parseAgentsLayoutPref(null)).toBe("auto");
+    expect(parseAgentsLayoutPref(undefined)).toBe("auto");
+    expect(parseAgentsLayoutPref("")).toBe("auto");
+    expect(parseAgentsLayoutPref("invalid")).toBe("auto");
+    expect(parseAgentsLayoutPref("top")).toBe("top");
+    expect(parseAgentsLayoutPref("list")).toBe("list");
+  });
+
+  it("shows agents over the list up to the threshold and falls back to rows for larger teams", () => {
+    expect(
+      shouldShowAgentsOnTop({ agentCount: 0, searching: false, filter: "all", pref: "auto" }),
+    ).toBe(false);
+    expect(
+      shouldShowAgentsOnTop({
+        agentCount: IM_INBOX_AGENTS_OVER_LIST_MAX,
+        searching: false,
+        filter: "all",
+        pref: "auto",
+      }),
+    ).toBe(true);
+    expect(
+      shouldShowAgentsOnTop({
+        agentCount: IM_INBOX_AGENTS_OVER_LIST_MAX + 1,
+        searching: false,
+        filter: "all",
+        pref: "auto",
+      }),
+    ).toBe(false);
+    expect(
+      shouldShowAgentsOnTop({ agentCount: 45, searching: false, filter: "all", pref: "auto" }),
+    ).toBe(false);
+  });
+
+  it("respects explicit user override while always returning to rows in search or filtered views", () => {
+    expect(
+      shouldShowAgentsOnTop({ agentCount: 45, searching: false, filter: "all", pref: "top" }),
+    ).toBe(true);
+    expect(
+      shouldShowAgentsOnTop({ agentCount: 3, searching: false, filter: "all", pref: "list" }),
+    ).toBe(false);
+    expect(
+      shouldShowAgentsOnTop({ agentCount: 3, searching: true, filter: "all", pref: "top" }),
+    ).toBe(false);
+    expect(
+      shouldShowAgentsOnTop({ agentCount: 3, searching: false, filter: "unread", pref: "top" }),
+    ).toBe(false);
+  });
+
+  it("returns auto when toggling back to the natural default for the current team size", () => {
+    expect(nextAgentsLayoutPref(true, 4)).toBe("list");
+    expect(nextAgentsLayoutPref(false, 4)).toBe("auto");
+    expect(nextAgentsLayoutPref(false, 20)).toBe("top");
+    expect(nextAgentsLayoutPref(true, 20)).toBe("auto");
   });
 });

@@ -1,5 +1,5 @@
 import React, { useCallback, useState } from "react";
-import { Ellipsis, Plus, Search } from "lucide-react";
+import { Ellipsis, LayoutGrid, List, Plus, Search } from "lucide-react";
 import {
   ListHeader,
   ListHeaderAction,
@@ -11,7 +11,14 @@ import {
   MenuTrigger,
 } from "@/components/odk-ui";
 import { useI18n } from "@/lib/i18n";
+import {
+  IM_INBOX_AGENTS_LAYOUT_KEY,
+  nextAgentsLayoutPref,
+  parseAgentsLayoutPref,
+  shouldShowAgentsOnTop,
+} from "@/lib/imInboxAgents";
 import type { ImInboxCollapsedMap, InboxFilter } from "@/lib/imInboxFolders";
+import { useHubPref } from "@/lib/useHubPref";
 import { PrecisionAgentList, type PrecisionAgentListProps } from "./PrecisionAgentList.web";
 import { PrecisionMessageList, type PrecisionMessageListProps } from "./PrecisionMessageList.web";
 
@@ -70,6 +77,42 @@ export interface PrecisionMessageColumnProps {
   welcome?: React.ReactNode;
   agents: Omit<PrecisionAgentListProps, "query">;
   defaultCollapsedMap?: ImInboxCollapsedMap;
+}
+
+/** Menu choice to toggle between agents-over-list and classic chronological rows. */
+export function useInboxAgentsLayoutChoice({
+  agentCount,
+  enabled,
+}: {
+  agentCount: number;
+  enabled: boolean;
+}): CreateChoice | null {
+  const { locale } = useI18n();
+  const isZh = locale === "zh-CN";
+  const [rawPref, setRawPref] = useHubPref(IM_INBOX_AGENTS_LAYOUT_KEY);
+  if (!enabled || agentCount <= 0) return null;
+  const showingOnTop = shouldShowAgentsOnTop({
+    agentCount,
+    searching: false,
+    filter: "all",
+    pref: parseAgentsLayoutPref(rawPref),
+  });
+  return {
+    id: "agents-layout",
+    icon: showingOnTop ? <List /> : <LayoutGrid />,
+    label: showingOnTop
+      ? isZh
+        ? "员工按对话列表显示"
+        : "Show agents as rows"
+      : isZh
+        ? "员工置顶为头像栏"
+        : "Show agents over list",
+    apart: true,
+    onSelect: () => {
+      const next = nextAgentsLayoutPref(showingOnTop, agentCount);
+      setRawPref(next === "auto" ? null : next);
+    },
+  };
 }
 
 /** `CreateChoice`s as the lines of a menu. */

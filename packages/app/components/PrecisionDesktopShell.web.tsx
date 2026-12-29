@@ -84,6 +84,7 @@ import { useHubPref } from "@/lib/useHubPref";
 import { PrecisionSidebar, SIDEBAR_OPEN_PREF_KEY } from "./PrecisionSidebar.web";
 import {
   PrecisionMessageColumn,
+  useInboxAgentsLayoutChoice,
   useMessageSearch,
   type CreateChoice,
   type MessageSegment,
@@ -1752,6 +1753,10 @@ export function PrecisionDesktopShell({
   const activeSpace = unifiedSpaces.find((space) =>
     [space.id, space.localSpaceId, space.cloudListId].includes(activeOfficeSpaceId),
   );
+  const agentsLayoutChoice = useInboxAgentsLayoutChoice({
+    agentCount: scopedAgents.length,
+    enabled: messageSegment === "chat",
+  });
   const createChoices: CreateChoice[] = [
     {
       id: "group",
@@ -1819,6 +1824,7 @@ export function PrecisionDesktopShell({
       label: isZh ? "智能体调试" : "Agent debug",
       onSelect: openAgentOpsDebug,
     },
+    ...(agentsLayoutChoice ? [agentsLayoutChoice] : []),
   ];
 
   const stageTabCounts = getStageTabCounts?.({ activeThread, activeAgent });

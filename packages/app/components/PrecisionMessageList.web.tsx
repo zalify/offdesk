@@ -82,11 +82,15 @@ import {
 } from "@/lib/imInboxFolders";
 import {
   IM_INBOX_AGENT_ORDER_KEY,
+  IM_INBOX_AGENTS_LAYOUT_KEY,
   IM_INBOX_AGENTS_SECTION,
   IM_INBOX_OLDER_SECTION,
+  type InboxAgentsLayoutPref,
   agentOrderAfterMove,
   orderInboxAgents,
   parseAgentOrder,
+  parseAgentsLayoutPref,
+  shouldShowAgentsOnTop,
   splitOlderChats,
   splitTaskRef,
 } from "@/lib/imInboxAgents";
@@ -177,6 +181,8 @@ export interface PrecisionMessageListProps extends MessageRowHandlers {
   /** Stand in for what the Hub holds (tests render without one). */
   defaultCustomFolders?: ImInboxCustomFoldersState;
   defaultCollapsedMap?: ImInboxCollapsedMap;
+  /** Override for tests; defaults to the persisted Hub preference (`"auto"`). */
+  agentsLayoutPref?: InboxAgentsLayoutPref;
   nowMs?: number;
 }
 
@@ -215,6 +221,7 @@ export function PrecisionMessageList({
   onOpenConnection,
   defaultCustomFolders,
   defaultCollapsedMap,
+  agentsLayoutPref,
   nowMs = Date.now(),
   ...handlers
 }: PrecisionMessageListProps) {
@@ -239,12 +246,19 @@ export function PrecisionMessageList({
     initialCollapsed: defaultCollapsedMap,
   });
   const [agentOrderRaw, setAgentOrderRaw] = useHubPref(IM_INBOX_AGENT_ORDER_KEY);
+  const [agentsLayoutRaw] = useHubPref(IM_INBOX_AGENTS_LAYOUT_KEY);
   const [sortingAgents, setSortingAgents] = useState(false);
   const orderedAgents = useMemo(
     () => orderInboxAgents(agents, parseAgentOrder(agentOrderRaw)),
     [agents, agentOrderRaw],
   );
-  const agentsOnTop = !searching && filter === "all" && orderedAgents.length > 0;
+  const resolvedAgentsLayoutPref = agentsLayoutPref ?? parseAgentsLayoutPref(agentsLayoutRaw);
+  const agentsOnTop = shouldShowAgentsOnTop({
+    agentCount: orderedAgents.length,
+    searching,
+    filter,
+    pref: resolvedAgentsLayoutPref,
+  });
   const ownRowByAgent = useMemo(() => {
     const byAgent = new Map<string, ImInboxRow>();
     for (const row of all) {
@@ -538,7 +552,7 @@ export function PrecisionMessageList({
       <ListRow
         key={row.id}
         testId={`message-row-${row.id}`}
-        picture={<RowPicture row={row} />}
+        picture={<RowPicture row={row} compactSideRow={agentsOnTop} />}
         title={row.title}
         badge={lineageBadge}
         time={formatInboxTime(row.lastActivityMs, nowMs, isZh) || undefined}
@@ -552,7 +566,7 @@ export function PrecisionMessageList({
         metaEnd={
           unread > 0 ? (
             <ListCount quiet count={unread} label={unreadLabel(unread, isZh)} />
-          ) : row.taskRef && !(row.agent && !row.primary && splitTaskRef(row.taskRef)) ? (
+          ) : row.taskRef && !(agentsOnTop && row.agent && !row.primary && splitTaskRef(row.taskRef)) ? (
             // On the tile already when the row has one
             { label: row.taskRef }
           ) : undefined
@@ -733,6 +747,7 @@ export function PrecisionMessageList({
                 <WaitingCard
                   rows={view.waiting}
                   threadLiveActivityById={threadLiveActivityById}
+                  compactSideRow={agentsOnTop}
                   onOpen={open}
                 />
                 {chips.length > 0 && all.length > 0 ? (
@@ -1274,10 +1289,13 @@ function RowPicture({
   row,
   size,
   working = row.statusTone === "working" || row.statusTone === "waking",
+  compactSideRow = false,
 }: {
   row: ImInboxRow;
   size?: "sm" | "md" | "lg";
   working?: boolean;
+  /** When agents sit over the list, non-primary chats show a task card / branch icon + small face. */
+  compactSideRow?: boolean;
 }) {
   if (row.kind === "group") {
     return (
@@ -1293,9 +1311,10 @@ function RowPicture({
         mood={row.needsApproval ? "approval" : working ? "thinking" : "idle"}
       />
     );
-    // The agent's face is its own chat. What it does for a task, or was asked on the side,
-    // is a card with the task's number (or a branch), and the face small on the corner.
-    if (!row.primary && row.kind === "thread") {
+    // When agents sit over the list, an agent's face is its own chat; what it does for a task,
+    // or was asked on the side, is a card with the task's number (or a branch) and the face small
+    // on the corner. In classic full-row list mode, show the agent's portrait directly.
+    if (compactSideRow && !row.primary && row.kind === "thread") {
       const whose = <span className="flex size-full overflow-hidden rounded-full">{portrait}</span>;
       const code = row.taskRef ? splitTaskRef(row.taskRef) : null;
       return code ? (
@@ -1324,10 +1343,12 @@ function RowPicture({
 function WaitingCard({
   rows,
   threadLiveActivityById,
+  compactSideRow = false,
   onOpen,
 }: {
   rows: readonly ImInboxRow[];
   threadLiveActivityById?: ReadonlyMap<string, ThreadLiveActivity>;
+  compactSideRow?: boolean;
   onOpen: (row: ImInboxRow) => void;
 }) {
   const { locale } = useI18n();
@@ -1372,7 +1393,7 @@ function WaitingCard({
         <ListAskRow
           key={row.id}
           testId={`message-waiting-${row.id}`}
-          picture={<RowPicture row={row} size="sm" working={false} />}
+          picture={<RowPicture row={row} size="sm" working={false} compactSideRow={compactSideRow} />}
           title={row.preview}
           meta={[whoOf(row), row.title === whoOf(row) ? "" : row.title]
             .filter(Boolean)
