@@ -917,8 +917,8 @@
 
 
 
-/* The five sizes of text, by what they say. One step smaller on the desktop, where a mouse is at
-   hand and the screen is close. Use them as `text-page`, `text-row`, `text-body`, `text-sub` and
+/* The five sizes of text, by what they say. Smaller on the desktop, where a mouse is at hand and
+   the screen is close, except the text to read and write, which is 14px everywhere. Use them as `text-page`, `text-row`, `text-body`, `text-sub` and
    `text-tiny`; nothing in between (STYLEGUIDE › Type). */
 :root {
   --odk-text-page: 17px; /* the name of a page or of what is open */
@@ -929,11 +929,11 @@
 }
 
 [data-density="dense"] {
-  --odk-text-page: 14px;
-  --odk-text-row: 13px;
-  --odk-text-body: 13px;
+  --odk-text-page: 15px;
+  --odk-text-row: 14px;
+  --odk-text-body: 14px;
   --odk-text-sub: 12px;
-  --odk-text-tiny: 11px;
+  --odk-text-tiny: 11.5px;
 }
 
 
