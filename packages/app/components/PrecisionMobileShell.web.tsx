@@ -101,6 +101,7 @@ import {
 import { MAIN_NAV_ITEMS, MainNavButton, isMainNavActive } from "./PrecisionMainNav.web";
 import {
   PrecisionMessageColumn,
+  useInboxAgentsLayoutChoice,
   useMessageSearch,
   type CreateChoice,
 } from "./PrecisionMessageColumn.web";
@@ -1115,6 +1116,10 @@ export function PrecisionMobileShell({
       },
     });
   }
+  const agentsLayoutChoice = useInboxAgentsLayoutChoice({
+    agentCount: scopedAgents.length,
+    enabled: listSegment === "chat",
+  });
   if (listSegment === "chat") {
     createChoices.push({
       id: "agent-debug",
@@ -1123,6 +1128,9 @@ export function PrecisionMobileShell({
       apart: !(onToggleQuickTerminal || onNewTerminal),
       onSelect: openAgentOpsDebug,
     });
+    if (agentsLayoutChoice) {
+      createChoices.push(agentsLayoutChoice);
+    }
   }
   const messageColumn = (welcome?: ReactNode) => (
     <PrecisionMobilePullDown
