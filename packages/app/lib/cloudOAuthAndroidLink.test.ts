@@ -1,4 +1,6 @@
+// @ts-ignore Vitest runs this in Node; the app tsconfig omits Node types.
 import { readFileSync } from "node:fs";
+// @ts-ignore Vitest runs this in Node; the app tsconfig omits Node types.
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { CLOUD_OAUTH_DESKTOP_REDIRECT } from "./cloudOAuth";
