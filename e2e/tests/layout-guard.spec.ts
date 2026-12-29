@@ -6287,6 +6287,51 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
       return route.fulfill({ json: bots });
     });
     await page.route(/\/api\/shared-bots\/share-1\/conversations$/, (route) => route.fulfill({ json: [] }));
+    // What Cloud holds of the project they joined
+    const taskTeams: string[] = [];
+    const comments: Record<string, unknown>[] = [];
+    const records = [
+      { id: "t1", ref: "ZAL-1", kind: "task", name: "写首页文案", description: "", status: "in-progress", tags: [],
+        team: { id: "team-z" }, assignee: { id: "u-ryan", name: "Ryan" }, createdAt: "2026-12-28T08:00:00Z", updatedAt: "2026-12-29T08:00:00Z" },
+      { id: "d1", ref: "ZAL-2", kind: "doc", name: "品牌手册", description: "## 三个卖点\n\n快、省、稳。", status: "not-started", tags: [],
+        team: { id: "team-z" }, createdAt: "2026-12-28T08:00:00Z", updatedAt: "2026-12-29T09:00:00Z" },
+    ];
+    await page.route(/\/api\/teams$/, (route) =>
+      route.fulfill({
+        json: {
+          teams: bots.length
+            ? [{ id: "team-z", name: "Zalify", slug: "zalify", key: "ZAL", role: "member", org: { id: "o1", name: "Zalify", slug: "zalify" }, openCount: 1 }]
+            : [],
+          personalOpenCount: 0,
+        },
+      }),
+    );
+    await page.route(/\/api\/teams\/team-z\/members$/, (route) =>
+      route.fulfill({
+        json: {
+          members: [
+            { userId: "u-ryan", name: "Ryan", email: "ryan@example.com", role: "owner" },
+            { userId: "u-lin", name: "林晓", email: "lin@example.com", role: "member" },
+          ],
+        },
+      }),
+    );
+    await page.route(/\/api\/tasks\?/, (route) => {
+      const request = route.request();
+      const team = request.headers()["x-offdesk-team"] ?? "";
+      const kind = new URL(request.url()).searchParams.get("kind");
+      if (kind === "task") taskTeams.push(team);
+      return route.fulfill({ json: team === "team-z" ? records.filter((record) => record.kind === kind) : [] });
+    });
+    await page.route(/\/api\/tasks\/d1$/, (route) => route.fulfill({ json: records[1] }));
+    await page.route(/\/api\/tasks\/d1\/comments$/, async (route) => {
+      if (route.request().method() === "POST") {
+        const body = route.request().postDataJSON() as { body: string };
+        comments.push({ id: `c${comments.length + 1}`, body: body.body, via: "app", createdAt: "2026-12-29T10:00:00Z", author: { name: "林晓" } });
+        return route.fulfill({ json: comments.at(-1) });
+      }
+      return route.fulfill({ json: comments });
+    });
     const shot = async (label: string) => {
       await page.waitForTimeout(350);
       if (process.env.LAYOUT_SHOTS) {
@@ -6331,9 +6376,37 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
     expect(await auditLayout(page, "phone/account/bot")).toEqual([]);
     await page.getByTestId("cloud-shared-bot-view").getByRole("button", { name: "返回" }).click();
 
-    // The other pages say what they wait for, and where to connect a computer
+    // Projects: the ones they were invited to, with their tasks, docs and people, from Cloud
     await page.getByTestId("precision-nav-tasks").click();
-    await expect(page.getByTestId("account-needs-computer")).toContainText("连接电脑后可用");
+    await expect(page.getByTestId("account-project-team-z")).toContainText("Zalify");
+    await expect(page.getByTestId("account-project-team-z")).toContainText("1 个待办");
+    await shot("projects");
+    expect(await auditLayout(page, "phone/account/projects")).toEqual([]);
+    await page.getByTestId("account-project-team-z").click();
+    await expect(page.getByTestId("account-task-t1")).toContainText("写首页文案");
+    await expect(page.getByTestId("account-task-t1")).toContainText("ZAL-1 · 进行中 · Ryan");
+    // Asked of the project, not of the person's own list
+    expect(taskTeams.at(-1)).toBe("team-z");
+    await shot("project");
+    expect(await auditLayout(page, "phone/account/project")).toEqual([]);
+    await page.getByTestId("account-project-tab-people").click();
+    await expect(page.getByTestId("account-project-people")).toContainText("林晓");
+    await page.getByTestId("account-project-tab-docs").click();
+    await page.getByTestId("account-doc-d1").click();
+    await expect(page.getByTestId("account-item-body")).toContainText("三个卖点");
+    await page.getByTestId("account-item-comment-input").fill("收到");
+    await page.getByTestId("account-item-comment-send").click();
+    await expect(page.getByTestId("account-item-comments")).toContainText("收到");
+    await shot("doc");
+    expect(await auditLayout(page, "phone/account/doc")).toEqual([]);
+    await page.getByTestId("account-item-screen").getByRole("button", { name: "返回" }).click();
+    await page.getByTestId("account-project-screen").getByRole("button", { name: "返回" }).click();
+    // Artifacts: those projects' docs, each with its project
+    await page.getByTestId("precision-nav-docs").click();
+    await expect(page.getByTestId("account-doc-d1")).toContainText("品牌手册");
+    await expect(page.getByTestId("account-doc-d1")).toContainText("Zalify");
+    await shot("artifacts");
+    expect(await auditLayout(page, "phone/account/artifacts")).toEqual([]);
     await page.getByTestId("precision-nav-files").click();
     await expect(page.getByTestId("account-connect-computer")).toContainText("连接自己的电脑");
     await shot("computer");

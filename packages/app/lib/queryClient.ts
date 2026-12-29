@@ -53,6 +53,18 @@ export const odkQueryKeys = {
   cloudInvitations: () => ["odk", "cloud", "my-invitations"] as const,
   /** Who the phone's own account sign-in is (accountSession.ts), per Cloud address. */
   accountMe: (baseUrl: string) => ["odk", "cloud", "account-me", baseUrl] as const,
+  /** What the phone's own account sign-in reads of its projects; also the prefix of what's under it. */
+  account: (baseUrl: string) => ["odk", "cloud", "account", baseUrl] as const,
+  accountTeams: (baseUrl: string) => ["odk", "cloud", "account", baseUrl, "teams"] as const,
+  accountTeamTasks: (baseUrl: string, teamId: string) =>
+    ["odk", "cloud", "account", baseUrl, "team", teamId, "tasks"] as const,
+  accountTeamDocs: (baseUrl: string, teamId: string) =>
+    ["odk", "cloud", "account", baseUrl, "team", teamId, "docs"] as const,
+  accountTeamMembers: (baseUrl: string, teamId: string) =>
+    ["odk", "cloud", "account", baseUrl, "team", teamId, "members"] as const,
+  accountItem: (baseUrl: string, id: string) => ["odk", "cloud", "account", baseUrl, "item", id] as const,
+  accountItemComments: (baseUrl: string, id: string) =>
+    ["odk", "cloud", "account", baseUrl, "item", id, "comments"] as const,
   /** 同步到 IM: the group a Space posts to; also the prefix of what's under it. */
   spaceChats: (origin: string) => ["odk", "cloud", "space-chat", origin] as const,
   spaceChat: (origin: string, teamId: string) => ["odk", "cloud", "space-chat", origin, teamId] as const,
