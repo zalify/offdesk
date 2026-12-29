@@ -1244,6 +1244,92 @@ impl MemberFiles {
     }
 }
 
+/// Grant a Space Member read access to `/tmp/<plain_name>` attachments referenced
+/// inside chat messages served to them (covers PTY Bot transcripts whose messages
+/// live on disk rather than `agent_session_events`).
+pub(crate) fn grant_member_attachment_paths<'a>(
+    user_id: &str,
+    machine_id: &str,
+    texts: impl IntoIterator<Item = &'a str>,
+) {
+    let mut paths = Vec::new();
+    for text in texts {
+        for prefix in ["[Attached image: ", "[Attached file: "] {
+            let mut rest = text;
+            while let Some(idx) = rest.find(prefix) {
+                let after = &rest[idx + prefix.len()..];
+                let Some(end) = after.find(']') else {
+                    break;
+                };
+                let candidate = after[..end].trim();
+                if let Some(clean) = clean_absolute(candidate, None, "") {
+                    if clean
+                        .strip_prefix("/tmp/")
+                        .is_some_and(|name| !name.is_empty() && !name.contains('/'))
+                    {
+                        paths.push(clean);
+                    }
+                }
+                rest = &after[end + 1..];
+            }
+        }
+    }
+    if paths.is_empty() {
+        return;
+    }
+    let mut grants = MEMBER_GRANTS.lock().unwrap_or_else(|e| e.into_inner());
+    for path in paths {
+        let key = format!("{user_id}\n{machine_id}\npath:{path}");
+        if grants.contains(&key) {
+            continue;
+        }
+        if grants.len() >= MEMBER_GRANTS_MAX {
+            grants.pop_front();
+        }
+        grants.push_back(key);
+    }
+}
+
+/// Resolve a Space Member's readable path: first checks project folders & in-memory
+/// grants, then falls back to verifying whether a `/tmp/<plain_name>` attachment was
+/// posted in a shared Space chat/session/group visible to this member.
+async fn member_readable_path(
+    state: &AppState,
+    member: &MemberFiles,
+    path: &str,
+    cwd: Option<&str>,
+) -> Option<String> {
+    if let Some(allowed) = member.readable(path, cwd) {
+        return Some(allowed);
+    }
+    let clean = clean_absolute(path, cwd, &member.home)?;
+    let is_tmp_child = clean
+        .strip_prefix("/tmp/")
+        .is_some_and(|name| !name.is_empty() && !name.contains('/'));
+    if !is_tmp_child {
+        return None;
+    }
+    let db = state.db.clone();
+    let uid = member.user_id.clone();
+    let mid = member.machine_id.clone();
+    let candidate = clean.clone();
+    let visible = tokio::task::spawn_blocking(move || {
+        let conn = db.get().ok()?;
+        crate::db::space_members::member_shared_attachment_visible(&conn, &uid, &mid, &candidate)
+            .ok()
+    })
+    .await
+    .ok()
+    .flatten()
+    .unwrap_or(false);
+    if visible {
+        member.grant("path", &clean);
+        Some(clean)
+    } else {
+        None
+    }
+}
+
 enum FileAccess {
     /// The machine's owner: any path.
     Owner,
@@ -1375,7 +1461,7 @@ async fn read_file(
         .filter(|c| !c.is_empty());
     // A member's path is checked here and sent already resolved.
     let member_path = match &member {
-        Some(member) => match member.readable(path, cwd) {
+        Some(member) => match member_readable_path(&state, member, path, cwd).await {
             Some(path) => Some(path),
             None => return outside_project(),
         },
@@ -1819,10 +1905,12 @@ async fn fs_read_range(
 ) -> Response {
     use crate::machine_manager::FsTransferReply;
     match member_files(&state, &auth_user, &machine_id).await {
-        Ok(Some(member)) if !query.path.is_empty() => match member.readable(&query.path, None) {
-            Some(path) => query.path = path,
-            None => return outside_project(),
-        },
+        Ok(Some(member)) if !query.path.is_empty() => {
+            match member_readable_path(&state, &member, &query.path, None).await {
+                Some(path) => query.path = path,
+                None => return outside_project(),
+            }
+        }
         Ok(_) => {}
         Err(response) => return response,
     }
@@ -2559,7 +2647,10 @@ mod tests {
             .register_machine_with_capabilities(
                 machine("machine-a"),
                 Some("user-a".to_string()),
-                vec![offdesk_protocol::FS_OPS_CAPABILITY.to_string()],
+                vec![
+                    offdesk_protocol::FS_OPS_CAPABILITY.to_string(),
+                    offdesk_protocol::FS_READ_CAPABILITY.to_string(),
+                ],
             )
             .await;
         let machine_side = {
@@ -2667,7 +2758,10 @@ mod tests {
             .register_machine_with_capabilities(
                 machine("machine-a"),
                 Some("user-a".to_string()),
-                vec![offdesk_protocol::FS_OPS_CAPABILITY.to_string()],
+                vec![
+                    offdesk_protocol::FS_OPS_CAPABILITY.to_string(),
+                    offdesk_protocol::FS_READ_CAPABILITY.to_string(),
+                ],
             )
             .await;
         let machine_side = {
@@ -2787,7 +2881,10 @@ mod tests {
             .register_machine_with_capabilities(
                 machine("machine-a"),
                 Some("user-a".to_string()),
-                vec![offdesk_protocol::FS_OPS_CAPABILITY.to_string()],
+                vec![
+                    offdesk_protocol::FS_OPS_CAPABILITY.to_string(),
+                    offdesk_protocol::FS_READ_CAPABILITY.to_string(),
+                ],
             )
             .await;
         let manager = state.manager.clone();
@@ -2864,7 +2961,10 @@ mod tests {
             .register_machine_with_capabilities(
                 machine("machine-a"),
                 Some("user-a".to_string()),
-                vec![offdesk_protocol::FS_OPS_CAPABILITY.to_string()],
+                vec![
+                    offdesk_protocol::FS_OPS_CAPABILITY.to_string(),
+                    offdesk_protocol::FS_READ_CAPABILITY.to_string(),
+                ],
             )
             .await;
         let machine_side = {
@@ -4187,7 +4287,10 @@ mod tests {
             .register_machine_with_capabilities(
                 info,
                 Some("user-a".to_string()),
-                vec![offdesk_protocol::FS_OPS_CAPABILITY.to_string()],
+                vec![
+                    offdesk_protocol::FS_OPS_CAPABILITY.to_string(),
+                    offdesk_protocol::FS_READ_CAPABILITY.to_string(),
+                ],
             )
             .await;
         state
@@ -4377,6 +4480,175 @@ mod tests {
         )
         .await;
         assert_eq!(status, StatusCode::FORBIDDEN);
+        machine_side.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn space_member_can_read_shared_chat_attachments_but_not_private_or_unposted_tmp_files() {
+        let (state, mut commands) = state_with_space_member().await;
+        let base = "/api/machines/machine-a/fs";
+
+        // Seed:
+        // 1) Owner posts an image attachment in a structured session belonging to shared `space-1`.
+        // 2) Owner posts an image attachment in a Bot Group belonging to shared `space-1`.
+        // 3) Owner posts an image attachment in a PRIVATE Space (`space-private`) user-b cannot access.
+        {
+            let conn = state.db.get().unwrap();
+            conn.execute(
+                "INSERT INTO agent_sessions (id, user_id, machine_id, space_id, agent_kind, cwd, title, status, created_at, updated_at)
+                 VALUES ('sess-shared', 'user-a', 'machine-a', 'space-1', 'antigravity', '/home/u/proj', 'Shared Chat', 'idle', 1, 1)",
+                [],
+            )
+            .unwrap();
+            conn.execute(
+                "UPDATE terminal_bots SET structured_session_id = 'sess-shared' WHERE id = 'bot-1'",
+                [],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO agent_session_events (session_id, seq, event_json, created_at)
+                 VALUES ('sess-shared', 1, ?1, 1)",
+                rusqlite::params![
+                    serde_json::json!({
+                        "type": "user_message",
+                        "text": "check this [Attached image: /tmp/odk-owner-shot.png]"
+                    })
+                    .to_string()
+                ],
+            )
+            .unwrap();
+
+            conn.execute(
+                "INSERT INTO bot_groups (id, user_id, space_id, name, created_at, updated_at)
+                 VALUES ('grp-1', 'user-a', 'space-1', 'Shared Group', 1, 1)",
+                [],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO bot_group_messages
+                    (id, group_id, seq, author_kind, author_name, text, created_at)
+                 VALUES ('gm-1', 'grp-1', 1, 'human', 'Owner', 'see [Attached file: /tmp/odk-group-doc.pdf]', 1)",
+                [],
+            )
+            .unwrap();
+
+            crate::db::spaces::create_space(
+                &conn, "space-private", "user-a", "Private", None, None, Some("/home/u/priv"), 1,
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO agent_sessions (id, user_id, machine_id, space_id, agent_kind, cwd, title, status, created_at, updated_at)
+                 VALUES ('sess-priv', 'user-a', 'machine-a', 'space-private', 'antigravity', '/home/u/priv', 'Private Chat', 'idle', 1, 1)",
+                [],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO agent_session_events (session_id, seq, event_json, created_at)
+                 VALUES ('sess-priv', 1, ?1, 1)",
+                rusqlite::params![
+                    serde_json::json!({
+                        "type": "user_message",
+                        "text": "secret [Attached image: /tmp/odk-private-shot.png]"
+                    })
+                    .to_string()
+                ],
+            )
+            .unwrap();
+        }
+
+        // Expect exactly 2 allowed reads to reach the machine: the shared session image & shared group file.
+        let machine_side = {
+            let manager = state.manager.clone();
+            tokio::spawn(async move {
+                for expected in ["/tmp/odk-owner-shot.png", "/tmp/odk-group-doc.pdf"] {
+                    let Some(HubToMachine::FsReadFile { request_id, path, .. }) =
+                        commands.recv().await
+                    else {
+                        panic!("expected FsReadFile for {expected}");
+                    };
+                    assert_eq!(path, expected);
+                    manager
+                        .handle_machine_message(
+                            "machine-a",
+                            MachineToHub::FsReadResult {
+                                request_id,
+                                name: expected.rsplit('/').next().unwrap().to_string(),
+                                path,
+                                mime: "image/png".into(),
+                                size: 3,
+                                data_base64: "YWJj".into(),
+                                sha256: None,
+                            },
+                        )
+                        .await;
+                }
+            })
+        };
+
+        // Shared Space owner-posted image -> ALLOWED for colleague user-b.
+        let (status, _) = fs_request_as(
+            &state,
+            "user-b",
+            Method::GET,
+            &format!("{base}/read?path=/tmp/odk-owner-shot.png"),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+
+        // Shared Space Bot Group attachment -> ALLOWED for colleague user-b.
+        let (status, _) = fs_request_as(
+            &state,
+            "user-b",
+            Method::GET,
+            &format!("{base}/read?path=/tmp/odk-group-doc.pdf"),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+
+        // Private Space attachment -> FORBIDDEN for user-b.
+        let (status, _) = fs_request_as(
+            &state,
+            "user-b",
+            Method::GET,
+            &format!("{base}/read?path=/tmp/odk-private-shot.png"),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+
+        // Unposted /tmp file & nested /tmp subdir -> FORBIDDEN for user-b.
+        for bad in ["/tmp/unposted.png", "/tmp/sub/odk-owner-shot.png"] {
+            let (status, _) = fs_request_as(
+                &state,
+                "user-b",
+                Method::GET,
+                &format!("{base}/read?path={bad}"),
+                None,
+            )
+            .await;
+            assert_eq!(status, StatusCode::FORBIDDEN, "must reject {bad}");
+        }
+
+        // Transcript helper grants PTY Bot `/tmp/` attachments to viewing member only.
+        super::grant_member_attachment_paths(
+            "user-b",
+            "machine-a",
+            ["look [Attached image: /tmp/odk-pty-shot.png] and [Attached file: /etc/passwd]"],
+        );
+        let member_b = super::MemberFiles {
+            user_id: "user-b".into(),
+            machine_id: "machine-a".into(),
+            home: "/home/u".into(),
+            roots: vec![],
+        };
+        assert_eq!(
+            member_b.readable("/tmp/odk-pty-shot.png", None).as_deref(),
+            Some("/tmp/odk-pty-shot.png")
+        );
+        assert_eq!(member_b.readable("/etc/passwd", None), None);
+
         machine_side.await.unwrap();
     }
 }

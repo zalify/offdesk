@@ -107,7 +107,7 @@ async fn get_terminal_transcript(
     Path((machine_id, terminal_id)): Path<(String, String)>,
     Query(query): Query<TranscriptQuery>,
 ) -> Result<Json<AgentConversation>, Response> {
-    let Some((owner_user_id, _)) =
+    let Some((owner_user_id, is_owner)) =
         resolve_transcript_access(&state, &auth_user.user_id, &machine_id, &terminal_id).await
     else {
         return Err((StatusCode::NOT_FOUND, "Machine not found or offline").into_response());
@@ -119,7 +119,16 @@ async fn get_terminal_transcript(
         .terminal_transcript(&owner_user_id, &machine_id, &terminal_id, query.after, query.before, limit)
         .await
     {
-        Ok(conversation) => Ok(Json(conversation)),
+        Ok(conversation) => {
+            if !is_owner {
+                super::terminals::grant_member_attachment_paths(
+                    &auth_user.user_id,
+                    &machine_id,
+                    conversation.messages.iter().map(|m| m.text.as_str()),
+                );
+            }
+            Ok(Json(conversation))
+        }
         Err(AnswerError::NotFound) => {
             Err((StatusCode::NOT_FOUND, "Terminal not found").into_response())
         }
@@ -333,6 +342,18 @@ async fn get_terminal_session_view(
                 .machine_supports(&machine_id, offdesk_protocol::AGENT_REWIND_CAPABILITY)
                 .await
         };
+
+    if !is_owner {
+        super::terminals::grant_member_attachment_paths(
+            &auth_user.user_id,
+            &machine_id,
+            conversation
+                .messages
+                .iter()
+                .map(|m| m.text.as_str())
+                .chain(queued_prompts.iter().map(|q| q.body.as_str())),
+        );
+    }
 
     Ok(Json(SessionViewResponse {
         terminal_id,
