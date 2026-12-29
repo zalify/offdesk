@@ -9,6 +9,11 @@ export type BotSyncEvent =
       session_id: string;
       seq: number;
       event: Record<string, unknown>;
+      /**
+       * Set on events the Hub sends again after a lost connection: they happened at some
+       * point after this time, not when they arrived.
+       */
+      missed_since_ms?: number;
     }
   | {
       type: "agent_session_rewound";

@@ -32,12 +32,24 @@ import { dispatchConsultProgressFrame } from "./consultProgressStore";
  */
 export function dispatchBotSyncEventFrame(
   raw: Record<string, unknown>,
+  missedSinceMs?: number,
 ): boolean {
   const unwrapped = unwrapHubWsFrame(raw);
-  if (!isBotSyncEvent(unwrapped.payload)) return false;
-  emitBotSyncEvent(unwrapped.payload);
+  const payload = unwrapped.payload;
+  if (!isBotSyncEvent(payload)) return false;
+  emitBotSyncEvent(
+    missedSinceMs !== undefined && payload.type === "agent_session_event"
+      ? { ...payload, missed_since_ms: missedSinceMs }
+      : payload,
+  );
   return true;
 }
+
+/**
+ * How long after reconnecting events may still be ones that were missed. The Hub sends
+ * those first and in one go, but doesn't say where they end.
+ */
+const MISSED_EVENTS_WINDOW_MS = 15_000;
 
 /**
  * Returns true when a `/ws/events` frame represents a Hub roster/state change.
@@ -1070,6 +1082,8 @@ export function usePrecisionHubChat(
     let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
     let attempt = 0;
     let lastWsSeq = 0;
+    /** When the event `lastWsSeq` came in: whatever is missed happened after it. */
+    let lastWsSeqAtMs = 0;
     let openedOnce = false;
 
     const buildWsUrl = (): string => {
@@ -1094,6 +1108,8 @@ export function usePrecisionHubChat(
       const url = absoluteWsUrl(buildWsUrl());
       if (!url) return;
       const usedAfterSeq = lastWsSeq > 0;
+      const missedSinceMs = lastWsSeqAtMs;
+      let openedAtMs = 0;
       let receivedAnyFrame = false;
 
       try {
@@ -1106,6 +1122,7 @@ export function usePrecisionHubChat(
       ws.onopen = () => {
         attempt = 0;
         openedOnce = true;
+        openedAtMs = Date.now();
         if (!disposed) {
           setWsConnected(true);
           setWsReconnecting(false);
@@ -1133,11 +1150,17 @@ export function usePrecisionHubChat(
               record.seq > lastWsSeq
             ) {
               lastWsSeq = record.seq;
+              lastWsSeqAtMs = Date.now();
             }
             if (onHubEventRef.current) {
               onHubEventRef.current(record);
             }
-            dispatchBotSyncEventFrame(record);
+            dispatchBotSyncEventFrame(
+              record,
+              usedAfterSeq && Date.now() - openedAtMs < MISSED_EVENTS_WINDOW_MS
+                ? missedSinceMs
+                : undefined,
+            );
             if (unwrapped.eventType === "machine_upgrade_progress") {
               emitMachineUpgradeProgress(
                 unwrapped.payload as unknown as MachineUpgradeProgressEvent,

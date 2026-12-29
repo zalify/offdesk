@@ -48,6 +48,7 @@ import {
   mergeTranscriptMessages,
   parseOffsetId,
   shouldPruneLiveMessage,
+  withoutMissedCopies,
   shouldPruneOptimisticMessage,
   typedPromptShape,
   withoutEventLogCopies,
@@ -1205,10 +1206,26 @@ export function computeWsReconnectReset(params: {
   };
 }
 
+/** What to show of each thread, see `withoutMissedCopies`. */
+function withoutMissedCopiesByThread(
+  stored: Record<string, TerminalTranscriptMessage[]>,
+): Record<string, TerminalTranscriptMessage[]> {
+  let shown = stored;
+  for (const [threadId, messages] of Object.entries(stored)) {
+    const next = withoutMissedCopies(messages);
+    if (next === messages) continue;
+    if (shown === stored) shown = { ...stored };
+    shown[threadId] = next as TerminalTranscriptMessage[];
+  }
+  return shown;
+}
+
 export interface ApplyStructuredSessionEventInput {
   existing: readonly TerminalTranscriptMessage[];
   seq: number;
   event: Record<string, unknown>;
+  /** Set when the Hub sent the event again after a lost connection (`BotSyncEvent`). */
+  missedSinceMs?: number;
   nowMs?: number;
   maxMessages?: number;
 }
@@ -1241,11 +1258,14 @@ export function applyStructuredSessionEvent({
   existing,
   seq,
   event,
+  missedSinceMs,
   nowMs = Date.now(),
   maxMessages = MAX_TRANSCRIPT_MESSAGES,
 }: ApplyStructuredSessionEventInput): ApplyStructuredSessionEventResult {
   const evType = typeof event.type === "string" ? event.type : "";
   const base = existing as TerminalTranscriptMessage[];
+  const missed =
+    missedSinceMs === undefined ? {} : { missed_since_ms: missedSinceMs };
 
   if (evType === "user_message") {
     const text = typeof event.text === "string" ? event.text.trim() : "";
@@ -1281,6 +1301,7 @@ export function applyStructuredSessionEvent({
       role: "user",
       text,
       at_ms: nowMs,
+      ...missed,
     };
     const hadOptimistic = existing.some((m) => m.id.startsWith("optimistic-"));
     const pruned = existing.filter(
@@ -1326,6 +1347,7 @@ export function applyStructuredSessionEvent({
       role: "agent",
       text: chunk,
       at_ms: nowMs,
+      ...missed,
     };
     const next = [...existing, nextMsg];
     return {
@@ -1384,6 +1406,7 @@ export function applyStructuredSessionEvent({
       tool_name: toolName,
       text: title,
       at_ms: nowMs,
+      ...missed,
     };
     const next = [...existing, nextMsg];
     return {
@@ -1438,6 +1461,7 @@ export function applyStructuredSessionEvent({
           : "tool",
       text: titleOverride || content || toolCallId,
       at_ms: nowMs,
+      ...missed,
     };
     const next = [...existing, nextMsg];
     return {
@@ -1938,7 +1962,7 @@ export function usePrecisionTranscripts({
   sendHubWsMessage,
   wsOpenGen = 0,
 }: UsePrecisionTranscriptsOptions) {
-  const [transcriptsByThread, setTranscriptsByThread] = useState<
+  const [storedTranscripts, setTranscriptsByThread] = useState<
     Record<string, TerminalTranscriptMessage[]>
   >(() => {
     const cached = readCachedTranscriptTails();
@@ -2123,8 +2147,12 @@ export function usePrecisionTranscripts({
   /** Timestamp of the last full-tail self-heal resync per thread when stuck on an in-flight tool/user turn. */
   const lastStaleResyncAtRef = useRef<Record<string, number>>({});
   const lastTailChangeAtRef = useRef<Record<string, number>>({});
-  const transcriptsByThreadRef = useRef(transcriptsByThread);
-  transcriptsByThreadRef.current = transcriptsByThread;
+  const transcriptsByThreadRef = useRef(storedTranscripts);
+  transcriptsByThreadRef.current = storedTranscripts;
+  const transcriptsByThread = useMemo(
+    () => withoutMissedCopiesByThread(storedTranscripts),
+    [storedTranscripts],
+  );
   const queuedByThreadRef = useRef(queuedByThread);
   queuedByThreadRef.current = queuedByThread;
   const hubBotsRef = useRef(hubBots);
@@ -4112,6 +4140,7 @@ export function usePrecisionTranscripts({
           existing: [],
           seq: ev.seq,
           event: ev.event,
+          missedSinceMs: ev.missed_since_ms,
           nowMs: now,
         });
         if (quick.impliedStatus) {
@@ -4152,6 +4181,7 @@ export function usePrecisionTranscripts({
           existing,
           seq: ev.seq,
           event: ev.event,
+          missedSinceMs: ev.missed_since_ms,
           nowMs: now,
           maxMessages: roomFor(sessionId),
         });
@@ -4172,6 +4202,7 @@ export function usePrecisionTranscripts({
           existing,
           seq: ev.seq,
           event: ev.event,
+          missedSinceMs: ev.missed_since_ms,
           nowMs: now,
           maxMessages: 6,
         });
