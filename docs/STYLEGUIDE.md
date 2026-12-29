@@ -30,15 +30,15 @@ Three layers, and nothing in between. This is Coss UI's frame pattern, used ever
 
 ## Five Text Sizes
 
-Text has five sizes, by what it is. Each is one step smaller where the screen is dense (the desktop), by itself: **never write `touch ? "text-…" : "text-…"`, and never a size in px.**
+Text has five sizes, by what it is. Each is smaller where the screen is dense (the desktop), by itself, except `text-body`, which is 14 everywhere: **never write `touch ? "text-…" : "text-…"`, and never a size in px.**
 
 | Class | Touch | Desktop | Use for |
 | --- | --- | --- | --- |
-| `text-page` | 17 | 14 | A page's name in its header; a number that is the point (a meter) |
-| `text-row` | 15 | 13 | A row's title; the name of what is open |
-| `text-body` | 14 | 13 | Text to read or write: a message, the composer, a property's value |
+| `text-page` | 17 | 15 | A page's name in its header; a number that is the point (a meter) |
+| `text-row` | 15 | 14 | A row's title; the name of what is open |
+| `text-body` | 14 | 14 | Text to read or write: a message, the composer, a property's value |
 | `text-sub` | 13 | 12 | The line under a title, a tray's strip, a chip, what an Agent is doing |
-| `text-tiny` | 12 | 11 | A time, a state at the end of a row, a property's label |
+| `text-tiny` | 12 | 11.5 | A time, a state at the end of a row, a property's label |
 
 - A control (`Button`, `Input`, `Badge`, `Select`) has its own size; don't pass it `text-*`, `h-*` or padding.
 - Weight: 400 for text, 500 for a row's title, 600 for a page's or a tray's name. Nothing bolder.
@@ -133,7 +133,7 @@ A page is built from the named parts in `odk-ui/layout.tsx` and `odk-ui/actions.
 - An Agent is an `AgentPortrait` in a row, and an `AgentFigure` where it sits at an edge (`working`, `asking`, `done`).
 - Agents are drawn in one **set of portraits** at a time (`lib/agentAvatarSets.ts`): the desk figures, or glass behind the desk (`AgentGlass`). The person picks the set in Settings, it is kept in the Hub (`agent.avatarSet`), and every Agent changes at once. Screens never draw a set themselves: they use `AgentPortrait`, `AgentFigure` and `ListAvatar`, which follow it. A new set is a new entry there, with a still look and the `working`, `asking` and `done` ones. `LAYOUT_AVATAR_SET=glass` runs the layout suite in the glass set.
 - **What an Agent does now and asks is said at the composer**, once: not in the chat's bar and not as a card among the messages.
-- **Text is one step smaller on the desktop** than on a phone or foldable. The parts do it by themselves; text a page writes takes one of the five classes above.
+- **Text is smaller on the desktop** than on a phone or foldable, except text to read or write. The parts do it by themselves; text a page writes takes one of the five classes above.
 - Pass icons bare (`<Plus />`): the part gives them their size.
 - **Back is one step at a time**, however it is asked for: the arrow in the bar, Android's back button, or the swipe in from the left edge that `EdgeBack` adds in the iPhone app. The parts above register themselves; anything else that covers the page calls `useMobileBackHandler`.
 - See them all, on each end, on the dev server at `/examples/page-layout.html` (`packages/app/examples/page-layout.tsx`).
