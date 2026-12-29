@@ -10,7 +10,9 @@ import {
   ChevronDown,
   ChevronRight,
   Copy,
+  FileText,
   FlaskConical,
+  History,
   Lock,
   LockOpen,
   Play,
@@ -22,6 +24,7 @@ import {
   ShieldCheck,
   Sparkles,
   Wrench,
+  X,
 } from "lucide-react";
 import {
   Badge,
@@ -47,6 +50,7 @@ import {
 } from "@/components/odk-ui";
 import {
   applyBotFatherPatch,
+  approveActionApproval,
   createBotFatherSession,
   evaluateBotFatherSession,
   freezeBotFatherSuite,
@@ -54,17 +58,24 @@ import {
   getBotFatherSession,
   isBotFatherOwnerOnlyError,
   isBotFatherRevisionConflictError,
+  listBotFatherTranscripts,
+  rejectActionApproval,
   rollbackBotFatherPatch,
   runBotFatherTidyScan,
   sendBotFatherMessage,
   updateBotFatherSuite,
+  type ActionApprovalView,
   type BotFatherCandidateRuleOp,
   type BotFatherEvalCaseResult,
   type BotFatherMode,
   type BotFatherOverviewResponse,
   type BotFatherSessionDetail,
   type BotFatherTestCase,
+  type BotFatherTranscriptSummary,
   type BotHygieneSummary,
+  type FailureOrigin,
+  type FailureRecoverability,
+  type RoutineIncidentSummary,
 } from "@/lib/botfatherApi";
 import { cn } from "@/lib/cn";
 import { isImeComposingEvent } from "@/lib/imeGuard";
@@ -96,6 +107,8 @@ export interface PrecisionBotFatherStudioProps {
   initialOverview?: BotFatherOverviewResponse | null;
   /** Optional initial active session for SSR/unit tests. */
   initialSession?: BotFatherSessionDetail | null;
+  /** Optional initial transcripts list for ruminate mode SSR/unit tests. */
+  initialTranscripts?: BotFatherTranscriptSummary[] | null;
   /** Optional initial error message for SSR/unit tests. */
   initialError?: string | null;
   /** Called when owner chooses to create a new agent from a drafted create-mode proposal. */
@@ -156,6 +169,85 @@ function evalStatusBadge(status: string, isZh: boolean): {
   return { label: status || (isZh ? "跳过" : "SKIPPED"), variant: "neutral" };
 }
 
+function failureOriginMeta(origin: FailureOrigin, isZh: boolean): {
+  label: string;
+  variant: "warning" | "danger" | "brand" | "neutral";
+} {
+  switch (origin) {
+    case "engine":
+      return {
+        label: isZh ? "引擎故障 · engine" : "Engine",
+        variant: "warning",
+      };
+    case "infrastructure":
+      return {
+        label: isZh ? "基础设施 · infrastructure" : "Infrastructure",
+        variant: "warning",
+      };
+    case "bot_mistake":
+      return {
+        label: isZh ? "Bot 行为失误 · bot_mistake" : "Bot mistake",
+        variant: "danger",
+      };
+    case "user_config":
+      return {
+        label: isZh ? "配置/权限 · user_config" : "User config",
+        variant: "brand",
+      };
+    default:
+      return {
+        label: isZh ? "未知故障 (不归咎 Bot) · unknown" : "Unknown (no Bot blame)",
+        variant: "danger",
+      };
+  }
+}
+
+function failureRecoverabilityMeta(
+  rec: FailureRecoverability,
+  isZh: boolean,
+): {
+  label: string;
+  variant: "danger" | "warning" | "neutral";
+} {
+  switch (rec) {
+    case "hard":
+      return {
+        label: isZh ? "硬失败 · hard" : "Hard",
+        variant: "danger",
+      };
+    case "recoverable":
+      return {
+        label: isZh ? "可恢复 · recoverable" : "Recoverable",
+        variant: "warning",
+      };
+    default:
+      return {
+        label: isZh ? "降级 · degrade" : "Degrade",
+        variant: "neutral",
+      };
+  }
+}
+
+export function shortPayloadHash(hash: string): string {
+  const clean = hash.trim().replace(/^sha256:/i, "");
+  if (!clean) return "—";
+  return clean.length > 10 ? `${clean.slice(0, 10)}…` : clean;
+}
+
+export function buildIncidentHandoffContext(
+  incident: RoutineIncidentSummary,
+): string[] {
+  const lines: string[] = [];
+  if (incident.latest_error?.trim()) {
+    lines.push(incident.latest_error.trim());
+  }
+  if (incident.failure_code.trim()) {
+    lines.push(incident.failure_code.trim());
+  }
+  lines.push(incident.failure_origin);
+  return lines;
+}
+
 function buildQuickChips(mode: BotFatherMode, isZh: boolean): readonly string[] {
   if (mode === "tidy") {
     return isZh
@@ -168,6 +260,19 @@ function buildQuickChips(mode: BotFatherMode, isZh: boolean): readonly string[] 
           "Trim SOUL under 1200 chars",
           "Merge duplicate rules while keeping locked ones",
           "Resolve conflicting rules",
+        ];
+  }
+  if (mode === "ruminate") {
+    return isZh
+      ? [
+          "提炼用户在历史对话中反复纠正的语气与格式偏好",
+          "只提取跨会话共性规律，过滤偶发一次性要求",
+          "将高频返工点沉淀为可验证的 Rules 提案",
+        ]
+      : [
+          "Extract recurring tone & format corrections from selected sessions",
+          "Focus on cross-session patterns and ignore one-off requests",
+          "Turn frequent rework into verifiable Rules proposals",
         ];
   }
   if (mode === "create") {
@@ -238,6 +343,7 @@ export function PrecisionBotFatherStudio({
   launch = null,
   initialOverview = null,
   initialSession = null,
+  initialTranscripts,
   initialError = null,
   onCreateFromDraft,
   onOpenBotChat,
@@ -268,6 +374,15 @@ export function PrecisionBotFatherStudio({
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [errorBanner, setErrorBanner] = useState<string | null>(initialError);
   const [statusNotice, setStatusNotice] = useState<string | null>(null);
+
+  // Ruminate transcript selector state (Owner explicitly checks 1–5 past sessions)
+  const [transcripts, setTranscripts] = useState<BotFatherTranscriptSummary[]>(
+    initialTranscripts ?? [],
+  );
+  const [loadingTranscripts, setLoadingTranscripts] = useState(false);
+  const [selectedTranscriptIds, setSelectedTranscriptIds] = useState<string[]>(
+    [],
+  );
 
   // Add custom test case inline form
   const [addingCase, setAddingCase] = useState(false);
@@ -334,12 +449,108 @@ export function PrecisionBotFatherStudio({
     return () => controller.abort();
   }, [initialOverview, refreshOverview]);
 
+  // Fetch recent transcripts when in ruminate mode for a selected target Bot
+  useEffect(() => {
+    if (initialTranscripts !== undefined) return;
+    if (mode !== "ruminate" || !activeBot?.id) return;
+    const controller = new AbortController();
+    setLoadingTranscripts(true);
+    setSelectedTranscriptIds([]);
+    void listBotFatherTranscripts(activeBot.id, controller.signal)
+      .then((res) => {
+        if (controller.signal.aborted) return;
+        setTranscripts(res.transcripts);
+      })
+      .catch((err) => {
+        if (controller.signal.aborted) return;
+        setTranscripts([]);
+        setErrorBanner(
+          errorText(
+            err,
+            isZh
+              ? "加载目标 Bot 历史会话记录失败"
+              : "Failed to load recent transcripts for target Bot",
+            isZh,
+          ),
+        );
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setLoadingTranscripts(false);
+      });
+    return () => controller.abort();
+  }, [activeBot?.id, initialTranscripts, isZh, mode]);
+
+  const toggleTranscriptSelection = (sessionId: string, checked: boolean) => {
+    setSelectedTranscriptIds((prev) => {
+      if (checked) {
+        if (prev.includes(sessionId) || prev.length >= 5) return prev;
+        return [...prev, sessionId];
+      }
+      return prev.filter((id) => id !== sessionId);
+    });
+  };
+
+  const handleApprovalDecision = async (
+    approvalId: string,
+    decision: "approve" | "reject",
+  ) => {
+    setBusyAction(`approval-${decision}-${approvalId}`);
+    setErrorBanner(null);
+    setStatusNotice(null);
+    try {
+      if (decision === "approve") {
+        await approveActionApproval(approvalId);
+        setStatusNotice(
+          isZh
+            ? "已批准该高危动作请求，待审批列表已刷新。"
+            : "High-risk action approved. Pending approvals refreshed.",
+        );
+      } else {
+        await rejectActionApproval(approvalId);
+        setStatusNotice(
+          isZh
+            ? "已拒绝该高危动作请求，待审批列表已刷新。"
+            : "High-risk action rejected. Pending approvals refreshed.",
+        );
+      }
+      setOverview((prev) => {
+        if (!prev) return prev;
+        const remaining = prev.pending_approvals.filter(
+          (item) => item.id !== approvalId,
+        );
+        return {
+          ...prev,
+          pending_approvals: remaining,
+          pending_approvals_count: remaining.length,
+        };
+      });
+      await refreshOverview();
+    } catch (err) {
+      setErrorBanner(
+        errorText(
+          err,
+          decision === "approve"
+            ? isZh
+              ? "批准高危动作失败"
+              : "Failed to approve high-risk action"
+            : isZh
+              ? "拒绝高危动作失败"
+              : "Failed to reject high-risk action",
+          isZh,
+        ),
+      );
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
   const startSession = useCallback(
     async (opts: {
       mode: BotFatherMode;
       targetBotId?: string | null;
       prompt?: string;
       handoffContext?: string[];
+      sourceSessionIds?: string[];
     }) => {
       const targetId =
         opts.mode === "create"
@@ -348,6 +559,17 @@ export function PrecisionBotFatherStudio({
       if (opts.mode !== "create" && !targetId) {
         setErrorBanner(
           isZh ? "请先选择一个目标 Bot" : "Please choose a target Bot first.",
+        );
+        return;
+      }
+      if (
+        opts.mode === "ruminate" &&
+        (!opts.sourceSessionIds || opts.sourceSessionIds.length === 0)
+      ) {
+        setErrorBanner(
+          isZh
+            ? "请先勾选 1–5 条历史会话再开始复盘挖矿"
+            : "Select 1–5 past transcripts before starting ruminate mining.",
         );
         return;
       }
@@ -362,6 +584,10 @@ export function PrecisionBotFatherStudio({
           handoff_context:
             opts.handoffContext && opts.handoffContext.length > 0
               ? opts.handoffContext
+              : undefined,
+          source_session_ids:
+            opts.sourceSessionIds && opts.sourceSessionIds.length > 0
+              ? opts.sourceSessionIds
               : undefined,
         });
         setSession(created);
@@ -471,6 +697,8 @@ export function PrecisionBotFatherStudio({
         targetBotId: activeBot?.id ?? null,
         prompt: text,
         handoffContext: pendingHandoff,
+        sourceSessionIds:
+          mode === "ruminate" ? selectedTranscriptIds : undefined,
       });
       return;
     }
@@ -715,9 +943,186 @@ export function PrecisionBotFatherStudio({
     () => (overview?.bot_hygiene ?? []).filter((h) => h.needs_tidy),
     [overview?.bot_hygiene],
   );
+  const activeIncidents = useMemo(
+    () => (overview?.active_incidents ?? []).filter((i) => i.status === "open"),
+    [overview?.active_incidents],
+  );
+  const pendingApprovals = useMemo(
+    () =>
+      (overview?.pending_approvals ?? []).filter((a) => a.status === "pending"),
+    [overview?.pending_approvals],
+  );
   const quickChips = useMemo(() => buildQuickChips(mode, isZh), [mode, isZh]);
   const isFrozen = session?.frozen_at !== null && session?.frozen_at !== undefined;
   const evalReport = session?.eval_report ?? null;
+
+  const renderIncidentCard = (incident: RoutineIncidentSummary) => {
+    const originMeta = failureOriginMeta(incident.failure_origin, isZh);
+    const recoverabilityMeta = failureRecoverabilityMeta(
+      incident.failure_recoverability,
+      isZh,
+    );
+    return (
+      <div
+        key={incident.id}
+        data-testid={`botfather-incident-item-${incident.id}`}
+        className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border-outline bg-background px-3 py-2"
+      >
+        <div className="flex min-w-0 flex-1 flex-col gap-1">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="truncate text-xs font-semibold text-foreground">
+              {incident.bot_name || incident.bot_id}
+            </span>
+            {incident.bot_handle ? (
+              <span className="font-mono text-tiny text-foreground-muted">
+                @{incident.bot_handle}
+              </span>
+            ) : null}
+            <span className="text-tiny text-foreground-muted">·</span>
+            <span className="truncate text-xs text-foreground-secondary">
+              {incident.routine_name || incident.routine_id}
+            </span>
+            <Badge
+              variant="danger"
+              size="sm"
+              data-testid={`botfather-incident-failures-${incident.id}`}
+            >
+              {isZh
+                ? `连续失败 ${incident.consecutive_failures} 次`
+                : `${incident.consecutive_failures} consecutive fails`}
+            </Badge>
+            <Badge
+              variant={originMeta.variant}
+              size="sm"
+              data-testid={`botfather-incident-origin-${incident.failure_origin}`}
+            >
+              {originMeta.label}
+            </Badge>
+            <Badge
+              variant={recoverabilityMeta.variant}
+              size="sm"
+              data-testid={`botfather-incident-recoverability-${incident.failure_recoverability}`}
+            >
+              {recoverabilityMeta.label}
+            </Badge>
+            {incident.failure_code ? (
+              <Badge variant="neutral" size="sm">
+                <span className="font-mono">{incident.failure_code}</span>
+              </Badge>
+            ) : null}
+          </div>
+          {incident.latest_error ? (
+            <div className="line-clamp-2 break-words text-tiny text-foreground-muted">
+              {incident.latest_error}
+            </div>
+          ) : null}
+        </div>
+        <Button
+          type="button"
+          variant="outline"
+          size="xs"
+          disabled={busyAction !== null}
+          data-testid={`botfather-incident-diagnose-${incident.id}`}
+          onClick={() =>
+            void startSession({
+              mode: "debug",
+              targetBotId: incident.bot_id,
+              prompt: isZh
+                ? `诊断定时任务「${incident.routine_name || incident.routine_id}」连续失败 ${incident.consecutive_failures} 次（${incident.failure_origin} / ${incident.failure_code || "unknown"}）`
+                : `Diagnose routine "${incident.routine_name || incident.routine_id}" after ${incident.consecutive_failures} consecutive failures (${incident.failure_origin} / ${incident.failure_code || "unknown"})`,
+              handoffContext: buildIncidentHandoffContext(incident),
+            })
+          }
+          className="shrink-0 gap-1"
+        >
+          <Wrench className="size-3.5 text-brand" />
+          <span>
+            {isZh ? "交给 @botfather 诊断" : "Diagnose with @botfather"}
+          </span>
+        </Button>
+      </div>
+    );
+  };
+
+  const renderApprovalCard = (approval: ActionApprovalView) => {
+    const approveBusy = busyAction === `approval-approve-${approval.id}`;
+    const rejectBusy = busyAction === `approval-reject-${approval.id}`;
+    return (
+      <div
+        key={approval.id}
+        data-testid={`botfather-approval-item-${approval.id}`}
+        className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border-outline bg-background px-3 py-2"
+      >
+        <div className="flex min-w-0 flex-1 flex-col gap-1">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <Badge variant="brand" size="sm">
+              {approval.action_kind || (isZh ? "高危动作" : "High-risk action")}
+            </Badge>
+            <span className="truncate text-xs font-semibold text-foreground">
+              {approval.bot_name || approval.bot_id}
+            </span>
+            {approval.bot_handle ? (
+              <span className="font-mono text-tiny text-foreground-muted">
+                @{approval.bot_handle}
+              </span>
+            ) : null}
+            <Badge
+              variant="neutral"
+              size="sm"
+              data-testid={`botfather-approval-hash-${approval.id}`}
+            >
+              <span className="font-mono">
+                #{shortPayloadHash(approval.payload_hash)}
+              </span>
+            </Badge>
+          </div>
+          <div className="break-words text-xs text-foreground-secondary">
+            {approval.target_summary || "—"}
+          </div>
+          {approval.reason ? (
+            <div className="text-tiny text-foreground-muted">
+              {isZh ? "原因：" : "Reason: "}
+              {approval.reason}
+            </div>
+          ) : null}
+        </div>
+        <div className="flex shrink-0 items-center gap-1.5">
+          <Button
+            type="button"
+            variant="primary"
+            size="xs"
+            disabled={busyAction !== null}
+            data-testid={`botfather-approve-btn-${approval.id}`}
+            onClick={() => void handleApprovalDecision(approval.id, "approve")}
+            className="gap-1"
+          >
+            {approveBusy ? (
+              <Spinner className="size-3" />
+            ) : (
+              <Check className="size-3.5" />
+            )}
+            <span>{isZh ? "批准" : "Approve"}</span>
+          </Button>
+          <Button
+            type="button"
+            variant="outline"
+            size="xs"
+            disabled={busyAction !== null}
+            data-testid={`botfather-reject-btn-${approval.id}`}
+            onClick={() => void handleApprovalDecision(approval.id, "reject")}
+            className="gap-1"
+          >
+            {rejectBusy ? (
+              <Spinner className="size-3" />
+            ) : (
+              <X className="size-3.5" />
+            )}
+            <span>{isZh ? "拒绝" : "Reject"}</span>
+          </Button>
+        </div>
+      </div>
+    );
+  };
 
   const renderHygieneCard = (item: BotHygieneSummary) => (
     <div
@@ -930,6 +1335,16 @@ export function PrecisionBotFatherStudio({
                   <span>{isZh ? "档案瘦身" : "Tidy"}</span>
                 </SegmentedControlItem>
                 <SegmentedControlItem
+                  aria-pressed={mode === "ruminate"}
+                  data-checked={mode === "ruminate" ? "" : undefined}
+                  data-testid="botfather-mode-ruminate"
+                  onClick={() => setMode("ruminate")}
+                  className="text-xs"
+                >
+                  <History className="size-3.5" />
+                  <span>{isZh ? "历史复盘" : "Ruminate"}</span>
+                </SegmentedControlItem>
+                <SegmentedControlItem
                   aria-pressed={mode === "create"}
                   data-checked={mode === "create" ? "" : undefined}
                   data-testid="botfather-mode-create"
@@ -990,7 +1405,9 @@ export function PrecisionBotFatherStudio({
                   variant="primary"
                   size="xs"
                   disabled={
-                    busyAction !== null || (mode !== "create" && !activeBot)
+                    busyAction !== null ||
+                    (mode !== "create" && !activeBot) ||
+                    (mode === "ruminate" && selectedTranscriptIds.length === 0)
                   }
                   data-testid="botfather-start-session-btn"
                   onClick={() =>
@@ -999,12 +1416,16 @@ export function PrecisionBotFatherStudio({
                       targetBotId: activeBot?.id ?? null,
                       prompt: composerText,
                       handoffContext: pendingHandoff,
+                      sourceSessionIds:
+                        mode === "ruminate" ? selectedTranscriptIds : undefined,
                     })
                   }
                   className="gap-1"
                 >
                   {busyAction === "create-session" ? (
                     <Spinner className="size-3.5" />
+                  ) : mode === "ruminate" ? (
+                    <History className="size-3.5" />
                   ) : (
                     <FlaskConical className="size-3.5" />
                   )}
@@ -1013,13 +1434,17 @@ export function PrecisionBotFatherStudio({
                       ? isZh
                         ? "开始瘦身诊断"
                         : "Start Tidy"
-                      : mode === "create"
+                      : mode === "ruminate"
                         ? isZh
-                          ? "生成新 Bot 草案"
-                          : "Draft New Bot"
-                        : isZh
-                          ? "新建调试会话"
-                          : "Start Debug"}
+                          ? "开始复盘挖矿"
+                          : "Start Ruminate"
+                        : mode === "create"
+                          ? isZh
+                            ? "生成新 Bot 草案"
+                            : "Draft New Bot"
+                          : isZh
+                            ? "新建调试会话"
+                            : "Start Debug"}
                   </span>
                 </Button>
               </div>
@@ -1087,6 +1512,199 @@ export function PrecisionBotFatherStudio({
               </Button>
             }
           />
+        ) : null}
+
+        {/* ── Ruminate Mode: Selectable Transcript Picker (1–5 sessions) ── */}
+        {mode === "ruminate" ? (
+          <CardFrame data-testid="botfather-ruminate-panel">
+            <CardPanel className="flex flex-col gap-2.5 p-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <History className="size-4 text-brand" />
+                  <span className="text-xs font-semibold text-foreground">
+                    {isZh
+                      ? "历史复盘挖矿 · 勾选 1–5 条历史会话"
+                      : "Transcript Mining · Select 1–5 Past Sessions"}
+                  </span>
+                  <Badge
+                    variant="brand"
+                    size="sm"
+                    data-testid="botfather-ruminate-safety-badge"
+                  >
+                    {isZh
+                      ? "仅生成待审提案 · 绝不自动改写档案"
+                      : "Proposals only · Never auto-writes dossier"}
+                  </Badge>
+                </div>
+                <div className="flex items-center gap-2">
+                  <span className="text-tiny text-foreground-muted">
+                    {isZh
+                      ? `已选 ${selectedTranscriptIds.length} / 5`
+                      : `${selectedTranscriptIds.length} / 5 selected`}
+                  </span>
+                  <Button
+                    type="button"
+                    variant="primary"
+                    size="xs"
+                    disabled={
+                      busyAction !== null ||
+                      !activeBot ||
+                      selectedTranscriptIds.length === 0
+                    }
+                    data-testid="botfather-start-ruminate-btn"
+                    onClick={() =>
+                      void startSession({
+                        mode: "ruminate",
+                        targetBotId: activeBot?.id ?? null,
+                        prompt: composerText,
+                        sourceSessionIds: selectedTranscriptIds,
+                      })
+                    }
+                    className="gap-1"
+                  >
+                    {busyAction === "create-session" ? (
+                      <Spinner className="size-3.5" />
+                    ) : (
+                      <Sparkles className="size-3.5" />
+                    )}
+                    <span>{isZh ? "开始复盘挖矿" : "Start Ruminate"}</span>
+                  </Button>
+                </div>
+              </div>
+
+              {loadingTranscripts ? (
+                <div className="flex items-center gap-2 py-3 text-xs text-foreground-muted">
+                  <Spinner className="size-3.5" />
+                  <span>
+                    {isZh ? "正在加载历史会话记录…" : "Loading recent transcripts…"}
+                  </span>
+                </div>
+              ) : transcripts.length === 0 ? (
+                <div
+                  data-testid="botfather-ruminate-empty"
+                  className="text-xs text-foreground-muted"
+                >
+                  {isZh
+                    ? "该 Bot 暂无可供复盘的历史会话记录。"
+                    : "No recent transcripts found for this Bot."}
+                </div>
+              ) : (
+                <div className="flex max-h-60 flex-col gap-1.5 overflow-y-auto">
+                  {transcripts.map((t) => {
+                    const checked = selectedTranscriptIds.includes(t.session_id);
+                    const disabled =
+                      !checked && selectedTranscriptIds.length >= 5;
+                    return (
+                      <label
+                        key={t.session_id}
+                        data-testid={`botfather-transcript-row-${t.session_id}`}
+                        className={cn(
+                          "flex cursor-pointer items-start gap-2.5 rounded-lg border border-border-outline bg-background px-3 py-2 text-xs",
+                          disabled && "cursor-not-allowed opacity-60",
+                        )}
+                      >
+                        <Checkbox
+                          checked={checked}
+                          disabled={disabled || busyAction !== null}
+                          onCheckedChange={(val) =>
+                            toggleTranscriptSelection(t.session_id, val === true)
+                          }
+                          className="mt-0.5"
+                        />
+                        <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <FileText className="size-3.5 shrink-0 text-foreground-muted" />
+                            <span className="truncate font-medium text-foreground">
+                              {t.title || t.session_id}
+                            </span>
+                            <Badge variant="neutral" size="sm">
+                              {isZh
+                                ? `${t.message_count} 条消息`
+                                : `${t.message_count} msgs`}
+                            </Badge>
+                          </div>
+                          {t.preview ? (
+                            <div className="line-clamp-2 text-sub text-foreground-muted">
+                              {t.preview}
+                            </div>
+                          ) : null}
+                        </div>
+                      </label>
+                    );
+                  })}
+                </div>
+              )}
+            </CardPanel>
+          </CardFrame>
+        ) : null}
+
+        {/* ── Consecutive-Failure Incidents Strip (`active_incidents`) ── */}
+        {activeIncidents.length > 0 ? (
+          <CardFrame data-testid="botfather-incidents-section">
+            <CardPanel className="flex flex-col gap-2 p-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <AlertTriangle className="size-4 text-danger" />
+                  <span className="text-xs font-semibold text-foreground">
+                    {isZh ? "连续失败告警" : "Consecutive Failure Incidents"}
+                  </span>
+                  <Badge
+                    variant="danger"
+                    size="sm"
+                    data-testid="botfather-open-incidents-badge"
+                  >
+                    {isZh
+                      ? `${overview?.open_incidents_count || activeIncidents.length} 项未恢复`
+                      : `${overview?.open_incidents_count || activeIncidents.length} open`}
+                  </Badge>
+                </div>
+                <span className="text-tiny text-foreground-muted">
+                  {isZh
+                    ? "严格区分引擎/基建故障与 Bot 自身失误，未知错误按 hard 处理且不归咎 Bot"
+                    : "Separates engine/infra errors from Bot mistakes; unknown failures halt as hard"}
+                </span>
+              </div>
+              <div className="flex flex-col gap-1.5">
+                {activeIncidents.map(renderIncidentCard)}
+              </div>
+            </CardPanel>
+          </CardFrame>
+        ) : null}
+
+        {/* ── Pending High-Risk Action Approvals (`pending_approvals`) ── */}
+        {pendingApprovals.length > 0 ? (
+          <CardFrame data-testid="botfather-approvals-section">
+            <CardPanel className="flex flex-col gap-2 p-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <ShieldAlert className="size-4 text-warning" />
+                  <span className="text-xs font-semibold text-foreground">
+                    {isZh ? "高危动作待审批" : "Pending High-Risk Approvals"}
+                  </span>
+                  <Badge
+                    variant="warning"
+                    size="sm"
+                    data-testid="botfather-pending-approvals-badge"
+                  >
+                    {isZh
+                      ? `${overview?.pending_approvals_count || pendingApprovals.length} 项待审`
+                      : `${overview?.pending_approvals_count || pendingApprovals.length} pending`}
+                  </Badge>
+                  <Badge variant="neutral" size="sm">
+                    {isZh ? "仅限 Owner 审批" : "Owner-only"}
+                  </Badge>
+                </div>
+                <span className="text-tiny text-foreground-muted">
+                  {isZh
+                    ? "单次有效 · 执行时校验 payload_hash 与版本号"
+                    : "Single-use · Revalidates payload_hash & revision on consume"}
+                </span>
+              </div>
+              <div className="flex flex-col gap-1.5">
+                {pendingApprovals.map(renderApprovalCard)}
+              </div>
+            </CardPanel>
+          </CardFrame>
         ) : null}
 
         {/* ── Overview / Hygiene Health Bar ── */}
@@ -1196,9 +1814,13 @@ export function PrecisionBotFatherStudio({
                           ? isZh
                             ? "点击「开始瘦身诊断」或说明你的整理重点"
                             : "Start Tidy or describe what you want cleaned up"
-                          : isZh
-                            ? "告诉我这个 Bot 哪里表现不理想"
-                            : "Tell @botfather what went wrong with this Bot"}
+                          : mode === "ruminate"
+                            ? isZh
+                              ? "在上方勾选 1–5 条历史会话并点击「开始复盘挖矿」"
+                              : "Select 1–5 transcripts above and click Start Ruminate"
+                            : isZh
+                              ? "告诉我这个 Bot 哪里表现不理想"
+                              : "Tell @botfather what went wrong with this Bot"}
                     </div>
                     <div className="text-sub leading-relaxed text-foreground-muted">
                       {isZh
@@ -1445,12 +2067,25 @@ export function PrecisionBotFatherStudio({
                 {/* ── Step 1: Diagnosis / Hygiene Findings + Security Warnings ── */}
                 <CardFrame data-testid="botfather-step-1">
                   <CardPanel className="flex flex-col gap-2 p-3">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-xs font-semibold text-foreground">
-                        {isZh
-                          ? "Step 1 · 诊断结论与安全校验"
-                          : "Step 1 · Diagnosis & Safety"}
-                      </span>
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="text-xs font-semibold text-foreground">
+                          {isZh
+                            ? "Step 1 · 诊断结论与安全校验"
+                            : "Step 1 · Diagnosis & Safety"}
+                        </span>
+                        {session.mode === "ruminate" ? (
+                          <Badge
+                            variant="brand"
+                            size="sm"
+                            data-testid="botfather-ruminate-proposal-badge"
+                          >
+                            {isZh
+                              ? "仅生成待审提案 · 绝不自动改写档案"
+                              : "Proposals only · Never auto-writes dossier"}
+                          </Badge>
+                        ) : null}
+                      </div>
                       <Badge variant="neutral" size="sm">
                         {isZh
                           ? `基于档案 v${session.base_dossier_version}`

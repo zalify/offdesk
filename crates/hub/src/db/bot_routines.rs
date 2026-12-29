@@ -24,6 +24,7 @@ use super::bot_messages;
 use super::bot_study;
 use super::bot_tidy;
 use super::bot_text::{check_len, clean_text};
+use super::failure_taxonomy::{self, FailureScope};
 use super::now_ms;
 use super::terminal_bots::{get_bot, Actor, BotError, TerminalBotRow};
 use super::terminal_sessions;
@@ -152,6 +153,20 @@ pub fn init_schema(conn: &Connection) -> rusqlite::Result<()> {
             [],
         )?;
     }
+    for col in [
+        "failure_origin",
+        "failure_scope",
+        "failure_recoverability",
+        "failure_code",
+    ] {
+        if !super::column_exists(conn, "bot_routine_runs", col)? {
+            conn.execute(
+                &format!("ALTER TABLE bot_routine_runs ADD COLUMN {col} TEXT"),
+                [],
+            )?;
+        }
+    }
+    failure_taxonomy::init_schema(conn)?;
     Ok(())
 }
 
@@ -299,7 +314,17 @@ pub struct RunRow {
     pub started_at: i64,
     pub finished_at: Option<i64>,
     pub result: Option<String>,
+    pub failure_origin: Option<String>,
+    pub failure_scope: Option<String>,
+    pub failure_recoverability: Option<String>,
+    pub failure_code: Option<String>,
 }
+
+/// Alias matching the canonical taxonomy / mise terminology.
+pub type RoutineRunRow = RunRow;
+
+const RUN_COLUMNS: &str = "id, routine_id, slot, status, started_at, finished_at, result, \
+     failure_origin, failure_scope, failure_recoverability, failure_code";
 
 const COLUMNS: &str = "id, user_id, bot_id, name, schedule_kind, at_minute, weekdays, every_hours, utc_offset_minutes, \
      kind, prompt, enabled, grace_minutes, armed_at, last_run_at, last_result, missed_count, created_at, updated_at, every_minutes, \
@@ -343,6 +368,10 @@ fn run_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<RunRow> {
         started_at: row.get(4)?,
         finished_at: row.get(5)?,
         result: row.get(6)?,
+        failure_origin: row.get(7)?,
+        failure_scope: row.get(8)?,
+        failure_recoverability: row.get(9)?,
+        failure_code: row.get(10)?,
     })
 }
 
@@ -691,7 +720,7 @@ pub fn delete_routine(conn: &Connection, user_id: &str, actor: &Actor, id: &str)
 /// One run by id (no actor check: the caller just created it).
 pub fn get_run(conn: &Connection, run_id: &str) -> rusqlite::Result<Option<RunRow>> {
     conn.query_row(
-        "SELECT id, routine_id, slot, status, started_at, finished_at, result FROM bot_routine_runs WHERE id = ?1",
+        &format!("SELECT {RUN_COLUMNS} FROM bot_routine_runs WHERE id = ?1"),
         params![run_id],
         run_row,
     )
@@ -701,10 +730,10 @@ pub fn get_run(conn: &Connection, run_id: &str) -> rusqlite::Result<Option<RunRo
 /// The latest runs of a routine, newest slot first.
 pub fn list_runs(conn: &Connection, user_id: &str, actor: &Actor, id: &str) -> Result<Vec<RunRow>, BotError> {
     get_routine(conn, user_id, actor, id)?;
-    let mut stmt = conn.prepare(
-        "SELECT id, routine_id, slot, status, started_at, finished_at, result
-         FROM bot_routine_runs WHERE routine_id = ?1 ORDER BY slot DESC LIMIT ?2",
-    )?;
+    let mut stmt = conn.prepare(&format!(
+        "SELECT {RUN_COLUMNS}
+         FROM bot_routine_runs WHERE routine_id = ?1 ORDER BY slot DESC LIMIT ?2"
+    ))?;
     let rows = stmt.query_map(params![id, RUN_HISTORY], run_row)?.collect::<Result<Vec<_>, _>>()?;
     Ok(rows)
 }
@@ -951,7 +980,7 @@ fn claim_and_run(
         }
     };
     let run = tx.query_row(
-        "SELECT id, routine_id, slot, status, started_at, finished_at, result FROM bot_routine_runs WHERE id = ?1",
+        &format!("SELECT {RUN_COLUMNS} FROM bot_routine_runs WHERE id = ?1"),
         params![run_id],
         run_row,
     )?;
@@ -962,7 +991,8 @@ fn claim_and_run(
     Ok(Some((run, queued, job)))
 }
 
-/// Store a run's final status and result, mirror it on the routine, and enforce the
+/// Store a run's final status, result, and canonical failure taxonomy (when failed), mirror
+/// it on the routine, update consecutive-failure deduplicated incidents, and enforce the
 /// consecutive-failure circuit breaker (auto-pausing when consecutive failures hit threshold).
 fn finish_run_row(
     conn: &Connection,
@@ -973,9 +1003,35 @@ fn finish_run_row(
     now: i64,
     config: RoutineGuardConfig,
 ) -> rusqlite::Result<()> {
+    let classification = if status == "failed" {
+        Some(failure_taxonomy::classify_routine_failure(
+            result,
+            FailureScope::Routine,
+        ))
+    } else {
+        None
+    };
+
     conn.execute(
-        "UPDATE bot_routine_runs SET status = ?2, finished_at = ?3, result = ?4 WHERE id = ?1",
-        params![run_id, status, now, result],
+        "UPDATE bot_routine_runs
+         SET status = ?2,
+             finished_at = ?3,
+             result = ?4,
+             failure_origin = ?5,
+             failure_scope = ?6,
+             failure_recoverability = ?7,
+             failure_code = ?8
+         WHERE id = ?1",
+        params![
+            run_id,
+            status,
+            now,
+            result,
+            classification.as_ref().map(|c| c.origin.as_str()),
+            classification.as_ref().map(|c| c.scope.as_str()),
+            classification.as_ref().map(|c| c.recoverability.as_str()),
+            classification.as_ref().map(|c| c.code.as_str()),
+        ],
     )?;
     let first_line = result.lines().next().unwrap_or("");
     let short: String = if first_line.chars().count() > LAST_RESULT_CHARS {
@@ -987,6 +1043,17 @@ fn finish_run_row(
         "UPDATE bot_routines SET last_run_at = ?2, last_result = ?3 WHERE id = ?1",
         params![routine_id, now, format!("{status}: {short}")],
     )?;
+    if status == "done" || status == "failed" {
+        failure_taxonomy::record_routine_run_outcome(
+            conn,
+            routine_id,
+            run_id,
+            status,
+            result,
+            classification.as_ref(),
+            now,
+        )?;
+    }
     if status == "done" {
         conn.execute(
             "UPDATE bot_routines SET consecutive_failures = 0 WHERE id = ?1",
@@ -1115,7 +1182,7 @@ pub fn complete_run_with_config(
         record_routine_failure_improvement(conn, &routine, run_id, &result);
     }
     conn.query_row(
-        "SELECT id, routine_id, slot, status, started_at, finished_at, result FROM bot_routine_runs WHERE id = ?1",
+        &format!("SELECT {RUN_COLUMNS} FROM bot_routine_runs WHERE id = ?1"),
         params![run_id],
         run_row,
     )
@@ -2414,5 +2481,173 @@ mod tests {
         assert_eq!(overdue_ids, expected_ids);
         // Other user sees empty.
         assert!(find_overdue_enabled_routines(&conn, Some("u2"), ms(start + 49 * 3_600)).unwrap().is_empty());
+    }
+
+    #[test]
+    fn replay_20_runs_deduplicates_incidents_persists_taxonomy_and_auto_resolves() {
+        let conn = test_conn();
+        let bot = adopt(&conn, "t1", "PatrolBot");
+        let routine = create_routine(
+            &conn,
+            "u1",
+            &Actor::Owner,
+            &bot,
+            &RoutineInput {
+                name: "Health Check".into(),
+                kind: "patrol".into(),
+                schedule_kind: "every_minutes".into(),
+                every_minutes: Some(5),
+                prompt: "check health".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        let cfg = RoutineGuardConfig {
+            failure_trip: 50,
+            max_unattended_runs_24h: 100,
+        };
+        let base_ms = ms(utc(2026, 12, 10, 0, 0));
+
+        let outcomes: Vec<(bool, &str)> = vec![
+            (true, "all green"),
+            (false, "node offline"),
+            (true, "recovered"),
+            (false, "connection reset"),
+            (false, "HTTP 429 rate limit exceeded"),
+            (false, "unknown model key MODEL_PLACEHOLDER_M532: model not found"),
+            (false, "bot returned invalid json"),
+            (false, "totally unrecognized cosmic crash"),
+            (true, "recovered after streak 1"),
+            (false, "rate limit hit"),
+            (false, "ServerUnavailable"),
+            (false, "timeout waiting for peer"),
+            (false, "empty answer"),
+            (false, "api key missing"),
+            (false, "node offline again"),
+            (true, "recovered after streak 2"),
+            (false, "stale run timeout"),
+            (false, "timed out"),
+            (false, "permission denied"),
+            (false, "mystery kernel panic XYZ"),
+        ];
+        assert_eq!(outcomes.len(), 20);
+
+        let mut incident1_notified_at: Option<i64> = None;
+        let mut incident2_notified_at: Option<i64> = None;
+
+        for (idx, (ok, msg)) in outcomes.iter().enumerate() {
+            let run_now_ms = base_ms + (idx as i64) * 60_000;
+            let finish_ms = run_now_ms + 5_000;
+            let (_, _, job) =
+                run_now_with_config(&conn, "u1", &Actor::Owner, &routine.id, run_now_ms, cfg)
+                    .unwrap();
+            let job = job.expect("patrol dispatches job");
+            let finished = complete_run_with_config(
+                &conn,
+                &job.run_id,
+                Some("m1"),
+                *ok,
+                msg,
+                finish_ms,
+                cfg,
+            )
+            .unwrap()
+            .unwrap();
+
+            if *ok {
+                assert_eq!(finished.failure_origin, None);
+                assert_eq!(finished.failure_code, None);
+            } else {
+                assert!(finished.failure_origin.is_some());
+                assert_eq!(finished.failure_scope.as_deref(), Some("routine"));
+                assert!(finished.failure_recoverability.is_some());
+                assert!(finished.failure_code.is_some());
+            }
+
+            let step = idx + 1;
+            let open = failure_taxonomy::list_open_incidents_for_user(&conn, "u1", 20).unwrap();
+            match step {
+                1..=4 => assert_eq!(open.len(), 0, "step={step}"),
+                5 => {
+                    assert_eq!(open.len(), 1);
+                    assert_eq!(open[0].consecutive_failures, 2);
+                    assert_eq!(open[0].failure_origin, failure_taxonomy::FailureOrigin::Engine);
+                    assert_eq!(
+                        open[0].failure_recoverability,
+                        failure_taxonomy::FailureRecoverability::Recoverable
+                    );
+                    incident1_notified_at = open[0].notified_at;
+                    assert_eq!(incident1_notified_at, Some(finish_ms));
+                }
+                6..=8 => {
+                    assert_eq!(open.len(), 1, "step={step}");
+                    assert_eq!(open[0].consecutive_failures, (step - 3) as i64);
+                    assert_eq!(
+                        open[0].notified_at, incident1_notified_at,
+                        "no duplicate alert at step={step}"
+                    );
+                }
+                9 | 10 => assert_eq!(open.len(), 0, "auto-resolved at step={step}"),
+                11 => {
+                    assert_eq!(open.len(), 1);
+                    assert_eq!(open[0].consecutive_failures, 2);
+                    incident2_notified_at = open[0].notified_at;
+                    assert_eq!(incident2_notified_at, Some(finish_ms));
+                }
+                12..=15 => {
+                    assert_eq!(open.len(), 1, "step={step}");
+                    assert_eq!(open[0].consecutive_failures, (step - 9) as i64);
+                    assert_eq!(
+                        open[0].notified_at, incident2_notified_at,
+                        "no duplicate alert at step={step}"
+                    );
+                }
+                16 | 17 => assert_eq!(open.len(), 0, "step={step}"),
+                18..=20 => {
+                    assert_eq!(open.len(), 1, "step={step}");
+                    assert_eq!(open[0].consecutive_failures, (step - 16) as i64);
+                }
+                _ => unreachable!(),
+            }
+        }
+
+        let all_incidents = failure_taxonomy::list_incidents_for_routine(&conn, &routine.id).unwrap();
+        assert_eq!(all_incidents.len(), 3);
+        let open_count = all_incidents.iter().filter(|i| i.status == "open").count();
+        let resolved_count = all_incidents.iter().filter(|i| i.status == "resolved").count();
+        assert_eq!((open_count, resolved_count), (1, 2));
+
+        let latest_open = all_incidents.iter().find(|i| i.status == "open").unwrap();
+        assert_eq!(latest_open.consecutive_failures, 4);
+        assert_eq!(latest_open.failure_origin, failure_taxonomy::FailureOrigin::Unknown);
+        assert_eq!(
+            latest_open.failure_recoverability,
+            failure_taxonomy::FailureRecoverability::Hard
+        );
+        assert_eq!(latest_open.failure_code, "unknown_failure");
+
+        let (_, _, stale_job) = run_now_with_config(
+            &conn,
+            "u1",
+            &Actor::Owner,
+            &routine.id,
+            base_ms + 30 * 60_000,
+            cfg,
+        )
+        .unwrap();
+        let stale_id = stale_job.unwrap().run_id;
+        let stale_count = fail_stale_runs_with_config(
+            &conn,
+            base_ms + 30 * 60_000 + STALE_RUN_MS + 1_000,
+            cfg,
+        )
+        .unwrap();
+        assert_eq!(stale_count, 1);
+        let stale_run = get_run(&conn, &stale_id).unwrap().unwrap();
+        assert_eq!(stale_run.status, "failed");
+        assert_eq!(stale_run.failure_origin.as_deref(), Some("infrastructure"));
+        assert_eq!(stale_run.failure_recoverability.as_deref(), Some("recoverable"));
+        assert_eq!(stale_run.failure_code.as_deref(), Some("infra_stale_run"));
     }
 }

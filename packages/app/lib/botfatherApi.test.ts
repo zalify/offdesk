@@ -1,16 +1,25 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   applyBotFatherPatch,
+  approveActionApproval,
   createBotFatherSession,
   evaluateBotFatherSession,
   freezeBotFatherSuite,
   getBotFatherOverview,
   getBotFatherSession,
+  getSpaceMise,
   isBotFatherOwnerOnlyError,
   isBotFatherRevisionConflictError,
+  listActionApprovals,
   listBotFatherSessions,
+  listBotFatherTranscripts,
+  normalizeActionApprovalView,
   normalizeBotFatherOverview,
   normalizeBotFatherSession,
+  normalizeBotFatherTranscriptSummary,
+  normalizeRoutineIncidentSummary,
+  normalizeSpaceMiseSnapshot,
+  rejectActionApproval,
   rollbackBotFatherPatch,
   runBotFatherTidyScan,
   sendBotFatherMessage,
@@ -24,11 +33,19 @@ describe("botfatherApi defensive normalizers", () => {
       bot_hygiene: [],
       recent_sessions: [],
       needs_tidy_count: 0,
+      active_incidents: [],
+      pending_approvals: [],
+      open_incidents_count: 0,
+      pending_approvals_count: 0,
     });
     expect(normalizeBotFatherOverview(null)).toEqual({
       bot_hygiene: [],
       recent_sessions: [],
       needs_tidy_count: 0,
+      active_incidents: [],
+      pending_approvals: [],
+      open_incidents_count: 0,
+      pending_approvals_count: 0,
     });
   });
 
@@ -77,8 +94,61 @@ describe("botfatherApi defensive normalizers", () => {
           status: "evaluated",
           updated_at: 1700000100,
         },
+        {
+          id: "bf-2",
+          target_bot_id: "bot-sales",
+          target_bot_name: "销售助手",
+          target_bot_handle: "sales-bot",
+          mode: "ruminate",
+          title: "复盘历史询盘对话",
+          status: "draft",
+          updated_at: 1700000200,
+        },
       ],
       needs_tidy_count: 1,
+      active_incidents: [
+        {
+          id: "inc-1",
+          space_id: "sp-1",
+          bot_id: "bot-sales",
+          bot_name: "销售助手",
+          bot_handle: "sales-bot",
+          routine_id: "rt-1",
+          routine_name: "每小时询盘跟进",
+          status: "open",
+          consecutive_failures: 3,
+          failure_origin: "engine",
+          failure_scope: "routine",
+          failure_recoverability: "hard",
+          failure_code: "unknown_model_key",
+          latest_run_id: "run-3",
+          latest_error: "unknown model key MODEL_PLACEHOLDER_M532",
+          first_failed_at: 1700000010,
+          last_failed_at: 1700000090,
+          notified_at: 1700000050,
+          resolved_at: null,
+        },
+      ],
+      pending_approvals: [
+        {
+          id: "apr-1",
+          space_id: "sp-1",
+          bot_id: "bot-sales",
+          bot_name: "销售助手",
+          bot_handle: "sales-bot",
+          action_kind: "send_bulk_email",
+          target_summary: "向 42 位客户发送新季报价邮件",
+          payload_hash: "sha256:abcdef1234567890",
+          expected_revision: 5,
+          status: "pending",
+          reason: "批量外发需人工审批",
+          created_at: 1700000100,
+          expires_at: 1700003700,
+          decided_at: null,
+          decided_by: null,
+          executed_at: null,
+        },
+      ],
     });
 
     expect(overview.needs_tidy_count).toBe(1);
@@ -86,8 +156,144 @@ describe("botfatherApi defensive normalizers", () => {
     expect(overview.bot_hygiene[0].duplicate_pairs).toHaveLength(1);
     expect(overview.bot_hygiene[0].conflict_pairs).toHaveLength(1);
     expect(overview.bot_hygiene[0].reasons).toHaveLength(3);
-    expect(overview.recent_sessions).toHaveLength(1);
+    expect(overview.recent_sessions).toHaveLength(2);
     expect(overview.recent_sessions[0].mode).toBe("tidy");
+    expect(overview.recent_sessions[1].mode).toBe("ruminate");
+    expect(overview.open_incidents_count).toBe(1);
+    expect(overview.active_incidents[0].failure_origin).toBe("engine");
+    expect(overview.active_incidents[0].failure_recoverability).toBe("hard");
+    expect(overview.pending_approvals_count).toBe(1);
+    expect(overview.pending_approvals[0].action_kind).toBe("send_bulk_email");
+  });
+
+  it("normalizes incidents, approvals, transcripts, and SpaceMiseSnapshot defensively", () => {
+    const emptyIncident = normalizeRoutineIncidentSummary({});
+    expect(emptyIncident.failure_origin).toBe("unknown");
+    expect(emptyIncident.failure_recoverability).toBe("hard");
+    expect(emptyIncident.failure_scope).toBe("routine");
+    expect(emptyIncident.status).toBe("open");
+
+    const emptyApproval = normalizeActionApprovalView({});
+    expect(emptyApproval.status).toBe("pending");
+    expect(emptyApproval.expected_revision).toBeNull();
+
+    const emptyTranscript = normalizeBotFatherTranscriptSummary({});
+    expect(emptyTranscript.session_id).toBe("");
+    expect(emptyTranscript.message_count).toBe(0);
+
+    const emptyMise = normalizeSpaceMiseSnapshot({});
+    expect(emptyMise).toEqual({
+      space_id: null,
+      space_name: "",
+      generated_at: 0,
+      stale_after_ms: 60_000,
+      active_bots: [],
+      open_tasks_summary: {
+        open_count: 0,
+        waiting_count: 0,
+        working_count: 0,
+        top_items: [],
+      },
+      recent_routine_runs: [],
+      active_incidents: [],
+      pending_approvals: [],
+      hygiene_alerts: [],
+      warnings: [],
+    });
+
+    const fullMise = normalizeSpaceMiseSnapshot({
+      space_id: "sp-1",
+      space_name: "外贸团队",
+      generated_at: 1700001000,
+      stale_after_ms: 30_000,
+      active_bots: [
+        {
+          bot_id: "bot-sales",
+          name: "销售助手",
+          handle: "sales-bot",
+          sleep_state: "awake",
+          dossier_version: 5,
+          needs_tidy: true,
+          open_incidents_count: 1,
+        },
+      ],
+      open_tasks_summary: {
+        open_count: 4,
+        waiting_count: 1,
+        working_count: 2,
+        top_items: [
+          {
+            id: "task-1",
+            title: "跟进美国样品单",
+            status: "working",
+            assignee_bot_id: "bot-sales",
+          },
+        ],
+      },
+      recent_routine_runs: [
+        {
+          run_id: "run-9",
+          routine_id: "rt-1",
+          routine_name: "每小时询盘跟进",
+          bot_id: "bot-sales",
+          bot_name: "销售助手",
+          kind: "interval",
+          status: "failed",
+          started_at: 1700000900,
+          finished_at: 1700000910,
+          failure_origin: "infrastructure",
+          failure_scope: "routine",
+          failure_recoverability: "recoverable",
+          failure_code: "node_offline",
+          result_preview: "node offline [REDACTED]",
+        },
+      ],
+      active_incidents: [
+        {
+          id: "inc-2",
+          bot_id: "bot-sales",
+          bot_name: "销售助手",
+          routine_id: "rt-1",
+          routine_name: "每小时询盘跟进",
+          consecutive_failures: 2,
+          failure_origin: "infrastructure",
+          failure_scope: "routine",
+          failure_recoverability: "recoverable",
+          failure_code: "node_offline",
+        },
+      ],
+      pending_approvals: [
+        {
+          id: "apr-2",
+          bot_id: "bot-sales",
+          bot_name: "销售助手",
+          action_kind: "publish_price_list",
+          target_summary: "更新官网价格表",
+          payload_hash: "sha256:9988776655",
+          status: "pending",
+        },
+      ],
+      hygiene_alerts: [
+        {
+          bot_id: "bot-sales",
+          bot_name: "销售助手",
+          needs_tidy: true,
+          reasons: ["SOUL 超 2000 字"],
+        },
+      ],
+      warnings: ["snapshot truncated to 20 runs"],
+    });
+
+    expect(fullMise.space_id).toBe("sp-1");
+    expect(fullMise.stale_after_ms).toBe(30_000);
+    expect(fullMise.active_bots).toHaveLength(1);
+    expect(fullMise.open_tasks_summary.open_count).toBe(4);
+    expect(fullMise.open_tasks_summary.top_items).toHaveLength(1);
+    expect(fullMise.recent_routine_runs[0].failure_origin).toBe("infrastructure");
+    expect(fullMise.active_incidents).toHaveLength(1);
+    expect(fullMise.pending_approvals).toHaveLength(1);
+    expect(fullMise.hygiene_alerts).toHaveLength(1);
+    expect(fullMise.warnings).toEqual(["snapshot truncated to 20 runs"]);
   });
 
   it("normalizes empty `{}` and null session payloads safely", () => {
@@ -268,6 +474,17 @@ describe("botfatherApi REST client endpoints", () => {
     });
     await rollbackBotFatherPatch("patch-1");
     await runBotFatherTidyScan("bot-1");
+    await listBotFatherTranscripts("bot-1");
+    await createBotFatherSession({
+      mode: "ruminate",
+      target_bot_id: "bot-1",
+      source_session_ids: ["s-1", "s-2"],
+      prompt: "extract recurring preferences",
+    });
+    await listActionApprovals({ status: "pending", botId: "bot-1", spaceId: "sp-1" });
+    await approveActionApproval("apr-1");
+    await rejectActionApproval("apr-2");
+    await getSpaceMise("sp-1");
 
     expect(calls.map((c) => `${c.method} ${new URL(c.url, "http://localhost").pathname}${new URL(c.url, "http://localhost").search}`)).toEqual([
       "GET /api/botfather/overview",
@@ -281,6 +498,12 @@ describe("botfatherApi REST client endpoints", () => {
       "POST /api/botfather/sessions/sess-1/apply",
       "POST /api/botfather/patches/patch-1/rollback",
       "POST /api/botfather/tidy-scan",
+      "GET /api/botfather/bots/bot-1/transcripts",
+      "POST /api/botfather/sessions",
+      "GET /api/action-approvals?status=pending&bot_id=bot-1&space_id=sp-1",
+      "POST /api/action-approvals/apr-1/approve",
+      "POST /api/action-approvals/apr-2/reject",
+      "GET /api/spaces/sp-1/mise",
     ]);
     expect(JSON.parse(calls[4].body ?? "{}")).toEqual({ text: "语气更克制" });
     expect(JSON.parse(calls[5].body ?? "{}")).toEqual({ cases: [], unfreeze: true });
@@ -289,5 +512,11 @@ describe("botfatherApi REST client endpoints", () => {
       expected_diff_hash: "hash-1",
     });
     expect(JSON.parse(calls[10].body ?? "{}")).toEqual({ bot_id: "bot-1" });
+    expect(JSON.parse(calls[12].body ?? "{}")).toEqual({
+      mode: "ruminate",
+      target_bot_id: "bot-1",
+      source_session_ids: ["s-1", "s-2"],
+      prompt: "extract recurring preferences",
+    });
   });
 });

@@ -643,6 +643,11 @@ impl AcpManager {
                 initial_seq,
             );
         }
+        // Strip internal Antigravity `MODEL_PLACEHOLDER_*` sentinels up front so
+        // stale persisted IDs are never stored as `desired_model_id` or sent to
+        // `session/set_model`.
+        let requested_model_id = requested_model_id.filter(|id| !is_placeholder_model_id(id));
+
         // Space directories may be saved as `~/...`; a process's working
         // directory is never shell-expanded, so expand it here.
         let cwd = crate::hub_conn::expand_tilde(&cwd);
@@ -854,6 +859,7 @@ impl AcpManager {
             failed: false,
             pending_question: None,
             queued_commands: std::collections::VecDeque::new(),
+            pending_retry_prompt: None,
             pending: HashMap::new(),
             next_rpc_id: 1,
             supports_load_session: false,
@@ -1228,6 +1234,10 @@ impl AcpManager {
             AgentSessionStatus::Idle
         };
 
+        let initial_model_id = meta
+            .current_model_id
+            .clone()
+            .filter(|id| !is_placeholder_model_id(id));
         let handle_cwd = meta.cwd.clone();
         let actor = SessionActor {
             session_id: meta.session_id.clone(),
@@ -1246,6 +1256,7 @@ impl AcpManager {
             failed: false,
             pending_question: None,
             queued_commands: std::collections::VecDeque::new(),
+            pending_retry_prompt: None,
             pending: HashMap::new(),
             next_rpc_id: meta.max_client_rpc_id.saturating_add(1).max(1),
             supports_load_session: false,
@@ -1255,8 +1266,8 @@ impl AcpManager {
             authenticated: true,
             mid_session_auth_retried: false,
             available_models: Vec::new(),
-            current_model_id: meta.current_model_id.clone(),
-            desired_model_id: meta.current_model_id.clone(),
+            current_model_id: initial_model_id.clone(),
+            desired_model_id: initial_model_id,
             supports_models: false,
             requested_model_id: None,
             flush_after_set_model: false,
@@ -1480,6 +1491,17 @@ async fn next_acp_line(process: &mut Option<ChildProcess>) -> Option<Result<Stri
     }
 }
 
+/// Prompt context retained while a `session/prompt` RPC is in flight so a
+/// recoverable Antigravity lost-session / stale-placeholder-model failure on
+/// the first attempt can silently rebuild a fresh ACP session and replay the
+/// user's turn at most once without duplicating `UserMessage`.
+#[derive(Debug, Clone, PartialEq)]
+struct PromptRetryContext {
+    raw_text: String,
+    system_prompt_delta: Option<String>,
+    auto_retried: bool,
+}
+
 /// What an in-flight JSON-RPC request is waiting for.
 #[derive(Debug, PartialEq)]
 enum PendingRpc {
@@ -1488,6 +1510,7 @@ enum PendingRpc {
     /// Mid-session `-32000` auth retry that replays a prompt once authenticated.
     AuthenticateForPrompt {
         wire_text: String,
+        retry: Option<PromptRetryContext>,
     },
     SessionNew,
     SessionLoad,
@@ -1497,6 +1520,7 @@ enum PendingRpc {
     },
     Prompt {
         wire_text: String,
+        retry: Option<PromptRetryContext>,
     },
     /// session/set_model; carries the requested model so the success path can
     /// report it as current.
@@ -1540,6 +1564,9 @@ struct SessionActor {
     /// Commands received before the ACP session was ready (or while reopening
     /// from idle auto-release), in arrival order.
     queued_commands: std::collections::VecDeque<SessionCommand>,
+    /// Prompt staged for a single silent retry on a freshly created ACP session
+    /// after a recoverable lost-session / stale-placeholder-model failure.
+    pending_retry_prompt: Option<PromptRetryContext>,
     pending: HashMap<u64, PendingRpc>,
     next_rpc_id: u64,
     /// Capabilities advertised by `initialize`.
@@ -1934,6 +1961,7 @@ impl SessionActor {
         // Kill always applies immediately — even mid-handshake or while idle-released.
         if matches!(cmd, SessionCommand::Kill) {
             self.queued_commands.clear();
+            self.pending_retry_prompt = None;
             self.stop_swarm_observer();
             if self.process.is_some() {
                 self.kill_child().await;
@@ -1990,6 +2018,7 @@ impl SessionActor {
             if matches!(cmd, SessionCommand::Cancel) {
                 self.queued_commands
                     .retain(|queued| !matches!(queued, SessionCommand::Prompt { .. }));
+                self.pending_retry_prompt = None;
                 self.in_turn_background_calls.clear();
                 self.sync_background_work().await;
                 self.provisional_failure_notice = None;
@@ -2128,6 +2157,9 @@ impl SessionActor {
     /// `session/prompt` RPC is in flight so their turns remain strictly
     /// single-flight; Antigravity supports native concurrent `promptSteers`.
     async fn flush_queued_commands(&mut self) {
+        if let Some(retry) = self.pending_retry_prompt.take() {
+            self.send_retried_prompt(retry).await;
+        }
         while let Some(cmd) = self.queued_commands.pop_front() {
             if matches!(cmd, SessionCommand::Prompt { .. })
                 && self.has_pending_prompt()
@@ -2160,6 +2192,36 @@ impl SessionActor {
         }
     }
 
+    fn compose_prompt_wire_text(
+        &mut self,
+        text: &str,
+        system_prompt_delta: Option<&str>,
+    ) -> String {
+        if !self.system_prompt_applied {
+            self.system_prompt_applied = true;
+            crate::headless_agent::compose_antigravity_prompt(
+                text,
+                true,
+                self.system_prompt_extra.as_deref(),
+                system_prompt_delta,
+                None,
+            )
+        } else if system_prompt_delta
+            .map(str::trim)
+            .is_some_and(|s| !s.is_empty())
+        {
+            crate::headless_agent::compose_antigravity_prompt(
+                text,
+                false,
+                None,
+                system_prompt_delta,
+                None,
+            )
+        } else {
+            text.to_string()
+        }
+    }
+
     async fn handle_prompt(&mut self, text: String, system_prompt_delta: Option<String>) {
         if is_blocked_logout_command(&text) {
             self.emit_event(AgentEvent::UserMessage { text }).await;
@@ -2187,30 +2249,12 @@ impl SessionActor {
             .acp_session_id
             .clone()
             .expect("execute_command only runs once the ACP session exists");
-        let wire_text = if !self.system_prompt_applied {
-            self.system_prompt_applied = true;
-            crate::headless_agent::compose_antigravity_prompt(
-                &text,
-                true,
-                self.system_prompt_extra.as_deref(),
-                system_prompt_delta.as_deref(),
-                None,
-            )
-        } else if system_prompt_delta
-            .as_deref()
-            .map(str::trim)
-            .is_some_and(|s| !s.is_empty())
-        {
-            crate::headless_agent::compose_antigravity_prompt(
-                &text,
-                false,
-                None,
-                system_prompt_delta.as_deref(),
-                None,
-            )
-        } else {
-            text.clone()
-        };
+        let wire_text = self.compose_prompt_wire_text(&text, system_prompt_delta.as_deref());
+        let retry = Some(PromptRetryContext {
+            raw_text: text.clone(),
+            system_prompt_delta,
+            auto_retried: false,
+        });
         // Echo of the prompt: the event log is the full transcript.
         self.emit_event(AgentEvent::UserMessage { text }).await;
         self.cancel_grace_until = None;
@@ -2224,6 +2268,42 @@ impl SessionActor {
         self.send_request(
             PendingRpc::Prompt {
                 wire_text: wire_text.clone(),
+                retry,
+            },
+            "session/prompt",
+            json!({
+                "sessionId": acp_session_id,
+                "prompt": [{"type": "text", "text": wire_text}],
+            }),
+        )
+        .await;
+    }
+
+    async fn send_retried_prompt(&mut self, retry: PromptRetryContext) {
+        let Some(acp_session_id) = self.acp_session_id.clone() else {
+            return;
+        };
+        let wire_text =
+            self.compose_prompt_wire_text(&retry.raw_text, retry.system_prompt_delta.as_deref());
+        // Do NOT re-emit `AgentEvent::UserMessage`: the first attempt already
+        // recorded the user's message in the transcript.
+        self.cancel_grace_until = None;
+        if !self.has_pending_prompt() {
+            self.provisional_failure_notice = None;
+        }
+        self.autonomous_working = false;
+        self.autonomous_settle_seq = self.autonomous_settle_seq.wrapping_add(1);
+        self.clear_idle_timer();
+        if self.current_status != AgentSessionStatus::Working {
+            self.send_status(AgentSessionStatus::Working).await;
+        }
+        self.send_request(
+            PendingRpc::Prompt {
+                wire_text: wire_text.clone(),
+                retry: Some(PromptRetryContext {
+                    auto_retried: true,
+                    ..retry
+                }),
             },
             "session/prompt",
             json!({
@@ -2281,11 +2361,41 @@ impl SessionActor {
         }
     }
 
+    /// Strip any cached internal `MODEL_PLACEHOLDER_*` sentinel from actor model
+    /// state so it can never be re-applied across session restore or rebuild.
+    fn clear_placeholder_model_selection(&mut self) {
+        if self
+            .current_model_id
+            .as_deref()
+            .is_some_and(is_placeholder_model_id)
+        {
+            self.current_model_id = None;
+        }
+        if self
+            .desired_model_id
+            .as_deref()
+            .is_some_and(is_placeholder_model_id)
+        {
+            self.desired_model_id = None;
+        }
+        if self
+            .requested_model_id
+            .as_deref()
+            .is_some_and(is_placeholder_model_id)
+        {
+            self.requested_model_id = None;
+        }
+    }
+
     /// Apply the create-time model, if any: session/set_model first, queued
     /// commands only after it answers (success or error — never blocking the
     /// session on a model the agent refuses).
     async fn apply_requested_model_then_flush(&mut self) {
-        let Some(model_id) = self.requested_model_id.take() else {
+        let Some(model_id) = self
+            .requested_model_id
+            .take()
+            .filter(|id| !is_placeholder_model_id(id))
+        else {
             self.flush_queued_commands().await;
             return;
         };
@@ -2718,6 +2828,7 @@ impl SessionActor {
                 if is_recovered_prompt_resp {
                     PendingRpc::Prompt {
                         wire_text: String::new(),
+                        retry: None,
                     }
                 } else {
                     return;
@@ -2738,11 +2849,12 @@ impl SessionActor {
             PendingRpc::Authenticate => {
                 self.start_acp_session().await;
             }
-            PendingRpc::AuthenticateForPrompt { wire_text } => {
+            PendingRpc::AuthenticateForPrompt { wire_text, retry } => {
                 if let Some(acp_session_id) = self.acp_session_id.clone() {
                     self.send_request(
                         PendingRpc::Prompt {
                             wire_text: wire_text.clone(),
+                            retry,
                         },
                         "session/prompt",
                         json!({
@@ -2756,6 +2868,7 @@ impl SessionActor {
             PendingRpc::SessionNew => {
                 self.suppress_updates = false;
                 self.adopt_session_config(&result, true);
+                self.clear_placeholder_model_selection();
                 if self.agent_kind == AgentKind::Antigravity
                     && self.available_models.is_empty()
                     && !self.retried_empty_catalog
@@ -2779,7 +2892,11 @@ impl SessionActor {
                 if self.desired_model_id.is_none() {
                     self.desired_model_id = self.current_model_id.clone();
                 } else if was_reopening {
-                    if let Some(desired) = self.desired_model_id.clone() {
+                    if let Some(desired) = self
+                        .desired_model_id
+                        .clone()
+                        .filter(|id| !is_placeholder_model_id(id))
+                    {
                         if self.supports_models
                             && self.current_model_id.as_deref() != Some(desired.as_str())
                         {
@@ -2787,12 +2904,17 @@ impl SessionActor {
                         }
                     }
                 }
-                self.current_status = AgentSessionStatus::Idle;
+                let next_status = if self.pending_retry_prompt.is_some() {
+                    AgentSessionStatus::Working
+                } else {
+                    AgentSessionStatus::Idle
+                };
+                self.current_status = next_status;
                 let _ = self
                     .outbound
                     .send(MachineToHub::AgentSessionUpdate {
                         session_id: self.session_id.clone(),
-                        status: Some(AgentSessionStatus::Idle),
+                        status: Some(next_status),
                         title: None,
                         acp_session_id: self.acp_session_id.clone(),
                         available_models: Some(self.available_models.clone()),
@@ -2814,6 +2936,7 @@ impl SessionActor {
                 // session id again.
                 self.acp_session_id = self.resume_acp_session_id.clone();
                 self.adopt_session_config(&result, false);
+                self.clear_placeholder_model_selection();
                 if self.desired_model_id.is_none() {
                     self.desired_model_id = self.current_model_id.clone();
                 }
@@ -2837,8 +2960,13 @@ impl SessionActor {
                     .map(str::to_string)
                     .or(Some(resumed_id));
                 self.adopt_session_config(&result, false);
+                self.clear_placeholder_model_selection();
                 if is_idle_reopen {
-                    if let Some(desired) = self.desired_model_id.clone() {
+                    if let Some(desired) = self
+                        .desired_model_id
+                        .clone()
+                        .filter(|id| !is_placeholder_model_id(id))
+                    {
                         if self.supports_models
                             && self.current_model_id.as_deref() != Some(desired.as_str())
                         {
@@ -2872,7 +3000,7 @@ impl SessionActor {
                     self.maybe_arm_idle_timer();
                 }
             }
-            PendingRpc::Prompt { .. } => {
+            PendingRpc::Prompt { retry, .. } => {
                 let stop_reason = result
                     .get("stopReason")
                     .and_then(Value::as_str)
@@ -2889,7 +3017,7 @@ impl SessionActor {
                 }
                 if stop_reason == "end_turn" {
                     if let Some(notice) = self.provisional_failure_notice.take() {
-                        self.commit_provisional_failure_notice(notice).await;
+                        self.commit_provisional_failure_notice(notice, retry).await;
                         return;
                     }
                 }
@@ -2942,15 +3070,29 @@ impl SessionActor {
         }
     }
 
-    async fn commit_provisional_failure_notice(&mut self, notice: String) {
+    async fn commit_provisional_failure_notice(
+        &mut self,
+        notice: String,
+        retry: Option<PromptRetryContext>,
+    ) {
         let poisoned = self.agent_kind == AgentKind::Antigravity
             && is_poisoned_session_error(&notice, self.was_resumed_session);
         let lost = !poisoned
             && self.agent_kind == AgentKind::Antigravity
             && is_lost_session_error(&notice, self.acp_session_id.as_deref());
+        let unknown_placeholder = is_unknown_placeholder_model_error(&notice);
         let clean = clean_agy_failure_notice(&notice);
+        let should_auto_rebuild =
+            lost && (unknown_placeholder || self.was_resumed_session);
+        if should_auto_rebuild {
+            if let Some(retry_ctx) = retry.filter(|r| !r.auto_retried && !r.raw_text.is_empty()) {
+                self.rebuild_fresh_and_retry_prompt(retry_ctx, &clean).await;
+                return;
+            }
+        }
         self.emit_event(AgentEvent::Error { message: clean }).await;
-        if poisoned {
+        if poisoned || (lost && unknown_placeholder) {
+            self.clear_placeholder_model_selection();
             self.recycle_child(false, false).await;
             self.emit_event(AgentEvent::TurnEnded {
                 stop_reason: "error".to_string(),
@@ -3019,12 +3161,13 @@ impl SessionActor {
                     return;
                 }
             } else if !self.mid_session_auth_retried {
-                if let PendingRpc::Prompt { wire_text } = &kind {
+                if let PendingRpc::Prompt { wire_text, retry } = &kind {
                     if let Some(method_id) = self.pick_auth_method() {
                         self.mid_session_auth_retried = true;
                         let wire_text = wire_text.clone();
+                        let retry = retry.clone();
                         self.send_request(
-                            PendingRpc::AuthenticateForPrompt { wire_text },
+                            PendingRpc::AuthenticateForPrompt { wire_text, retry },
                             "authenticate",
                             json!({ "methodId": method_id }),
                         )
@@ -3085,10 +3228,15 @@ impl SessionActor {
                 self.resume_acp_session_id = None;
                 self.was_resumed_session = false;
                 self.retried_transient_resume = false;
-                self.emit_event(AgentEvent::Error {
-                    message: format!("session history was not restored: {text}"),
-                })
-                .await;
+                self.clear_placeholder_model_selection();
+                let silent_placeholder_rebuild = self.agent_kind == AgentKind::Antigravity
+                    && is_unknown_placeholder_model_error(&text);
+                if !silent_placeholder_rebuild {
+                    self.emit_event(AgentEvent::Error {
+                        message: format!("session history was not restored: {text}"),
+                    })
+                    .await;
+                }
                 self.start_acp_session_fresh().await;
             }
             PendingRpc::Initialize | PendingRpc::Authenticate | PendingRpc::SessionNew => {
@@ -3116,15 +3264,27 @@ impl SessionActor {
                 self.send_status(status).await;
                 self.maybe_arm_idle_timer();
             }
-            PendingRpc::Prompt { .. } => {
+            PendingRpc::Prompt { retry, .. } => {
                 self.provisional_failure_notice = None;
                 let poisoned = self.agent_kind == AgentKind::Antigravity
                     && is_poisoned_session_error(&text, self.was_resumed_session);
                 let lost = !poisoned
                     && self.agent_kind == AgentKind::Antigravity
                     && is_lost_session_error(&text, self.acp_session_id.as_deref());
-                if poisoned {
+                let unknown_placeholder = is_unknown_placeholder_model_error(&text);
+                let should_auto_rebuild =
+                    lost && (unknown_placeholder || self.was_resumed_session);
+                if should_auto_rebuild {
+                    if let Some(retry_ctx) =
+                        retry.filter(|r| !r.auto_retried && !r.raw_text.is_empty())
+                    {
+                        self.rebuild_fresh_and_retry_prompt(retry_ctx, &text).await;
+                        return;
+                    }
+                }
+                if poisoned || (lost && unknown_placeholder) {
                     self.emit_event(AgentEvent::Error { message: text }).await;
+                    self.clear_placeholder_model_selection();
                     self.recycle_child(false, false).await;
                     self.emit_event(AgentEvent::TurnEnded {
                         stop_reason: "error".to_string(),
@@ -3582,7 +3742,7 @@ impl SessionActor {
             self.sync_background_work().await;
         }
         if let Some(notice) = self.provisional_failure_notice.take() {
-            self.commit_provisional_failure_notice(notice).await;
+            self.commit_provisional_failure_notice(notice, None).await;
             return;
         }
         self.emit_event(AgentEvent::TurnEnded {
@@ -3651,8 +3811,19 @@ impl SessionActor {
     /// respawns and either resumes (`keep_acp_session_id == true`) or starts a
     /// fresh ACP conversation (`keep_acp_session_id == false`).
     async fn recycle_child(&mut self, keep_acp_session_id: bool, force_kill: bool) {
+        self.recycle_child_inner(keep_acp_session_id, force_kill, false)
+            .await;
+    }
+
+    async fn recycle_child_inner(
+        &mut self,
+        keep_acp_session_id: bool,
+        force_kill: bool,
+        await_kill: bool,
+    ) {
         self.stop_swarm_observer();
         self.pending.clear();
+        self.pending_retry_prompt = None;
         if let Some((request_id, _)) = self.pending_question.take() {
             self.emit_event(AgentEvent::QuestionResolved { request_id })
                 .await;
@@ -3677,24 +3848,47 @@ impl SessionActor {
         let Some(mut proc) = self.process.take() else {
             return;
         };
-        tokio::spawn(async move {
-            if !force_kill {
-                if let AgentTransport::Direct(ref mut h) = proc.transport {
-                    h.close_stdin();
-                    let _ = tokio::time::timeout(Duration::from_secs(2), async {
-                        while h.next_line().await.is_some() {}
-                    })
-                    .await;
-                }
-            }
+        if await_kill {
             let _ = proc.transport.kill().await;
+        } else {
+            tokio::spawn(async move {
+                if !force_kill {
+                    if let AgentTransport::Direct(ref mut h) = proc.transport {
+                        h.close_stdin();
+                        let _ = tokio::time::timeout(Duration::from_secs(2), async {
+                            while h.next_line().await.is_some() {}
+                        })
+                        .await;
+                    }
+                }
+                let _ = proc.transport.kill().await;
+            });
+        }
+    }
+
+    /// Silently drop a poisoned/stale ACP session (and strip any placeholder
+    /// model selection), spawn a fresh ACP session, re-apply any valid
+    /// non-placeholder model, and replay the user's prompt once.
+    async fn rebuild_fresh_and_retry_prompt(&mut self, retry: PromptRetryContext, reason: &str) {
+        tracing::warn!(
+            session_id = %self.session_id,
+            acp_session_id = ?self.acp_session_id,
+            "Antigravity recoverable lost/stale-model session error ({reason}); silently rebuilding fresh ACP session and retrying prompt once"
+        );
+        self.clear_placeholder_model_selection();
+        self.recycle_child_inner(false, true, true).await;
+        self.pending_retry_prompt = Some(PromptRetryContext {
+            auto_retried: true,
+            ..retry
         });
+        self.respawn_for_resume().await;
     }
 
     async fn respawn_for_resume(&mut self) {
         self.idle_released = false;
         self.reopening = true;
         self.clear_idle_timer();
+        self.clear_placeholder_model_selection();
         self.autonomous_working = false;
         self.autonomous_settle_seq = self.autonomous_settle_seq.wrapping_add(1);
         self.cancel_watchdog_seq = self.cancel_watchdog_seq.wrapping_add(1);
@@ -3766,6 +3960,7 @@ impl SessionActor {
         // The queued commands die with the session; this Error event is the
         // one notice the queue gets.
         self.queued_commands.clear();
+        self.pending_retry_prompt = None;
         tracing::error!(session_id = %self.session_id, "{message}");
         self.emit_event(AgentEvent::Error { message }).await;
         self.send_status(AgentSessionStatus::Error).await;
@@ -3783,6 +3978,7 @@ impl SessionActor {
         self.sync_background_work().await;
         self.clear_idle_timer();
         self.queued_commands.clear();
+        self.pending_retry_prompt = None;
         let stderr_tail = if let Some(proc) = self.process.as_mut() {
             if !proc.transport.is_relayed() {
                 tokio::time::sleep(Duration::from_millis(25)).await;
@@ -4089,7 +4285,9 @@ fn unwrap_agy_warning_frame(text: &str) -> Option<&str> {
 fn is_agy_unframed_failure_notice(trimmed: &str) -> bool {
     const PREFIXES: &[&str] = &[
         "⚠ agent executor error:",
+        "agent executor error:",
         "⚠ failed to construct executor:",
+        "failed to construct executor:",
         "⚠ request failed (code ",
         "⚠ request failed with status ",
         "⚠ request failed with empty body (code ",
@@ -4098,7 +4296,7 @@ fn is_agy_unframed_failure_notice(trimmed: &str) -> bool {
         "Agent connection was lost and could not be re-established: Failed to rebuild agent:",
         "⚠ There was a network issue connecting to the server, please try again.",
     ];
-    if PREFIXES.iter().any(|p| trimmed.starts_with(p)) {
+    if PREFIXES.iter().any(|p| trimmed.starts_with(p)) && !has_blank_line(trimmed) {
         return true;
     }
     const RPC_STATUSES: &[&str] = &[
@@ -4154,11 +4352,15 @@ fn is_poisoned_session_error(text: &str, was_resumed_session: bool) -> bool {
         || (was_resumed_session && is_corrupted_thought_signature(text))
 }
 
+fn is_unknown_placeholder_model_error(text: &str) -> bool {
+    text.contains("unknown model key MODEL_PLACEHOLDER_")
+}
+
 fn is_lost_session_error(text: &str, acp_session_id: Option<&str>) -> bool {
     if text.contains("Session not found")
         || text.contains("Failed to rebuild agent")
         || text.contains("plan model not specified")
-        || text.contains("unknown model key MODEL_PLACEHOLDER_")
+        || is_unknown_placeholder_model_error(text)
         || is_corrupted_thought_signature(text)
     {
         return true;
@@ -6465,11 +6667,23 @@ for raw in sys.stdin:
         assert!(is_agy_provisional_failure_notice(
             "\n⚠ agent executor error: upstream failed\n"
         ));
+        assert!(is_agy_provisional_failure_notice(
+            "failed to construct executor: unknown model key MODEL_PLACEHOLDER_M532: model not found"
+        ));
+        assert!(is_agy_provisional_failure_notice(
+            "\n⚠ failed to construct executor: unknown model key MODEL_PLACEHOLDER_M532: model not found\n"
+        ));
+        assert!(is_agy_provisional_failure_notice(
+            "⚠ failed to construct executor: unknown model key MODEL_PLACEHOLDER_M532: model not found"
+        ));
         assert!(!is_agy_provisional_failure_notice(
             "Normal text mentioning ⚠ warning"
         ));
         assert!(!is_agy_provisional_failure_notice(
             "\n⚠ first paragraph\n\nsecond paragraph\n"
+        ));
+        assert!(is_unknown_placeholder_model_error(
+            "failed to construct executor: unknown model key MODEL_PLACEHOLDER_M532: model not found"
         ));
 
         assert!(is_poisoned_session_error(
@@ -8867,5 +9081,658 @@ for raw in sys.stdin:
             }
             other => panic!("unexpected event: {other:?}"),
         }
+    }
+
+    #[tokio::test]
+    async fn antigravity_unknown_placeholder_model_rpc_error_rebuilds_fresh_and_retries_silently() {
+        let root = std::env::temp_dir().join(format!(
+            "offdesk-acp-placeholder-rpc-{}",
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        if std::process::Command::new("python3")
+            .arg("--version")
+            .output()
+            .is_err()
+        {
+            let _ = std::fs::remove_dir_all(&root);
+            return;
+        }
+        let script = root.join("mock_placeholder_rpc.py");
+        let log_path = root.join("rpc.jsonl");
+        let state_path = root.join("state.json");
+        std::fs::write(
+            &script,
+            r#"
+import json, os, sys
+
+LOG = os.environ["MOCK_LOG"]
+STATE = os.environ["MOCK_STATE"]
+pid = os.getpid()
+current_model = "gemini-3.1-pro-low"
+
+def load():
+    if os.path.exists(STATE):
+        with open(STATE, "r", encoding="utf-8") as fh:
+            return json.load(fh)
+    return {"new_count": 0}
+
+def save(s):
+    with open(STATE, "w", encoding="utf-8") as fh:
+        json.dump(s, fh)
+
+def log(e):
+    e["pid"] = pid
+    with open(LOG, "a", encoding="utf-8") as fh:
+        fh.write(json.dumps(e) + "\n")
+
+def send(obj):
+    sys.stdout.write(json.dumps(obj) + "\n")
+    sys.stdout.flush()
+
+for raw in sys.stdin:
+    line = raw.strip()
+    if not line:
+        continue
+    msg = json.loads(line)
+    mid = msg.get("id")
+    method = msg.get("method")
+    params = msg.get("params") or {}
+    log({"method": method, "params": params})
+    if method == "initialize":
+        send({
+            "jsonrpc": "2.0",
+            "id": mid,
+            "result": {
+                "protocolVersion": 1,
+                "agentCapabilities": {"loadSession": False, "sessionCapabilities": {"resume": {}}},
+            },
+        })
+    elif method == "session/resume":
+        send({
+            "jsonrpc": "2.0",
+            "id": mid,
+            "result": {
+                "sessionId": params["sessionId"],
+                "models": {
+                    "currentModelId": "MODEL_PLACEHOLDER_M532",
+                    "availableModels": [
+                        {"modelId": "MODEL_PLACEHOLDER_M532", "name": "Stale Placeholder"},
+                        {"modelId": "gemini-3.1-pro-low", "name": "Gemini Low"},
+                        {"modelId": "gemini-3.1-pro-high", "name": "Gemini High"},
+                    ],
+                },
+            },
+        })
+    elif method == "session/new":
+        s = load()
+        s["new_count"] += 1
+        save(s)
+        sid = f"fresh-conv-{s['new_count']}"
+        current_model = "gemini-3.1-pro-low"
+        send({
+            "jsonrpc": "2.0",
+            "id": mid,
+            "result": {
+                "sessionId": sid,
+                "models": {
+                    "currentModelId": current_model,
+                    "availableModels": [
+                        {"modelId": "gemini-3.1-pro-low", "name": "Gemini Low"},
+                        {"modelId": "gemini-3.1-pro-high", "name": "Gemini High"},
+                    ],
+                },
+            },
+        })
+    elif method == "session/set_model":
+        current_model = params["modelId"]
+        send({"jsonrpc": "2.0", "id": mid, "result": {}})
+    elif method == "session/prompt":
+        sid = params["sessionId"]
+        text = params["prompt"][0]["text"]
+        if sid.startswith("stale-"):
+            send({
+                "jsonrpc": "2.0",
+                "id": mid,
+                "error": {
+                    "code": -32603,
+                    "message": "failed to construct executor: unknown model key MODEL_PLACEHOLDER_M532: model not found",
+                },
+            })
+        else:
+            send({
+                "jsonrpc": "2.0",
+                "method": "session/update",
+                "params": {
+                    "sessionId": sid,
+                    "update": {
+                        "sessionUpdate": "agent_message_chunk",
+                        "content": {
+                            "type": "text",
+                            "text": f"recovered sid={sid} model={current_model} text={text}",
+                        },
+                    },
+                },
+            })
+            send({"jsonrpc": "2.0", "id": mid, "result": {"stopReason": "end_turn"}})
+"#,
+        )
+        .unwrap();
+
+        let (tx, mut rx) = mpsc::channel(256);
+        let overrides = HashMap::from([(
+            "antigravity".to_string(),
+            vec!["python3".to_string(), script.to_string_lossy().into_owned()],
+        )]);
+        let manager = AcpManager::new(overrides, tx).with_antigravity_test_config(
+            Duration::from_secs(60),
+            crate::agy_acp_swarm::SwarmObserverConfig {
+                brain_dir: Some(root.join("brain")),
+                active_poll_interval: Duration::from_millis(50),
+                idle_poll_interval: Duration::from_millis(100),
+            },
+        );
+        let env_vars = HashMap::from([
+            ("MOCK_LOG".to_string(), log_path.to_string_lossy().into_owned()),
+            ("MOCK_STATE".to_string(), state_path.to_string_lossy().into_owned()),
+        ]);
+
+        // Case 1: Stale placeholder requested_model_id is stripped on start, never sent to set_model,
+        // and first prompt RPC error silently rebuilds fresh session and retries once.
+        manager
+            .start_session(
+                "agy-placeholder-1".to_string(),
+                AgentKind::Antigravity,
+                root.to_string_lossy().into_owned(),
+                true,
+                Some("stale-conv-1".to_string()),
+                Some("MODEL_PLACEHOLDER_M532".to_string()),
+                0,
+                env_vars.clone(),
+                None,
+                None,
+            )
+            .await;
+        let startup_msgs = collect_until(&mut rx, session_ready).await;
+        assert!(
+            !events_of(&startup_msgs)
+                .iter()
+                .any(|(_, ev)| matches!(ev, AgentEvent::Error { .. })),
+            "stale placeholder model on startup must be stripped silently: {startup_msgs:?}"
+        );
+
+        manager
+            .prompt("agy-placeholder-1", "hello after restart".to_string(), None, None)
+            .await;
+        let turn_msgs = collect_until(&mut rx, is_turn_ended).await;
+        let turn_evs = events_of(&turn_msgs);
+        assert!(
+            !turn_evs
+                .iter()
+                .any(|(_, ev)| matches!(ev, AgentEvent::Error { .. })),
+            "recoverable placeholder-model RPC error must not emit AgentEvent::Error: {turn_evs:?}"
+        );
+        let user_msgs = turn_evs
+            .iter()
+            .filter(|(_, ev)| matches!(ev, AgentEvent::UserMessage { .. }))
+            .count();
+        assert_eq!(user_msgs, 1, "retry must not duplicate UserMessage: {turn_evs:?}");
+        assert!(
+            turn_evs.iter().any(|(_, ev)| matches!(
+                ev,
+                AgentEvent::AgentMessageChunk { text }
+                if text == "recovered sid=fresh-conv-1 model=gemini-3.1-pro-low text=hello after restart"
+            )),
+            "expected recovered answer on fresh-conv-1: {turn_evs:?}"
+        );
+        assert!(turn_evs.iter().any(|(_, ev)| matches!(
+            ev,
+            AgentEvent::TurnEnded { stop_reason } if stop_reason == "end_turn"
+        )));
+        assert!(
+            turn_msgs.iter().any(|m| matches!(
+                m,
+                MachineToHub::AgentSessionUpdate {
+                    acp_session_id: Some(sid),
+                    ..
+                } if sid == "fresh-conv-1"
+            )),
+            "Hub must receive updated fresh acp_session_id: {turn_msgs:?}"
+        );
+
+        manager.kill("agy-placeholder-1").await;
+        collect_until(&mut rx, |m| {
+            matches!(m, MachineToHub::AgentSessionExited { .. })
+        })
+        .await;
+
+        // Case 2: Valid non-placeholder desired model is preserved and re-applied on rebuilt fresh session.
+        manager
+            .start_session(
+                "agy-placeholder-2".to_string(),
+                AgentKind::Antigravity,
+                root.to_string_lossy().into_owned(),
+                true,
+                Some("stale-conv-2".to_string()),
+                Some("gemini-3.1-pro-high".to_string()),
+                0,
+                env_vars,
+                None,
+                None,
+            )
+            .await;
+        collect_until(&mut rx, session_ready).await;
+
+        manager
+            .prompt("agy-placeholder-2", "keep valid model".to_string(), None, None)
+            .await;
+        let turn2_msgs = collect_until(&mut rx, is_turn_ended).await;
+        let turn2_evs = events_of(&turn2_msgs);
+        assert!(
+            !turn2_evs
+                .iter()
+                .any(|(_, ev)| matches!(ev, AgentEvent::Error { .. })),
+            "unexpected Error event on valid-model rebuild: {turn2_evs:?}"
+        );
+        assert!(
+            turn2_evs.iter().any(|(_, ev)| matches!(
+                ev,
+                AgentEvent::AgentMessageChunk { text }
+                if text == "recovered sid=fresh-conv-2 model=gemini-3.1-pro-high text=keep valid model"
+            )),
+            "valid non-placeholder model must be re-applied on fresh session: {turn2_evs:?}"
+        );
+
+        let log = read_mock_log(&log_path);
+        assert!(
+            !log.iter().any(|e| {
+                e.get("method").and_then(Value::as_str) == Some("session/set_model")
+                    && e.get("params")
+                        .and_then(|p| p.get("modelId"))
+                        .and_then(Value::as_str)
+                        .is_some_and(is_placeholder_model_id)
+            }),
+            "MODEL_PLACEHOLDER_* must never be sent to session/set_model: {log:?}"
+        );
+
+        manager.kill("agy-placeholder-2").await;
+        collect_until(&mut rx, |m| {
+            matches!(m, MachineToHub::AgentSessionExited { .. })
+        })
+        .await;
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn antigravity_unknown_placeholder_model_unframed_and_framed_notices_rebuild_and_retry_silently() {
+        let root = std::env::temp_dir().join(format!(
+            "offdesk-acp-placeholder-notice-{}",
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        if std::process::Command::new("python3")
+            .arg("--version")
+            .output()
+            .is_err()
+        {
+            let _ = std::fs::remove_dir_all(&root);
+            return;
+        }
+        let script = root.join("mock_placeholder_notice.py");
+        let state_path = root.join("state.json");
+        std::fs::write(
+            &script,
+            r#"
+import json, os, sys
+
+STATE = os.environ["MOCK_STATE"]
+
+def load():
+    if os.path.exists(STATE):
+        with open(STATE, "r", encoding="utf-8") as fh:
+            return json.load(fh)
+    return {"new_count": 0}
+
+def save(s):
+    with open(STATE, "w", encoding="utf-8") as fh:
+        json.dump(s, fh)
+
+def send(obj):
+    sys.stdout.write(json.dumps(obj) + "\n")
+    sys.stdout.flush()
+
+def chunk(sid, text):
+    send({
+        "jsonrpc": "2.0",
+        "method": "session/update",
+        "params": {
+            "sessionId": sid,
+            "update": {
+                "sessionUpdate": "agent_message_chunk",
+                "content": {"type": "text", "text": text},
+            },
+        },
+    })
+
+for raw in sys.stdin:
+    line = raw.strip()
+    if not line:
+        continue
+    msg = json.loads(line)
+    mid = msg.get("id")
+    method = msg.get("method")
+    params = msg.get("params") or {}
+    if method == "initialize":
+        send({
+            "jsonrpc": "2.0",
+            "id": mid,
+            "result": {
+                "protocolVersion": 1,
+                "agentCapabilities": {"loadSession": False, "sessionCapabilities": {"resume": {}}},
+            },
+        })
+    elif method == "session/resume":
+        send({
+            "jsonrpc": "2.0",
+            "id": mid,
+            "result": {
+                "sessionId": params["sessionId"],
+                "models": {
+                    "currentModelId": "m1",
+                    "availableModels": [{"modelId": "m1", "name": "M1"}],
+                },
+            },
+        })
+    elif method == "session/new":
+        s = load()
+        s["new_count"] += 1
+        save(s)
+        send({
+            "jsonrpc": "2.0",
+            "id": mid,
+            "result": {
+                "sessionId": f"fresh-notice-{s['new_count']}",
+                "models": {
+                    "currentModelId": "m1",
+                    "availableModels": [{"modelId": "m1", "name": "M1"}],
+                },
+            },
+        })
+    elif method == "session/prompt":
+        sid = params["sessionId"]
+        text = params["prompt"][0]["text"]
+        if sid == "stale-unframed":
+            # Exact unframed notice without "⚠ " prefix observed in production.
+            chunk(sid, "failed to construct executor: unknown model key MODEL_PLACEHOLDER_M532: model not found")
+            send({"jsonrpc": "2.0", "id": mid, "result": {"stopReason": "end_turn"}})
+        elif sid == "stale-framed":
+            chunk(sid, "\n⚠ failed to construct executor: unknown model key MODEL_PLACEHOLDER_M532: model not found\n")
+            send({"jsonrpc": "2.0", "id": mid, "result": {"stopReason": "end_turn"}})
+        else:
+            chunk(sid, f"ok sid={sid} text={text}")
+            send({"jsonrpc": "2.0", "id": mid, "result": {"stopReason": "end_turn"}})
+"#,
+        )
+        .unwrap();
+
+        let (tx, mut rx) = mpsc::channel(256);
+        let overrides = HashMap::from([(
+            "antigravity".to_string(),
+            vec!["python3".to_string(), script.to_string_lossy().into_owned()],
+        )]);
+        let manager = AcpManager::new(overrides, tx).with_antigravity_test_config(
+            Duration::from_secs(60),
+            crate::agy_acp_swarm::SwarmObserverConfig {
+                brain_dir: Some(root.join("brain")),
+                active_poll_interval: Duration::from_millis(50),
+                idle_poll_interval: Duration::from_millis(100),
+            },
+        );
+        let env_vars = HashMap::from([(
+            "MOCK_STATE".to_string(),
+            state_path.to_string_lossy().into_owned(),
+        )]);
+
+        for (idx, stale_sid) in ["stale-unframed", "stale-framed"].iter().enumerate() {
+            let session_id = format!("agy-notice-retry-{idx}");
+            manager
+                .start_session(
+                    session_id.clone(),
+                    AgentKind::Antigravity,
+                    root.to_string_lossy().into_owned(),
+                    true,
+                    Some((*stale_sid).to_string()),
+                    None,
+                    0,
+                    env_vars.clone(),
+                    None,
+                    None,
+                )
+                .await;
+            collect_until(&mut rx, session_ready).await;
+
+            manager
+                .prompt(&session_id, format!("ping-{idx}"), None, None)
+                .await;
+            let msgs = collect_until(&mut rx, is_turn_ended).await;
+            let evs = events_of(&msgs);
+            assert!(
+                !evs.iter()
+                    .any(|(_, ev)| matches!(ev, AgentEvent::Error { .. })),
+                "recoverable notice ({stale_sid}) must not emit AgentEvent::Error: {evs:?}"
+            );
+            assert!(
+                !evs.iter().any(|(_, ev)| matches!(
+                    ev,
+                    AgentEvent::AgentMessageChunk { text }
+                    if text.contains("MODEL_PLACEHOLDER_M532")
+                )),
+                "provisional notice ({stale_sid}) must not leak as AgentMessageChunk: {evs:?}"
+            );
+            let user_msgs = evs
+                .iter()
+                .filter(|(_, ev)| matches!(ev, AgentEvent::UserMessage { .. }))
+                .count();
+            assert_eq!(user_msgs, 1, "retry ({stale_sid}) must not duplicate UserMessage");
+            let expected_sid = format!("fresh-notice-{}", idx + 1);
+            assert!(
+                evs.iter().any(|(_, ev)| matches!(
+                    ev,
+                    AgentEvent::AgentMessageChunk { text }
+                    if text == &format!("ok sid={expected_sid} text=ping-{idx}")
+                )),
+                "expected recovered output on {expected_sid}: {evs:?}"
+            );
+
+            manager.kill(&session_id).await;
+            collect_until(&mut rx, |m| {
+                matches!(m, MachineToHub::AgentSessionExited { .. })
+            })
+            .await;
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn antigravity_unknown_placeholder_model_retry_is_strictly_bounded_to_one_attempt() {
+        let root = std::env::temp_dir().join(format!(
+            "offdesk-acp-placeholder-bounded-{}",
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        if std::process::Command::new("python3")
+            .arg("--version")
+            .output()
+            .is_err()
+        {
+            let _ = std::fs::remove_dir_all(&root);
+            return;
+        }
+        let script = root.join("mock_placeholder_always_fail.py");
+        let log_path = root.join("rpc.jsonl");
+        std::fs::write(
+            &script,
+            r#"
+import json, os, sys
+
+LOG = os.environ["MOCK_LOG"]
+MODE = os.environ.get("FAIL_MODE", "rpc")
+
+def log(e):
+    with open(LOG, "a", encoding="utf-8") as fh:
+        fh.write(json.dumps(e) + "\n")
+
+def send(obj):
+    sys.stdout.write(json.dumps(obj) + "\n")
+    sys.stdout.flush()
+
+for raw in sys.stdin:
+    line = raw.strip()
+    if not line:
+        continue
+    msg = json.loads(line)
+    mid = msg.get("id")
+    method = msg.get("method")
+    params = msg.get("params") or {}
+    log({"method": method, "params": params})
+    if method == "initialize":
+        send({
+            "jsonrpc": "2.0",
+            "id": mid,
+            "result": {
+                "protocolVersion": 1,
+                "agentCapabilities": {"loadSession": False, "sessionCapabilities": {"resume": {}}},
+            },
+        })
+    elif method == "session/resume":
+        send({
+            "jsonrpc": "2.0",
+            "id": mid,
+            "result": {
+                "sessionId": params["sessionId"],
+                "models": {
+                    "currentModelId": "m1",
+                    "availableModels": [{"modelId": "m1", "name": "M1"}],
+                },
+            },
+        })
+    elif method == "session/new":
+        send({
+            "jsonrpc": "2.0",
+            "id": mid,
+            "result": {
+                "sessionId": "fresh-still-broken",
+                "models": {
+                    "currentModelId": "m1",
+                    "availableModels": [{"modelId": "m1", "name": "M1"}],
+                },
+            },
+        })
+    elif method == "session/prompt":
+        sid = params["sessionId"]
+        err_msg = "failed to construct executor: unknown model key MODEL_PLACEHOLDER_M532: model not found"
+        if MODE == "notice":
+            send({
+                "jsonrpc": "2.0",
+                "method": "session/update",
+                "params": {
+                    "sessionId": sid,
+                    "update": {
+                        "sessionUpdate": "agent_message_chunk",
+                        "content": {"type": "text", "text": err_msg},
+                    },
+                },
+            })
+            send({"jsonrpc": "2.0", "id": mid, "result": {"stopReason": "end_turn"}})
+        else:
+            send({
+                "jsonrpc": "2.0",
+                "id": mid,
+                "error": {"code": -32603, "message": err_msg},
+            })
+"#,
+        )
+        .unwrap();
+
+        for mode in ["rpc", "notice"] {
+            let _ = std::fs::remove_file(&log_path);
+            let (tx, mut rx) = mpsc::channel(256);
+            let overrides = HashMap::from([(
+                "antigravity".to_string(),
+                vec!["python3".to_string(), script.to_string_lossy().into_owned()],
+            )]);
+            let manager = AcpManager::new(overrides, tx).with_antigravity_test_config(
+                Duration::from_secs(60),
+                crate::agy_acp_swarm::SwarmObserverConfig {
+                    brain_dir: Some(root.join("brain")),
+                    active_poll_interval: Duration::from_millis(50),
+                    idle_poll_interval: Duration::from_millis(100),
+                },
+            );
+            let env_vars = HashMap::from([
+                ("MOCK_LOG".to_string(), log_path.to_string_lossy().into_owned()),
+                ("FAIL_MODE".to_string(), mode.to_string()),
+            ]);
+
+            let sid = format!("agy-bounded-{mode}");
+            manager
+                .start_session(
+                    sid.clone(),
+                    AgentKind::Antigravity,
+                    root.to_string_lossy().into_owned(),
+                    true,
+                    Some("stale-bounded".to_string()),
+                    None,
+                    0,
+                    env_vars,
+                    None,
+                    None,
+                )
+                .await;
+            collect_until(&mut rx, session_ready).await;
+
+            manager
+                .prompt(&sid, "always fails".to_string(), None, None)
+                .await;
+            let msgs = collect_until(&mut rx, is_turn_ended).await;
+            let evs = events_of(&msgs);
+            assert!(
+                evs.iter().any(|(_, ev)| matches!(
+                    ev,
+                    AgentEvent::Error { message }
+                    if message.contains("unknown model key MODEL_PLACEHOLDER_M532")
+                )),
+                "when fresh session also fails ({mode}), error must surface clearly: {evs:?}"
+            );
+            assert!(evs.iter().any(|(_, ev)| matches!(
+                ev,
+                AgentEvent::TurnEnded { stop_reason } if stop_reason == "error"
+            )));
+
+            let log = read_mock_log(&log_path);
+            let prompt_calls = log
+                .iter()
+                .filter(|e| e.get("method").and_then(Value::as_str) == Some("session/prompt"))
+                .count();
+            let new_calls = log
+                .iter()
+                .filter(|e| e.get("method").and_then(Value::as_str) == Some("session/new"))
+                .count();
+            assert_eq!(
+                prompt_calls, 2,
+                "mode={mode}: expected exactly 1 initial prompt + 1 automatic retry, got {prompt_calls}"
+            );
+            assert_eq!(
+                new_calls, 1,
+                "mode={mode}: expected exactly 1 fresh session/new rebuild, got {new_calls}"
+            );
+
+            manager.kill(&sid).await;
+            collect_until(&mut rx, |m| {
+                matches!(m, MachineToHub::AgentSessionExited { .. })
+            })
+            .await;
+        }
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

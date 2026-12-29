@@ -1,3 +1,4 @@
+mod action_approvals;
 mod agent_browser;
 pub(crate) mod agent_runs;
 pub(crate) mod agent_sessions;
@@ -33,6 +34,7 @@ mod settings;
 pub(crate) mod share_public;
 mod space_coordinator;
 mod space_members;
+mod space_mise;
 pub(crate) mod spaces;
 pub(crate) mod sso;
 pub(crate) mod bot_asks;
@@ -68,6 +70,7 @@ pub fn router() -> Router<AppState> {
         .merge(agent_browser::router())
         .merge(agent_sessions::router())
         .merge(agent_runs::router())
+        .merge(action_approvals::router())
         .merge(integrations::router())
         .merge(local_task_refs::router())
         .merge(mcp_servers::router())
@@ -103,6 +106,7 @@ pub fn router() -> Router<AppState> {
         .merge(settings::router())
         .merge(space_coordinator::router())
         .merge(space_members::router())
+        .merge(space_mise::router())
         .merge(spaces::router())
         .merge(todos::router())
         .merge(onepassword::router())
