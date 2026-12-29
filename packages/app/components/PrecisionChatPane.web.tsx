@@ -12,6 +12,7 @@ import {
   AlertTriangle,
   ArrowDown,
   Bell,
+  CircleCheck,
   Check,
   Download,
   FileText,
@@ -184,9 +185,12 @@ import {
   StatusDot,
   UnstyledAction,
   HtmlContent,
-  ChatEventCard,
+  ChatBubble,
   ChatEventDisclosure,
+  ChatEventLine,
   ChatEventRow,
+  ChatNote,
+  ChatNoteItem,
   DetailBarAction,
   DetailPanel,
   useDetailFrame,
@@ -729,7 +733,7 @@ const ToolGroupRow = React.memo(function ToolGroupRow({
       title={!open && latestPreview ? `${labelText} · ${latestPreview}` : undefined}
     >
       {only ? (
-        <div className="max-h-[280px] overflow-y-auto whitespace-pre-wrap break-words px-3 py-2 font-mono text-xs leading-[1.6] text-foreground-secondary [overflow-wrap:anywhere]">
+        <div className="max-h-[280px] overflow-y-auto whitespace-pre-wrap break-words px-3 py-2 font-mono text-tiny leading-[1.6] text-foreground-secondary [overflow-wrap:anywhere]">
           {only.tool_name ? (
             <span className="font-semibold text-foreground">{only.tool_name} </span>
           ) : null}
@@ -742,11 +746,8 @@ const ToolGroupRow = React.memo(function ToolGroupRow({
             return (
               <ChatEventRow
                 key={toolMsg.id}
-                mono
-                className="shrink-0 border-b border-border-outline last:border-b-0"
                 label={toolMsg.tool_name || undefined}
                 detail={arg}
-                detailTitle={arg}
               />
             );
           })}
@@ -903,6 +904,16 @@ function formatBatchItemSummary(
   }
 }
 
+/** What a notice says when one line says it all: it has no text of its own to show on a panel. */
+function eventLineText(notice: OffdeskSystemNotice, isZh: boolean): string | null {
+  if (notice.kind === "dossier") {
+    return `${isZh ? "档案已同步" : "Dossier synced"}${notice.version !== null ? ` v${notice.version}` : ""}`;
+  }
+  if (notice.kind !== "notice" || !notice.itemRef) return null;
+  if (notice.body === `${notice.itemRef} ${notice.title}`) return notice.body;
+  return /^标记为\S{1,12}$/.test(notice.body) ? `${notice.itemRef} ${notice.body}` : null;
+}
+
 const OffdeskSystemNoticeCard = React.memo(function OffdeskSystemNoticeCard({
   notice,
   isZh,
@@ -920,6 +931,20 @@ const OffdeskSystemNoticeCard = React.memo(function OffdeskSystemNoticeCard({
   knownAgentRefs: readonly KnownAgentRef[];
   onProseClick: (e: React.MouseEvent<HTMLDivElement>) => void;
 }) {
+  const line = eventLineText(notice, isZh);
+  if (notice.kind === "dossier" || line) {
+    return (
+      <ChatEventLine
+        data-testid="precision-offdesk-system-card"
+        data-notice-kind={notice.kind}
+        icon={notice.kind === "dossier" ? <Sparkles strokeWidth={1.8} /> : <CircleCheck strokeWidth={1.8} />}
+        time={timeStr}
+        timeTitle={timeTitle}
+      >
+        {line}
+      </ChatEventLine>
+    );
+  }
   if (isLetter(notice)) {
     return (
       <PrecisionChatLetter
@@ -933,153 +958,50 @@ const OffdeskSystemNoticeCard = React.memo(function OffdeskSystemNoticeCard({
             knownDrafts={knownDraftRefs}
             knownAgents={knownAgentRefs}
             onClick={onProseClick}
-            className="!w-auto !leading-[1.55]"
+            className="!w-auto !leading-[1.6]"
           />
         )}
       />
     );
   }
-  if (notice.kind === "dossier") {
-    return (
-      <div
-        className="flex w-full justify-center py-0.5"
-        data-testid="precision-offdesk-system-card"
-        data-notice-kind="dossier"
-      >
-        <ChatEventCard className="max-w-[min(92%,560px)] rounded-full bg-surface/65">
-          <div className="flex flex-wrap items-center justify-center gap-1.5 px-3 py-1 text-xs text-foreground-muted">
-            <Sparkles size={12} strokeWidth={1.8} className="shrink-0 text-brand" />
-            <span className="font-medium text-foreground-secondary">
-              {isZh ? "档案已同步" : "Dossier synced"}
-            </span>
-            <span className="truncate text-foreground-muted">
-              「{notice.botName}」
-            </span>
-            {notice.version !== null ? (
-              <Badge variant="mono" size="sm">
-                v{notice.version}
-              </Badge>
-            ) : null}
-            {timeStr ? (
-              <span
-                className="ml-0.5 font-mono text-[10.5px] tabular-nums text-foreground-muted"
-                title={timeTitle}
-              >
-                {timeStr}
-              </span>
-            ) : null}
-          </div>
-        </ChatEventCard>
-      </div>
-    );
-  }
-
-  let icon: React.ReactNode;
-  let badgeVariant: "brand" | "neutral" | "secondary" | "warning" | "info" | "success" =
-    "neutral";
-  let headerLabel = "";
-  let headerRef: string | undefined;
-
-  switch (notice.kind) {
-    case "remind":
-      icon = <Bell size={12} strokeWidth={1.8} className="shrink-0 text-foreground-secondary" />;
-      badgeVariant = "secondary";
-      headerLabel = isZh
-        ? `定时提醒 · ${notice.title}`
-        : `Reminder · ${notice.title}`;
-      break;
-    case "batch":
-      icon = <Layers size={12} strokeWidth={1.8} className="shrink-0 text-brand" />;
-      badgeVariant = "brand";
-      headerLabel = isZh
-        ? `收到 ${notice.count} 条合并通知`
-        : `${notice.count} coalesced notices`;
-      break;
-    case "notice":
-      icon = <Bell size={12} strokeWidth={1.8} className="shrink-0 text-foreground-secondary" />;
-      badgeVariant = "neutral";
-      headerLabel = notice.title;
-      headerRef = notice.itemRef;
-      break;
-  }
-
+  const batch = notice.kind === "batch";
   return (
-    <div
-      className="flex w-full justify-center py-0.5"
-      data-testid="precision-offdesk-system-card"
-      data-notice-kind={notice.kind}
-    >
-      <ChatEventCard className="w-full max-w-[min(92%,560px)] bg-surface/40">
-        <div className="flex items-center justify-between gap-2 border-b border-border-outline/70 bg-surface/70 px-3 py-1.5">
-          <div className="flex min-w-0 items-center gap-1.5">
-            {icon}
-            <Badge variant={badgeVariant} size="sm" className="max-w-full truncate">
-              {headerLabel}
-            </Badge>
-            {headerRef ? (
-              <Badge variant="mono" size="sm" className="shrink-0">
-                {headerRef}
-              </Badge>
-            ) : null}
-          </div>
-          {timeStr ? (
-            <span
-              className="shrink-0 font-mono text-[10.5px] tabular-nums text-foreground-muted"
-              title={timeTitle}
-            >
-              {timeStr}
-            </span>
-          ) : null}
-        </div>
-
-        <div className="px-3 py-2 text-[13px] leading-[1.55] text-foreground">
-          {notice.kind === "batch" ? (
-            <div className="flex flex-col divide-y divide-border-outline/60">
-              {notice.items.map((item, idx) => {
+    <ChatMessage align="start" time={timeStr} timeTitle={timeTitle}>
+      <ChatNote
+        data-testid="precision-offdesk-system-card"
+        data-notice-kind={notice.kind}
+        icon={batch ? <Layers strokeWidth={1.8} /> : <Bell strokeWidth={1.8} />}
+        name={
+          batch ? (isZh ? `${notice.count} 条通知` : `${notice.count} notices`) : notice.title
+        }
+        purpose={notice.kind === "remind" ? (isZh ? "定时提醒" : "Reminder") : undefined}
+        reference={notice.kind === "notice" ? notice.itemRef : undefined}
+        isZh={isZh}
+        length={batch ? 0 : notice.body.length}
+        items={
+          batch
+            ? notice.items.map((item) => {
                 const summary = formatBatchItemSummary(item, isZh);
                 return (
-                  <div
-                    key={`${idx}-${item.text.slice(0, 24)}`}
-                    className="flex items-start gap-2 py-1.5 first:pt-0 last:pb-0"
-                  >
-                    <span className="mt-0.5 shrink-0 font-mono text-[11px] text-foreground-muted">
-                      {idx + 1}.
-                    </span>
-                    <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-                      {summary.badge || summary.ref ? (
-                        <div className="flex flex-wrap items-center gap-1">
-                          {summary.badge ? (
-                            <Badge variant="neutral" size="sm">
-                              {summary.badge}
-                            </Badge>
-                          ) : null}
-                          {summary.ref ? (
-                            <Badge variant="mono" size="sm">
-                              {summary.ref}
-                            </Badge>
-                          ) : null}
-                        </div>
-                      ) : null}
-                      <span className="break-words text-[12.5px] leading-[1.5] text-foreground">
-                        {summary.text}
-                      </span>
-                    </div>
-                  </div>
+                  <ChatNoteItem from={summary.badge} reference={summary.ref}>
+                    {summary.text}
+                  </ChatNoteItem>
                 );
-              })}
-            </div>
-          ) : (
-            <MarkdownBubble
-              text={notice.body}
-              knownDrafts={knownDraftRefs}
-              knownAgents={knownAgentRefs}
-              onClick={onProseClick}
-              className="!w-auto !text-[13px] !leading-[1.55]"
-            />
-          )}
-        </div>
-      </ChatEventCard>
-    </div>
+              })
+            : undefined
+        }
+      >
+        {batch ? null : (
+          <MarkdownBubble
+            text={notice.body}
+            knownDrafts={knownDraftRefs}
+            knownAgents={knownAgentRefs}
+            onClick={onProseClick}
+            className="!w-auto !leading-[1.6]"
+          />
+        )}
+      </ChatNote>
+    </ChatMessage>
   );
 });
 
@@ -1126,7 +1048,7 @@ const TranscriptMessageRow = React.memo(function TranscriptMessageRow({
             title={timeTitle}
             label={isZh ? "上下文已压缩，接着之前的对话" : "Context compacted, continued from before"}
           >
-            <div className="max-h-[280px] overflow-y-auto whitespace-pre-wrap break-words px-3 py-2.5 text-[12.5px] leading-[1.55] text-foreground-muted">
+            <div className="max-h-[280px] overflow-y-auto whitespace-pre-wrap break-words px-3 py-2.5 text-sub leading-[1.6] text-muted-foreground">
               {msg.text}
             </div>
           </ChatEventDisclosure>
@@ -1211,10 +1133,10 @@ const TranscriptMessageRow = React.memo(function TranscriptMessageRow({
       >
         {senderName ? (
           <div
-            className="flex items-center gap-1.5 px-1 text-[11px] font-medium text-foreground-muted"
+            className="flex items-center gap-1.5 px-1 text-tiny font-medium text-muted-foreground"
             data-testid="precision-user-sender-badge"
           >
-            <span className="inline-flex size-4 items-center justify-center rounded-full bg-brand/15 text-[9.5px] font-semibold text-brand">
+            <span className="inline-flex size-4 items-center justify-center rounded-full bg-muted text-tiny leading-none font-semibold text-foreground-secondary">
               {senderName.slice(0, 1).toUpperCase()}
             </span>
             <span>{senderName}</span>
@@ -1261,39 +1183,38 @@ const TranscriptMessageRow = React.memo(function TranscriptMessageRow({
           </div>
         ) : null}
         {parsedAskDelivery ? (
-          <div
-            className="flex max-w-[min(82%,600px)] flex-col gap-1.5 rounded-[16px_16px_5px_16px] bg-surface-hover px-3.5 py-2.5 text-[length:var(--odk-text-body)] leading-[1.55] text-foreground"
+          <ChatBubble
             data-testid="precision-bot-ask-reply-bubble"
-          >
-            <div className="border-l-2 border-brand/50 pl-2 text-xs text-foreground-muted">
-              {parsedAskDelivery.kind === "skipped"
+            about={
+              parsedAskDelivery.kind === "skipped"
                 ? isZh
                   ? `已跳过：${parsedAskDelivery.question}`
                   : `Skipped: ${parsedAskDelivery.question}`
                 : isZh
                   ? `已答复：${parsedAskDelivery.question}`
-                  : `Replied: ${parsedAskDelivery.question}`}
-            </div>
+                  : `Replied: ${parsedAskDelivery.question}`
+            }
+          >
             {parsedAskDelivery.answer ? (
               <MarkdownBubble
                 text={parsedAskDelivery.answer}
                 knownDrafts={knownDraftRefs}
                 knownAgents={knownAgentRefs}
                 onClick={onProseClick}
-                className="!w-auto !leading-[1.55]"
+                className="!w-auto !leading-[1.6]"
               />
             ) : null}
-          </div>
+          </ChatBubble>
         ) : cleanText ? (
-          <div className="max-w-[min(82%,600px)] rounded-[16px_16px_5px_16px] bg-surface-hover px-3.5 py-2.5 text-[length:var(--odk-text-body)] leading-[1.55] text-foreground">
+          <ChatBubble>
             <MarkdownBubble
               text={cleanText}
               knownDrafts={knownDraftRefs}
               knownAgents={knownAgentRefs}
               onClick={onProseClick}
-              className="!w-auto !leading-[1.55]"
+              className="!w-auto !leading-[1.6]"
             />
-          </div>
+          </ChatBubble>
         ) : null}
       </ChatMessage>
     );
@@ -1433,24 +1354,24 @@ const FallbackMessageRow = React.memo(function FallbackMessageRow({
       <ChatMessage align="end" time={fallbackTimeStr} timeTitle={fallbackTimeTitle}>
         {senderName ? (
           <div
-            className="flex items-center gap-1.5 px-1 text-[11px] font-medium text-foreground-muted"
+            className="flex items-center gap-1.5 px-1 text-tiny font-medium text-muted-foreground"
             data-testid="precision-user-sender-badge"
           >
-            <span className="inline-flex size-4 items-center justify-center rounded-full bg-brand/15 text-[9.5px] font-semibold text-brand">
+            <span className="inline-flex size-4 items-center justify-center rounded-full bg-muted text-tiny leading-none font-semibold text-foreground-secondary">
               {senderName.slice(0, 1).toUpperCase()}
             </span>
             <span>{senderName}</span>
           </div>
         ) : null}
-        <div className="max-w-[min(82%,600px)] rounded-[16px_16px_5px_16px] bg-surface-hover px-3.5 py-2.5 text-[length:var(--odk-text-body)] leading-[1.55] text-foreground">
+        <ChatBubble>
           <MarkdownBubble
             text={cleanBody}
             knownDrafts={knownDraftRefs}
             knownAgents={knownAgentRefs}
             onClick={onProseClick}
-            className="!w-auto !leading-[1.55]"
+            className="!w-auto !leading-[1.6]"
           />
-        </div>
+        </ChatBubble>
       </ChatMessage>
     );
   }

@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
 import { Bot } from "lucide-react";
-import { ChatLetter, type ChatLetterTone } from "@/components/odk-ui";
+import { ChatBubble, ChatNote, type ChatNoteTone } from "@/components/odk-ui";
 import { isFromPerson, resolveChatSender, useChatSenders } from "@/lib/chatSenders";
 import type { OffdeskMailKind, OffdeskSystemNotice } from "@/lib/offdeskSystemMessages";
 import { AgentPortrait } from "./AgentPortrait.web";
@@ -22,7 +22,7 @@ export function isLetter(notice: OffdeskSystemNotice): notice is OffdeskLetter {
   );
 }
 
-const PURPOSE: Record<OffdeskMailKind, { zh: string; en: string; tone: ChatLetterTone }> = {
+const PURPOSE: Record<OffdeskMailKind, { zh: string; en: string; tone: ChatNoteTone }> = {
   status: { zh: "进展", en: "Update", tone: "default" },
   question: { zh: "提问", en: "Question", tone: "info" },
   handoff: { zh: "移交", en: "Handoff", tone: "info" },
@@ -63,7 +63,7 @@ export function PrecisionChatLetter({
           <div className="font-medium">{letter.title}</div>
           {letter.body ? renderText(letter.body) : null}
           {letter.doneMeans ? (
-            <div className="border-l-2 border-border-strong pl-2 text-[13px] text-foreground-muted">
+            <div className="text-sub text-muted-foreground">
               {isZh ? "验收标准：" : "Done means: "}
               {letter.doneMeans}
             </div>
@@ -73,7 +73,7 @@ export function PrecisionChatLetter({
         renderText(letter.body)
       )}
       {letter.kind === "mail" && letter.truncated ? (
-        <div className="mt-1.5 text-xs text-foreground-muted">
+        <div className="mt-1.5 text-sub text-muted-foreground">
           {isZh ? "内容较长，这里只有前面一部分" : "It was long: this is only the beginning"}
         </div>
       ) : null}
@@ -83,19 +83,16 @@ export function PrecisionChatLetter({
   if (isFromPerson(from)) {
     return (
       <ChatMessage align="end" time={time} timeTitle={timeTitle}>
-        <div
+        <ChatBubble
           data-testid="precision-chat-letter-own"
-          className="flex max-w-[min(82%,600px)] flex-col items-end gap-1"
+          about={
+            letter.kind === "mail" || letter.kind === "reply"
+              ? undefined
+              : [purpose.label, reference].filter(Boolean).join(" · ")
+          }
         >
-          {letter.kind === "mail" || letter.kind === "reply" ? null : (
-            <span className="px-1 text-xs text-foreground-muted">
-              {[purpose.label, reference].filter(Boolean).join(" · ")}
-            </span>
-          )}
-          <div className="max-w-full rounded-[16px_16px_5px_16px] bg-surface-hover px-3.5 py-2.5 text-sm leading-[1.55] text-foreground">
-            {body}
-          </div>
-        </div>
+          {body}
+        </ChatBubble>
       </ChatMessage>
     );
   }
@@ -104,7 +101,7 @@ export function PrecisionChatLetter({
   const thread = sender.thread;
   return (
     <ChatMessage align="start" time={time} timeTitle={timeTitle}>
-      <ChatLetter
+      <ChatNote
         data-testid="precision-chat-letter"
         picture={
           sender.agent ? (
@@ -128,7 +125,7 @@ export function PrecisionChatLetter({
         isZh={isZh}
       >
         {body}
-      </ChatLetter>
+      </ChatNote>
     </ChatMessage>
   );
 }

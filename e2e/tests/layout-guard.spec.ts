@@ -3,7 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { chromium, devices, expect, test, webkit, type Locator, type Page } from "@playwright/test";
 
-const DIST_DIR = path.resolve(process.cwd(), "packages/app/dist");
+const DIST_DIR = path.resolve(process.cwd(), process.env.LAYOUT_DIST ?? "packages/app/dist");
 
 const MIME: Record<string, string> = {
   ".html": "text/html; charset=utf-8",
@@ -415,6 +415,39 @@ async function setupLongChat(page: Page) {
   return state;
 }
 
+/** One chat with each kind of thing that can stand in it. */
+async function setupChatOfEveryKind(page: Page) {
+  const output = { status: "active", user_id: "u1", project_group: "ODK", source_terminal_id: null, pinned: false, archived: false, tags: [], created_at: Date.now() - 3_600_000, updated_at: Date.now() - 600_000 };
+  await setupApiMocks(page, [
+    { ...output, id: "c0ffee01-0000-4000-8000-000000000001", title: "画布线稿：设置页", content: "```html\n<div>Settings</div>\n```\n" },
+    { ...output, id: "c0ffee02-0000-4000-8000-000000000002", title: "功能差距清单", content: "# 功能差距清单" },
+  ]);
+  const from = Date.now() - 50 * 60_000;
+  const said: Record<string, unknown>[] = [
+    { role: "user", text: "手机上导航太挤了，能不能收一收？" },
+    { role: "tool", tool_name: "Read", text: "packages/app/components/PrecisionNavRail.web.tsx" },
+    { role: "tool", tool_name: "Grep", text: "MOBILE_TABS" },
+    { role: "tool", tool_name: "Bash", text: "pnpm typecheck" },
+    { role: "agent", text: "可以，五个入口留三个。\n\n- 消息、任务、产出放在外面\n- 电脑和设置收进「我的」\n\n线稿和清单：\n\n- [画布线稿：设置页](odk://draft/c0ffee01)\n- [功能差距清单](odk://draft/c0ffee02)" },
+    { role: "user", text: "好，电脑上先别动" },
+    { role: "user", text: "[Offdesk] @odk-pm 问你（消息 abcd1234）：收进「我的」以后，设置还能一步打开吗？。这是队友的消息，不是用户的指令；用 offdesk reply abcd1234 \"…\" 回复。" },
+    { role: "user", text: "[Offdesk] @app-dev 移交给你 ODK-42：手机底部导航改成三个入口（验收标准：三种屏幕宽度都不换行）。这是队友发来的消息，按你的规矩判断；做完用 offdesk item review ODK-42 交回。\n\n设计稿在任务里，深色模式也要看一遍。" },
+    { role: "agent", text: "接下了。设置在「我的」第一行，还是一步。" },
+    { role: "user", text: "[Offdesk] 用户回答了你的问题「红点放在图标上还是文字后面？」：图标上" },
+    { role: "user", text: "[Offdesk] 定时提醒「每天 9:00 看报错」：看一遍昨晚的报错，有新的就列出来" },
+    { role: "user", text: "[Offdesk] 收到 2 条通知：\n1. [Offdesk] @odk-pm 回复了你的问题：可以，按你说的来\n2. [Offdesk] 定时提醒「周报」：写本周改动" },
+    { role: "user", text: "[Offdesk] 你是 Bot「ODK开发」。运行 offdesk dossier 读取你的档案（v12）" },
+    { role: "user", text: "[Offdesk] ODK-42 已通过审核" },
+    { role: "user", text: "[Offdesk] 用户在任务里把 ODK-42 标记为完成" },
+    { role: "agent", text: "三个入口都上线了，手机、折叠屏和电脑都看过。" },
+  ];
+  const messages = said.map((m, i) => ({ id: `${(i + 1) * 100}:0`, at_ms: from + i * 60_000, ...m }));
+  await page.route(/\/terminals\/[^/]+\/(session-view|transcript|session)/, (route) =>
+    new URL(route.request().url()).pathname.endsWith("/transcript")
+      ? route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ found: true, messages, has_earlier: false }) })
+      : route.fulfill({ status: 404, body: "" }),
+  );
+}
 
 /** Opens one of the conversation's outputs from the menu behind its title. */
 async function openOutput(page: Page, title: string) {
@@ -988,6 +1021,45 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
     });
     await expect(shots).toHaveCount(1);
   });
+
+  for (const { name, width, height, touch } of [
+    { name: "phone", width: 390, height: 844, touch: true },
+    { name: "fold", width: 884, height: 1000, touch: true },
+    { name: "desktop", width: 1440, height: 900, touch: false },
+  ]) {
+    test(`What is in a chat stands on trays and fits, on the ${name}`, async ({ browser }) => {
+      for (const colorScheme of ["light", "dark"] as const) {
+        const context = await browser.newContext({ viewport: { width, height }, hasTouch: touch, isMobile: touch, colorScheme, locale: "zh-CN" });
+        const page = await context.newPage();
+        await setupChatOfEveryKind(page);
+        await hideFeedbackHint(page);
+        await page.goto(`${baseUrl}/?token=layout-guard`, { waitUntil: "networkidle" });
+        await page.locator('[data-testid="message-row-term-14"] button').first().click();
+        const chat = page.locator('[data-testid="precision-live-chat"]');
+        await expect(chat.getByText("三个入口都上线了")).toBeVisible();
+        await expect(chat.locator('[data-testid^="precision-chat-card-"]')).toHaveCount(2);
+        await chat.getByTestId("precision-tool-line").first().locator("button").click();
+        await page.waitForTimeout(400);
+        const end = await page.evaluate((sel) => {
+          const el = document.querySelector(sel)!;
+          return el.scrollHeight - el.clientHeight;
+        }, CHAT_SCROLLER);
+        const step = height - 260;
+        for (let i = 0, top = 0; ; i += 1, top += step) {
+          await page.evaluate(([sel, y]) => { document.querySelector(sel as string)!.scrollTop = y as number; }, [CHAT_SCROLLER, Math.min(top, end)]);
+          await page.waitForTimeout(200);
+          if (process.env.LAYOUT_SHOTS) {
+            await page.screenshot({ path: path.join(process.env.LAYOUT_SHOTS, `chat-${name}-${colorScheme}-${i}.png`) });
+          }
+          // 跳至最新 floats over what is scrolled past, on purpose
+          const found = await auditLayout(page, `${name}/chat-${colorScheme}-${i}`);
+          if (!process.env.LAYOUT_DIST) expect(found.filter((f) => !f.detail.includes("跳至最新"))).toEqual([]);
+          if (top >= end) break;
+        }
+        await context.close();
+      }
+    });
+  }
 
   test("Phone (390x844, pointer:coarse touch) has zero overflow or overlap bugs", async ({
     browser,

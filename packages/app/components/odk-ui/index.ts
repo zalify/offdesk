@@ -6,6 +6,7 @@ export * from "./overlays";
 export * from "./calendar";
 export * from "./date-time-pickers";
 export * from "./patterns";
+export * from "./chat";
 export * from "./usage";
 export * from "./html";
 export * from "./layout";

@@ -1,12 +1,12 @@
 import React, { useEffect, useRef, useState } from "react";
-import { ChevronRight, FileText, Frame, Square, Table2 } from "lucide-react";
+import { FileText, Frame, Square, Table2 } from "lucide-react";
 import { cn } from "@/lib/cn";
 import type { ChatArtifactItem } from "@/lib/chatArtifacts";
 import { chatBubbleFullTime, chatBubbleTimeLabel } from "@/lib/chatTimeLabel";
 import { formatInboxTime } from "@/lib/imInboxModel";
 import { OPEN_ARTIFACT_TYPES } from "@/lib/openArtifactsApi";
 import { formatToolGroupDuration } from "@/lib/toolDurationSummary";
-import { Spinner, UnstyledAction } from "@/components/odk-ui";
+import { ChatOutput, ChatOutputs, Spinner } from "@/components/odk-ui";
 import { OpenArtifactTypeIcon } from "./OpenArtifactTypeIcon.web";
 
 /** The time, centered, where the conversation picked up again after a pause. */
@@ -15,7 +15,7 @@ export function ChatTimeBreak({ atMs, isZh }: { atMs: number; isZh: boolean }) {
     <div
       data-testid="precision-chat-time"
       title={chatBubbleFullTime(atMs, isZh)}
-      className="flex justify-center text-xs tabular-nums text-foreground-muted"
+      className="flex justify-center text-tiny tabular-nums text-muted-foreground"
     >
       {chatBubbleTimeLabel(atMs, isZh)}
     </div>
@@ -77,7 +77,7 @@ export function ChatMessage({
         time ? (
           <div
             className={cn(
-              "flex min-h-5 items-center gap-1.5 text-[11px] leading-4 text-foreground-muted/80",
+              "flex min-h-5 items-center gap-1.5 text-tiny text-muted-foreground",
               align === "end" && "flex-row-reverse",
             )}
           >
@@ -93,7 +93,7 @@ export function ChatMessage({
                 data-slot="chat-message-meta"
                 data-shown={shown ? "" : undefined}
                 className={cn(
-                  "flex items-center gap-1 text-[11.5px] text-foreground-muted",
+                  "flex items-center gap-1 text-tiny text-foreground-muted",
                   align === "end" && "flex-row-reverse",
                   shown
                     ? "min-h-6"
@@ -109,7 +109,7 @@ export function ChatMessage({
             data-slot="chat-message-meta"
             data-shown={shown ? "" : undefined}
             className={cn(
-              "flex items-center gap-1.5 text-[11.5px] text-foreground-muted",
+              "flex items-center gap-1.5 text-tiny text-foreground-muted",
               align === "end" && "flex-row-reverse",
               shown
                 ? "min-h-6"
@@ -139,7 +139,7 @@ export function Elapsed({ startedAtMs, isZh }: { startedAtMs: number; isZh: bool
   );
 }
 
-const LINE = "flex max-w-full min-w-0 items-center gap-2 py-0.5 text-[length:var(--odk-text-sub)]";
+const LINE = "flex max-w-full min-w-0 items-center gap-2 py-0.5 text-sub";
 
 /** The person's own message on its way, as the last line on their side. */
 export function ChatSendingLine({ isZh }: { isZh: boolean }) {
@@ -195,40 +195,28 @@ export function ChatArtifactCards({
   isZh: boolean;
 }) {
   return (
-    <div className="mt-1.5 flex w-full max-w-[520px] flex-col gap-2">
+    <ChatOutputs>
       {items.map((item) => {
         const Icon = item.kind === "database" ? Table2 : item.kind === "draft" && item.isInteractive ? Frame : FileText;
         return (
-          <UnstyledAction
+          <ChatOutput
             key={`${item.kind}:${item.id}`}
             data-testid={`precision-chat-card-${item.id}`}
+            icon={
+              item.kind === "open-artifact" ? (
+                <OpenArtifactTypeIcon type={item.artifactType} size={18} />
+              ) : (
+                <Icon strokeWidth={1.7} />
+              )
+            }
             title={item.title}
-            onClick={() => onOpen(item)}
-            className="flex min-h-14 w-full min-w-0 items-center gap-3 rounded-xl border border-border-outline bg-background px-3.5 py-2 text-left transition-colors hover:bg-surface-hover/45 active:bg-surface-hover/65"
-          >
-            {item.kind === "open-artifact" ? (
-              <OpenArtifactTypeIcon
-                type={item.artifactType}
-                size={18}
-                className="shrink-0 text-foreground-secondary"
-              />
-            ) : (
-              <Icon size={18} strokeWidth={1.7} className="shrink-0 text-foreground-secondary" />
-            )}
-            <span className="flex min-w-0 flex-1 flex-col">
-              <span className="truncate text-sm font-medium leading-5 text-foreground">
-                {item.title}
-              </span>
-              <span className="truncate text-xs leading-[18px] text-foreground-muted">
-                {[artifactKindLabel(item, isZh), updatedLabel(item.updatedAt, isZh)]
-                  .filter(Boolean)
-                  .join(" · ")}
-              </span>
-            </span>
-            <ChevronRight size={16} strokeWidth={1.8} className="shrink-0 text-foreground-muted" />
-          </UnstyledAction>
+            meta={[artifactKindLabel(item, isZh), updatedLabel(item.updatedAt, isZh)]
+              .filter(Boolean)
+              .join(" · ")}
+            onOpen={() => onOpen(item)}
+          />
         );
       })}
-    </div>
+    </ChatOutputs>
   );
 }
