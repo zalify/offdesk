@@ -9,6 +9,7 @@ import {
   Pencil,
   Settings,
   Plus,
+  Sparkles,
   SquareCheckBig,
   SquarePen,
   UserRound,
@@ -86,6 +87,14 @@ export interface PrecisionProjectsViewProps {
   onNewAgent?: () => void;
   /** 运营看板, in place of the roster. */
   onOpenOps?: () => void;
+  /** BotFather Studio, in place of the roster (pinned entry + conversational create). */
+  onOpenBotFather?: (opts?: {
+    targetBotId?: string | null;
+    mode?: "debug" | "tidy" | "create";
+    handoffContext?: string[];
+  }) => void;
+  botfatherActive?: boolean;
+  botfatherBadgeCount?: number;
   /** What can be done with an AI employee from its row in the roster. */
   agentActions?: AgentRowHandlers;
   archivedAgents?: readonly PrecisionAgentMember[];
@@ -185,6 +194,9 @@ export function PrecisionProjectsView({
   onCloseAgent,
   onNewAgent,
   onOpenOps,
+  onOpenBotFather,
+  botfatherActive = false,
+  botfatherBadgeCount,
   agentActions,
   archivedAgents,
   onOpenProjectPeople,
@@ -238,6 +250,9 @@ export function PrecisionProjectsView({
               onOpenAgent={onOpenAgent}
               onNewAgent={onNewAgent}
               onOpenOps={onOpenOps}
+              onOpenBotFather={onOpenBotFather}
+              botfatherActive={botfatherActive}
+              botfatherBadgeCount={botfatherBadgeCount}
               agentActions={agentActions}
               archivedAgents={archivedAgents}
             />
@@ -779,6 +794,9 @@ function Roster({
   onOpenAgent,
   onNewAgent,
   onOpenOps,
+  onOpenBotFather,
+  botfatherActive = false,
+  botfatherBadgeCount,
   agentActions,
   archivedAgents,
 }: {
@@ -787,6 +805,13 @@ function Roster({
   onOpenAgent?: (agent: PrecisionAgentMember) => void;
   onNewAgent?: () => void;
   onOpenOps?: () => void;
+  onOpenBotFather?: (opts?: {
+    targetBotId?: string | null;
+    mode?: "debug" | "tidy" | "create";
+    handoffContext?: string[];
+  }) => void;
+  botfatherActive?: boolean;
+  botfatherBadgeCount?: number;
   agentActions?: AgentRowHandlers;
   archivedAgents?: readonly PrecisionAgentMember[];
 }) {
@@ -838,12 +863,23 @@ function Roster({
           ) : undefined
         }
         menu={
-          onOpenOps ? (
+          onOpenOps || onOpenBotFather ? (
             <DetailBarMenu testId="roster-more">
-              <MenuItem onClick={onOpenOps} data-testid="agents-ops">
-                <ChartNoAxesColumn />
-                {isZh ? "运营看板" : "Ops"}
-              </MenuItem>
+              {onOpenBotFather ? (
+                <MenuItem
+                  onClick={() => onOpenBotFather({ mode: "create" })}
+                  data-testid="roster-draft-botfather"
+                >
+                  <Sparkles />
+                  {isZh ? "✨ 对话式起草 (@botfather)" : "✨ Draft with @botfather"}
+                </MenuItem>
+              ) : null}
+              {onOpenOps ? (
+                <MenuItem onClick={onOpenOps} data-testid="agents-ops">
+                  <ChartNoAxesColumn />
+                  {isZh ? "运营看板" : "Ops"}
+                </MenuItem>
+              ) : null}
             </DetailBarMenu>
           ) : undefined
         }
@@ -892,6 +928,18 @@ function Roster({
           threadLiveActivityById={threadLiveActivityById}
           onSelectAgent={(agent) => onOpenAgent?.(agent)}
           onNewAgent={onNewAgent}
+          onDraftAgentWithBotFather={
+            onOpenBotFather ? () => onOpenBotFather({ mode: "create" }) : undefined
+          }
+          botfather={
+            onOpenBotFather
+              ? {
+                  active: botfatherActive,
+                  onOpen: () => onOpenBotFather(),
+                  badgeCount: botfatherBadgeCount,
+                }
+              : undefined
+          }
         />
       </div>
     </>

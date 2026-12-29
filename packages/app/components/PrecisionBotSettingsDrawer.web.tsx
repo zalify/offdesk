@@ -189,6 +189,12 @@ export interface PrecisionBotSettingsDrawerProps {
   onPromptBot?: (prompt: string) => void;
   /** Optional callback to open this Bot's chat from the embedded Debug view. */
   onOpenBotChat?: (botId: string) => void;
+  /** Optional callback to hand off to @botfather Studio from Instructions or Debug tab. */
+  onOpenBotFather?: (opts: {
+    botId: string;
+    mode?: "debug" | "tidy";
+    handoffContext?: string[];
+  }) => void;
   /** Optional slot for Per-Bot Skills widget. */
   skillsSection?: React.ReactNode;
   /** Quick jump to the Manage Agents view. */
@@ -525,6 +531,7 @@ export function PrecisionBotSettingsDrawer({
   spaceName,
   onPromptBot,
   onOpenBotChat,
+  onOpenBotFather,
   skillsSection,
   onOpenManageAgents,
   onSwitchRuntime,
@@ -1259,6 +1266,14 @@ export function PrecisionBotSettingsDrawer({
             activeThreadTitle={activeThreadTitle}
             onPromptBot={onPromptBot}
             onEditProfile={onEditProfile}
+            onOpenBotFather={
+              onOpenBotFather
+                ? (opts) => {
+                    onOpenChange(false);
+                    onOpenBotFather(opts);
+                  }
+                : undefined
+            }
           />
         </Suspense>
       );
@@ -1747,6 +1762,18 @@ export function PrecisionBotSettingsDrawer({
           bots={debugBots}
           isZh={isZh}
           lockedBot
+          onHandoffToBotFather={
+            onOpenBotFather
+              ? ({ botId, handoffContext }) => {
+                  onOpenChange(false);
+                  onOpenBotFather({
+                    botId,
+                    mode: "debug",
+                    handoffContext,
+                  });
+                }
+              : undefined
+          }
           onOpenBotChat={
             onOpenBotChat
               ? (botId) => {

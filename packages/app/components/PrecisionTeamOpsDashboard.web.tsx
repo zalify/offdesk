@@ -113,6 +113,8 @@ export interface PrecisionTeamOpsDashboardProps {
   isZh?: boolean;
   onBack?: () => void;
   onOpenBotChat?: (botId: string) => void;
+  /** Hand off a debug session + turns to @botfather Studio. */
+  onHandoffToBotFather?: (opts: { botId: string; handoffContext: string[] }) => void;
   initialTab?: TeamOpsTab;
   /** Monotonic tab navigation request (e.g. menu/⌘K jump straight to Debug even when already mounted). */
   requestedTab?: { tab: TeamOpsTab; seq: number } | null;
@@ -250,6 +252,7 @@ export function PrecisionTeamOpsDashboard({
   isZh = true,
   onBack,
   onOpenBotChat,
+  onHandoffToBotFather,
   initialTab = "usage",
   requestedTab = null,
   initialData,
@@ -1761,6 +1764,7 @@ export function PrecisionTeamOpsDashboard({
               bots={availableBots}
               isZh={isZh}
               onOpenBotChat={onOpenBotChat}
+              onHandoffToBotFather={onHandoffToBotFather}
               initialState={initialData?.debug ?? undefined}
             />
           </div>

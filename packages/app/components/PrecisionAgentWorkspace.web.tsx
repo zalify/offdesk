@@ -23,6 +23,7 @@ import {
   Sparkles,
   Trash2,
   User,
+  Wrench,
   X,
 } from "lucide-react";
 import type { CloudTaskItem, LocalAgentTaskRecord } from "@offdesk/shared";
@@ -169,6 +170,12 @@ export interface PrecisionAgentWorkspaceProps {
   ) => Promise<unknown> | void;
   /** Optional callback to open an artifact/draft in Docs & Canvas. */
   onOpenArtifact?: (draft: DraftInfo) => void;
+  /** Opens @botfather Studio focused on tuning or tidying this Bot. */
+  onOpenBotFather?: (opts: {
+    botId: string;
+    mode?: "debug" | "tidy";
+    handoffContext?: string[];
+  }) => void;
   /** Optional machine display label. */
   machineName?: string;
 }
@@ -505,6 +512,7 @@ export function PrecisionAgentWorkspace({
   onSwitchAgentRuntime,
   onArchiveAgent,
   onOpenArtifact,
+  onOpenBotFather,
   machineName,
 }: PrecisionAgentWorkspaceProps) {
   const { locale } = useI18n();
@@ -835,6 +843,25 @@ export function PrecisionAgentWorkspace({
 
         {!compact ? (
           <div className="flex shrink-0 items-center gap-1">
+            {onOpenBotFather ? (
+              <Button
+                variant="outline"
+                size="xs"
+                onClick={() =>
+                  onOpenBotFather({ botId: agent.id, mode: "debug" })
+                }
+                data-testid="agent-workspace-botfather-btn"
+                className="gap-1"
+              >
+                <Wrench size={12} strokeWidth={1.9} />
+                <span className="hidden @[520px]:inline">
+                  {isZh ? "调试 / 整理" : "Debug / Tidy"}
+                </span>
+                <span className="@[520px]:hidden">
+                  {isZh ? "调试" : "Debug"}
+                </span>
+              </Button>
+            ) : null}
             <Button
               variant={panelOpen ? "default" : "outline"}
               size="xs"
@@ -1187,6 +1214,7 @@ export function PrecisionAgentWorkspace({
               initialTab={focusedDossierTab?.tab}
               initialTabSeq={focusedDossierTab?.seq}
               onEditProfile={() => setEditOpen(true)}
+              onOpenBotFather={onOpenBotFather}
             />
           </div>
         ) : null}

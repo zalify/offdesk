@@ -37,6 +37,7 @@ pub(crate) mod spaces;
 pub(crate) mod sso;
 pub(crate) mod bot_asks;
 mod bot_dossier;
+mod botfather;
 mod bot_groups;
 mod bot_improvements;
 mod bot_learning;
@@ -80,6 +81,7 @@ pub fn router() -> Router<AppState> {
         .merge(bot_shares::router())
         .merge(bot_skills::router())
         .merge(bot_dossier::router())
+        .merge(botfather::router())
         .merge(bot_learning::router())
         .merge(bot_improvements::router())
         .merge(bot_groups::router())

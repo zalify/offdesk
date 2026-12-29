@@ -1,5 +1,5 @@
 import { Suspense, useState } from "react";
-import { ClipboardList, CopyPlus, MessageSquare, SlidersHorizontal } from "lucide-react";
+import { ClipboardList, CopyPlus, MessageSquare, SlidersHorizontal, Sparkles, Wrench } from "lucide-react";
 import type { LocalAgentTaskRecord } from "@offdesk/shared";
 import {
   Button,
@@ -35,6 +35,10 @@ import { AgentPortrait } from "./AgentPortrait.web";
 import { countAgentWork } from "./PrecisionAgentList.web";
 import type { PrecisionAgentMember } from "./PrecisionDesktopShell.web";
 import type { TeamOpsTab } from "./PrecisionTeamOpsDashboard.web";
+import type {
+  BotFatherCreateDraft,
+  BotFatherLaunchRequest,
+} from "./PrecisionBotFatherStudio.web";
 
 const PrecisionTeamOpsDashboard = lazyComponent(() =>
   import("./PrecisionTeamOpsDashboard.web").then((m) => ({
@@ -42,7 +46,51 @@ const PrecisionTeamOpsDashboard = lazyComponent(() =>
   })),
 );
 
+const PrecisionBotFatherStudio = lazyComponent(() =>
+  import("./PrecisionBotFatherStudio.web").then((m) => ({
+    default: m.PrecisionBotFatherStudio,
+  })),
+);
+
 const NO_SPACE = "__none__";
+
+/** @botfather 调试工坊, shown where an agent's page would be. */
+export function PrecisionBotFatherPane({
+  agents,
+  launch,
+  onOpenChat,
+  onCreateFromDraft,
+}: {
+  agents: readonly PrecisionAgentMember[];
+  launch?: BotFatherLaunchRequest | null;
+  onOpenChat?: (agent: PrecisionAgentMember) => void;
+  onCreateFromDraft?: (draft: BotFatherCreateDraft) => void;
+}) {
+  const isZh = useI18n().locale === "zh-CN";
+  return (
+    <div
+      data-testid="agent-botfather"
+      className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden"
+    >
+      <Suspense fallback={<PaneLoading />}>
+        <PrecisionBotFatherStudio
+          agents={agents}
+          isZh={isZh}
+          launch={launch}
+          onCreateFromDraft={onCreateFromDraft}
+          onOpenBotChat={
+            onOpenChat
+              ? (botId) => {
+                  const matched = agents.find((agent) => agent.id === botId);
+                  if (matched) onOpenChat(matched);
+                }
+              : undefined
+          }
+        />
+      </Suspense>
+    </div>
+  );
+}
 
 /** 运营看板 for the Space shown, where an agent's page would be. */
 export function PrecisionAgentOpsPane({
@@ -50,6 +98,7 @@ export function PrecisionAgentOpsPane({
   spaceName,
   agents,
   onOpenChat,
+  onHandoffToBotFather,
   initialTab,
   requestedTab,
 }: {
@@ -57,6 +106,7 @@ export function PrecisionAgentOpsPane({
   spaceName: string;
   agents: readonly PrecisionAgentMember[];
   onOpenChat: (agent: PrecisionAgentMember) => void;
+  onHandoffToBotFather?: (opts: { botId: string; handoffContext: string[] }) => void;
   initialTab?: TeamOpsTab;
   requestedTab?: { tab: TeamOpsTab; seq: number } | null;
 }) {
@@ -75,6 +125,7 @@ export function PrecisionAgentOpsPane({
             isZh={isZh}
             initialTab={initialTab}
             requestedTab={requestedTab}
+            onHandoffToBotFather={onHandoffToBotFather}
             onOpenBotChat={(botId) => {
               const matched = agents.find((agent) => agent.id === botId);
               if (matched) onOpenChat(matched);
@@ -121,6 +172,12 @@ export interface PrecisionAgentPageProps {
   onOpenThread: (thread: LocalAgentTaskRecord) => void;
   onStartThread?: (agent: PrecisionAgentMember) => void;
   onOpenProfile?: (agent: PrecisionAgentMember) => void;
+  /** Opens @botfather Studio focused on tuning or tidying this Bot. */
+  onOpenBotFather?: (opts: {
+    botId: string;
+    mode?: "debug" | "tidy";
+    handoffContext?: string[];
+  }) => void;
   onNewTask?: () => void;
 }
 
@@ -138,6 +195,7 @@ export function PrecisionAgentPage({
   onOpenThread,
   onStartThread,
   onOpenProfile,
+  onOpenBotFather,
   onNewTask,
 }: PrecisionAgentPageProps) {
   const isZh = useI18n().locale === "zh-CN";
@@ -169,19 +227,39 @@ export function PrecisionAgentPage({
     }
   };
 
-  const hasMenu = Boolean(onNewTask || onOpenProfile);
+  const hasMenu = Boolean(onNewTask || onOpenProfile || onOpenBotFather);
   return (
     <>
       <DetailBar
         actions={
-          <DetailBarButton primary data-testid="agent-page-open-chat" onClick={() => onOpenChat(agent)}>
-            <MessageSquare />
-            {isZh ? "进入对话" : "Open chat"}
-          </DetailBarButton>
+          <div className="flex items-center gap-1.5">
+            {onOpenBotFather ? (
+              <DetailBarButton
+                data-testid="agent-page-botfather"
+                onClick={() => onOpenBotFather({ botId: agent.id, mode: "debug" })}
+              >
+                <Wrench />
+                {isZh ? "调试 / 整理" : "Debug / Tidy"}
+              </DetailBarButton>
+            ) : null}
+            <DetailBarButton primary data-testid="agent-page-open-chat" onClick={() => onOpenChat(agent)}>
+              <MessageSquare />
+              {isZh ? "进入对话" : "Open chat"}
+            </DetailBarButton>
+          </div>
         }
         menu={
           hasMenu ? (
             <DetailBarMenu testId="agent-page-more">
+              {onOpenBotFather ? (
+                <MenuItem
+                  onClick={() => onOpenBotFather({ botId: agent.id, mode: "tidy" })}
+                  data-testid="agent-page-botfather-tidy"
+                >
+                  <Sparkles />
+                  {isZh ? "档案瘦身 (@botfather)" : "Tidy dossier (@botfather)"}
+                </MenuItem>
+              ) : null}
               {onNewTask ? (
                 <MenuItem onClick={onNewTask} data-testid="agent-page-new-task">
                   <ClipboardList />

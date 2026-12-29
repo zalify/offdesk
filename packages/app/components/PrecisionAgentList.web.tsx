@@ -12,6 +12,7 @@ import {
   SlidersHorizontal,
   Sparkles,
   Archive,
+  Wrench,
 } from "lucide-react";
 import {
   ActionsDivider,
@@ -71,6 +72,10 @@ export interface PrecisionAgentListProps extends AgentRowHandlers {
   query?: string;
   onSelectAgent: (agent: PrecisionAgentMember) => void;
   onNewAgent?: () => void;
+  /** Draft a new agent conversationally via @botfather. */
+  onDraftAgentWithBotFather?: () => void;
+  /** Pinned BotFather Studio entry at the top of the Agents list. */
+  botfather?: { active: boolean; onOpen: () => void; badgeCount?: number };
   /** 运营看板, shown where an agent's page is. */
   ops?: { active: boolean; onOpen: () => void };
   defaultCollapsedMap?: ImInboxCollapsedMap;
@@ -137,6 +142,8 @@ export function PrecisionAgentList({
   query = "",
   onSelectAgent,
   onNewAgent,
+  onDraftAgentWithBotFather,
+  botfather,
   ops,
   defaultCollapsedMap,
   onStartAgentThread,
@@ -246,14 +253,48 @@ export function PrecisionAgentList({
   return (
     <>
       <ListBody testId="agent-list">
+        {botfather && !needle ? (
+          <ListLinks label={isZh ? "调试工坊" : "BotFather Studio"}>
+            <ListLink
+              testId="agents-botfather"
+              icon={<Wrench />}
+              title={isZh ? "BotFather · 调试工坊" : "BotFather Studio"}
+              value={
+                botfather.badgeCount && botfather.badgeCount > 0
+                  ? isZh
+                    ? `${botfather.badgeCount} 项待整理`
+                    : `${botfather.badgeCount} to tidy`
+                  : undefined
+              }
+              tone={botfather.badgeCount && botfather.badgeCount > 0 ? "danger" : "default"}
+              active={botfather.active}
+              onOpen={botfather.onOpen}
+            />
+          </ListLinks>
+        ) : null}
         {groups.length === 0 ? (
           <ListEmpty
             action={
-              !needle && onNewAgent ? (
-                <Button variant="outline" size="sm" onClick={onNewAgent}>
-                  <Sparkles />
-                  {isZh ? "新建智能体" : "New agent"}
-                </Button>
+              !needle && (onNewAgent || onDraftAgentWithBotFather) ? (
+                <div className="flex flex-wrap items-center justify-center gap-2">
+                  {onNewAgent ? (
+                    <Button variant="outline" size="sm" onClick={onNewAgent}>
+                      <Sparkles />
+                      {isZh ? "新建智能体" : "New agent"}
+                    </Button>
+                  ) : null}
+                  {onDraftAgentWithBotFather ? (
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      data-testid="agents-draft-botfather"
+                      onClick={onDraftAgentWithBotFather}
+                    >
+                      <Sparkles />
+                      {isZh ? "✨ 对话式起草 (@botfather)" : "✨ Draft with @botfather"}
+                    </Button>
+                  ) : null}
+                </div>
               ) : undefined
             }
           >

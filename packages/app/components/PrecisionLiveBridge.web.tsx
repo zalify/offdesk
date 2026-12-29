@@ -356,6 +356,7 @@ import {
 import { PrecisionQuickTerminalDrawer } from "./PrecisionQuickTerminalDrawer.web";
 
 import type { AgentSettingsSection } from "./PrecisionBotSettingsDrawer.web";
+import type { BotFatherLaunchRequest } from "./PrecisionBotFatherStudio.web";
 const PrecisionBotSettingsDrawer = lazyComponent(() =>
   import("./PrecisionBotSettingsDrawer.web").then((m) => ({
     default: m.PrecisionBotSettingsDrawer,
@@ -3453,6 +3454,9 @@ export function PrecisionLiveBridge({
   );
   const [botSettingsSection, setBotSettingsSection] =
     useState<AgentSettingsSection>("profile");
+  const botFatherLaunchSeqRef = useRef(0);
+  const [botFatherLaunchRequest, setBotFatherLaunchRequest] =
+    useState<BotFatherLaunchRequest | null>(null);
   const [editingDrawerAgentId, setEditingDrawerAgentId] = useState<
     string | null
   >(null);
@@ -6238,6 +6242,7 @@ export function PrecisionLiveBridge({
     <CloudWorkspaceContext.Provider value={cloudWorkspace}>
       <PrecisionWorkbench
         phoneDockAccessory={browserPill}
+        botFatherLaunchRequest={botFatherLaunchRequest}
         cloudSignedIn={cloudSignedIn}
         hubConnected={hubConnected}
         hubLoading={hubHydrating}
@@ -6716,6 +6721,15 @@ export function PrecisionLiveBridge({
                 resolveBotActiveThreadId(target) || target.terminalId || null;
               if (tid) useOdkUiStore.getState().setActiveThreadId(tid);
               useOdkUiStore.getState().setActiveNav("chat");
+            }}
+            onOpenBotFather={(opts) => {
+              botFatherLaunchSeqRef.current += 1;
+              setBotFatherLaunchRequest({
+                targetBotId: opts.botId,
+                mode: opts.mode ?? "debug",
+                handoffContext: opts.handoffContext,
+                seq: botFatherLaunchSeqRef.current,
+              });
             }}
             onSwitchRuntime={handleSwitchAgentRuntime}
             onSwitchRuntimeMode={handleSwitchBotRuntimeMode}
