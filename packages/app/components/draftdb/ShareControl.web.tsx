@@ -1,8 +1,9 @@
 // "share" action: create / list / revoke public links for a draft, a database
 // row (a row is a draft) or the open database view.
 //
-// A draft's link is made on Offdesk Cloud (share/DraftPublicShare), where anyone can open it.
-// The Hub's own links are used for databases, and for a Hub at a public address without Cloud.
+// The link of a draft or a page artifact is made on Offdesk Cloud (share/DraftPublicShare),
+// where anyone can open it. The Hub's own links are used for databases, for the artifacts that
+// have no page of their own, and for a Hub at a public address without Cloud.
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { CSSProperties } from "react";
 import { Share2 } from "lucide-react";
@@ -10,36 +11,30 @@ import { Share2 } from "lucide-react";
 import { createDraftShare, listDraftShares, revokeDraftShare } from "@/lib/api";
 import type { DraftShare } from "@/lib/api";
 import { hubErrorMessage } from "@/lib/draftDatabases";
-import { EXPIRY_OPTIONS, expiryLabel, relativeAgo, summarizeAssets, truncateMiddle } from "@/lib/draftShares";
+import { summarizeAssets } from "@/lib/draftShares";
 import {
   Button,
   IconButton,
-  Select,
-  SelectItem,
-  SelectPopup,
-  SelectTrigger,
-  SelectValue,
+  SegmentedControl,
+  SegmentedControlItem,
   UnstyledAction,
 } from "@/components/odk-ui";
-import { colors, colorAlpha } from "@/lib/colors";
-import { rem } from "@/lib/rem";
+import { colors } from "@/lib/colors";
 import { useI18n } from "@/lib/i18n";
+import { loadPublicArtifactPage, sharesAsPublicPage } from "@/lib/openArtifactPublicPage";
+import { getOpenArtifact, type OpenArtifactType } from "@/lib/openArtifactsApi";
 import {
   DraftPublicSharePanel,
+  EndPicker,
+  PublicSharePanel,
+  hubIsPublic,
   isLive,
   useDraftShareCloud,
   useSharedPage,
+  type PublicPageSource,
 } from "../share/DraftPublicShare.web";
-import { MONO, Popover, Sheet, openExternalLink } from "./ui.web";
-
-async function copyToClipboard(text: string): Promise<boolean> {
-  try {
-    await navigator.clipboard.writeText(text);
-    return true;
-  } catch {
-    return false;
-  }
-}
+import { PublicLinkRow, StopSharingButton, copyLink, shareErrorText } from "../share/PublicLink.web";
+import { Popover, Sheet } from "./ui.web";
 
 export interface DraftSharesState {
   /** False when the hub has no sharing for this draft. */
@@ -77,7 +72,23 @@ export function useDraftShareActive(targetId: string, hub: DraftSharesState): bo
   return isLive(page) || (hub.shares?.length ?? 0) > 0;
 }
 
-/** The draft's share panel, with the links the Hub still has for it below. */
+const artifactPage = (artifactId: string, isZh: boolean): PublicPageSource => async () => {
+  const [{ artifact }, built] = await Promise.all([
+    getOpenArtifact(artifactId),
+    loadPublicArtifactPage(artifactId).catch((error: unknown) => {
+      if (error instanceof Error && error.message === "empty") {
+        throw new Error(isZh ? "页面还是空的" : "The page is still empty");
+      }
+      throw error;
+    }),
+  ]);
+  return { title: artifact.title.trim() || (isZh ? "未命名" : "Untitled"), ...built };
+};
+
+/**
+ * The share panel of a draft or a page artifact: its link on Cloud, with the links the Hub
+ * still has for it below.
+ */
 function DraftSharePanel(props: React.ComponentProps<typeof SharePanel> & { onClose: () => void }) {
   const { onClose, ...hub } = props;
   const { locale } = useI18n();
@@ -86,7 +97,17 @@ function DraftSharePanel(props: React.ComponentProps<typeof SharePanel> & { onCl
   if (!cloud) return <SharePanel {...hub} />;
   return (
     <div className={`flex flex-col gap-3 font-sans ${hub.compact ? "" : "p-1.5"}`}>
-      <DraftPublicSharePanel cloud={cloud} draftId={hub.targetId} isZh={isZh} onClose={onClose} />
+      {hub.kind === "open_artifact" ? (
+        <PublicSharePanel
+          cloud={cloud}
+          draftId={hub.targetId}
+          isZh={isZh}
+          onClose={onClose}
+          load={artifactPage(hub.targetId, isZh)}
+        />
+      ) : (
+        <DraftPublicSharePanel cloud={cloud} draftId={hub.targetId} isZh={isZh} onClose={onClose} />
+      )}
       {hub.shares.length > 0 ? (
         <div className="flex flex-col gap-2 border-t border-border-outline pt-3">
           <span className="text-xs text-foreground-muted">
@@ -99,9 +120,14 @@ function DraftSharePanel(props: React.ComponentProps<typeof SharePanel> & { onCl
   );
 }
 
+/** Whether its link is a page on Cloud: a draft, and an artifact that is a page. */
+const hasCloudPage = (kind: "draft" | "database" | "open_artifact", artifactType?: OpenArtifactType) =>
+  kind === "draft" || (kind === "open_artifact" && sharesAsPublicPage(artifactType));
+
 /** The share panel: a bottom sheet on a phone, a popover under `anchor` elsewhere. */
 export function ShareOverlay({
   kind,
+  artifactType,
   targetId,
   viewId,
   compact,
@@ -111,6 +137,7 @@ export function ShareOverlay({
   onCreated,
 }: {
   kind: "draft" | "database" | "open_artifact";
+  artifactType?: OpenArtifactType;
   targetId: string;
   viewId?: string;
   compact: boolean;
@@ -120,7 +147,7 @@ export function ShareOverlay({
   onCreated?: () => void;
 }) {
   const { locale } = useI18n();
-  const Panel = kind === "draft" ? DraftSharePanel : SharePanel;
+  const Panel = hasCloudPage(kind, artifactType) ? DraftSharePanel : SharePanel;
   const panel = (
     <Panel
       kind={kind}
@@ -146,6 +173,7 @@ export function ShareOverlay({
 
 export function ShareControl({
   kind,
+  artifactType,
   targetId,
   viewId,
   compact,
@@ -153,6 +181,8 @@ export function ShareControl({
   onCreated,
 }: {
   kind: "draft" | "database" | "open_artifact";
+  /** Of an Open Artifact: a page is shared on Cloud, the rest by the Hub. */
+  artifactType?: OpenArtifactType;
   targetId: string;
   /** Database shares: the currently open view. */
   viewId?: string;
@@ -174,8 +204,13 @@ export function ShareControl({
   }, [targetId]);
 
   const draftActive = useDraftShareActive(targetId, state);
-  const active = kind === "draft" ? draftActive : (state.shares?.length ?? 0) > 0;
+  const cloudPage = hasCloudPage(kind, artifactType);
+  const hubLinks = state.shares?.length ?? 0;
+  const active = cloudPage ? draftActive : hubLinks > 0;
   if (state.available === false) return null;
+  // An artifact without a page of its own has only the Hub's link, which opens nowhere else
+  // when the Hub is at home. Links made before stay, so they can be turned off.
+  if (kind === "open_artifact" && !cloudPage && hubLinks === 0 && !hubIsPublic()) return null;
 
   const toggle = () => {
     setAnchor(btnRef.current);
@@ -228,6 +263,7 @@ export function ShareControl({
       {open ? (
         <ShareOverlay
           kind={kind}
+          artifactType={artifactType}
           targetId={targetId}
           viewId={viewId}
           compact={compact}
@@ -339,6 +375,15 @@ export function LazyShareButton({
   );
 }
 
+const hubShareTime = (ms: number, isZh: boolean) =>
+  new Date(ms).toLocaleString(isZh ? "zh-CN" : "en-US", {
+    month: "short",
+    day: "numeric",
+    hour: "numeric",
+    minute: "2-digit",
+  });
+
+/** A link the Hub serves itself: for a database, and for a Hub at a public address. */
 function SharePanel({
   kind,
   targetId,
@@ -357,27 +402,21 @@ function SharePanel({
   reload: () => Promise<void>;
   onCreated?: () => void;
   onClose?: () => void;
-  /** Only the links there are, to copy or revoke. */
+  /** Only the links there are, to copy or turn off. */
   listOnly?: boolean;
 }) {
+  const isZh = useI18n().locale === "zh-CN";
   const [mode, setMode] = useState<"snapshot" | "live">(kind === "database" ? "live" : "snapshot");
-  const [expiryIdx, setExpiryIdx] = useState(0);
+  const [days, setDays] = useState<number | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [created, setCreated] = useState<DraftShare | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
-  const [revokeConfirm, setRevokeConfirm] = useState<string | null>(null);
-
-  const flashCopied = (id: string) => {
-    setCopiedId(id);
-    window.setTimeout(() => setCopiedId((c) => (c === id ? null : c)), 1600);
-  };
 
   const create = async () => {
     setBusy(true);
     setError(null);
     try {
-      const days = EXPIRY_OPTIONS[expiryIdx].days;
       const share = await createDraftShare({
         kind,
         target_id: targetId,
@@ -387,7 +426,7 @@ function SharePanel({
         ...(days !== null ? { expires_in_days: days } : {}),
       });
       setCreated(share);
-      if (await copyToClipboard(share.url)) flashCopied(share.id);
+      setCopiedId((await copyLink(share.url)) ? share.id : null);
       await reload();
       onCreated?.();
     } catch (err) {
@@ -402,7 +441,6 @@ function SharePanel({
     setError(null);
     try {
       await revokeDraftShare(id);
-      setRevokeConfirm(null);
       if (created?.id === id) setCreated(null);
       await reload();
     } catch (err) {
@@ -412,213 +450,120 @@ function SharePanel({
     }
   };
 
-  const muted: CSSProperties = { color: colors.fg2, fontSize: rem(11.5), lineHeight: 1.45 };
-  const expiryItems: Record<string, string> = Object.fromEntries(
-    EXPIRY_OPTIONS.map((o, i) => [String(i), o.label]),
+  const muted = "text-sub leading-relaxed text-foreground-muted";
+  // The share made just now may not be in the list yet
+  const rows = created && !shares.some((s) => s.id === created.id) ? [created, ...shares] : shares;
+  // A link to this computer or its network: nobody elsewhere can open it
+  const local = !listOnly && !hubIsPublic();
+  // An artifact gets no new link to this computer: the ones made before can be turned off
+  const offer = !listOnly && !(local && kind === "open_artifact");
+  const localNote = (
+    <p className={muted} data-testid="draft-share-local">
+      {isZh
+        ? "这个链接指向这台电脑，只有能连到它的设备打得开，别的地方打不开。"
+        : "This link points at this computer. It opens only on devices that can reach it, not elsewhere."}
+    </p>
   );
 
-  // The just-created share may not be in the list yet; keep it visible at the top.
-  const rows = created && !shares.some((s) => s.id === created.id) ? [created, ...shares] : shares;
-
   return (
-    <div style={{ display: "flex", flexDirection: "column", gap: 10, fontFamily: MONO, minWidth: 0 }}>
-      {error && (
-        <div role="alert" data-testid="draft-share-error" style={{ padding: "6px 10px", background: colorAlpha.dangerSoft, fontSize: rem(12), borderRadius: 4, overflowWrap: "anywhere" }}>
-          {error}
-        </div>
-      )}
+    <div className={`flex min-w-0 flex-col gap-3 font-sans ${compact || listOnly ? "" : "p-1.5"}`}>
+      {error ? (
+        <p role="alert" data-testid="draft-share-error" className="text-sub text-destructive-foreground [overflow-wrap:anywhere]">
+          {shareErrorText(error, isZh)}
+        </p>
+      ) : null}
 
-      {rows.length > 0 && (
-        <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-          {rows.map((s) => {
-            const fresh = created?.id === s.id;
-            const summary = fresh ? summarizeAssets(created.assets) : null;
-            return (
-              <div
-                key={s.id}
-                data-testid={`draft-share-item-${s.id}`}
-                style={{
-                  display: "flex",
-                  flexDirection: "column",
-                  gap: 6,
-                  padding: 8,
-                  borderRadius: 6,
-                  border: `1px solid ${fresh ? colorAlpha.accentLine : colors.lineSoft}`,
-                  background: fresh ? colorAlpha.accentSoft : colors.bg0,
-                  minWidth: 0,
-                }}
-              >
-                <div style={{ ...muted, display: "flex", flexWrap: "wrap", gap: "2px 8px" }}>
-                  <span style={{ color: colors.fg0 }}>{s.mode}</span>
-                  <span>created {relativeAgo(s.created_at)}</span>
-                  <span>{expiryLabel(s.expires_at)}</span>
-                  {kind === "database" && viewId && s.view_id && s.view_id !== viewId && <span>other view</span>}
-                </div>
-                <div
-                  data-testid={`draft-share-url-${s.id}`}
-                  data-url={s.url}
-                  title={s.url}
-                  onCopy={(e) => {
-                    // The visible text is truncated; copy the full URL.
-                    e.clipboardData.setData("text/plain", s.url);
-                    e.preventDefault();
-                  }}
-                  style={{ fontSize: rem(12), color: colors.fg0, userSelect: "all", overflow: "hidden", whiteSpace: "nowrap", minWidth: 0 }}
-                >
-                  {truncateMiddle(s.url, compact ? 38 : 46)}
-                </div>
-                <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
-                  <Button
-                    type="button"
-                    size={compact ? "sm" : "xs"}
-                    variant="outline"
-                    data-testid={`draft-share-copy-${s.id}`}
-                    onClick={async () => {
-                      if (await copyToClipboard(s.url)) flashCopied(s.id);
-                    }}
-                  >
-                    {copiedId === s.id ? "copied" : "copy link"}
-                  </Button>
-                  <Button
-                    type="button"
-                    size={compact ? "sm" : "xs"}
-                    variant="outline"
-                    data-testid={`draft-share-open-${s.id}`}
-                    onClick={() => openExternalLink(s.url)}
-                  >
-                    open
-                  </Button>
-                  {revokeConfirm === s.id ? (
-                    <>
-                      <Button
-                        type="button"
-                        size={compact ? "sm" : "xs"}
-                        variant="destructive"
-                        data-testid={`draft-share-revoke-confirm-${s.id}`}
-                        disabled={busy}
-                        onClick={() => void revoke(s.id)}
-                      >
-                        confirm revoke
-                      </Button>
-                      <Button
-                        type="button"
-                        size={compact ? "sm" : "xs"}
-                        variant="outline"
-                        onClick={() => setRevokeConfirm(null)}
-                      >
-                        cancel
-                      </Button>
-                    </>
-                  ) : (
-                    <Button
-                      type="button"
-                      size={compact ? "sm" : "xs"}
-                      variant="destructive-outline"
-                      data-testid={`draft-share-revoke-${s.id}`}
-                      onClick={() => setRevokeConfirm(s.id)}
-                    >
-                      revoke
-                    </Button>
-                  )}
-                </div>
-                {summary && summary.total > 0 && (
-                  <div data-testid="draft-share-assets" style={{ ...muted, display: "flex", flexDirection: "column", gap: 3 }}>
-                    <span style={{ color: colors.fg1 }}>{summary.headline}</span>
-                    {summary.failed.length > 0 && (
-                      <>
-                        <span style={{ color: colors.err }}>
-                          {summary.failed.length} failed. These images will show as placeholders in the shared page.
-                        </span>
-                        {summary.failed.map((f, i) => (
-                          <span key={`${f.source}-${i}`} style={{ overflowWrap: "anywhere" }}>
-                            {f.source}: {f.reason}
-                          </span>
-                        ))}
-                      </>
-                    )}
-                  </div>
-                )}
-              </div>
-            );
-          })}
-        </div>
-      )}
-
-      {listOnly ? null : <div style={{ display: "flex", flexDirection: "column", gap: 8, paddingTop: rows.length > 0 ? 8 : 0, borderTop: rows.length > 0 ? `1px solid ${colors.lineSoft}` : "none" }}>
-        {kind === "draft" || kind === "open_artifact" ? (
-          <>
-            <div style={{ display: "flex", gap: 6 }}>
-              <Button
-                type="button"
-                size={compact ? "sm" : "xs"}
-                variant={mode === "snapshot" ? "primary" : "outline"}
-                data-testid="draft-share-mode-snapshot"
-                onClick={() => setMode("snapshot")}
-                className="flex-1"
-              >
-                snapshot
-              </Button>
-              <Button
-                type="button"
-                size={compact ? "sm" : "xs"}
-                variant={mode === "live" ? "primary" : "outline"}
-                data-testid="draft-share-mode-live"
-                onClick={() => setMode("live")}
-                className="flex-1"
-              >
-                live
-              </Button>
-            </div>
-            <div style={muted}>
-              {mode === "snapshot"
-                ? "Snapshot: a frozen copy of what is here now. Later edits do not show up."
-                : "Live: always shows the latest version."}
-            </div>
-          </>
-        ) : (
-          <div style={muted}>
-            The link is live and read-only, and limited to this view&apos;s filters and visible columns.
+      {rows.map((s) => {
+        const summary = created?.id === s.id ? summarizeAssets(created.assets) : null;
+        const about = [
+          kind === "database"
+            ? null
+            : s.mode === "live"
+              ? isZh ? "跟着修改更新" : "Follows edits"
+              : isZh ? `${hubShareTime(s.created_at, true)} 的内容` : `As of ${hubShareTime(s.created_at, false)}`,
+          s.expires_at === null
+            ? isZh ? "一直有效" : "No end"
+            : s.expires_at <= Date.now()
+              ? isZh ? "已过期" : "Ended"
+              : isZh ? `有效期到 ${hubShareTime(s.expires_at, true)}` : `Ends ${hubShareTime(s.expires_at, false)}`,
+          kind === "database" && viewId && s.view_id && s.view_id !== viewId
+            ? isZh ? "另一个视图" : "Another view"
+            : null,
+        ].filter(Boolean);
+        return (
+          <div key={s.id} data-testid={`draft-share-item-${s.id}`} className="flex min-w-0 flex-col gap-2">
+            <PublicLinkRow key={`${s.id}-${copiedId === s.id}`} url={s.url} isZh={isZh} copied={copiedId === s.id} />
+            <span className={muted}>{about.join(isZh ? "，" : " · ")}</span>
+            {summary && summary.failed.length > 0 ? (
+              <p className={muted} data-testid="draft-share-assets">
+                {isZh
+                  ? `${summary.failed.length} 张图片读不到，没有放进去：${summary.failed.map((f) => f.source).join("、")}`
+                  : `${summary.failed.length} ${summary.failed.length === 1 ? "image" : "images"} couldn't be read and ${summary.failed.length === 1 ? "is" : "are"} left out: ${summary.failed.map((f) => f.source).join(", ")}`}
+              </p>
+            ) : null}
+            <StopSharingButton busy={busy} isZh={isZh} onStop={() => void revoke(s.id)} />
           </div>
-        )}
-        <label style={{ ...muted, display: "flex", alignItems: "center", gap: 8 }}>
-          expires
-          <Select
-            value={String(expiryIdx)}
-            items={expiryItems}
-            onValueChange={(v) => {
-              if (v !== null) setExpiryIdx(Number(v));
-            }}
+        );
+      })}
+
+      {local && !offer ? localNote : null}
+      {!offer ? null : (
+        <div className={`flex flex-col gap-3 ${rows.length > 0 ? "border-t border-border-outline pt-3" : ""}`}>
+          {local ? (
+            localNote
+          ) : (
+            <p className={muted}>
+              {kind === "database"
+                ? isZh
+                  ? "任何拿到链接的人都能看，不用登录。只读，并且只有这个视图筛出来的行和显示的列。"
+                  : "Anyone with the link can see it, no sign-in needed. Read-only, and only this view's rows and visible columns."
+                : isZh
+                  ? "任何拿到链接的人都能看，不用登录。"
+                  : "Anyone with the link can see it, no sign-in needed."}
+            </p>
+          )}
+          {kind === "database" ? null : (
+            <div className="flex flex-col gap-1.5">
+              <span className={muted}>
+                {mode === "snapshot"
+                  ? isZh ? "链接里是现在的内容，之后的修改不会出现" : "The link shows it as it is now; later edits don't show"
+                  : isZh ? "链接里总是最新的内容" : "The link always shows the latest"}
+              </span>
+              <SegmentedControl size="sm" className="w-full">
+                <SegmentedControlItem
+                  className="flex-1"
+                  aria-pressed={mode === "snapshot"}
+                  data-testid="draft-share-mode-snapshot"
+                  onClick={() => setMode("snapshot")}
+                >
+                  {isZh ? "现在的内容" : "As it is now"}
+                </SegmentedControlItem>
+                <SegmentedControlItem
+                  className="flex-1"
+                  aria-pressed={mode === "live"}
+                  data-testid="draft-share-mode-live"
+                  onClick={() => setMode("live")}
+                >
+                  {isZh ? "跟着修改更新" : "Follows edits"}
+                </SegmentedControlItem>
+              </SegmentedControl>
+            </div>
+          )}
+          <div className="flex flex-col gap-1.5">
+            <span className={muted}>{isZh ? "有效期" : "Link ends"}</span>
+            <EndPicker value={days} disabled={busy} isZh={isZh} onPick={setDays} />
+          </div>
+          <Button
+            variant="primary"
+            size="sm"
+            data-testid="draft-share-create"
+            loading={busy}
+            onClick={() => void create()}
           >
-            <SelectTrigger
-              size={compact ? "default" : "sm"}
-              data-testid="draft-share-expiry"
-              className="min-w-0 flex-1"
-            >
-              <SelectValue>{EXPIRY_OPTIONS[expiryIdx]?.label ?? ""}</SelectValue>
-            </SelectTrigger>
-            <SelectPopup>
-              {EXPIRY_OPTIONS.map((o, i) => (
-                <SelectItem key={o.label} value={String(i)}>
-                  {o.label}
-                </SelectItem>
-              ))}
-            </SelectPopup>
-          </Select>
-        </label>
-        <div style={{ ...muted, color: colors.warn }}>
-          Anyone with the link can view this without signing in.
+            {isZh ? "创建链接" : "Create link"}
+          </Button>
         </div>
-        <Button
-          type="button"
-          size={compact ? "sm" : "xs"}
-          variant="primary"
-          data-testid="draft-share-create"
-          disabled={busy}
-          onClick={() => void create()}
-        >
-          {busy ? "working…" : "create link"}
-        </Button>
-      </div>}
+      )}
     </div>
   );
 }

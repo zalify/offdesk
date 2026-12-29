@@ -1,5 +1,6 @@
-// Sharing a draft with anyone: a copy goes to Offdesk Cloud, which gives it a public link.
-// The Hub that keeps the draft can't be reached by others, so its own links only open here.
+// Sharing a draft or a page artifact with anyone: a copy goes to Offdesk Cloud, which gives it
+// a public link. The Hub that keeps it can't be reached by others, so its own links only open
+// here.
 import React, { useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import {
@@ -33,7 +34,10 @@ export function useDraftShareCloud(): CloudWorkspaceState | null {
   return cloud.status === "logged-out" && isPublicHubUrl(hubUrl) ? null : cloud;
 }
 
-/** A draft's public page; only asked for once signed in. */
+/** Whether the Hub's own share links open for people elsewhere. */
+export const hubIsPublic = (): boolean => isPublicHubUrl(getBaseUrl() || window.location.origin);
+
+/** The public page of a draft or a page artifact; only asked for once signed in. */
 export function useSharedPage(cloud: CloudWorkspaceState | null, draftId: string) {
   return useQuery<CloudSharedPage | null, Error>(
     {
@@ -52,7 +56,8 @@ export const isLive = (page: CloudSharedPage | null | undefined): boolean =>
 
 const sameNumber = (a: number | null | undefined, b: number | null) => a === b;
 
-function EndPicker({
+/** How long a link lasts: one of PUBLIC_LINK_ENDS. */
+export function EndPicker({
   value,
   disabled,
   isZh,
@@ -83,16 +88,45 @@ function EndPicker({
   );
 }
 
-export function DraftPublicSharePanel({
+/** What is put on Cloud: the page as it is now. */
+export type PublicPageSource = () => Promise<{ title: string; content: string; missingImages: string[] }>;
+
+const draftPage = (draftId: string, isZh: boolean): PublicPageSource => async () => {
+  const draft = await getDraft(draftId);
+  const title = draft.title.trim() || (isZh ? "未命名" : "Untitled");
+  const built = await buildPublicPage(
+    { title, content: draft.content },
+    async (host, path) => {
+      const image = await loadRemoteImageDataUrl(host, path, draft.source_machine_id);
+      return image.ok ? image.dataUrl : null;
+    },
+    isZh,
+  );
+  return { title, ...built };
+};
+
+export function DraftPublicSharePanel(props: {
+  cloud: CloudWorkspaceState;
+  draftId: string;
+  isZh: boolean;
+  onClose: () => void;
+}) {
+  return <PublicSharePanel {...props} load={draftPage(props.draftId, props.isZh)} />;
+}
+
+/** The share panel of anything that has a page on Cloud; `draftId` is what the page is of. */
+export function PublicSharePanel({
   cloud,
   draftId,
   isZh,
   onClose,
+  load,
 }: {
   cloud: CloudWorkspaceState;
   draftId: string;
   isZh: boolean;
   onClose: () => void;
+  load: PublicPageSource;
 }) {
   const query = useSharedPage(cloud, draftId);
   const page = query.data;
@@ -106,18 +140,9 @@ export function DraftPublicSharePanel({
   const publish = useMutation(
     {
       mutationFn: async (expiresInDays: number | null | undefined) => {
-        const draft = await getDraft(draftId);
-        const title = draft.title.trim() || (isZh ? "未命名" : "Untitled");
-        const built = await buildPublicPage(
-          { title, content: draft.content },
-          async (host, path) => {
-            const image = await loadRemoteImageDataUrl(host, path, draft.source_machine_id);
-            return image.ok ? image.dataUrl : null;
-          },
-          isZh,
-        );
+        const built = await load();
         const shared = await cloud.sharePage(draftId, {
-          title,
+          title: built.title,
           content: built.content,
           ...(expiresInDays === undefined ? {} : { expiresInDays }),
         });

@@ -5701,6 +5701,96 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
     });
   };
 
+  // A page artifact's link is a copy on Cloud: the Hub's own points at this computer
+  test("A page artifact is shared to the web as a page on Cloud; a deck at home has no link", async ({ browser }) => {
+    const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, locale: "zh-CN" });
+    const page = await context.newPage();
+    await page.addInitScript(() => {
+      Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText: async () => {} } });
+    });
+    await setupApiMocks(page);
+    await setupCloudMocks(page);
+    const now = new Date().toISOString();
+    const made = { id: "oa_page0001", artifact_type: "page", title: "首页方案", created_at: now, updated_at: now };
+    const deck = { id: "oa_deck", artifact_type: "slides", title: "增长方案", created_at: now, updated_at: now };
+    const html = '<!doctype html><html><head><title>x</title></head><body><img src="/_blob/b1"><button onclick="window.offdesk.sendPrompt(1)">选 A</button></body></html>';
+    await page.route(/\/api\/open-artifacts(\/|\?|$)/, async (route) => {
+      const { pathname } = new URL(route.request().url());
+      const artifact = pathname.includes("oa_deck") ? deck : made;
+      if (pathname.endsWith("/open-artifacts")) return route.fulfill({ json: { artifacts: [made, deck] } });
+      if (pathname.endsWith("/files")) return route.fulfill({ json: { files: [] } });
+      if (pathname.endsWith("/file")) return route.fulfill({ body: html, contentType: "text/plain; charset=utf-8" });
+      if (pathname.endsWith("/blobs/b1")) return route.fulfill({ body: Buffer.from(TINY_PNG, "base64"), contentType: "image/png" });
+      if (pathname.endsWith("/frame-token")) return route.fulfill({ json: { token: "t", artifact, editor_url: "/oa/page/" } });
+      return route.fulfill({ json: { artifact, files: [] } });
+    });
+    // A link the Hub made for the deck before
+    let old: Record<string, unknown>[] = [];
+    await page.route(/\/api\/draft-shares/, (route) => {
+      if (route.request().method() === "DELETE") old = [];
+      return route.fulfill({ json: route.request().url().includes("oa_deck") ? old : [] });
+    });
+    type Shared = { title?: string; content?: string; expiresInDays?: number | null };
+    const puts: Shared[] = [];
+    let shared: { publicToken: string; title: string; expiresAt: string | null; updatedAt: string } | null = null;
+    await page.route("https://cloud.test/api/shared-pages/*", async (route) => {
+      const headers = { "access-control-allow-origin": "*", "access-control-allow-headers": "*, authorization, content-type", "access-control-allow-methods": "*" };
+      const method = route.request().method();
+      if (method === "OPTIONS") return route.fulfill({ status: 204, headers });
+      if (method === "PUT") {
+        const sent = route.request().postDataJSON() as Shared;
+        puts.push(sent);
+        shared = { publicToken: "tok-oa", title: sent.title ?? "", updatedAt: new Date().toISOString(), expiresAt: null };
+      }
+      await route.fulfill({ status: 200, headers, json: { page: route.request().url().endsWith("/oa_page0001") ? shared : null } });
+    });
+
+    await page.goto(`${baseUrl}/?token=layout-guard`, { waitUntil: "domcontentloaded" });
+    await page.getByTestId("precision-nav-docs").click();
+    await page.getByTestId("output-row-open-artifact:oa_page0001").getByRole("button").click();
+    const stage = page.getByTestId("open-artifact-stage");
+    await stage.getByTestId("draft-share-button").click();
+    const panel = page.getByTestId("draft-share-panel");
+    // Nothing to pick from a list that would open under the panel, and no link to this computer
+    await expect(panel.getByTestId("draft-public-share-create")).toBeVisible();
+    await expect(panel.getByRole("combobox")).toHaveCount(0);
+    await expect(panel.getByTestId("draft-share-create")).toHaveCount(0);
+    await panel.getByTestId("draft-public-share-create").click();
+    await expect(panel.getByTestId("public-link-url")).toHaveValue("https://cloud.test/s/p/tok-oa");
+    expect(puts[0].title).toBe("首页方案");
+    // The page stands on its own: its upload is in it, and its buttons for the agent do nothing
+    expect(puts[0].content).toContain(`<img src="data:image/png;base64,${TINY_PNG}">`);
+    expect(puts[0].content).not.toContain("/_blob/");
+    expect(puts[0].content).toContain("window.offdesk=window.offdesk||");
+    const box = (await panel.boundingBox())!;
+    expect(box.x + box.width).toBeLessThanOrEqual(1440);
+    expect(await panel.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(0);
+    if (process.env.LAYOUT_SHOTS) await page.screenshot({ path: path.join(process.env.LAYOUT_SHOTS, "share-page-artifact.png") });
+    await page.keyboard.press("Escape");
+
+    // A deck has no page of its own, and this Hub's own link opens nowhere else
+    await page.getByTestId("output-row-open-artifact:oa_deck").getByRole("button").click();
+    await expect(stage).toContainText("增长方案");
+    await page.waitForTimeout(500);
+    await expect(stage.getByTestId("draft-share-button")).toHaveCount(0);
+
+    // A link made before is still there to turn off, and says where it opens
+    old = [{ id: "sh1", url: "http://localhost:4317/s/old-token", kind: "open_artifact", target_id: "oa_deck", target_title: "增长方案", mode: "snapshot", view_id: null, expires_at: null, created_at: Date.now() - 3_600_000, assets: [] }];
+    await page.getByTestId("output-row-open-artifact:oa_page0001").getByRole("button").click();
+    await page.getByTestId("output-row-open-artifact:oa_deck").getByRole("button").click();
+    await stage.getByTestId("draft-share-button").click();
+    await expect(panel.getByTestId("public-link-url")).toHaveValue("http://localhost:4317/s/old-token");
+    await expect(panel.getByTestId("draft-share-local")).toBeVisible();
+    await expect(panel.getByTestId("draft-share-create")).toHaveCount(0);
+    await expect(panel.getByRole("combobox")).toHaveCount(0);
+    expect(await panel.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(0);
+    if (process.env.LAYOUT_SHOTS) await page.screenshot({ path: path.join(process.env.LAYOUT_SHOTS, "share-hub-link.png") });
+    await panel.getByTestId("public-link-stop").click();
+    await panel.getByTestId("public-link-stop-confirm").click();
+    await expect(panel.getByTestId("public-link-url")).toHaveCount(0);
+    await context.close();
+  });
+
   // The Hub on a computer has no editors, so the app shows slides itself. The macOS and iPhone
   // apps are WebKit, which draws a page into a picture differently: both engines export.
   for (const [name, engine] of [["Chromium", chromium], ["WebKit", webkit]] as const) {
