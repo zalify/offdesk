@@ -157,7 +157,13 @@ Both `BotChatWorkspace.web.tsx` and `TerminalChatOverlay.web.tsx` are **siblings
 2. **Grouped Tool Run Summaries**: summarize settled runs semantically (e.g. `Read 3 files · Ran 2 commands` with separate `1 failed` count if any), not generic `5 steps`.
 3. **Progressive Disclosure**: keep each tool line to 1 calm row; click any step to inspect its command/output detail. Never dump raw `<pre>` output inline by default.
 4. **Quiet Live Activity Row**: while working, show a clean `Loader2` spinner + live current action + elapsed timer (`12s`) + expandable live thought/steps. Auto-collapse smoothly once the final Markdown reply arrives.
-5. **Messages From Other Agents Are Letters**: what another Agent asks, answers or hands over is a `ChatLetter` (`odk-ui`), on the left: its picture, its name (which opens its chat), what it wants in a word, then its words. Never the raw line the Hub typed (`[offdesk orch … ]`, `[Offdesk] @… `): `parseOffdeskSystemNotice` reads those, and the message list shows only the words. The user's own side is only what the user wrote.
+5. **What Is In A Chat** (`odk-ui/chat.tsx`; a screen writes no bubble or card of its own):
+   - The Agent's words are text on the chat's ground: no bubble, no card.
+   - `ChatBubble`: what the person wrote, on their side, and only that. `about` is the question it answers.
+   - `ChatNote`: what comes from another Agent (its picture, its name, which opens its chat, what it wants in a word), a reminder, or several notices at once (`items`). A tray with that on its strip and the words on the panel, on the left. Never the raw line the Hub typed (`[offdesk orch … ]`, `[Offdesk] @… `): `parseOffdeskSystemNotice` reads those, and the message list shows only the words.
+   - `ChatEventLine`: what one line says in full (ODK-12 已通过审核, 标记为完成, 档案已同步). In the middle, never a card.
+   - `ChatOutputs`, `ChatOutput`: what a message made, all on one tray.
+   - `ChatEventDisclosure`, `ChatEventRow`: a grey line that opens its details on a tray.
 6. **Duration-Matched Feedback**:
    - `<100ms`: no spinner.
    - `100ms–1s`: disabled control only.

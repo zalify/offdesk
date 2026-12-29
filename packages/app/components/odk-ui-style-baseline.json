@@ -131,19 +131,11 @@
   "components/PrecisionChatHelpers.web.tsx": {
     "font-size": 5
   },
-  "components/PrecisionChatLetter.web.tsx": {
-    "font-size": 1,
-    "radius": 1
-  },
   "components/PrecisionChatMenuItems.web.tsx": {
     "font-size": 2
   },
-  "components/PrecisionChatMessageParts.web.tsx": {
-    "font-size": 4
-  },
   "components/PrecisionChatPane.web.tsx": {
-    "font-size": 20,
-    "radius": 3,
+    "font-size": 6,
     "shadow": 2
   },
   "components/PrecisionChatSeat.web.tsx": {
@@ -400,8 +392,7 @@
     "shadow": 4
   },
   "components/odk-ui/patterns.tsx": {
-    "font-size": 11,
-    "radius": 3
+    "font-size": 5
   },
   "components/odk-ui/sidebar.tsx": {
     "font-size": 2,
