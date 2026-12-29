@@ -73,6 +73,12 @@ const ATTACH_EVENT_CHANNEL_CAP: usize = 512;
 const MAX_STDERR_LINE_BYTES: usize = 256 * 1024;
 /// Default reaper sweep cadence.
 const REAPER_INTERVAL: Duration = Duration::from_secs(10);
+/// Default quiet dwell time after a confirmed turn boundary before a draining
+/// generation conservatively recycles an idle, verified-resumable session.
+pub const DRAIN_IDLE_RECYCLE_QUIET_MS: i64 = 60 * 1000;
+/// Grace window before retiring an acknowledged, detached exited session in a
+/// draining generation so concurrent clients can still observe exit metadata.
+const DRAIN_EXITED_ACKED_RETENTION_MS: i64 = 5 * 1000;
 
 /// Socket, daemon lock, and spool directory paths for an `agent-daemon` instance.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -90,6 +96,146 @@ impl AgentDaemonPaths {
             spool_dir: default_spool_dir(),
         }
     }
+
+    /// Directory holding per-generation sockets, locks, `current.json`, and
+    /// the shared `admission.lock`. Uses a short directory name (`ad`) so Unix
+    /// domain socket paths always stay well below macOS/Linux `SUN_LEN` limits
+    /// (104/108 bytes).
+    pub fn generations_dir(&self) -> PathBuf {
+        self.socket_path
+            .parent()
+            .unwrap_or_else(|| Path::new("."))
+            .join("ad")
+    }
+
+    /// Atomic JSON pointer naming the currently promoted default generation.
+    pub fn current_generation_path(&self) -> PathBuf {
+        self.generations_dir().join("current.json")
+    }
+
+    /// Shared flock serializing generation promotion and startup admission.
+    pub fn admission_lock_path(&self) -> PathBuf {
+        self.generations_dir().join("admission.lock")
+    }
+
+    pub fn generation_socket_path(&self, generation_id: &str) -> PathBuf {
+        self.generations_dir().join(format!("g-{generation_id}.sock"))
+    }
+
+    pub fn generation_lock_path(&self, generation_id: &str) -> PathBuf {
+        self.generations_dir().join(format!("g-{generation_id}.lock"))
+    }
+
+    pub fn for_generation(&self, generation_id: &str) -> Self {
+        Self {
+            socket_path: self.generation_socket_path(generation_id),
+            lock_path: self.generation_lock_path(generation_id),
+            spool_dir: self.spool_dir.clone(),
+        }
+    }
+}
+
+/// Atomic pointer stored in `<generations_dir>/current.json`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct CurrentGenerationPointer {
+    pub generation_id: String,
+    pub socket_path: PathBuf,
+    pub lock_path: PathBuf,
+    pub binary_fingerprint: String,
+    pub pid: u32,
+    pub started_at_ms: i64,
+}
+
+/// Rich identity returned by `Ping` (backwards-compatible with older daemons
+/// that only return `{ "status": "pong", "pid": <u32> }`).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct PongInfo {
+    pub pid: u32,
+    pub generation_id: Option<String>,
+    pub binary_fingerprint: Option<String>,
+    pub draining: bool,
+    pub active_sessions: usize,
+    pub started_at_ms: i64,
+}
+
+/// Per-session retirement blocker info reported by `GenerationStatus`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SessionBlockerInfo {
+    pub session_id: String,
+    pub agent_kind: String,
+    pub alive: bool,
+    pub attached: bool,
+    pub pending_request_count: usize,
+    pub unacked_spool_lines: u64,
+    pub resumable: bool,
+    pub blocker_reason: Option<String>,
+}
+
+/// Observability snapshot for a single running daemon generation.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct DaemonGenerationStatus {
+    pub generation_id: String,
+    pub socket_path: String,
+    pub pid: u32,
+    pub binary_fingerprint: Option<String>,
+    pub draining: bool,
+    pub is_current: bool,
+    pub is_legacy: bool,
+    pub started_at_ms: i64,
+    pub sessions: Vec<SessionBlockerInfo>,
+}
+
+/// Compute a stable fingerprint identifying the running `offdesk-node` binary.
+///
+/// Honors `OFFDESK_AGENT_DAEMON_FINGERPRINT` when set (used by hermetic
+/// multi-generation tests); otherwise combines `CARGO_PKG_VERSION` with the
+/// executable's filesystem identity (`dev`, `ino`, `len`, `mtime_ns`) so even
+/// same-version rebuilds or atomic binary replacements trigger clean succession.
+pub fn compute_current_binary_fingerprint() -> String {
+    if let Ok(override_fp) = std::env::var("OFFDESK_AGENT_DAEMON_FINGERPRINT") {
+        let trimmed = override_fp.trim();
+        if !trimmed.is_empty() {
+            return trimmed.to_string();
+        }
+    }
+    let version = env!("CARGO_PKG_VERSION");
+    let Ok(exe) = std::env::current_exe() else {
+        return format!("v{version}");
+    };
+    let Ok(meta) = std::fs::metadata(&exe) else {
+        return format!("v{version}");
+    };
+    let len = meta.len();
+    let mtime_ns = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        format!("v{version}:{}:{}:{len}:{mtime_ns}", meta.dev(), meta.ino())
+    }
+    #[cfg(not(unix))]
+    {
+        format!("v{version}:{len}:{mtime_ns}")
+    }
+}
+
+pub fn read_current_generation_pointer(paths: &AgentDaemonPaths) -> Option<CurrentGenerationPointer> {
+    let raw = std::fs::read(paths.current_generation_path()).ok()?;
+    serde_json::from_slice(&raw).ok()
+}
+
+pub fn write_current_generation_pointer(
+    paths: &AgentDaemonPaths,
+    ptr: &CurrentGenerationPointer,
+) -> Result<(), String> {
+    ensure_private_dir(&paths.generations_dir())?;
+    let bytes = serde_json::to_vec_pretty(ptr)
+        .map_err(|e| format!("serialize current generation pointer failed: {e}"))?;
+    write_file_atomic_durable(&paths.current_generation_path(), &bytes)
 }
 
 pub fn default_socket_path() -> PathBuf {
@@ -141,6 +287,16 @@ pub struct AgentRelayMeta {
     /// Single-use request IDs already answered in this incarnation.
     #[serde(default)]
     pub answered_request_ids: Vec<String>,
+    /// Owning daemon generation ID (`None` for legacy single-socket sessions).
+    #[serde(default)]
+    pub owner_generation_id: Option<String>,
+    /// Socket path of the owning daemon generation for direct session routing.
+    #[serde(default)]
+    pub owner_socket_path: Option<String>,
+    /// True once the owning daemon has finished stdout EOF, persisted final exit
+    /// metadata, and released exclusive ownership of this session.
+    #[serde(default)]
+    pub ownership_released: bool,
 }
 
 /// One server-initiated request held outside the rolling stdout spool.
@@ -228,6 +384,12 @@ pub enum AgentDaemonRequest {
     KillSession {
         session_id: String,
     },
+    /// Put this daemon generation into draining mode: reject new non-reuse
+    /// spawns, keep existing sessions uninterrupted, conservatively recycle
+    /// verified-resumable idle sessions, and exit once empty.
+    BeginDrain,
+    /// Query detailed generation and session retirement-blocker status.
+    GenerationStatus,
     StopAll,
 }
 
@@ -235,7 +397,19 @@ pub enum AgentDaemonRequest {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "status", rename_all = "snake_case")]
 pub enum AgentDaemonResponse {
-    Pong { pid: u32 },
+    Pong {
+        pid: u32,
+        #[serde(default)]
+        generation_id: Option<String>,
+        #[serde(default)]
+        binary_fingerprint: Option<String>,
+        #[serde(default)]
+        draining: bool,
+        #[serde(default)]
+        active_sessions: usize,
+        #[serde(default)]
+        started_at_ms: i64,
+    },
     Ok,
     Err { message: String },
     Sessions { sessions: Vec<AgentSessionSummary> },
@@ -245,6 +419,12 @@ pub enum AgentDaemonResponse {
     },
     Attached {
         snapshot: ReattachSnapshot,
+    },
+    Draining {
+        active_sessions: usize,
+    },
+    Status {
+        generation: DaemonGenerationStatus,
     },
     StoppedAll {
         count: usize,
@@ -475,6 +655,7 @@ fn extract_client_reply_key(val: &Value) -> Option<String> {
 
 struct SessionPaths {
     lock_path: PathBuf,
+    owner_lock_path: PathBuf,
     meta_path: PathBuf,
     spool_path: PathBuf,
 }
@@ -482,15 +663,18 @@ struct SessionPaths {
 fn resolve_session_paths(spool_dir: &Path, session_id: &str) -> Result<SessionPaths, String> {
     validate_safe_session_id(session_id)?;
     let lock_path = spool_dir.join(format!("{session_id}.lock"));
+    let owner_lock_path = spool_dir.join(format!("{session_id}.owner.lock"));
     let meta_path = spool_dir.join(format!("{session_id}.meta.json"));
     let spool_path = spool_dir.join(format!("{session_id}.spool.ndjson"));
 
     validate_path_within_boundary(spool_dir, &lock_path)?;
+    validate_path_within_boundary(spool_dir, &owner_lock_path)?;
     validate_path_within_boundary(spool_dir, &meta_path)?;
     validate_path_within_boundary(spool_dir, &spool_path)?;
 
     Ok(SessionPaths {
         lock_path,
+        owner_lock_path,
         meta_path,
         spool_path,
     })
@@ -533,9 +717,20 @@ struct ManagedSession {
     session_start_rpc_key: Option<String>,
     subscriber: Option<ActiveSubscriber>,
     lock_path: PathBuf,
+    #[allow(dead_code)]
+    owner_lock_path: PathBuf,
+    /// Exclusive CLOEXEC flock held solely by the owning `agent-daemon` process
+    /// (never inherited by the child) across stdout EOF and final meta commit,
+    /// fencing concurrent generations from writing the same session spool/meta.
+    owner_lock: Option<std::fs::File>,
     meta_path: PathBuf,
     /// True if recovered from a prior crashed daemon while its flock is still held.
     orphan_from_prior_daemon: bool,
+    /// True only when an explicit protocol turn-end boundary was observed and
+    /// no new prompt/turn activity has started since.
+    turn_complete: bool,
+    /// Last stdin/stdout protocol activity timestamp in Unix ms.
+    last_activity_ms: i64,
 }
 
 impl ManagedSession {
@@ -575,9 +770,11 @@ impl ManagedSession {
     /// Observe one stdout NDJSON line from the agent process.
     /// Returns `true` if `meta` changed and should be persisted atomically.
     fn observe_agent_line(&mut self, spool_seq: u64, line: &str) -> bool {
+        self.last_activity_ms = now_ms();
         // Fast gate: skip parsing non-JSON or giant streaming text deltas that
         // cannot carry requests, responses, or session init metadata.
         if !line.starts_with('{') || line.len() > 2 * 1024 * 1024 {
+            self.turn_complete = false;
             return false;
         }
         let Ok(val) = serde_json::from_str::<Value>(line) else {
@@ -588,10 +785,11 @@ impl ManagedSession {
         }
         let mut dirty = false;
 
-        // 1. Claude `stream-json` control_request / control_cancel_request / system init
+        // 1. Claude `stream-json` control_request / control_cancel_request / system init / turn end
         if let Some(ftype) = val.get("type").and_then(Value::as_str) {
             match ftype {
                 "control_request" => {
+                    self.turn_complete = false;
                     if let Some(req_id) = val
                         .get("request_id")
                         .and_then(Value::as_str)
@@ -625,6 +823,19 @@ impl ManagedSession {
                     }
                     return dirty;
                 }
+                "result" => {
+                    self.turn_complete = true;
+                    return dirty;
+                }
+                "command_lifecycle" => {
+                    let completed = val.get("state").and_then(Value::as_str) == Some("completed");
+                    self.turn_complete = completed;
+                    return dirty;
+                }
+                "assistant" | "stream_event" => {
+                    self.turn_complete = false;
+                    return dirty;
+                }
                 "system" => {
                     if let Some(sid) = val
                         .get("session_id")
@@ -652,7 +863,7 @@ impl ManagedSession {
             }
         }
 
-        // 2. JSON-RPC 2.0 server-initiated requests & cancellations
+        // 2. JSON-RPC 2.0 server-initiated requests, notifications & cancellations
         if let Some(method) = val.get("method").and_then(Value::as_str) {
             if matches!(
                 method,
@@ -669,7 +880,12 @@ impl ManagedSession {
                 }
                 return dirty;
             }
+            if method == "turn/completed" {
+                self.turn_complete = true;
+                return dirty;
+            }
             if val.get("result").is_none() && val.get("error").is_none() {
+                self.turn_complete = false;
                 if let Some(req_id) = val.get("id").and_then(rpc_id_key) {
                     self.hold_pending_request(req_id, spool_seq, val.clone());
                     dirty = true;
@@ -678,8 +894,11 @@ impl ManagedSession {
             return dirty;
         }
 
-        // 3. JSON-RPC 2.0 responses to client `initialize` or `session/*` / `thread/*`
-        if val.get("result").is_some() {
+        // 3. JSON-RPC 2.0 responses to client `initialize`, `session/*`, `thread/*`, or prompt end_turn
+        if let Some(result) = val.get("result") {
+            if result.get("stopReason").and_then(Value::as_str).is_some() {
+                self.turn_complete = true;
+            }
             if let Some(resp_id) = val.get("id").and_then(rpc_id_key) {
                 if self.init_rpc_key.as_deref() == Some(resp_id.as_str())
                     && self.meta.initialize_response.is_none()
@@ -689,16 +908,14 @@ impl ManagedSession {
                 }
                 if self.session_start_rpc_key.as_deref() == Some(resp_id.as_str()) {
                     self.meta.session_start_response = Some(line.to_string());
-                    let extracted_sid = val
-                        .get("result")
-                        .and_then(|r| {
-                            r.get("sessionId")
+                    let extracted_sid = result
+                        .get("sessionId")
+                        .and_then(Value::as_str)
+                        .or_else(|| {
+                            result
+                                .get("thread")
+                                .and_then(|t| t.get("id"))
                                 .and_then(Value::as_str)
-                                .or_else(|| {
-                                    r.get("thread")
-                                        .and_then(|t| t.get("id"))
-                                        .and_then(Value::as_str)
-                                })
                         })
                         .filter(|s| !s.is_empty())
                         .map(str::to_string);
@@ -828,9 +1045,14 @@ impl ManagedSession {
         }
 
         // Observe client-initiated JSON-RPC / Claude control requests for
-        // `max_client_rpc_id`, `initialize_response`, and `session_start_response`.
+        // `max_client_rpc_id`, `initialize_response`, `session_start_response`,
+        // and explicit turn starts (which clear `turn_complete`).
+        self.last_activity_ms = now_ms();
         if let Some(ref val) = parsed {
             if let Some(method) = val.get("method").and_then(Value::as_str) {
+                if matches!(method, "session/prompt" | "turn/start") {
+                    self.turn_complete = false;
+                }
                 if let Some(id_num) = val.get("id").and_then(Value::as_u64) {
                     if id_num > self.meta.max_client_rpc_id {
                         self.meta.max_client_rpc_id = id_num;
@@ -851,6 +1073,8 @@ impl ManagedSession {
                         self.session_start_rpc_key = Some(key);
                     }
                 }
+            } else if val.get("type").and_then(Value::as_str) == Some("user") {
+                self.turn_complete = false;
             } else if val.get("type").and_then(Value::as_str) == Some("control_request") {
                 let subtype = val
                     .get("request")
@@ -866,6 +1090,68 @@ impl ManagedSession {
         }
 
         Ok(dirty)
+    }
+
+    /// True only when this session belongs to a provider known to support
+    /// lossless session resume AND already holds a persisted provider session ID.
+    fn is_verified_resumable(&self) -> bool {
+        let has_provider_sid = self
+            .meta
+            .acp_session_id
+            .as_deref()
+            .is_some_and(|s| !s.trim().is_empty());
+        if !has_provider_sid {
+            return false;
+        }
+        let kind = self.meta.agent_kind.to_ascii_lowercase();
+        kind.starts_with("acp:") || kind.starts_with("claude") || kind.starts_with("codex")
+    }
+
+    /// Returns `None` ONLY when every conservative precondition for safely
+    /// recycling an idle session during generation draining is satisfied;
+    /// otherwise returns the human-readable blocker preventing retirement.
+    fn idle_retirement_blocker(&self, now: i64, quiet_ms: i64) -> Option<&'static str> {
+        if self.meta.exited.is_some() {
+            if self.subscriber.is_some() {
+                return Some("exited_subscriber_attached");
+            }
+            if self.spool.last_seq() > self.meta.acked_spool_seq {
+                return Some("unacked_spool_output");
+            }
+            return None;
+        }
+        if !self.turn_complete {
+            return Some("active_or_unconfirmed_turn");
+        }
+        if !self.pending_requests.is_empty() {
+            return Some("pending_approvals");
+        }
+        if self.spool.last_seq() > self.meta.acked_spool_seq {
+            return Some("unacked_spool_output");
+        }
+        if !self.is_verified_resumable() {
+            return Some("non_resumable_session");
+        }
+        if now.saturating_sub(self.last_activity_ms) < quiet_ms {
+            return Some("recent_activity");
+        }
+        None
+    }
+
+    fn blocker_info(&self, now: i64, quiet_ms: i64) -> SessionBlockerInfo {
+        let last_seq = self.spool.last_seq();
+        SessionBlockerInfo {
+            session_id: self.meta.session_id.clone(),
+            agent_kind: self.meta.agent_kind.clone(),
+            alive: self.meta.exited.is_none(),
+            attached: self.subscriber.is_some(),
+            pending_request_count: self.pending_requests.len(),
+            unacked_spool_lines: last_seq.saturating_sub(self.meta.acked_spool_seq),
+            resumable: self.is_verified_resumable(),
+            blocker_reason: self
+                .idle_retirement_blocker(now, quiet_ms)
+                .map(str::to_string),
+        }
     }
 
     fn summary(&self) -> AgentSessionSummary {
@@ -903,32 +1189,173 @@ impl ManagedSession {
 struct DaemonInner {
     sessions: HashMap<String, ManagedSession>,
     next_sub_id: u64,
+    draining: bool,
+    draining_since_ms: Option<i64>,
 }
 
 struct AgentDaemonState {
     paths: AgentDaemonPaths,
+    generation_id: Option<String>,
+    binary_fingerprint: String,
+    started_at_ms: i64,
+    legacy_lock_path: Option<PathBuf>,
+    generations_dir: PathBuf,
     ram_cap: usize,
     disk_cap: usize,
+    drain_idle_recycle_quiet_ms: i64,
+    shutdown_notify: Arc<tokio::sync::Notify>,
     inner: Mutex<DaemonInner>,
 }
 
 impl AgentDaemonState {
-    fn with_caps(paths: AgentDaemonPaths, ram_cap: usize, disk_cap: usize) -> Self {
+    #[allow(clippy::too_many_arguments)]
+    fn with_config(
+        paths: AgentDaemonPaths,
+        generation_id: Option<String>,
+        binary_fingerprint: String,
+        legacy_lock_path: Option<PathBuf>,
+        generations_dir: PathBuf,
+        ram_cap: usize,
+        disk_cap: usize,
+        drain_idle_recycle_quiet_ms: i64,
+    ) -> Self {
         Self {
             paths,
+            generation_id,
+            binary_fingerprint,
+            started_at_ms: now_ms(),
+            legacy_lock_path,
+            generations_dir,
             ram_cap,
             disk_cap,
+            drain_idle_recycle_quiet_ms,
+            shutdown_notify: Arc::new(tokio::sync::Notify::new()),
             inner: Mutex::new(DaemonInner {
                 sessions: HashMap::new(),
                 next_sub_id: 1,
+                draining: false,
+                draining_since_ms: None,
             }),
         }
+    }
+
+    fn maybe_notify_drained(&self) {
+        let should_exit = self
+            .inner
+            .lock()
+            .map(|inner| inner.draining && inner.sessions.is_empty())
+            .unwrap_or(false);
+        if should_exit {
+            self.shutdown_notify.notify_waiters();
+        }
+    }
+
+    fn begin_drain(&self) -> usize {
+        let active_sessions = {
+            let Ok(mut inner) = self.inner.lock() else {
+                return 0;
+            };
+            if !inner.draining {
+                inner.draining = true;
+                inner.draining_since_ms = Some(now_ms());
+                tracing::info!(
+                    generation_id = ?self.generation_id,
+                    sessions = inner.sessions.len(),
+                    "agent-daemon entering draining mode"
+                );
+            }
+            inner.sessions.len()
+        };
+        if active_sessions == 0 {
+            self.shutdown_notify.notify_waiters();
+        }
+        active_sessions
+    }
+
+    fn pong_info(&self) -> PongInfo {
+        let (draining, active_sessions) = self
+            .inner
+            .lock()
+            .map(|inner| (inner.draining, inner.sessions.len()))
+            .unwrap_or((false, 0));
+        PongInfo {
+            pid: std::process::id(),
+            generation_id: self.generation_id.clone(),
+            binary_fingerprint: Some(self.binary_fingerprint.clone()),
+            draining,
+            active_sessions,
+            started_at_ms: self.started_at_ms,
+        }
+    }
+
+    fn generation_status(&self) -> DaemonGenerationStatus {
+        let now = now_ms();
+        let (draining, sessions) = self
+            .inner
+            .lock()
+            .map(|inner| {
+                let mut list: Vec<SessionBlockerInfo> = inner
+                    .sessions
+                    .values()
+                    .map(|s| s.blocker_info(now, self.drain_idle_recycle_quiet_ms))
+                    .collect();
+                list.sort_by(|a, b| a.session_id.cmp(&b.session_id));
+                (inner.draining, list)
+            })
+            .unwrap_or_default();
+        DaemonGenerationStatus {
+            generation_id: self
+                .generation_id
+                .clone()
+                .unwrap_or_else(|| "legacy".to_string()),
+            socket_path: self.paths.socket_path.to_string_lossy().to_string(),
+            pid: std::process::id(),
+            binary_fingerprint: Some(self.binary_fingerprint.clone()),
+            draining,
+            is_current: !draining,
+            is_legacy: self.generation_id.is_none(),
+            started_at_ms: self.started_at_ms,
+            sessions,
+        }
+    }
+
+    /// True if `meta` is still owned by another live daemon generation (or a
+    /// live legacy single-socket daemon) so boot recovery MUST NOT touch it.
+    fn owned_by_other_live_generation(
+        &self,
+        sp: &SessionPaths,
+        meta: &AgentRelayMeta,
+    ) -> bool {
+        // 1. Exclusive CLOEXEC owner flock held by any live generation.
+        if probe_flock_held(&sp.owner_lock_path).unwrap_or(false) {
+            return true;
+        }
+        // 2. Named owner generation lock still held by another generation.
+        if let Some(ref owner_gen) = meta.owner_generation_id {
+            if self.generation_id.as_deref() != Some(owner_gen.as_str()) {
+                let other_lock = self.generations_dir.join(format!("g-{owner_gen}.lock"));
+                if probe_flock_held(&other_lock).unwrap_or(false) {
+                    return true;
+                }
+            }
+        } else if self.generation_id.is_some() {
+            // 3. Pre-generation legacy session (`owner_generation_id == None`):
+            //    if the legacy daemon lock is still held, leave it untouched for
+            //    the live legacy daemon to keep serving.
+            if let Some(ref legacy_lock) = self.legacy_lock_path {
+                if probe_flock_held(legacy_lock).unwrap_or(false) {
+                    return true;
+                }
+            }
+        }
+        false
     }
 
     /// Crash-only boot recovery (Ch 15 + Ch 22): scan `<spool_dir>/*.meta.json`
     /// under the daemon state lock and probe each session's `flock` to
     /// distinguish genuinely alive orphan children from dead ones without
-    /// PID-reuse hazards.
+    /// PID-reuse hazards, while skipping sessions actively owned by another
+    /// live generation.
     fn recover_spools_on_boot(&self) {
         let Ok(entries) = std::fs::read_dir(&self.paths.spool_dir) else {
             return;
@@ -959,6 +1386,10 @@ impl AgentDaemonState {
             if meta.session_id != session_id {
                 continue;
             }
+            // Never adopt or mutate spools owned by another live generation!
+            if self.owned_by_other_live_generation(&sp, &meta) {
+                continue;
+            }
 
             let spool = SessionSpool::load_from_disk(sp.spool_path, self.ram_cap, self.disk_cap);
             meta.last_spool_seq = meta.last_spool_seq.max(spool.last_seq());
@@ -983,6 +1414,7 @@ impl AgentDaemonState {
                         "process exited while agent-daemon was offline".to_string()
                     });
                     meta.exited_at_ms = Some(now);
+                    meta.ownership_released = true;
                     if meta.detached_at_ms.is_none() {
                         meta.detached_at_ms = Some(now);
                     }
@@ -1008,6 +1440,14 @@ impl AgentDaemonState {
                 }
             }
 
+            meta.owner_generation_id = self.generation_id.clone();
+            meta.owner_socket_path = Some(self.paths.socket_path.to_string_lossy().to_string());
+            let owner_lock = if meta.exited.is_none() {
+                acquire_flock_exclusive_nonblocking(&sp.owner_lock_path).ok().flatten()
+            } else {
+                None
+            };
+
             let mut managed = ManagedSession {
                 meta,
                 spool,
@@ -1020,8 +1460,12 @@ impl AgentDaemonState {
                 session_start_rpc_key: None,
                 subscriber: None,
                 lock_path: sp.lock_path,
+                owner_lock_path: sp.owner_lock_path,
+                owner_lock,
                 meta_path: sp.meta_path,
                 orphan_from_prior_daemon: orphan_alive,
+                turn_complete: false,
+                last_activity_ms: now,
             };
             managed.persist_meta(&self.paths.spool_dir);
             inner.sessions.insert(session_id.to_string(), managed);
@@ -1029,14 +1473,19 @@ impl AgentDaemonState {
     }
 
     /// Periodic reaper holding daemon state lock WHILE checking `running` AND
-    /// probing per-session `flock` (Ch 22 exact race prevention).
+    /// probing per-session `flock` (Ch 22 exact race prevention). When draining,
+    /// conservatively recycles verified-resumable idle sessions and triggers
+    /// automatic daemon retirement once all sessions are gone.
     fn reap_once(&self) {
-        let mut to_kill: Vec<(String, Option<u32>, Option<u32>)> = Vec::new();
+        let mut to_kill: Vec<(String, Option<u32>, Option<u32>, Option<std::fs::File>, &'static str)> =
+            Vec::new();
+        let mut drained_empty = false;
         {
             let Ok(mut inner) = self.inner.lock() else {
                 return;
             };
             let now = now_ms();
+            let is_draining = inner.draining;
             let mut remove_ids: Vec<(String, PathBuf, PathBuf)> = Vec::new();
 
             for (sid, session) in inner.sessions.iter_mut() {
@@ -1053,7 +1502,35 @@ impl AgentDaemonState {
                         };
                         session.meta.exited = Some(reason.clone());
                         session.meta.exited_at_ms = Some(now);
+                        session.meta.ownership_released = true;
                         if session.meta.detached_at_ms.is_none() && session.subscriber.is_none() {
+                            session.meta.detached_at_ms = Some(now);
+                        }
+                        session.stdin = None;
+                        session.persist_meta(&self.paths.spool_dir);
+                        session.owner_lock = None;
+                        if let Some(sub) = session.subscriber.take() {
+                            let _ = sub.tx.try_send(AttachStreamEvent::Exited {
+                                reason,
+                                stderr_tail: session.stderr_ring.snapshot(),
+                            });
+                        }
+                        continue;
+                    }
+
+                    // Conservative idle recycling during generation drain: ONLY
+                    // when every safety/resumability precondition holds.
+                    if is_draining
+                        && session
+                            .idle_retirement_blocker(now, self.drain_idle_recycle_quiet_ms)
+                            .is_none()
+                    {
+                        let reason = "recycled idle resumable session during generation drain"
+                            .to_string();
+                        session.meta.exited = Some(reason.clone());
+                        session.meta.exited_at_ms = Some(now);
+                        session.meta.ownership_released = true;
+                        if session.meta.detached_at_ms.is_none() {
                             session.meta.detached_at_ms = Some(now);
                         }
                         session.stdin = None;
@@ -1064,6 +1541,14 @@ impl AgentDaemonState {
                                 stderr_tail: session.stderr_ring.snapshot(),
                             });
                         }
+                        // Hold owner_lock across child termination before dropping!
+                        to_kill.push((
+                            sid.clone(),
+                            session.meta.pid,
+                            session.meta.pgid,
+                            session.owner_lock.take(),
+                            "drain_idle_recycle",
+                        ));
                         continue;
                     }
 
@@ -1071,24 +1556,38 @@ impl AgentDaemonState {
                     if session.subscriber.is_none() {
                         if let Some(detached_at) = session.meta.detached_at_ms {
                             if now.saturating_sub(detached_at) >= ORPHAN_DETACHED_MAX_LIFETIME_MS {
-                                to_kill.push((sid.clone(), session.meta.pid, session.meta.pgid));
                                 session.meta.exited = Some(
                                     "detached session exceeded 24h max lifetime".to_string(),
                                 );
                                 session.meta.exited_at_ms = Some(now);
+                                session.meta.ownership_released = true;
                                 session.stdin = None;
                                 session.persist_meta(&self.paths.spool_dir);
+                                to_kill.push((
+                                    sid.clone(),
+                                    session.meta.pid,
+                                    session.meta.pgid,
+                                    session.owner_lock.take(),
+                                    "orphan_24h_expired",
+                                ));
                             }
                         }
                     }
                 } else if session.subscriber.is_none() {
-                    // Exited & detached: retain for up to 10 minutes.
+                    // Exited & detached: retain for up to 10 minutes normally, or
+                    // retire promptly once acknowledged while draining.
                     let exited_at = session
                         .meta
                         .exited_at_ms
                         .or(session.meta.detached_at_ms)
                         .unwrap_or(now);
-                    if now.saturating_sub(exited_at) >= EXITED_RETENTION_MS {
+                    let acked_all = session.spool.last_seq() <= session.meta.acked_spool_seq;
+                    let retention_ms = if is_draining && acked_all {
+                        DRAIN_EXITED_ACKED_RETENTION_MS
+                    } else {
+                        EXITED_RETENTION_MS
+                    };
+                    if now.saturating_sub(exited_at) >= retention_ms {
                         remove_ids.push((
                             sid.clone(),
                             session.meta_path.clone(),
@@ -1099,16 +1598,38 @@ impl AgentDaemonState {
             }
 
             for (sid, meta_path, spool_path) in remove_ids {
-                inner.sessions.remove(&sid);
+                if let Some(mut removed) = inner.sessions.remove(&sid) {
+                    removed.owner_lock = None;
+                }
                 let _ = std::fs::remove_file(meta_path);
                 let _ = std::fs::remove_file(spool_path);
             }
+
+            if is_draining && inner.sessions.is_empty() {
+                drained_empty = true;
+            }
         }
 
-        // Terminate any 24h-expired orphans outside the state lock.
-        for (sid, pid, pgid) in to_kill {
-            tracing::warn!(session_id = %sid, "terminating 24h-expired detached agent session");
-            std::thread::spawn(move || graceful_kill_pgid(pid, pgid, 2_000));
+        // Terminate any recycled/expired sessions outside the state lock,
+        // releasing each session's `owner_lock` only after teardown completes.
+        for (sid, pid, pgid, owner_lock, why) in to_kill {
+            tracing::info!(
+                session_id = %sid,
+                reason = why,
+                "terminating agent session in reaper"
+            );
+            std::thread::spawn(move || {
+                graceful_kill_pgid(pid, pgid, 2_000);
+                drop(owner_lock);
+            });
+        }
+
+        if drained_empty {
+            tracing::info!(
+                generation_id = ?self.generation_id,
+                "draining agent-daemon has zero sessions left; retiring cleanly"
+            );
+            self.shutdown_notify.notify_waiters();
         }
     }
 
@@ -1151,21 +1672,42 @@ impl AgentDaemonState {
             }
         }
 
+        // Draining generations never admit new spawns; callers must route new
+        // spawns to the promoted current generation.
+        if inner.draining {
+            return Err("agent-daemon generation is draining; spawn on current generation".to_string());
+        }
+
         // Clear any stale spool/meta from a previously exited session with the same ID.
         let mut prior_owner_alive = false;
-        if let Some(old) = inner.sessions.remove(&session_id) {
+        if let Some(mut old) = inner.sessions.remove(&session_id) {
             if old.orphan_from_prior_daemon && old.meta.exited.is_none() {
                 graceful_kill_pgid(old.meta.pid, old.meta.pgid, 1_000);
                 prior_owner_alive = old.meta.pid.is_some_and(is_pid_alive);
             }
+            old.owner_lock = None;
             let _ = std::fs::remove_file(&old.spool.path);
             let _ = std::fs::remove_file(&old.meta_path);
         }
 
         // Second boundary validation immediately before lock/meta/spool creation (Ch 24).
         validate_path_within_boundary(&self.paths.spool_dir, &sp.lock_path)?;
+        validate_path_within_boundary(&self.paths.spool_dir, &sp.owner_lock_path)?;
         validate_path_within_boundary(&self.paths.spool_dir, &sp.meta_path)?;
         validate_path_within_boundary(&self.paths.spool_dir, &sp.spool_path)?;
+
+        // Ownership fence (Second Brain blind spot #2): acquire the CLOEXEC
+        // per-session owner flock BEFORE reading/truncating meta or spool so
+        // another generation finishing post-exit stdout EOF flush can NEVER
+        // race with a new spawn of the same session_id.
+        let owner_lock = acquire_flock_exclusive_nonblocking(&sp.owner_lock_path)?.ok_or_else(
+            || {
+                format!(
+                    "session '{}' is still owned by another daemon generation finishing teardown",
+                    session_id
+                )
+            },
+        )?;
 
         // Step 1 (Ch 22): Acquire exclusive flock BEFORE writing running meta or spawning.
         // If the lock is still held, check whether an active agent process actually owns it:
@@ -1222,6 +1764,9 @@ impl AgentDaemonState {
             exited_at_ms: None,
             pending_requests: Vec::new(),
             answered_request_ids: Vec::new(),
+            owner_generation_id: self.generation_id.clone(),
+            owner_socket_path: Some(self.paths.socket_path.to_string_lossy().to_string()),
+            ownership_released: false,
         };
 
         // Write pre-spawn running meta atomically while holding the lock.
@@ -1306,8 +1851,12 @@ impl AgentDaemonState {
             session_start_rpc_key: None,
             subscriber: None,
             lock_path: sp.lock_path,
+            owner_lock_path: sp.owner_lock_path,
+            owner_lock: Some(owner_lock),
             meta_path: sp.meta_path,
             orphan_from_prior_daemon: false,
+            turn_complete: false,
+            last_activity_ms: now,
         };
         inner.sessions.insert(session_id.clone(), managed);
         drop(inner);
@@ -1404,11 +1953,15 @@ impl AgentDaemonState {
                     session.meta.exited = Some(exit_reason.clone());
                 }
                 session.meta.exited_at_ms = Some(now);
+                session.meta.ownership_released = true;
                 if session.subscriber.is_none() && session.meta.detached_at_ms.is_none() {
                     session.meta.detached_at_ms = Some(now);
                 }
                 session.stdin = None;
                 session.persist_meta(&state_for_io.paths.spool_dir);
+                // Release exclusive ownership fence strictly AFTER stdout EOF,
+                // child wait, stderr drain, and durable final meta commit!
+                session.owner_lock = None;
                 let reason = session
                     .meta
                     .exited
@@ -1429,6 +1982,7 @@ impl AgentDaemonState {
                     })
                     .await;
             }
+            state_for_io.maybe_notify_drained();
         });
 
         Ok((meta, false))
@@ -1576,7 +2130,7 @@ impl AgentDaemonState {
     }
 
     async fn kill_session(&self, session_id: &str) -> Result<(), String> {
-        let (pid, pgid, meta_path, spool_path, old_sub) = {
+        let (pid, pgid, meta_path, spool_path, old_sub, owner_lock) = {
             let mut inner = self
                 .inner
                 .lock()
@@ -1591,6 +2145,7 @@ impl AgentDaemonState {
                 session.meta_path,
                 session.spool.path,
                 session.subscriber.take(),
+                session.owner_lock.take(),
             )
         };
 
@@ -1608,11 +2163,20 @@ impl AgentDaemonState {
 
         let _ = std::fs::remove_file(meta_path);
         let _ = std::fs::remove_file(spool_path);
+        drop(owner_lock);
+        self.maybe_notify_drained();
         Ok(())
     }
 
     async fn stop_all(&self) -> usize {
-        let drained: Vec<(Option<u32>, Option<u32>, PathBuf, PathBuf, Option<ActiveSubscriber>)> = {
+        let drained: Vec<(
+            Option<u32>,
+            Option<u32>,
+            PathBuf,
+            PathBuf,
+            Option<ActiveSubscriber>,
+            Option<std::fs::File>,
+        )> = {
             let Ok(mut inner) = self.inner.lock() else {
                 return 0;
             };
@@ -1627,13 +2191,14 @@ impl AgentDaemonState {
                         s.meta_path,
                         s.spool.path,
                         s.subscriber.take(),
+                        s.owner_lock.take(),
                     )
                 })
                 .collect()
         };
 
         let count = drained.len();
-        for (pid, pgid, meta_path, spool_path, old_sub) in drained {
+        for (pid, pgid, meta_path, spool_path, old_sub, owner_lock) in drained {
             if let Some(sub) = old_sub {
                 let _ = sub.tx.try_send(AttachStreamEvent::Exited {
                     reason: "stopped by agent-daemon --stop-all".to_string(),
@@ -1646,7 +2211,9 @@ impl AgentDaemonState {
             .await;
             let _ = std::fs::remove_file(meta_path);
             let _ = std::fs::remove_file(spool_path);
+            drop(owner_lock);
         }
+        self.maybe_notify_drained();
         count
     }
 }
@@ -1660,10 +2227,16 @@ async fn handle_client_connection(state: Arc<AgentDaemonState>, mut stream: Unix
 
     match req {
         AgentDaemonRequest::Ping => {
+            let info = state.pong_info();
             let _ = write_json_frame_async(
                 &mut stream,
                 &AgentDaemonResponse::Pong {
-                    pid: std::process::id(),
+                    pid: info.pid,
+                    generation_id: info.generation_id,
+                    binary_fingerprint: info.binary_fingerprint,
+                    draining: info.draining,
+                    active_sessions: info.active_sessions,
+                    started_at_ms: info.started_at_ms,
                 },
             )
             .await;
@@ -1767,6 +2340,22 @@ async fn handle_client_connection(state: Arc<AgentDaemonState>, mut stream: Unix
                 Err(message) => AgentDaemonResponse::Err { message },
             };
             let _ = write_json_frame_async(&mut stream, &resp).await;
+        }
+        AgentDaemonRequest::BeginDrain => {
+            let active_sessions = state.begin_drain();
+            let _ = write_json_frame_async(
+                &mut stream,
+                &AgentDaemonResponse::Draining { active_sessions },
+            )
+            .await;
+        }
+        AgentDaemonRequest::GenerationStatus => {
+            let generation = state.generation_status();
+            let _ = write_json_frame_async(
+                &mut stream,
+                &AgentDaemonResponse::Status { generation },
+            )
+            .await;
         }
         AgentDaemonRequest::StopAll => {
             let count = state.stop_all().await;
@@ -1912,8 +2501,14 @@ fn detach_if_current(state: &Arc<AgentDaemonState>, session_id: &str, sub_id: u6
 }
 
 /// Run the persistent `agent-daemon` using default/env-overridden paths.
+#[allow(dead_code)]
 pub async fn run_agent_daemon() -> Result<(), String> {
-    run_agent_daemon_with_paths(AgentDaemonPaths::from_env()).await
+    let generation_id = std::env::var("OFFDESK_AGENT_DAEMON_GENERATION_ID")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    let paths = AgentDaemonPaths::from_env();
+    run_agent_daemon_with_generation(paths, generation_id).await
 }
 
 /// Run the persistent `agent-daemon` on explicit paths (used by hermetic tests).
@@ -1923,12 +2518,87 @@ pub async fn run_agent_daemon_with_paths(paths: AgentDaemonPaths) -> Result<(), 
         .await
 }
 
+/// Run a named generation of `agent-daemon` on explicit paths.
+#[cfg(unix)]
+pub async fn run_agent_daemon_with_generation(
+    paths: AgentDaemonPaths,
+    generation_id: Option<String>,
+) -> Result<(), String> {
+    let legacy_lock_path = generation_id.as_ref().map(|_| {
+        // When `paths.socket_path` is `<base>/agent-daemons/gen-<id>.sock`, the
+        // legacy lock sits one directory higher at `<base>/agent-daemon.lock`.
+        paths
+            .socket_path
+            .parent()
+            .and_then(|p| p.parent())
+            .unwrap_or_else(|| Path::new("."))
+            .join("agent-daemon.lock")
+    });
+    let generations_dir = if generation_id.is_some() {
+        paths
+            .socket_path
+            .parent()
+            .unwrap_or_else(|| Path::new("."))
+            .to_path_buf()
+    } else {
+        paths.generations_dir()
+    };
+    run_agent_daemon_full(
+        paths,
+        generation_id,
+        compute_current_binary_fingerprint(),
+        legacy_lock_path,
+        generations_dir,
+        SPOOL_RAM_CAP_BYTES,
+        SPOOL_DISK_CAP_BYTES,
+        REAPER_INTERVAL,
+        DRAIN_IDLE_RECYCLE_QUIET_MS,
+    )
+    .await
+}
+
+#[cfg(not(unix))]
+pub async fn run_agent_daemon_with_generation(
+    _paths: AgentDaemonPaths,
+    _generation_id: Option<String>,
+) -> Result<(), String> {
+    Err("agent-daemon is currently supported on Unix only".to_string())
+}
+
 #[cfg(unix)]
 pub(crate) async fn run_agent_daemon_with_options(
     paths: AgentDaemonPaths,
     ram_cap: usize,
     disk_cap: usize,
     reaper_interval: Duration,
+) -> Result<(), String> {
+    let generations_dir = paths.generations_dir();
+    run_agent_daemon_full(
+        paths,
+        None,
+        compute_current_binary_fingerprint(),
+        None,
+        generations_dir,
+        ram_cap,
+        disk_cap,
+        reaper_interval,
+        DRAIN_IDLE_RECYCLE_QUIET_MS,
+    )
+    .await
+}
+
+#[cfg(unix)]
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn run_agent_daemon_full(
+    paths: AgentDaemonPaths,
+    generation_id: Option<String>,
+    binary_fingerprint: String,
+    legacy_lock_path: Option<PathBuf>,
+    generations_dir: PathBuf,
+    ram_cap: usize,
+    disk_cap: usize,
+    reaper_interval: Duration,
+    drain_idle_recycle_quiet_ms: i64,
 ) -> Result<(), String> {
     if let Some(parent) = paths.socket_path.parent() {
         ensure_private_dir(parent)?;
@@ -1940,7 +2610,7 @@ pub(crate) async fn run_agent_daemon_with_options(
 
     // Acquire exclusive daemon lock BEFORE touching the socket so competing
     // daemons can never clobber a live daemon's socket!
-    let Some(_daemon_lock) = acquire_flock_exclusive_nonblocking(&paths.lock_path)? else {
+    let Some(daemon_lock) = acquire_flock_exclusive_nonblocking(&paths.lock_path)? else {
         if ping_at(&paths.socket_path).await.is_ok() {
             tracing::info!(
                 "agent-daemon already running at {:?}; exiting duplicate instance",
@@ -1962,13 +2632,27 @@ pub(crate) async fn run_agent_daemon_with_options(
         .map_err(|e| format!("bind {:?} failed: {}", paths.socket_path, e))?;
     restrict_file_mode_0600(&paths.socket_path);
 
-    let state = Arc::new(AgentDaemonState::with_caps(paths.clone(), ram_cap, disk_cap));
-    // Crash-only boot recovery: reconcile any surviving or exited spool files.
+    let state = Arc::new(AgentDaemonState::with_config(
+        paths.clone(),
+        generation_id.clone(),
+        binary_fingerprint,
+        legacy_lock_path,
+        generations_dir,
+        ram_cap,
+        disk_cap,
+        drain_idle_recycle_quiet_ms,
+    ));
+    // Crash-only boot recovery: reconcile any surviving or exited spool files
+    // that are NOT actively owned by another live generation.
     state.recover_spools_on_boot();
 
-    tracing::info!("offdesk agent-daemon listening on {:?}", paths.socket_path);
+    tracing::info!(
+        generation_id = ?generation_id,
+        socket = ?paths.socket_path,
+        "offdesk agent-daemon listening"
+    );
 
-    // Periodic reaper task (Ch 22 flock probe + 10m exited retention + 24h orphan cap).
+    // Periodic reaper task (Ch 22 flock probe + 10m exited retention + 24h orphan cap + drain auto-retire).
     struct AbortOnDrop(tokio::task::JoinHandle<()>);
     impl Drop for AbortOnDrop {
         fn drop(&mut self) {
@@ -1986,19 +2670,45 @@ pub(crate) async fn run_agent_daemon_with_options(
     }));
 
     loop {
-        match listener.accept().await {
-            Ok((stream, _)) => {
-                let st = Arc::clone(&state);
-                tokio::spawn(async move {
-                    handle_client_connection(st, stream).await;
-                });
+        tokio::select! {
+            _ = state.shutdown_notify.notified() => {
+                // Double-check drain condition before exiting.
+                let still_empty = state
+                    .inner
+                    .lock()
+                    .map(|inner| inner.draining && inner.sessions.is_empty())
+                    .unwrap_or(false);
+                if still_empty {
+                    tracing::info!(
+                        generation_id = ?generation_id,
+                        socket = ?paths.socket_path,
+                        "agent-daemon generation retired cleanly"
+                    );
+                    break;
+                }
             }
-            Err(err) => {
-                tracing::warn!("agent-daemon accept error: {err}");
-                tokio::time::sleep(Duration::from_millis(50)).await;
+            accepted = listener.accept() => {
+                match accepted {
+                    Ok((stream, _)) => {
+                        let st = Arc::clone(&state);
+                        tokio::spawn(async move {
+                            handle_client_connection(st, stream).await;
+                        });
+                    }
+                    Err(err) => {
+                        tracing::warn!("agent-daemon accept error: {err}");
+                        tokio::time::sleep(Duration::from_millis(50)).await;
+                    }
+                }
             }
         }
     }
+
+    drop(listener);
+    let _ = std::fs::remove_file(&paths.socket_path);
+    drop(daemon_lock);
+    let _ = std::fs::remove_file(&paths.lock_path);
+    Ok(())
 }
 
 #[cfg(not(unix))]
@@ -2024,10 +2734,38 @@ pub(crate) async fn rpc_at(
 }
 
 #[cfg(unix)]
-pub async fn ping_at(socket_path: &Path) -> Result<u32, String> {
+pub async fn ping_info_at(socket_path: &Path) -> Result<PongInfo, String> {
     match rpc_at(socket_path, &AgentDaemonRequest::Ping).await? {
-        AgentDaemonResponse::Pong { pid } => Ok(pid),
+        AgentDaemonResponse::Pong {
+            pid,
+            generation_id,
+            binary_fingerprint,
+            draining,
+            active_sessions,
+            started_at_ms,
+        } => Ok(PongInfo {
+            pid,
+            generation_id,
+            binary_fingerprint,
+            draining,
+            active_sessions,
+            started_at_ms,
+        }),
         other => Err(format!("unexpected ping response: {:?}", other)),
+    }
+}
+
+#[cfg(unix)]
+pub async fn ping_at(socket_path: &Path) -> Result<u32, String> {
+    ping_info_at(socket_path).await.map(|info| info.pid)
+}
+
+#[cfg(unix)]
+pub async fn begin_drain_at(socket_path: &Path) -> Result<usize, String> {
+    match rpc_at(socket_path, &AgentDaemonRequest::BeginDrain).await? {
+        AgentDaemonResponse::Draining { active_sessions } => Ok(active_sessions),
+        AgentDaemonResponse::Err { message } => Err(message),
+        other => Err(format!("unexpected begin_drain response: {:?}", other)),
     }
 }
 
@@ -2036,11 +2774,143 @@ pub async fn ping_at(_socket_path: &Path) -> Result<u32, String> {
     Err("agent-daemon is currently supported on Unix only".to_string())
 }
 
+/// Discover all live daemon sockets (current generation, draining generations,
+/// and any surviving legacy single-socket daemon). Dead orphan `gen-*.sock`
+/// files whose flock is unheld are swept automatically.
+#[cfg(unix)]
+pub async fn discover_live_generations_at(
+    paths: &AgentDaemonPaths,
+) -> Vec<(PathBuf, PongInfo, bool)> {
+    let mut candidates: Vec<(PathBuf, bool)> = Vec::new();
+    let mut seen: HashSet<PathBuf> = HashSet::new();
+
+    if let Some(ptr) = read_current_generation_pointer(paths) {
+        if seen.insert(ptr.socket_path.clone()) {
+            candidates.push((ptr.socket_path, false));
+        }
+    }
+
+    if let Ok(entries) = std::fs::read_dir(paths.generations_dir()) {
+        for entry in entries.flatten() {
+            let p = entry.path();
+            let Some(name) = p.file_name().and_then(|n| n.to_str()) else {
+                continue;
+            };
+            if name.starts_with("g-") && name.ends_with(".sock") && seen.insert(p.clone()) {
+                candidates.push((p, false));
+            }
+        }
+    }
+
+    if seen.insert(paths.socket_path.clone()) {
+        candidates.push((paths.socket_path.clone(), true));
+    }
+
+    let mut live = Vec::new();
+    for (sock, is_legacy_path) in candidates {
+        if !sock.exists() {
+            continue;
+        }
+        match ping_info_at(&sock).await {
+            Ok(info) => {
+                let is_legacy = is_legacy_path && info.generation_id.is_none();
+                live.push((sock, info, is_legacy));
+            }
+            Err(_) if !is_legacy_path => {
+                // Reap stale dead generation socket if its lock is not held.
+                let lock_path = sock.with_extension("lock");
+                if !probe_flock_held(&lock_path).unwrap_or(true) {
+                    let _ = std::fs::remove_file(&sock);
+                    let _ = std::fs::remove_file(&lock_path);
+                }
+            }
+            Err(_) => {}
+        }
+    }
+    live
+}
+
+/// Collect observability status snapshots across every live generation
+/// (current, draining, and legacy) for `offdesk-node agent-daemon --status`.
+pub async fn list_generations_status_at(paths: &AgentDaemonPaths) -> Vec<DaemonGenerationStatus> {
+    #[cfg(not(unix))]
+    {
+        let _ = paths;
+        return Vec::new();
+    }
+
+    #[cfg(unix)]
+    {
+        let current_sock = read_current_generation_pointer(paths).map(|p| p.socket_path);
+        let live = discover_live_generations_at(paths).await;
+        let mut out = Vec::new();
+        for (sock, info, is_legacy) in live {
+            let is_current = current_sock
+                .as_ref()
+                .map(|c| c == &sock)
+                .unwrap_or(is_legacy && !info.draining);
+            if !is_legacy {
+                if let Ok(AgentDaemonResponse::Status { mut generation }) =
+                    rpc_at(&sock, &AgentDaemonRequest::GenerationStatus).await
+                {
+                    generation.is_current = is_current;
+                    generation.is_legacy = false;
+                    out.push(generation);
+                    continue;
+                }
+            }
+            // Fallback for legacy daemons that do not implement `GenerationStatus`.
+            let sessions = match rpc_at(&sock, &AgentDaemonRequest::ListSessions).await {
+                Ok(AgentDaemonResponse::Sessions { sessions }) => sessions
+                    .into_iter()
+                    .map(|s| SessionBlockerInfo {
+                        session_id: s.meta.session_id,
+                        agent_kind: s.meta.agent_kind,
+                        alive: s.alive,
+                        attached: s.attached,
+                        pending_request_count: s.pending_request_count,
+                        unacked_spool_lines: s
+                            .meta
+                            .last_spool_seq
+                            .saturating_sub(s.meta.acked_spool_seq),
+                        resumable: s
+                            .meta
+                            .acp_session_id
+                            .as_deref()
+                            .is_some_and(|id| !id.is_empty()),
+                        blocker_reason: if s.alive {
+                            Some("legacy_generation_session".to_string())
+                        } else {
+                            None
+                        },
+                    })
+                    .collect(),
+                _ => Vec::new(),
+            };
+            out.push(DaemonGenerationStatus {
+                generation_id: info
+                    .generation_id
+                    .unwrap_or_else(|| "legacy".to_string()),
+                socket_path: sock.to_string_lossy().to_string(),
+                pid: info.pid,
+                binary_fingerprint: info.binary_fingerprint,
+                draining: info.draining || !is_current,
+                is_current,
+                is_legacy,
+                started_at_ms: info.started_at_ms,
+                sessions,
+            });
+        }
+        out
+    }
+}
+
 /// Emergency kill switch (`offdesk-node agent-daemon --stop-all`, Ch 30).
 ///
-/// Stops all sessions managed by the running `agent-daemon`. If the daemon
-/// itself is offline, falls back to scanning `<spool_dir>/*.meta.json` and
-/// killing any surviving flock-locked orphan process groups directly.
+/// Stops all sessions managed across every running `agent-daemon` generation
+/// (current, draining, and legacy). Also sweeps `<spool_dir>/*.meta.json` for
+/// any surviving flock-locked orphan process groups directly.
+#[allow(dead_code)]
 pub async fn stop_all_via_daemon() -> Result<usize, String> {
     stop_all_via_daemon_at(&AgentDaemonPaths::from_env()).await
 }
@@ -2048,12 +2918,18 @@ pub async fn stop_all_via_daemon() -> Result<usize, String> {
 pub async fn stop_all_via_daemon_at(paths: &AgentDaemonPaths) -> Result<usize, String> {
     #[cfg(unix)]
     {
-        if let Ok(resp) = rpc_at(&paths.socket_path, &AgentDaemonRequest::StopAll).await {
-            return match resp {
-                AgentDaemonResponse::StoppedAll { count } => Ok(count),
-                AgentDaemonResponse::Err { message } => Err(message),
-                other => Err(format!("unexpected stop-all response: {:?}", other)),
-            };
+        let mut stopped = 0usize;
+        let live = discover_live_generations_at(paths).await;
+        let had_live_daemon = !live.is_empty();
+        for (sock, _, _) in live {
+            if let Ok(AgentDaemonResponse::StoppedAll { count }) =
+                rpc_at(&sock, &AgentDaemonRequest::StopAll).await
+            {
+                stopped += count;
+            }
+        }
+        if had_live_daemon {
+            return Ok(stopped);
         }
 
         // Daemon unreachable: sweep spool dir directly for flock-locked orphans!
@@ -2932,5 +3808,488 @@ sys.exit(0)
         handle2.kill().await.unwrap();
         send_sig_pid(gc_pid, true);
         daemon.abort();
+    }
+
+    #[cfg(unix)]
+    async fn start_inproc_generation(
+        base_paths: &AgentDaemonPaths,
+        gen_id: Option<&str>,
+        fingerprint: &str,
+        reaper_interval: Duration,
+        drain_idle_recycle_quiet_ms: i64,
+    ) -> (AgentDaemonPaths, tokio::task::JoinHandle<Result<(), String>>) {
+        let gen_paths = match gen_id {
+            Some(id) => base_paths.for_generation(id),
+            None => base_paths.clone(),
+        };
+        let legacy_lock = gen_id.map(|_| base_paths.lock_path.clone());
+        let generations_dir = base_paths.generations_dir();
+        let spawn_paths = gen_paths.clone();
+        let gen_owned = gen_id.map(str::to_string);
+        let fp_owned = fingerprint.to_string();
+        let handle = tokio::spawn(async move {
+            run_agent_daemon_full(
+                spawn_paths,
+                gen_owned,
+                fp_owned,
+                legacy_lock,
+                generations_dir,
+                SPOOL_RAM_CAP_BYTES,
+                SPOOL_DISK_CAP_BYTES,
+                reaper_interval,
+                drain_idle_recycle_quiet_ms,
+            )
+            .await
+        });
+        for _ in 0..80 {
+            if ping_info_at(&gen_paths.socket_path).await.is_ok() {
+                return (gen_paths, handle);
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        panic!(
+            "in-process generation {:?} did not become ready at {:?}",
+            gen_id, gen_paths.socket_path
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn three_generations_succession_routes_existing_to_owners_and_retires_drained() {
+        let env = TempDaemonEnv::new("three-gens");
+        let script = write_fake_agent_script(&env.dir);
+        let client = AgentDaemonClient::with_paths(env.paths.clone());
+
+        let make_spec = |sid: &str| AgentSpawnSpec {
+            session_id: sid.to_string(),
+            agent_kind: "acp:antigravity".to_string(),
+            cwd: env.dir.to_string_lossy().into_owned(),
+            argv: vec!["python3".to_string(), script.to_string_lossy().into_owned()],
+            env: vec![],
+            auto_run: true,
+            acp_session_id: Some(format!("acp-{sid}")),
+            current_model_id: None,
+            linked_terminal_id: None,
+            last_hub_seq: 0,
+        };
+
+        // 1. Start Gen 1 and promote it as current.
+        let fp_now = compute_current_binary_fingerprint();
+        let (g1_paths, g1_task) = start_inproc_generation(
+            &env.paths,
+            Some("gen-1"),
+            &fp_now,
+            Duration::from_millis(50),
+            DRAIN_IDLE_RECYCLE_QUIET_MS,
+        )
+        .await;
+        write_current_generation_pointer(
+            &env.paths,
+            &CurrentGenerationPointer {
+                generation_id: "gen-1".to_string(),
+                socket_path: g1_paths.socket_path.clone(),
+                lock_path: g1_paths.lock_path.clone(),
+                binary_fingerprint: fp_now.clone(),
+                pid: std::process::id(),
+                started_at_ms: now_ms(),
+            },
+        )
+        .unwrap();
+
+        let (mut h1, snap1, reattached1) = client.spawn_or_attach(make_spec("sess-g1"), 0).await.unwrap();
+        assert!(!reattached1);
+        assert_eq!(snap1.meta.owner_generation_id.as_deref(), Some("gen-1"));
+        assert_eq!(h1.owner_socket_path(), g1_paths.socket_path.as_path());
+
+        // 2. Start Gen 2, promote it as current, and put Gen 1 into draining mode.
+        let (g2_paths, g2_task) = start_inproc_generation(
+            &env.paths,
+            Some("gen-2"),
+            &fp_now,
+            Duration::from_millis(50),
+            DRAIN_IDLE_RECYCLE_QUIET_MS,
+        )
+        .await;
+        write_current_generation_pointer(
+            &env.paths,
+            &CurrentGenerationPointer {
+                generation_id: "gen-2".to_string(),
+                socket_path: g2_paths.socket_path.clone(),
+                lock_path: g2_paths.lock_path.clone(),
+                binary_fingerprint: fp_now.clone(),
+                pid: std::process::id(),
+                started_at_ms: now_ms(),
+            },
+        )
+        .unwrap();
+        let g1_remaining = begin_drain_at(&g1_paths.socket_path).await.unwrap();
+        assert_eq!(g1_remaining, 1);
+
+        // Gen 1 MUST refuse brand-new spawns while draining.
+        let denied = rpc_at(
+            &g1_paths.socket_path,
+            &AgentDaemonRequest::SpawnSession {
+                session_id: "sess-denied".to_string(),
+                agent_kind: "acp:antigravity".to_string(),
+                cwd: env.dir.to_string_lossy().into_owned(),
+                argv: vec!["python3".to_string(), script.to_string_lossy().into_owned()],
+                env: vec![],
+                auto_run: true,
+                acp_session_id: None,
+                current_model_id: None,
+                linked_terminal_id: None,
+                last_hub_seq: 0,
+                reuse_existing: false,
+            },
+        )
+        .await
+        .unwrap();
+        assert!(matches!(denied, AgentDaemonResponse::Err { ref message } if message.contains("draining")));
+
+        // Existing session on Gen 1 stays completely uninterrupted!
+        h1.write_line(br#"{"jsonrpc":"2.0","id":1,"method":"initialize"}"#)
+            .await
+            .unwrap();
+        let init_line = h1.next_line().await.unwrap().unwrap();
+        assert!(init_line.contains("\"fake\""));
+
+        // New session lands on promoted Gen 2!
+        let (mut h2, snap2, _) = client.spawn_or_attach(make_spec("sess-g2"), 0).await.unwrap();
+        assert_eq!(snap2.meta.owner_generation_id.as_deref(), Some("gen-2"));
+        assert_eq!(h2.owner_socket_path(), g2_paths.socket_path.as_path());
+
+        // Re-spawning `sess-g1` via client MUST reattach to Gen 1, NOT duplicate onto Gen 2!
+        h1.detach().await.unwrap();
+        let (mut h1_reattached, snap1_re, was_reattached) =
+            client.spawn_or_attach(make_spec("sess-g1"), 0).await.unwrap();
+        assert!(was_reattached);
+        assert_eq!(snap1_re.meta.owner_generation_id.as_deref(), Some("gen-1"));
+        assert_eq!(h1_reattached.owner_socket_path(), g1_paths.socket_path.as_path());
+
+        // 3. Start Gen 3, promote it, and drain Gen 2.
+        let (g3_paths, g3_task) = start_inproc_generation(
+            &env.paths,
+            Some("gen-3"),
+            &fp_now,
+            Duration::from_millis(50),
+            DRAIN_IDLE_RECYCLE_QUIET_MS,
+        )
+        .await;
+        write_current_generation_pointer(
+            &env.paths,
+            &CurrentGenerationPointer {
+                generation_id: "gen-3".to_string(),
+                socket_path: g3_paths.socket_path.clone(),
+                lock_path: g3_paths.lock_path.clone(),
+                binary_fingerprint: fp_now,
+                pid: std::process::id(),
+                started_at_ms: now_ms(),
+            },
+        )
+        .unwrap();
+        begin_drain_at(&g2_paths.socket_path).await.unwrap();
+
+        let (mut h3, snap3, _) = client.spawn_or_attach(make_spec("sess-g3"), 0).await.unwrap();
+        assert_eq!(snap3.meta.owner_generation_id.as_deref(), Some("gen-3"));
+
+        // Client lists sessions across ALL 3 live generations, and status reports all 3!
+        let all_sessions = client.list_sessions().await.unwrap();
+        let sids: HashSet<String> = all_sessions.into_iter().map(|s| s.meta.session_id).collect();
+        assert!(sids.contains("sess-g1"));
+        assert!(sids.contains("sess-g2"));
+        assert!(sids.contains("sess-g3"));
+
+        let statuses = list_generations_status_at(&env.paths).await;
+        assert_eq!(statuses.len(), 3);
+        assert_eq!(statuses.iter().filter(|g| g.is_current).count(), 1);
+        assert_eq!(statuses.iter().filter(|g| g.draining).count(), 2);
+
+        // 4. Killing Gen 1's only session causes Gen 1 to retire automatically and remove its socket!
+        h1_reattached.kill().await.unwrap();
+        let g1_res = tokio::time::timeout(Duration::from_secs(3), g1_task)
+            .await
+            .expect("draining gen-1 must auto-retire once empty");
+        assert!(g1_res.unwrap().is_ok());
+        assert!(!g1_paths.socket_path.exists());
+
+        // Gen 2 and Gen 3 remain completely unaffected.
+        h2.kill().await.unwrap();
+        let g2_res = tokio::time::timeout(Duration::from_secs(3), g2_task)
+            .await
+            .expect("draining gen-2 must auto-retire once empty");
+        assert!(g2_res.unwrap().is_ok());
+
+        h3.kill().await.unwrap();
+        g3_task.abort();
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn conservative_idle_recycling_respects_turn_boundaries_and_approvals() {
+        let env = TempDaemonEnv::new("idle-recycle");
+        let script = env.dir.join("turn_agent.py");
+        let code = r#"
+import json, sys
+for raw in sys.stdin:
+    line = raw.strip()
+    if not line:
+        continue
+    msg = json.loads(line)
+    m = msg.get("method")
+    if m == "finish_turn":
+        sys.stdout.write(json.dumps({"jsonrpc": "2.0", "id": msg.get("id", 1), "result": {"stopReason": "end_turn"}}) + "\n")
+        sys.stdout.flush()
+    elif m == "ask_approval":
+        sys.stdout.write(json.dumps({"jsonrpc": "2.0", "id": 99, "method": "session/request_permission", "params": {}}) + "\n")
+        sys.stdout.flush()
+    elif m == "stay_busy":
+        sys.stdout.write(json.dumps({"jsonrpc": "2.0", "method": "session/update", "params": {"text": "working"}}) + "\n")
+        sys.stdout.flush()
+"#;
+        std::fs::write(&script, code).unwrap();
+
+        let fp_now = compute_current_binary_fingerprint();
+        let (g1_paths, g1_task) = start_inproc_generation(
+            &env.paths,
+            Some("r1"),
+            &fp_now,
+            Duration::from_millis(40),
+            30, // 30ms quiet dwell for fast hermetic test
+        )
+        .await;
+        write_current_generation_pointer(
+            &env.paths,
+            &CurrentGenerationPointer {
+                generation_id: "r1".to_string(),
+                socket_path: g1_paths.socket_path.clone(),
+                lock_path: g1_paths.lock_path.clone(),
+                binary_fingerprint: fp_now,
+                pid: std::process::id(),
+                started_at_ms: now_ms(),
+            },
+        )
+        .unwrap();
+
+        let client = AgentDaemonClient::with_paths(env.paths.clone());
+        let make_spec = |sid: &str, resumable: bool| AgentSpawnSpec {
+            session_id: sid.to_string(),
+            agent_kind: "acp:antigravity".to_string(),
+            cwd: env.dir.to_string_lossy().into_owned(),
+            argv: vec!["python3".to_string(), script.to_string_lossy().into_owned()],
+            env: vec![],
+            auto_run: true,
+            acp_session_id: if resumable { Some(format!("acp-{sid}")) } else { None },
+            current_model_id: None,
+            linked_terminal_id: None,
+            last_hub_seq: 0,
+        };
+
+        // Session 1: active mid-turn (MUST NOT be recycled).
+        let (mut h_busy, _, _) = client.spawn_or_attach(make_spec("s-busy", true), 0).await.unwrap();
+        h_busy.write_line(br#"{"jsonrpc":"2.0","id":1,"method":"stay_busy"}"#).await.unwrap();
+        let _ = h_busy.next_line().await.unwrap().unwrap();
+        h_busy.checkpoint(1, Some("acp-s-busy"), None).await.unwrap();
+
+        // Session 2: pending approval (MUST NOT be recycled).
+        let (mut h_pend, _, _) = client.spawn_or_attach(make_spec("s-pend", true), 0).await.unwrap();
+        h_pend.write_line(br#"{"jsonrpc":"2.0","id":1,"method":"ask_approval"}"#).await.unwrap();
+        let _ = h_pend.next_line().await.unwrap().unwrap();
+        h_pend.checkpoint(1, Some("acp-s-pend"), None).await.unwrap();
+
+        // Session 3: turn finished, acked, verified resumable (SHOULD be recycled on drain).
+        let (mut h_idle, _, _) = client.spawn_or_attach(make_spec("s-idle", true), 0).await.unwrap();
+        h_idle.write_line(br#"{"jsonrpc":"2.0","id":1,"method":"finish_turn"}"#).await.unwrap();
+        let _ = h_idle.next_line().await.unwrap().unwrap();
+        h_idle.checkpoint(1, Some("acp-s-idle"), None).await.unwrap();
+
+        // Enter draining mode.
+        begin_drain_at(&g1_paths.socket_path).await.unwrap();
+
+        // Wait for reaper to recycle ONLY `s-idle`.
+        let mut recycled = false;
+        for _ in 0..40 {
+            let list = client.list_sessions().await.unwrap();
+            let idle_exited = list
+                .iter()
+                .find(|s| s.meta.session_id == "s-idle")
+                .is_none_or(|s| !s.alive);
+            if idle_exited {
+                recycled = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(30)).await;
+        }
+        assert!(recycled, "verified-resumable idle session must be recycled during drain");
+
+        // Busy and pending-approval sessions MUST still be alive!
+        let statuses = list_generations_status_at(&env.paths).await;
+        let gen = statuses.iter().find(|g| g.generation_id == "r1").unwrap();
+        let busy_info = gen.sessions.iter().find(|s| s.session_id == "s-busy").unwrap();
+        let pend_info = gen.sessions.iter().find(|s| s.session_id == "s-pend").unwrap();
+        assert!(busy_info.alive);
+        assert_eq!(busy_info.blocker_reason.as_deref(), Some("active_or_unconfirmed_turn"));
+        assert!(pend_info.alive);
+        assert!(pend_info.pending_request_count == 1);
+
+        h_busy.kill().await.unwrap();
+        h_pend.kill().await.unwrap();
+        g1_task.abort();
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn post_exit_owner_flock_fences_spawn_until_released() {
+        let env = TempDaemonEnv::new("owner-fence");
+        let script = write_fake_agent_script(&env.dir);
+        let daemon =
+            start_inproc_daemon(&env.paths, SPOOL_RAM_CAP_BYTES, SPOOL_DISK_CAP_BYTES).await;
+        let client = AgentDaemonClient::with_paths(env.paths.clone());
+
+        // Simulate an outgoing generation still flushing stdout EOF and holding
+        // `<session_id>.owner.lock` even though the child lock is free.
+        let owner_lock_path = env.paths.spool_dir.join("sess-fenced.owner.lock");
+        let held_owner = acquire_flock_exclusive_nonblocking(&owner_lock_path)
+            .unwrap()
+            .expect("must acquire owner lock");
+
+        let spec = AgentSpawnSpec {
+            session_id: "sess-fenced".to_string(),
+            agent_kind: "acp:antigravity".to_string(),
+            cwd: env.dir.to_string_lossy().into_owned(),
+            argv: vec!["python3".to_string(), script.to_string_lossy().into_owned()],
+            env: vec![],
+            auto_run: true,
+            acp_session_id: None,
+            current_model_id: None,
+            linked_terminal_id: None,
+            last_hub_seq: 0,
+        };
+
+        let err = client
+            .spawn_or_attach(spec.clone(), 0)
+            .await
+            .err()
+            .expect("spawn must be fenced while another generation holds owner.lock");
+        assert!(
+            err.contains("still owned by another daemon generation"),
+            "unexpected error: {err}"
+        );
+
+        // Once the outgoing generation finishes stdout EOF + meta commit and drops
+        // `owner.lock`, spawning on the new generation succeeds cleanly.
+        drop(held_owner);
+        let (mut handle, _, _) = client.spawn_or_attach(spec, 0).await.unwrap();
+        handle.kill().await.unwrap();
+        daemon.abort();
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn legacy_single_socket_coexists_with_promoted_generation() {
+        let env = TempDaemonEnv::new("legacy-coexist");
+        let script = write_fake_agent_script(&env.dir);
+
+        // 1. Start a legacy single-socket daemon (`generation_id = None`, old fingerprint).
+        let (_legacy_paths, legacy_task) = start_inproc_generation(
+            &env.paths,
+            None,
+            "legacy-v0",
+            Duration::from_millis(50),
+            DRAIN_IDLE_RECYCLE_QUIET_MS,
+        )
+        .await;
+
+        // Spawn a legacy session directly on the legacy socket.
+        let resp = rpc_at(
+            &env.paths.socket_path,
+            &AgentDaemonRequest::SpawnSession {
+                session_id: "sess-legacy".to_string(),
+                agent_kind: "acp:antigravity".to_string(),
+                cwd: env.dir.to_string_lossy().into_owned(),
+                argv: vec!["python3".to_string(), script.to_string_lossy().into_owned()],
+                env: vec![],
+                auto_run: true,
+                acp_session_id: Some("acp-legacy".to_string()),
+                current_model_id: None,
+                linked_terminal_id: None,
+                last_hub_seq: 0,
+                reuse_existing: true,
+            },
+        )
+        .await
+        .unwrap();
+        assert!(matches!(resp, AgentDaemonResponse::Spawned { .. }));
+
+        // 2. Boot a new generation sharing the SAME spool_dir; its boot recovery
+        //    must skip `sess-legacy` because the live legacy daemon owns it!
+        let fp_now = compute_current_binary_fingerprint();
+        let (new_paths, new_task) = start_inproc_generation(
+            &env.paths,
+            Some("n1"),
+            &fp_now,
+            Duration::from_millis(50),
+            DRAIN_IDLE_RECYCLE_QUIET_MS,
+        )
+        .await;
+        write_current_generation_pointer(
+            &env.paths,
+            &CurrentGenerationPointer {
+                generation_id: "n1".to_string(),
+                socket_path: new_paths.socket_path.clone(),
+                lock_path: new_paths.lock_path.clone(),
+                binary_fingerprint: fp_now,
+                pid: std::process::id(),
+                started_at_ms: now_ms(),
+            },
+        )
+        .unwrap();
+
+        // New generation must NOT have adopted the live legacy session.
+        let new_only = rpc_at(&new_paths.socket_path, &AgentDaemonRequest::ListSessions)
+            .await
+            .unwrap();
+        match new_only {
+            AgentDaemonResponse::Sessions { sessions } => assert!(
+                sessions.is_empty(),
+                "new generation must not adopt sessions owned by live legacy daemon"
+            ),
+            other => panic!("unexpected response: {other:?}"),
+        }
+
+        // Client routes `sess-legacy` to legacy socket and spawns `sess-new` on gen-new!
+        let client = AgentDaemonClient::with_paths(env.paths.clone());
+        let (mut h_legacy, _) = client.attach_existing("sess-legacy", 0).await.unwrap();
+        assert_eq!(h_legacy.owner_socket_path(), env.paths.socket_path.as_path());
+
+        let (mut h_new, snap_new, _) = client
+            .spawn_or_attach(
+                AgentSpawnSpec {
+                    session_id: "sess-new".to_string(),
+                    agent_kind: "acp:antigravity".to_string(),
+                    cwd: env.dir.to_string_lossy().into_owned(),
+                    argv: vec!["python3".to_string(), script.to_string_lossy().into_owned()],
+                    env: vec![],
+                    auto_run: true,
+                    acp_session_id: None,
+                    current_model_id: None,
+                    linked_terminal_id: None,
+                    last_hub_seq: 0,
+                },
+                0,
+            )
+            .await
+            .unwrap();
+        assert_eq!(snap_new.meta.owner_generation_id.as_deref(), Some("n1"));
+        assert_eq!(h_new.owner_socket_path(), new_paths.socket_path.as_path());
+
+        let all = client.list_sessions().await.unwrap();
+        let ids: HashSet<String> = all.into_iter().map(|s| s.meta.session_id).collect();
+        assert!(ids.contains("sess-legacy"));
+        assert!(ids.contains("sess-new"));
+
+        h_legacy.kill().await.unwrap();
+        h_new.kill().await.unwrap();
+        legacy_task.abort();
+        new_task.abort();
     }
 }
