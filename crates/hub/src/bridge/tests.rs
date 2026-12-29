@@ -471,6 +471,7 @@ async fn a_member_talks_to_a_shared_bot_only_within_the_share() {
         offdesk_protocol::AGENT_START_CAPABILITY.into(),
         offdesk_protocol::AGENT_START_DIRS_CAPABILITY.into(),
         offdesk_protocol::AGENT_SANDBOX_CAPABILITY.into(),
+        offdesk_protocol::LOCAL_SESSIONS_CAPABILITY.into(),
     ];
     let info = MachineInfo { id: "machine-a".into(), name: "studio".into(), os: "macos".into(), home_dir: "/Users/me".into(), production: false };
     let (_, mut commands) = state.manager.register_machine_with_capabilities(info, Some("user-a".into()), caps).await;
@@ -490,6 +491,25 @@ async fn a_member_talks_to_a_shared_bot_only_within_the_share() {
                         seen.2 = cwd.clone();
                         MachineToHub::TerminalCreated { request_id, terminal_id: "term-dad".into(), title: "t".into(), cwd, cols: 120, rows: 36 }
                     }
+                    // What the computer kept of a conversation that is asleep
+                    HubToMachine::LocalSessionTranscript { request_id, session_id, .. } => MachineToHub::AgentTranscriptResult {
+                        request_id,
+                        messages: vec![offdesk_protocol::AgentMessage {
+                            id: "1:0".into(),
+                            role: offdesk_protocol::AgentMessageRole::Agent,
+                            text: format!("Cut, from {session_id}"),
+                            at_ms: None,
+                            tool_name: None,
+                            questions: None,
+                            plan: None,
+                        }],
+                        found: true,
+                        usage: None,
+                        reset: false,
+                        has_earlier: None,
+                        swarm_members: Vec::new(),
+                        swarm_overview: None,
+                    },
                     _ => continue,
                 };
                 manager.handle_machine_message("machine-a", reply).await;
@@ -521,6 +541,27 @@ async fn a_member_talks_to_a_shared_bot_only_within_the_share() {
     assert_eq!(send(&state, &bridge, message("m2", "cloud-mum", &run_id)).await["status"], 404);
     let read = json!({ "type": "member_messages", "command_id": "r1", "share_id": share.id, "member_id": "cloud-mum", "run_id": run_id });
     assert_eq!(send(&state, &bridge, read).await["status"], 404);
+
+    // An earlier conversation of theirs that ended, as one does after sitting idle and being
+    // put to sleep: what was said in it is still read, from the computer. One that left
+    // nothing behind reads as empty.
+    let (asleep, gone) = {
+        let conn = state.db.get().unwrap();
+        let ended = |terminal: &str, session: Option<&str>| {
+            let run = db::agent_runs::insert(&conn, "machine-a", terminal, RunAgent::Claude, "/w", AgentRunStatus::Working).unwrap();
+            db::terminal_sessions::insert(&conn, terminal, "machine-a", "t", "/w", 120, 36).unwrap();
+            db::terminal_sessions::mark_hibernated_with_resume(&conn, terminal, 5, "/w", 120, 36, None, session).unwrap();
+            db::agent_runs::set_status(&conn, &run.id, AgentRunStatus::Done).unwrap();
+            conn.execute("UPDATE agent_runs SET share_id = ?1, member_id = 'cloud-dad' WHERE id = ?2", rusqlite::params![share.id, run.id]).unwrap();
+            run.id
+        };
+        (ended("term-asleep", Some("sess-1")), ended("term-gone", None))
+    };
+    let read = |command_id: &str, run: &str| json!({ "type": "member_messages", "command_id": command_id, "share_id": share.id, "member_id": "cloud-dad", "run_id": run });
+    let result = send(&state, &bridge, read("r2", &asleep)).await;
+    assert_eq!(result["messages"][0]["text"], "Cut, from sess-1", "{result}");
+    let result = send(&state, &bridge, read("r3", &gone)).await;
+    assert_eq!((result["ok"].as_bool(), result["messages"].as_array().map(Vec::len)), (Some(true), Some(0)), "{result}");
 
     // Paused: nothing new starts
     db::bot_shares::update(&state.db.get().unwrap(), "user-a", &share.id, db::bot_shares::ShareInput {

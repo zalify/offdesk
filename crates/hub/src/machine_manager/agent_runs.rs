@@ -687,11 +687,19 @@ impl MachineManager {
             let db = self.db.get().map_err(|_| AnswerError::Internal)?;
             agent_runs::find_for_user(&db, run_id, user_id)?.ok_or(AnswerError::NotFound)?
         };
-        let (Some(terminal_id), None) = (run.terminal_id.clone(), run.ended_at) else {
+        let Some(terminal_id) = run.terminal_id.clone() else {
             return Ok(offdesk_protocol::AgentConversation::default());
         };
-        self.terminal_transcript(user_id, &run.machine_id, &terminal_id, after, None, limit)
-            .await
+        let read = self
+            .terminal_transcript(user_id, &run.machine_id, &terminal_id, after, None, limit)
+            .await;
+        if run.ended_at.is_none() {
+            return read;
+        }
+        // Ended, often only because it sat idle and was put to sleep: what was said is still on
+        // the computer and is read from there. One that left nothing to read is empty, not an
+        // error.
+        Ok(read.unwrap_or_default())
     }
 
     /// Read the coding-agent conversation for any terminal directly by
