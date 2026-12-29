@@ -62,7 +62,7 @@ export function AgentFigure({
   }
   // Nobody at the desk: only what runs there
   return (
-    <span data-pose={pose} className={cn(plate, "bg-[#D9DBE0] dark:bg-[#4A4C52]")}>
+    <span data-pose={pose} className={cn(plate, "bg-muted/55 dark:bg-[#4A4C52]")}>
       <svg
         viewBox="0 0 64 48"
         preserveAspectRatio="xMidYMax meet"

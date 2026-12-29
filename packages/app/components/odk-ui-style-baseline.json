@@ -9,7 +9,7 @@
   },
   "components/AgentFigure.web.tsx": {
     "radius": 1,
-    "colour": 2
+    "colour": 1
   },
   "components/AppUpdateCard.web.tsx": {
     "shadow": 1
@@ -135,7 +135,7 @@
     "font-size": 2
   },
   "components/PrecisionChatPane.web.tsx": {
-    "font-size": 6,
+    "font-size": 4,
     "shadow": 2
   },
   "components/PrecisionChatSeat.web.tsx": {
@@ -143,9 +143,6 @@
   },
   "components/PrecisionChatSummary.web.tsx": {
     "font-size": 6
-  },
-  "components/PrecisionChatTitle.web.tsx": {
-    "font-size": 2
   },
   "components/PrecisionCloudConnectPanel.web.tsx": {
     "font-size": 10

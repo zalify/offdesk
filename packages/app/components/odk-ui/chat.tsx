@@ -2,8 +2,9 @@
 // The Agent's own words have no part here: they are text on the chat's ground.
 
 import * as React from "react";
-import { ChevronRight } from "lucide-react";
+import { ArrowUp, ChevronRight } from "lucide-react";
 import { cn } from "@/lib/cn";
+import { START_TITLE } from "./composer";
 import { UnstyledAction } from "./patterns";
 import { CardFrame, CardPanel } from "./surfaces";
 
@@ -333,6 +334,77 @@ export function ChatOutput({
         <span className="truncate text-sub text-muted-foreground">{meta}</span>
       </span>
       <ChevronRight size={16} strokeWidth={1.8} className="shrink-0 text-muted-foreground" />
+    </UnstyledAction>
+  );
+}
+
+/**
+ * ODK ChatStart — a chat nothing was said in yet: the question `ComposerStart` asks too, who it is
+ * with, large, standing on the tray, and on the tray a few things to say (`ChatStartChoice`). It
+ * takes the middle of the room there is; its scroller is a size container named `start`, and with
+ * little room (a keyboard) the figure goes first.
+ */
+export function ChatStart({
+  title,
+  about,
+  hint,
+  figure,
+  children,
+  "data-testid": testId,
+}: {
+  title: string;
+  /** What this one does, and where: 全栈主程 · Acme. */
+  about?: string;
+  /** On hover, the whole path. */
+  hint?: string;
+  /** An `AgentFigure`. */
+  figure: React.ReactNode;
+  children: React.ReactNode;
+  "data-testid"?: string;
+}) {
+  return (
+    <div
+      data-slot="odk-chat-start"
+      data-testid={testId}
+      className="mx-auto flex w-full max-w-[340px] flex-1 flex-col items-center justify-center py-2"
+    >
+      <h2 className={cn("m-0 text-center", START_TITLE)}>{title}</h2>
+      {about ? (
+        <p title={hint} className="m-0 mt-1.5 max-w-full truncate text-sub text-muted-foreground">
+          {about}
+        </p>
+      ) : null}
+      <div
+        aria-hidden="true"
+        className="mt-5 h-[104px] w-[136px] shrink-0 [@container_start_(max-height:380px)]:hidden"
+      >
+        {figure}
+      </div>
+      <CardFrame className="w-full [@container_start_(max-height:380px)]:mt-4">
+        <CardPanel className="flex flex-col overflow-hidden p-0">{children}</CardPanel>
+      </CardFrame>
+    </div>
+  );
+}
+
+/** One thing to say in `ChatStart`: pressing it sends it, as the arrow at its end says. */
+export function ChatStartChoice({
+  icon,
+  onChoose,
+  children,
+}: {
+  icon: React.ReactNode;
+  onChoose: () => void;
+  children: React.ReactNode;
+}) {
+  return (
+    <UnstyledAction
+      onClick={onChoose}
+      className="group flex min-h-10 w-full min-w-0 items-center gap-2.5 border-b border-border px-3 text-left text-body text-foreground transition-colors last:border-b-0 hover:bg-accent/50 active:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring pointer-coarse:min-h-12 [&_svg]:size-4 [&_svg]:shrink-0 [&_svg]:stroke-[1.7] [&_svg]:text-muted-foreground"
+    >
+      {icon}
+      <span className="min-w-0 flex-1 truncate">{children}</span>
+      <ArrowUp aria-hidden="true" className="opacity-60 group-hover:opacity-100" />
     </UnstyledAction>
   );
 }

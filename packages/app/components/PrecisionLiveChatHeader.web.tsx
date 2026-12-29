@@ -24,7 +24,7 @@ import type {
   PrecisionAgentMember,
   PrecisionStageTab,
 } from "./PrecisionDesktopShell.web";
-import { ChatTasksMenu, type ChatOverview } from "./PrecisionChatSummary.web";
+import { ChatTaskButton, type ChatOverview } from "./PrecisionChatSummary.web";
 import { PrecisionChatTitle } from "./PrecisionChatTitle.web";
 import { ChatMenuItems } from "./PrecisionChatMenuItems.web";
 import {
@@ -466,8 +466,8 @@ export function PrecisionLiveChatHeader({
           <DetailBar
             actions={
               <>
-                {heading && overview ? (
-                  <ChatTasksMenu overview={overview} isOwn={heading.isPrimary} isZh={isZh} />
+                {heading && !heading.isPrimary && overview ? (
+                  <ChatTaskButton overview={overview} iconOnly={touch} isZh={isZh} />
                 ) : null}
                 {activeThread && mainView && mainView !== "terminal-only" && onSelectMainView ? (
                   <SegmentedControl
@@ -707,6 +707,7 @@ export function PrecisionLiveChatHeader({
                 agent={activeAgent}
                 heading={heading}
                 overview={overview}
+                refInBar={!touch}
                 onRename={
                   onRenameThread ? (next) => onRenameThread(activeThread, next) : undefined
                 }
