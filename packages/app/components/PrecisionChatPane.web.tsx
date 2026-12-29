@@ -146,6 +146,7 @@ import {
 } from "@/lib/openExternalUrl";
 import { tryOpenInAppCloudLink } from "@/lib/cloudDeepLinks";
 import { parseWorkItemHref, type WorkItemLink } from "@/lib/workItemLinks";
+import { taskKeysInChat } from "@/lib/chatTaskMentions";
 import { cn } from "@/lib/cn";
 import {
   parseBotAskDeliveryMessage,
@@ -2010,6 +2011,12 @@ export function PrecisionChatPane({
     () => groupTranscriptBlocks(transcriptMessages),
     [transcriptMessages],
   );
+  // The side panel lists the tasks this chat names
+  const namedTaskKeys = useMemo(() => taskKeysInChat(transcriptMessages), [transcriptMessages]);
+  const namedIn = activeThread?.id;
+  useEffect(() => {
+    if (namedIn) useOdkUiStore.getState().setChatTaskKeys(namedIn, namedTaskKeys);
+  }, [namedIn, namedTaskKeys]);
   // Reads refs on purpose: the window moves when messages change, never mid-scroll.
   const blockWindow = useMemo(() => {
     const first = firstVisibleTurnRef.current;

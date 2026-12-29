@@ -1,4 +1,5 @@
 import { create } from "zustand";
+import { sameTaskKeys } from "@/lib/chatTaskMentions";
 import type { AgentBrowserView, LocalAgentTaskRecord } from "@offdesk/shared";
 import type { ChatArtifactItem } from "@/lib/chatArtifacts";
 import type { OpenArtifactType } from "@/lib/openArtifactsApi";
@@ -244,6 +245,8 @@ export interface OdkUiState {
   /** Terminals just created here: fit them to their pane once they first paint. */
   fitOnOpenTerminalIds: Record<string, true>;
   activeThreadId: string | null;
+  /** The tasks each open chat names (refs and ids, the latest first): see `chatTaskMentions`. */
+  chatTaskKeys: Record<string, readonly string[]>;
   pinnedThreadIds: string[];
   /** Horizontal Stacked Panes layout mode & open thread stack (desktop wide screens). */
   commandGridMode: CommandGridMode;
@@ -321,6 +324,7 @@ export interface OdkUiState {
   setStageMaximized: (max: boolean | ((prev: boolean) => boolean)) => void;
   setSelectedAgentId: (agentId: string | null) => void;
   setThreadMainView: (threadId: string, view: ThreadMainView) => void;
+  setChatTaskKeys: (threadId: string, keys: readonly string[]) => void;
   requestFitOnOpen: (terminalId: string) => void;
   /** True once per requested terminal: the caller fits it. */
   takeFitOnOpen: (terminalId: string) => boolean;
@@ -392,6 +396,7 @@ function createInitialDataState() {
     threadMainViews: {} as Record<string, ThreadMainView>,
     fitOnOpenTerminalIds: {} as Record<string, true>,
     activeThreadId: readInitialActiveThreadId(),
+    chatTaskKeys: {} as Record<string, readonly string[]>,
     pinnedThreadIds: takeLegacyPinnedThreadIds(),
     commandGridMode: initialGrid.mode,
     commandGridSlotIds: initialGrid.slotIds,
@@ -516,6 +521,13 @@ export const useOdkUiStore = create<OdkUiState>((set, get) => ({
       (state.threadMainViews[threadId] ?? "chat") === view
         ? state
         : { threadMainViews: { ...state.threadMainViews, [threadId]: view } },
+    ),
+
+  setChatTaskKeys: (threadId, keys) =>
+    set((state) =>
+      sameTaskKeys(state.chatTaskKeys[threadId], keys)
+        ? state
+        : { chatTaskKeys: { ...state.chatTaskKeys, [threadId]: keys } },
     ),
 
   requestFitOnOpen: (terminalId) =>
