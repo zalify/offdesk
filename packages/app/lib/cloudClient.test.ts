@@ -23,6 +23,7 @@ import {
   type CloudFetch,
 } from './cloudClient'
 import { createMemoryStorage } from './localTaskRefs'
+import { setCloudCachePersistence, type CloudCacheEntry } from './cloudListCache'
 
 function jsonResponse(body: unknown, status = 200, statusText = 'OK'): Response {
   return new Response(JSON.stringify(body), {
@@ -541,6 +542,113 @@ describe('createCloudWorkspaceController (useCloudWorkspace state machine)', () 
     await controller.fetchTasksForList('a')
     expect(ids()).toEqual(settled)
     controller.disconnect()
+  })
+
+  it('opens with what the Hub kept, asks Cloud only for the lists that changed, and keeps those', async () => {
+    const team = (id: string, openCount: number) => ({ id, name: id, key: id.toUpperCase(), slug: id, openCount })
+    const task = (id: string, teamId: string | null) => ({
+      id, ref: id, kind: 'task', name: id, status: 'not-started', team: teamId ? { id: teamId, name: teamId } : null,
+    })
+    const rows: Record<string, unknown[]> = {
+      '': [task('p-1', null)],
+      a: [task('a-1', 'a'), task('a-2', 'a')],
+      b: [task('b-1', 'b')],
+    }
+    const tagOf = (list: string) => `W/"${list}-${JSON.stringify(rows[list]).length}"`
+    const asked: Array<[string, string | null, number]> = []
+    let holdTasks: Promise<void> | null = null
+    const fetchImpl = vi.fn<CloudFetch>(async (input, init) => {
+      const url = String(input)
+      if (url.endsWith('/api/teams')) {
+        return jsonResponse({ teams: [team('a', 7), team('b', 3)], personalOpenCount: 5 })
+      }
+      if (url.includes('kind=doc')) return jsonResponse([])
+      if (url.includes('/api/tasks')) {
+        await holdTasks
+        const headers = new Headers(init?.headers)
+        const list = headers.get('x-offdesk-team') ?? ''
+        const known = headers.get('if-none-match')
+        const same = known === tagOf(list)
+        asked.push([list, known, same ? 304 : 200])
+        return same
+          ? new Response(null, { status: 304, headers: { etag: tagOf(list) } })
+          : new Response(JSON.stringify(rows[list]), { status: 200, headers: { etag: tagOf(list) } })
+      }
+      return jsonResponse({}, 404)
+    })
+    const kept = new Map<string, CloudCacheEntry>()
+    let cleared = 0
+    setCloudCachePersistence({
+      put: (entries, remove) => {
+        for (const entry of entries) kept.set(entry.key, entry)
+        for (const key of remove) kept.delete(key)
+      },
+      clear: () => {
+        cleared += 1
+        kept.clear()
+      },
+    })
+    try {
+      const config = { baseUrl: 'https://cloud.example.com', token: 'tok' }
+      const first = createCloudWorkspaceController({ storage: createMemoryStorage(), fallbackToMock: false, fetchImpl })
+      // Before any list has answered, the numbers are the ones Cloud gave with the lists
+      let release = () => {}
+      holdTasks = new Promise((resolve) => (release = resolve))
+      const connecting = first.connect(config)
+      await vi.waitFor(() => expect(first.getSnapshot().lists.length).toBe(3))
+      expect(first.getSnapshot().lists.map((l) => l.openCount)).toEqual([5, 7, 3])
+      release()
+      holdTasks = null
+      await connecting
+      expect(first.getSnapshot().lists.map((l) => l.openCount)).toEqual([1, 2, 1])
+      expect([...kept.keys()].sort()).toEqual(['lists', 'tasks:a', 'tasks:b', 'tasks:personal'])
+      expect(kept.get('tasks:a')?.etag).toBe(tagOf('a'))
+
+      // A refresh with nothing changed downloads no list and writes nothing
+      asked.length = 0
+      const written = new Map(kept)
+      await first.refresh({ silent: true })
+      expect(asked.map(([, , status]) => status)).toEqual([304, 304, 304])
+      expect([...kept.values()]).toEqual([...written.values()])
+
+      // Another device opens: the kept lists show at once, and only the changed list is read
+      rows.b = [task('b-1', 'b'), task('b-2', 'b')]
+      asked.length = 0
+      const second = createCloudWorkspaceController({ storage: createMemoryStorage(), fallbackToMock: false, fetchImpl })
+      const statuses: string[] = []
+      const stop = second.subscribe(() => statuses.push(second.getSnapshot().status))
+      holdTasks = new Promise((resolve) => (release = resolve))
+      const opening = second.connect(config, [...kept.values()])
+      expect(second.getSnapshot().status).toBe('connected')
+      expect(second.getSnapshot().tasks.map((t) => t.id)).toEqual(['p-1', 'a-1', 'a-2', 'b-1'])
+      expect(second.getSnapshot().lists.map((l) => l.openCount)).toEqual([1, 2, 1])
+      release()
+      holdTasks = null
+      await opening
+      stop()
+      expect(statuses.every((status) => status === 'connected')).toBe(true)
+      expect(asked.sort()).toEqual([
+        ['', tagOf(''), 304],
+        ['a', tagOf('a'), 304],
+        ['b', expect.stringMatching(/^W\/"b-/), 200],
+      ])
+      expect(second.getSnapshot().tasks.map((t) => t.id)).toEqual(['p-1', 'a-1', 'a-2', 'b-1', 'b-2'])
+      expect(JSON.parse(kept.get('tasks:b')?.body ?? '[]')).toHaveLength(2)
+
+      // Kept for another Cloud, or unreadable: read from Cloud as if nothing were kept
+      const third = createCloudWorkspaceController({ storage: createMemoryStorage(), fallbackToMock: false, fetchImpl })
+      void third.connect({ baseUrl: 'https://other.example.com', token: 'tok' }, [...kept.values()])
+      expect(third.getSnapshot().tasks).toEqual([])
+      third.disconnect()
+
+      // Signing out drops what is kept
+      second.disconnect()
+      expect(cleared).toBeGreaterThan(0)
+      expect(kept.size).toBe(0)
+      first.disconnect()
+    } finally {
+      setCloudCachePersistence(null)
+    }
   })
 
   it('falls back gracefully on offline errors and reports HTTP errors accurately', async () => {

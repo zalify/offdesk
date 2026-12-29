@@ -1486,6 +1486,18 @@ export const getSettings = () =>
 export const updateSettings = (settings: Record<string, string>) =>
   request<{ settings: Record<string, string> }>("PUT", "/api/settings", { settings });
 
+// What the app last read from Cloud, kept per person (lib/cloudListCache.ts)
+export interface HubCloudCacheEntry {
+  key: string;
+  etag: string;
+  body: string;
+}
+export const getCloudCache = () =>
+  request<{ entries: HubCloudCacheEntry[] }>("GET", "/api/cloud-cache");
+export const putCloudCache = (entries: HubCloudCacheEntry[], remove: string[] = []) =>
+  request<void>("PUT", "/api/cloud-cache", { entries, remove });
+export const clearCloudCache = () => request<void>("DELETE", "/api/cloud-cache");
+
 // Getting started: what was done and dismissed, per person, on every device.
 export interface HubOnboarding {
   done: { phone: boolean; session: boolean; machine: boolean; remote: boolean };
