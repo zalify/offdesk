@@ -62,6 +62,7 @@ import {
   Popover,
   PopoverPopup,
   PopoverTrigger,
+  usePageFrame,
 } from "@/components/odk-ui";
 
 import { OpenArtifactTypeIcon } from "./OpenArtifactTypeIcon.web";
@@ -102,6 +103,9 @@ export function OpenArtifactStage({
   const [askSent, setAskSent] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
+  const frame = usePageFrame();
+  // A phone shows one thing at a time, so the share panel is a sheet there
+  const phone = frame.density === "touch" && !frame.split;
 
   const onSendToAgentRef = useRef(onSendToAgent);
   onSendToAgentRef.current = onSendToAgent;
@@ -274,8 +278,9 @@ export function OpenArtifactStage({
             {session ? (
               <ShareControl
                 kind="open_artifact"
+                artifactType={session.artifact.artifact_type}
                 targetId={session.artifact.id}
-                compact={false}
+                compact={phone}
                 size="icon-sm"
               />
             ) : null}
