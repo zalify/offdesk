@@ -558,13 +558,55 @@ impl Client {
         Ok(url)
     }
 
+    /// `/api/shared-pages/<source>`: the public page of something kept on a Hub.
+    fn shared_page_url(&self, source: &str) -> Result<Url, CliError> {
+        let mut url = self.url(&[])?;
+        url.path_segments_mut()
+            .map_err(|_| CliError::Config(format!("bad Offdesk Cloud address '{}'", self.base)))?
+            .pop()
+            .extend(["shared-pages", source]);
+        Ok(url)
+    }
+
+    /// The page shared for `source` (a draft or artifact id); None when it isn't shared.
+    pub async fn shared_page(&self, source: &str) -> Result<Option<Value>, CliError> {
+        let answer: Value = self.call_at(Method::GET, self.shared_page_url(source)?, None).await?;
+        Ok(answer.get("page").filter(|page| !page.is_null()).cloned())
+    }
+
+    /// Shares a page or replaces its copy: `{ title, content, expiresInDays? }`.
+    pub async fn share_page(&self, source: &str, body: &Value) -> Result<Value, CliError> {
+        let answer: Value = self
+            .call_at(Method::PUT, self.shared_page_url(source)?, Some(body.clone()))
+            .await?;
+        answer
+            .get("page")
+            .filter(|page| !page.is_null())
+            .cloned()
+            .ok_or_else(|| CliError::Protocol("Offdesk Cloud didn't answer with the page".to_string()))
+    }
+
+    /// Turns the link off and removes the copy.
+    pub async fn unshare_page(&self, source: &str) -> Result<(), CliError> {
+        let _: Value = self.call_at(Method::DELETE, self.shared_page_url(source)?, None).await?;
+        Ok(())
+    }
+
     async fn call<T: serde::de::DeserializeOwned>(
         &self,
         method: Method,
         segments: &[&str],
         body: Option<Value>,
     ) -> Result<T, CliError> {
-        let url = self.url(segments)?;
+        self.call_at(method, self.url(segments)?, body).await
+    }
+
+    async fn call_at<T: serde::de::DeserializeOwned>(
+        &self,
+        method: Method,
+        url: Url,
+        body: Option<Value>,
+    ) -> Result<T, CliError> {
         let mut request = self.http.request(method, url.clone());
         if let Some(body) = body {
             request = request.json(&body);
@@ -689,6 +731,18 @@ mod tests {
                 url: url.map(str::to_string),
                 token: token.map(str::to_string),
             }),
+        }
+    }
+
+    #[test]
+    fn a_shared_page_is_beside_the_public_api_not_in_it() {
+        for base in ["https://app.offdesk.so", "https://cloud.example.com/offdesk"] {
+            let client = Client::new(&CloudConfig { url: base.to_string(), token: "odk_x".to_string() }).unwrap();
+            assert_eq!(
+                client.shared_page_url("oa_12 34").unwrap().as_str(),
+                format!("{base}/api/shared-pages/oa_12%2034")
+            );
+            assert_eq!(client.url(&["me"]).unwrap().as_str(), format!("{base}/api/v1/me"));
         }
     }
 

@@ -803,8 +803,7 @@ pub async fn share_artifact(
     let mode = if snapshot { "snapshot" } else { "live" };
     if id_or_prefix.trim().starts_with("oa_") {
         let oa_id = resolve_oa_id(client, id_or_prefix).await?;
-        let body = share::build_create_body("open_artifact", &oa_id, mode, None, days);
-        return share::create(client, &body, json).await;
+        return crate::commands::open_artifact::share_resolved(client, &oa_id, mode, days, json).await;
     }
     let draft = resolve_draft_full(client, id_or_prefix).await?;
     let body = share::build_create_body("draft", &draft.id, mode, None, days);

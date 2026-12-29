@@ -21,6 +21,7 @@ pub mod msg;
 pub mod open;
 pub mod open_artifact;
 pub mod orchestrate;
+pub mod public_page;
 pub mod queue;
 pub mod read;
 pub mod read_all;

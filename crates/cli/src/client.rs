@@ -557,6 +557,29 @@ impl HubClient {
             .map_err(network_error)
     }
 
+    /// An upload of the artifact (`/_blob/<id>` in its files) with its type; None when it
+    /// isn't there.
+    pub async fn oa_read_blob(&self, id: &str, blob_id: &str) -> Result<Option<(Vec<u8>, String)>, CliError> {
+        let url = self.url(&format!("/open-artifacts/{id}/blobs/{blob_id}"));
+        let response = self.http.get(url).send().await.map_err(network_error)?;
+        let status = response.status();
+        if status == reqwest::StatusCode::NOT_FOUND {
+            return Ok(None);
+        }
+        if !status.is_success() {
+            let text = response.text().await.unwrap_or_default();
+            return Err(CliError::Network(format!("HTTP {status}: {text}")));
+        }
+        let mime = response
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|value| value.to_str().ok())
+            .unwrap_or("application/octet-stream")
+            .to_string();
+        let bytes = response.bytes().await.map_err(network_error)?;
+        Ok(Some((bytes.to_vec(), mime)))
+    }
+
     pub async fn oa_comments(&self, id: &str) -> Result<serde_json::Value, CliError> {
         self.db_json(
             reqwest::Method::GET,

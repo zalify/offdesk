@@ -16,7 +16,7 @@ fn str_field<'a>(value: &'a Value, key: &str) -> &'a str {
     value.get(key).and_then(Value::as_str).unwrap_or("")
 }
 
-fn now_ms() -> i64 {
+pub(crate) fn now_ms() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis() as i64)
@@ -187,7 +187,25 @@ pub async fn create(
     body: &Value,
     json: bool,
 ) -> Result<(), CliError> {
+    create_as(client, body, None, json).await
+}
+
+/// `artifact_type`: of an Open Artifact, for the note about a link that opens nowhere else.
+pub async fn create_as(
+    client: &HubClient,
+    body: &Value,
+    artifact_type: Option<&str>,
+    json: bool,
+) -> Result<(), CliError> {
     let share = client.share_create(body).await?;
+    // On stderr, so the link stays alone on stdout's first line and --json stays JSON
+    if let Some(note) = crate::commands::public_page::local_link_note(
+        str_field(&share, "url"),
+        str_field(&share, "kind"),
+        artifact_type,
+    ) {
+        eprintln!("{note}");
+    }
     if json {
         out_line(&json_pretty(&share)?);
         return Ok(());
