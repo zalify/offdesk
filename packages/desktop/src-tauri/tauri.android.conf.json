@@ -18,6 +18,16 @@
       "dangerousDisableAssetCspModification": true
     }
   },
+  "plugins": {
+    "deep-link": {
+      "mobile": [
+        {
+          "scheme": ["dev.offdesk.odk"],
+          "appLink": false
+        }
+      ]
+    }
+  },
   "bundle": {
     "android": {
       "versionCode": 26122600
