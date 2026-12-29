@@ -7,6 +7,7 @@ mod side_chats;
 mod bot_shares;
 mod bot_skills;
 mod bookmarks;
+mod cloud_cache;
 mod bootstrap;
 mod bots;
 mod consult;
@@ -87,6 +88,7 @@ pub fn router() -> Router<AppState> {
         .merge(focus::router())
         .merge(registration::router())
         .merge(bookmarks::router())
+        .merge(cloud_cache::router())
         .merge(draft_databases::router())
         .merge(drafts::router())
         .merge(draft_shares::router())

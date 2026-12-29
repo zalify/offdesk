@@ -19,6 +19,14 @@ import { odkQueryClient, odkQueryKeys, setSharedQueryData } from './queryClient'
 import type { StorageAdapter } from './localTaskRefs'
 import { refreshCloudAccessToken } from './cloudOAuth'
 import { isInCloudList, orderTasksByList } from './taskListId'
+import {
+  CLOUD_CACHE_LISTS_KEY,
+  cloudCacheListsBody,
+  cloudCacheTasksKey,
+  cloudCacheWriter,
+  readCloudCache,
+  type CloudCacheEntry,
+} from './cloudListCache'
 import { isTaskEnded, type TaskCancelScope } from './taskStatus'
 import {
   mapCloudTaskToUnifiedTask,
@@ -270,7 +278,8 @@ export interface CloudHandOffAccess {
 }
 
 export interface CloudWorkspaceState extends CloudWorkspaceSnapshot {
-  connect(config: CloudClientConfig): Promise<void>
+  /** `kept`: what the Hub kept of the last read, shown at once while Cloud is asked what changed */
+  connect(config: CloudClientConfig, kept?: readonly CloudCacheEntry[] | null): Promise<void>
   getHandOffAccess?(minValidityMs?: number): Promise<CloudHandOffAccess | null>
   disconnect(): void
   refresh(options?: { silent?: boolean }): Promise<void>
@@ -673,6 +682,10 @@ export class CloudClient {
       body?: unknown
       teamId?: string | null
       timeoutMs?: number
+      /** The tag of the answer already held: Cloud says "the same" (304) when it still is */
+      ifNoneMatch?: string | null
+      /** Filled in with the answer's tag, and whether Cloud said "the same" */
+      tagged?: { etag: string | null; notModified: boolean }
     } = {},
   ): Promise<T> {
     const timeoutMs = options.timeoutMs ?? 20_000
@@ -681,6 +694,9 @@ export class CloudClient {
     const headers = this.buildHeaders(hasBody)
     if (options.teamId) {
       headers['X-Offdesk-Team'] = options.teamId
+    }
+    if (options.ifNoneMatch) {
+      headers['If-None-Match'] = options.ifNoneMatch
     }
     let response: Response
     const controller =
@@ -710,6 +726,11 @@ export class CloudClient {
       })
     } finally {
       if (timeoutId !== null) clearTimeout(timeoutId)
+    }
+    if (options.tagged) {
+      options.tagged.etag = response.headers?.get?.('etag') ?? null
+      options.tagged.notModified = response.status === 304
+      if (options.tagged.notModified) return null as T
     }
     let parsedBody: unknown = null
     try {
@@ -932,7 +953,9 @@ export class CloudClient {
           key?: string
           logo?: string | null
           org?: { id: string; name: string; slug: string; logo?: string | null } | null
+          openCount?: number
         }>
+        personalOpenCount?: number
       }>('GET', '/teams')
       const teams = Array.isArray(payload?.teams) ? payload.teams : []
       return [
@@ -941,7 +964,7 @@ export class CloudClient {
           key: 'ME',
           name: 'Personal',
           orgSlug: 'me',
-          openCount: 0,
+          openCount: payload?.personalOpenCount ?? 0,
           kind: 'personal',
           logo: null,
           org: null,
@@ -951,7 +974,7 @@ export class CloudClient {
           key: (team.key || team.name.slice(0, 3)).toUpperCase(),
           name: team.name,
           orgSlug: team.org?.slug || team.slug || team.id,
-          openCount: 0,
+          openCount: team.openCount ?? 0,
           kind: 'team' as const,
           logo: this.resolveAssetUrl(team.logo),
           org: team.org
@@ -1020,20 +1043,35 @@ export class CloudClient {
   }
 
   async fetchTasks(listId?: string): Promise<CloudTaskItem[]> {
+    return (await this.fetchTasksIfChanged(listId))?.tasks ?? []
+  }
+
+  /**
+   * A list's tasks with the tag Cloud gives them, or `null` when `knownEtag` (the tag of the
+   * ones already held) still fits: nothing was downloaded and nothing changed.
+   */
+  async fetchTasksIfChanged(
+    listId?: string,
+    knownEtag?: string | null,
+  ): Promise<{ tasks: CloudTaskItem[]; etag: string | null } | null> {
     const teamId = listId && listId !== 'personal' ? listId : null
     try {
+      const tagged = { etag: null as string | null, notModified: false }
       const payload = await this.requestDirectJson<unknown>('GET', '/tasks', {
         query: { kind: 'task' },
         teamId,
+        ifNoneMatch: knownEtag,
+        tagged,
       })
+      if (tagged.notModified) return null
       const records = extractArrayPayload<CloudTaskRecord>(payload, 'tasks')
-      return records.map((rec) => cloudTaskRecordToItem(rec, teamId))
+      return { tasks: records.map((rec) => cloudTaskRecordToItem(rec, teamId)), etag: tagged.etag }
     } catch (err) {
       if (!(err instanceof CloudApiError) || err.status !== 404) throw err
       const payload = await this.requestJson<unknown>('GET', '/tasks', {
         query: { listId },
       })
-      return extractArrayPayload<CloudTaskItem>(payload, 'tasks')
+      return { tasks: extractArrayPayload<CloudTaskItem>(payload, 'tasks'), etag: null }
     }
   }
 
@@ -1612,7 +1650,7 @@ export function createCloudClient(config: CloudClientConfig = {}): CloudClient {
 export interface CloudWorkspaceController {
   getSnapshot(): CloudWorkspaceSnapshot
   subscribe(listener: () => void): () => void
-  connect(config: CloudClientConfig): Promise<void>
+  connect(config: CloudClientConfig, kept?: readonly CloudCacheEntry[] | null): Promise<void>
   disconnect(): void
   refresh(options?: { silent?: boolean }): Promise<void>
   getHandOffAccess(minValidityMs?: number): Promise<CloudHandOffAccess | null>
@@ -1707,6 +1745,18 @@ export function createCloudWorkspaceController(
   }
 
   let refreshInFlight: Promise<void> | null = null
+
+  // The lists whose tasks are held, each with the tag Cloud gave them ('' when it gave none):
+  // a refresh names the tag and Cloud answers "the same" for a list that didn't change.
+  // `keptKeys`: what is kept on the Hub, to drop a list's copy when the list is gone.
+  const heldLists = new Map<string, string>()
+  const keptKeys = new Set<string>()
+  let keptListsBody = ''
+  const forgetHeld = () => {
+    heldLists.clear()
+    keptKeys.clear()
+    keptListsBody = ''
+  }
 
   // One refresh at a time: Cloud rotates refresh tokens, so two at once would spend the
   // same one twice.
@@ -1812,6 +1862,77 @@ export function createCloudWorkspaceController(
     })
   }
 
+  /**
+   * Keeps on the Hub what was just read: the lists, and each list Cloud sent anew, as they
+   * now are here. Lists that are gone are dropped. Nothing is written when nothing changed.
+   */
+  function keepOnHub(
+    baseUrl: string,
+    me: CloudUserProfile | null,
+    lists: readonly CloudTaskList[],
+    reread: readonly CloudTaskList[],
+  ): void {
+    const writer = cloudCacheWriter()
+    if (!writer) return
+    const entries: CloudCacheEntry[] = []
+    // Without their numbers, which change with every task and are counted from the tasks
+    const listsBody = cloudCacheListsBody(
+      baseUrl,
+      me,
+      lists.map((list) => ({ ...list, openCount: 0 })),
+    )
+    if (listsBody !== keptListsBody) {
+      entries.push({ key: CLOUD_CACHE_LISTS_KEY, etag: '', body: listsBody })
+      keptListsBody = listsBody
+    }
+    for (const list of reread) {
+      const key = cloudCacheTasksKey(list.id)
+      keptKeys.add(key)
+      entries.push({
+        key,
+        etag: heldLists.get(list.id) ?? '',
+        body: JSON.stringify(snapshot.tasks.filter((task) => isInCloudList(task, list))),
+      })
+    }
+    const live = new Set(lists.map((list) => cloudCacheTasksKey(list.id)))
+    const remove = [...keptKeys].filter((key) => !live.has(key))
+    for (const key of remove) keptKeys.delete(key)
+    if (entries.length > 0 || remove.length > 0) writer.put(entries, remove)
+  }
+
+  /** Shows what the Hub kept of the last read, when nothing is showing yet. */
+  function showKept(kept: readonly CloudCacheEntry[] | null | undefined): boolean {
+    if (!activeConfig.token || snapshot.status === 'connected' || snapshot.tasks.length > 0) {
+      return false
+    }
+    const contents = readCloudCache(kept, normalizeCloudBaseUrl(activeConfig.baseUrl))
+    if (!contents) return false
+    forgetHeld()
+    for (const id of contents.listIds) {
+      heldLists.set(id, contents.etags.get(id) ?? '')
+      keptKeys.add(cloudCacheTasksKey(id))
+    }
+    keptListsBody = kept?.find((entry) => entry.key === CLOUD_CACHE_LISTS_KEY)?.body ?? ''
+    const tasks = orderTasksByList(contents.tasks, contents.lists)
+    setSnapshot({
+      ...buildLoggedOutSnapshot(activeConfig.baseUrl, false),
+      status: 'connected',
+      isPreview: false,
+      me: contents.me,
+      lists: contents.lists.map((list) =>
+        contents.listIds.has(list.id)
+          ? {
+              ...list,
+              openCount: tasks.filter((t) => !isTaskEnded(t.status) && isInCloudList(t, list))
+                .length,
+            }
+          : list,
+      ),
+      tasks,
+    })
+    return true
+  }
+
   async function refresh(refreshOptions: { silent?: boolean } = {}): Promise<void> {
     const epoch = ++requestEpoch
 
@@ -1847,39 +1968,6 @@ export function createCloudWorkspaceController(
 
       const teamLists = lists.filter((l) => l.kind === 'team')
       const personalKey = me?.personalKey?.toUpperCase() || 'ME'
-      const taskMap = new Map<string, CloudTaskItem>()
-      const computeEnrichedLists = (currentTasks: CloudTaskItem[]) =>
-        lists.map((list) => {
-          const openCount = currentTasks.filter(
-            (t) => !isTaskEnded(t.status) && isInCloudList(t, list),
-          ).length
-          return { ...list, openCount }
-        })
-
-      // Seed taskMap from existing snapshot tasks so refreshing never wipes a
-      // slower list (e.g. ZAL) back to 0 while its request is still in flight.
-      for (const existingTask of snapshot.tasks) {
-        taskMap.set(existingTask.id, existingTask)
-      }
-
-      const replaceListTasksInMap = (
-        targetList: CloudTaskList,
-        incoming: CloudTaskItem[],
-      ) => {
-        for (const [id, existing] of taskMap.entries()) {
-          if (isInCloudList(existing, targetList)) {
-            taskMap.delete(id)
-          }
-        }
-        for (const task of incoming) {
-          taskMap.set(task.id, {
-            ...task,
-            listKey: task.listKey || targetList.key,
-            teamId: targetList.kind === 'personal' ? (task.teamId ?? null) : (task.teamId ?? targetList.id),
-          })
-        }
-      }
-
       const personalListObj: CloudTaskList = lists.find((l) => l.kind === 'personal') ?? {
         id: 'personal',
         key: personalKey,
@@ -1887,6 +1975,40 @@ export function createCloudWorkspaceController(
         orgSlug: '',
         kind: 'personal',
         openCount: 0,
+      }
+      // A list whose tasks aren't here yet shows the number Cloud gave with the lists
+      const computeEnrichedLists = (currentTasks: CloudTaskItem[]) =>
+        lists.map((list) => {
+          if (!heldLists.has(list.id)) return list
+          const openCount = currentTasks.filter(
+            (t) => !isTaskEnded(t.status) && isInCloudList(t, list),
+          ).length
+          return { ...list, openCount }
+        })
+
+      // Someone else signed in: nothing held is theirs
+      const otherPerson = Boolean(snapshot.me?.id && me?.id && snapshot.me.id !== me.id)
+      if (otherPerson) forgetHeld()
+      // A list the person is no longer in takes its tasks with it
+      const teamIds = new Set(teamLists.map((team) => team.id))
+      for (const id of [...heldLists.keys()]) {
+        if (id !== personalListObj.id && !teamIds.has(id)) heldLists.delete(id)
+      }
+
+      // The lists Cloud sent anew this time (the others it said were the same), by list id
+      const reread = new Map<string, { list: CloudTaskList; tasks: CloudTaskItem[]; etag: string }>()
+      let published = false
+      // What is showing, with the lists read anew swapped in. The others are taken as they
+      // are now, not as they were when this refresh began: a change made meanwhile stays,
+      // and a slower list is never wiped while its answer is on the way.
+      const tasksNow = (): CloudTaskItem[] => {
+        const anew = [...reread.values()]
+        const kept = (otherPerson && !published ? [] : snapshot.tasks).filter(
+          (task) =>
+            !(task.teamId && !teamIds.has(task.teamId)) &&
+            !anew.some(({ list }) => isInCloudList(task, list)),
+        )
+        return orderTasksByList([...kept, ...anew.flatMap(({ tasks }) => tasks)], lists)
       }
 
       // Stage 0: immediately surface `me` + Space/list bar before tasks finish
@@ -1897,7 +2019,7 @@ export function createCloudWorkspaceController(
         baseUrl: client.baseUrl,
         isSelfHosted: client.isSelfHosted,
         me,
-        lists: computeEnrichedLists(Array.from(taskMap.values())),
+        lists: computeEnrichedLists(otherPerson ? [] : snapshot.tasks),
         error: null,
       })
 
@@ -1907,10 +2029,14 @@ export function createCloudWorkspaceController(
       // With tasks already showing, the lists are swapped in together once all have answered:
       // one change on screen, not one per list. Either way a list keeps its place among the
       // others, whichever answered first.
-      const hadTasks = snapshot.tasks.length > 0
+      const hadTasks = snapshot.tasks.length > 0 && !otherPerson
       const publishTasks = () => {
         if (epoch !== requestEpoch) return
-        const currentTasks = orderTasksByList(Array.from(taskMap.values()), lists)
+        // A list's tag is taken with its tasks, never before: a tag held for tasks that
+        // didn't make it to the screen would have Cloud say "the same" about them for good
+        for (const [id, { etag }] of reread) heldLists.set(id, etag)
+        const currentTasks = tasksNow()
+        published = true
         setSnapshot({
           ...snapshot,
           status: 'connected',
@@ -1924,36 +2050,38 @@ export function createCloudWorkspaceController(
           lastSyncedAt: Date.now(),
         })
       }
+      const readList = async (list: CloudTaskList, teamId?: string) => {
+        const answer = await client.fetchTasksIfChanged(teamId, heldLists.get(list.id) || null)
+        if (epoch !== requestEpoch || !answer) return
+        reread.set(list.id, {
+          list,
+          etag: answer.etag ?? '',
+          tasks: answer.tasks.map((task) => ({
+            ...task,
+            listKey: task.listKey || list.key,
+            teamId: list.kind === 'personal' ? (task.teamId ?? null) : (task.teamId ?? list.id),
+          })),
+        })
+        if (!hadTasks) publishTasks()
+      }
 
-      const fetchTeamTasksWithRetry = async (team: CloudTaskList) => {
+      const readTeamWithRetry = async (team: CloudTaskList) => {
         try {
-          return await client.fetchTasks(team.id)
+          await readList(team, team.id)
         } catch {
           await new Promise((r) => setTimeout(r, 400))
-          return await client.fetchTasks(team.id)
+          await readList(team, team.id)
         }
       }
 
       await Promise.all([
-        client
-          .fetchTasks()
-          .then((personalTasks) => {
-            replaceListTasksInMap(personalListObj, personalTasks)
-            if (!hadTasks) publishTasks()
-          })
-          .catch(() => {}),
-        ...teamLists.map((team) =>
-          fetchTeamTasksWithRetry(team)
-            .then((tTasks) => {
-              replaceListTasksInMap(team, tTasks)
-              if (!hadTasks) publishTasks()
-            })
-            .catch(() => {}),
-        ),
+        readList(personalListObj).catch(() => {}),
+        ...teamLists.map((team) => readTeamWithRetry(team).catch(() => {})),
       ])
 
       if (epoch !== requestEpoch) return
       publishTasks()
+      keepOnHub(client.baseUrl, me, lists, [...reread.values()].map(({ list }) => list))
 
       // Stage 2 (Background Secondary Hydrate): fetch docs, canvases, and team
       // members after tasks are already visible on screen.
@@ -2070,9 +2198,14 @@ export function createCloudWorkspaceController(
       })
     }
     const isPersonal = targetList.kind === 'personal'
-    const rawTasks = isPersonal
-      ? await client.fetchTasks()
-      : await client.fetchTasks(targetList.id)
+    const answer = await client.fetchTasksIfChanged(
+      isPersonal ? undefined : targetList.id,
+      heldLists.get(targetList.id) || null,
+    )
+    // The same as what is held: nothing to change
+    if (!answer) return snapshot.tasks.filter((task) => isInCloudList(task, targetList))
+    heldLists.set(targetList.id, answer.etag ?? '')
+    const rawTasks = answer.tasks
     const normalized: CloudTaskItem[] = rawTasks.map((task) => ({
       ...task,
       listKey: task.listKey || targetList.key,
@@ -2100,6 +2233,7 @@ export function createCloudWorkspaceController(
       tasks: nextTasks,
       lastSyncedAt: Date.now(),
     })
+    keepOnHub(client.baseUrl, snapshot.me, snapshot.lists, [targetList])
     return normalized
   }
 
@@ -2122,15 +2256,21 @@ export function createCloudWorkspaceController(
     return newest ?? new Date().toISOString()
   }
 
-  async function connect(config: CloudClientConfig): Promise<void> {
+  async function connect(
+    config: CloudClientConfig,
+    kept?: readonly CloudCacheEntry[] | null,
+  ): Promise<void> {
     activeConfig = saveCloudConfig(config, storage)
-    await refresh()
+    // With the kept lists showing, Cloud is asked quietly: nothing goes back to "loading"
+    await refresh(showKept(kept) ? { silent: true } : {})
   }
 
   function disconnect(): void {
     requestEpoch += 1
     clearCloudConfig(storage)
     activeConfig = { baseUrl: activeConfig.baseUrl }
+    forgetHeld()
+    cloudCacheWriter()?.clear()
     setSnapshot(buildLoggedOutSnapshot(activeConfig.baseUrl, fallbackToMock))
   }
 
@@ -2703,7 +2843,8 @@ export function useCloudWorkspace(
   }, [controller, snapshot.status])
 
   const connect = useCallback(
-    (config: CloudClientConfig) => controller.connect(config),
+    (config: CloudClientConfig, kept?: readonly CloudCacheEntry[] | null) =>
+      controller.connect(config, kept),
     [controller],
   )
   const disconnect = useCallback(() => controller.disconnect(), [controller])

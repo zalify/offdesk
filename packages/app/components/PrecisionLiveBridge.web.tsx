@@ -35,7 +35,10 @@ import {
   deleteSpace,
   deleteTodo,
   getDeviceId,
+  clearCloudCache,
+  getCloudCache,
   getSettings,
+  putCloudCache,
   openAgentSessionTerminal,
   patchTodo,
   promptBotSession,
@@ -215,6 +218,7 @@ import {
   useCloudWorkspace,
   type CloudTeamMember,
 } from "@/lib/cloudClient";
+import { setCloudCachePersistence } from "@/lib/cloudListCache";
 import { CloudWorkspaceContext } from "@/lib/cloudWorkspaceContext";
 import { listUnmigratedLocalItems } from "@/lib/cloudDataSource";
 import { clearCloudInvitations, useCloudInvitationsSync } from "@/lib/cloudInvitations";
@@ -1408,9 +1412,20 @@ export function PrecisionLiveBridge({
     setCloudConfigPersistence((raw) => {
       void updateSettings({ "cloud.config": raw ?? "" }).catch(() => {});
     });
+    // What was last read from Cloud is kept on the Hub too, so the lists are there at once
+    // on every device; a Hub from before this simply keeps nothing.
+    setCloudCachePersistence({
+      put: (entries, remove) => void putCloudCache(entries, remove).catch(() => {}),
+      clear: () => void clearCloudCache().catch(() => {}),
+    });
     let cancelled = false;
-    void getSettings()
-      .then((res) => {
+    // Not waited for long: without it the lists are read from Cloud as before
+    const keptLists = Promise.race([
+      getCloudCache().then((res) => res?.entries ?? null),
+      new Promise<null>((resolve) => setTimeout(() => resolve(null), 1500)),
+    ]).catch(() => null);
+    void Promise.all([getSettings(), keptLists])
+      .then(([res, kept]) => {
         if (cancelled) return;
         // Signed in here while the Hub was away, or by an older version in this
         // browser's storage (moved to the Hub once)
@@ -1419,7 +1434,7 @@ export function PrecisionLiveBridge({
         hydrateCloudConfig(res?.settings?.["cloud.config"] ?? null);
         const hubCfg = loadCloudConfig();
         if (hubCfg?.token) {
-          if (cloudWorkspace.status !== "connected") void cloudWorkspace.connect(hubCfg);
+          if (cloudWorkspace.status !== "connected") void cloudWorkspace.connect(hubCfg, kept);
           return;
         }
         hydrateCloudConfig(legacyRaw);

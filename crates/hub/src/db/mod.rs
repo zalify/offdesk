@@ -32,6 +32,7 @@ pub mod bot_text;
 pub mod bot_tidy;
 pub mod bot_work_items;
 pub mod cas;
+pub mod cloud_cache;
 pub mod draft_databases;
 pub mod draft_shares;
 pub mod draft_tags;
@@ -1024,6 +1025,7 @@ pub fn init_db(conn: &Connection) -> rusqlite::Result<()> {
     bot_consult::init_schema(conn)?;
     bot_item_progress::init_schema(conn)?;
     bot_item_cloud::init_schema(conn)?;
+    cloud_cache::init_schema(conn)?;
     bot_dossier::init_schema(conn)?;
     bot_learning::init_schema(conn)?;
     bot_improvements::init_schema(conn)?;
