@@ -281,12 +281,14 @@ pub fn tool_definitions() -> Vec<Value> {
         ),
         tool(
             "browser_login",
-            "Log in with a saved 1Password item (an `id` from browser_logins): fills the username and password into the page's login form, including forms inside iframes, without showing you the secret. Refuses when the page is not on the item's site. Replies with which fields were filled and whether the form was submitted. A two-step login may fill only the username; call it again on the next step. Not for pages where a person must solve a captcha: use browser_handoff.",
+            "Log in with a saved 1Password item (an `id` from browser_logins): fills the username and password (or live 2FA TOTP code when `totp: true` or on a 2FA step) into the page's form, including forms inside iframes, without showing you the secret. Refuses when the page is not on the item's site. Replies with which fields were filled, whether the form was submitted, and whether the item has a TOTP code. A two-step login or 2FA step can be completed by calling it again on the next step. Not for pages where a person must solve a captcha: use browser_handoff.",
             schema(
                 json!({
                     "browser_id": id(),
                     "item": {"type": "string", "description": "1Password item id (or exact title) from browser_logins"},
+                    "vault": {"type": "string", "description": "Optional 1Password vault id or name"},
                     "submit": {"type": "boolean", "description": "Press Enter after filling (default false)"},
+                    "totp": {"type": "boolean", "description": "Fill the item's live TOTP 2FA code into an OTP field (default false)"},
                 }),
                 &["browser_id", "item"],
             ),
@@ -489,7 +491,11 @@ struct LoginArgs {
     browser_id: String,
     item: String,
     #[serde(default)]
+    vault: Option<String>,
+    #[serde(default)]
     submit: bool,
+    #[serde(default)]
+    totp: bool,
 }
 
 #[derive(Deserialize)]
@@ -986,8 +992,15 @@ impl Server {
                 let a = args!(LoginArgs);
                 let id = a.browser_id.clone();
                 self.run(Some(&id), |client, _| async move {
-                    let outcome =
-                        browser::login_with_item(&client, &a.browser_id, &a.item, a.submit).await?;
+                    let outcome = browser::login_with_item(
+                        &client,
+                        &a.browser_id,
+                        &a.item,
+                        a.vault.as_deref(),
+                        a.submit,
+                        a.totp,
+                    )
+                    .await?;
                     ToolResult::ok_json(&outcome.reply)
                 })
                 .await

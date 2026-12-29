@@ -149,8 +149,8 @@ offdesk browser screenshot <browser> [-o FILE] [--full]
 offdesk browser handoff <browser> --reason TEXT [--wait] [--timeout SEC]   # ask a person for help
 offdesk browser wait-control <browser> [--timeout SEC]                      # wait until no person is in control
 offdesk browser take <browser> --reason TEXT [--force]                      # take control back from a person
-offdesk browser logins <browser> [--json]           # saved 1Password logins for this page (no secrets)
-offdesk browser login <browser> --item ITEM [--submit]   # fill a 1Password login into the page
+offdesk browser logins <browser> [--json]                    # saved 1Password logins for this page (no secrets)
+offdesk browser login <browser> --item ITEM [--vault V] [--totp] [--submit]  # fill login or 2FA TOTP into the page
 ```
 
 `--machine` takes a machine id, unique id prefix, or name. Without it, `open`
@@ -687,14 +687,24 @@ offdesk browser login <browser> --item fakeid111 --submit
 {"filled":["username","password"],"frames":["passport.aliyun.com"],"submitted":true}
 ```
 
-**Setup.** The CLI side uses the 1Password CLI, `op`, on the machine where
-`offdesk` (or `offdesk mcp`) runs. Either install `op` and turn on
-*Integrate with 1Password CLI* in the 1Password desktop app (Settings >
-Developer; the app may ask you to approve each request), or export
-`OP_SERVICE_ACCOUNT_TOKEN` for a service account that can read the vault. With
-`op` missing or not signed in, the command prints this setup hint and exits
-`2`. `op`'s own stderr is passed through (that is where the desktop approval
-prompt message appears), and it gets 120 seconds.
+**Setup.** Two modes are supported:
+
+1. **Recommended (Hub-managed Service Account):** In 1Password, create a dedicated
+   vault (e.g. *Shared with Offdesk*) containing only agent-accessible logins and a
+   read-only (`read_items`) Service Account token, then paste it in Offdesk
+   **Settings > 1Password**. The token is stored encrypted on the Hub (isolated from
+   `offdesk vault`, invisible to Bot terminals), and injected only when the Hub
+   forwards `OnePasswordLogins` / `OnePasswordLogin` to an eligible node.
+2. **Local desktop `op` integration (fallback):** Install `op` on the machine where
+   the node runs and turn on *Integrate with 1Password CLI* in the 1Password desktop
+   app (Settings > Developer). `op` gets 120 seconds for desktop approval prompts.
+
+**2FA / TOTP.** When a 1Password Login item includes a TOTP field, `login` also
+extracts the live one-time code on the node and can fill unambiguous 2FA inputs
+(including 6-box segmented OTP inputs) on step 2 via `--totp` (or automatically
+when no username/password form is present). `https://` credentials are never
+downgraded onto plaintext `http://` pages, and matches rank exact host above
+sibling subdomains.
 
 **What the agent sees.** `logins` runs `op item list --categories Login` and
 keeps the items with a website on the same registrable domain as the browser's

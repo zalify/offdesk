@@ -3356,8 +3356,8 @@ pub enum AgentBrowserCommand {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         xy: Option<(f64, f64)>,
     },
-    /// Fill a saved login into the page's username / password fields, in any
-    /// frame whose registrable domain is in `allowed_domains`. Replies
+    /// Fill a saved login into the page's username / password (and optional TOTP)
+    /// fields, in any frame whose origin is allowed by `allowed_domains`. Replies
     /// `{"filled": ["username","password"], "frames": ["host", ...],
     /// "submitted": bool}`; never the values.
     Login {
@@ -3366,9 +3366,46 @@ pub enum AgentBrowserCommand {
         username: Option<Secret>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         password: Option<Secret>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        totp: Option<Secret>,
         allowed_domains: Vec<String>,
         #[serde(default)]
         submit: bool,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        fill_totp: bool,
+    },
+    /// List 1Password login items matching the browser's current page on the node.
+    /// The Hub injects `token` and `allowed_vaults` from encrypted user config;
+    /// any caller-supplied token is overwritten by the Hub.
+    OnePasswordLogins {
+        browser_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        token: Option<Secret>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        allowed_vaults: Vec<String>,
+    },
+    /// Fetch a 1Password item on the node and fill username/password (or live TOTP
+    /// on a 2FA step) directly into the browser via CDP without exposing secrets to
+    /// the caller or LLM. Hub injects `token` and `allowed_vaults` server-side.
+    OnePasswordLogin {
+        browser_id: String,
+        item: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        vault: Option<String>,
+        #[serde(default)]
+        submit: bool,
+        #[serde(default)]
+        fill_totp: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        token: Option<Secret>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        allowed_vaults: Vec<String>,
+    },
+    /// Verify a 1Password Service Account token on a node and return accessible
+    /// vault metadata (`id`, `name`). Human-only management probe; never returns secrets.
+    OnePasswordVerify {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        token: Option<Secret>,
     },
     Fill {
         browser_id: String,
@@ -6637,8 +6674,10 @@ mod login_command_tests {
             browser_id: "b1".into(),
             username: Some(Secret::new("alice@example.com")),
             password: Some(Secret::new("hunter2-very-secret")),
+            totp: None,
             allowed_domains: vec!["aliyun.com".into()],
             submit: true,
+            fill_totp: false,
         }
     }
 

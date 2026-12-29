@@ -23,6 +23,8 @@ use crate::AppState;
 
 /// The first `open` may download Chromium (~150 MB).
 const OPEN_TIMEOUT: Duration = Duration::from_secs(300);
+/// 1Password CLI may wait for desktop approval or remote vault fetch.
+const OP_TIMEOUT: Duration = Duration::from_secs(125);
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(60);
 const WAIT_GRACE: Duration = Duration::from_secs(15);
 
@@ -64,6 +66,7 @@ fn mutated_browser(command: &AgentBrowserCommand) -> Option<&str> {
         | AgentBrowserCommand::Fill { browser_id, .. }
         | AgentBrowserCommand::Upload { browser_id, .. }
         | AgentBrowserCommand::Login { browser_id, .. }
+        | AgentBrowserCommand::OnePasswordLogin { browser_id, .. }
         | AgentBrowserCommand::Press { browser_id, .. }
         | AgentBrowserCommand::Dialog { browser_id, .. }
         | AgentBrowserCommand::Close { browser_id } => Some(browser_id),
@@ -309,6 +312,9 @@ async fn wait_control(
 fn timeout_for(command: &AgentBrowserCommand) -> Duration {
     match command {
         AgentBrowserCommand::Open { .. } => OPEN_TIMEOUT,
+        AgentBrowserCommand::OnePasswordLogins { .. }
+        | AgentBrowserCommand::OnePasswordLogin { .. }
+        | AgentBrowserCommand::OnePasswordVerify { .. } => OP_TIMEOUT,
         AgentBrowserCommand::Wait { timeout_ms, .. } => {
             Duration::from_millis(*timeout_ms) + WAIT_GRACE
         }
@@ -377,11 +383,73 @@ async fn run_command(
     State(state): State<AppState>,
     auth_user: AuthUser,
     Path(machine_id): Path<String>,
-    Json(command): Json<AgentBrowserCommand>,
+    Json(mut command): Json<AgentBrowserCommand>,
 ) -> Response {
     if let Some(response) = check_machine_access(&state, &auth_user.user_id, &machine_id).await {
         return response;
     }
+
+    // Security boundary:
+    // - OnePasswordVerify is human-only (management probe via /api/integrations/1password).
+    // - OnePasswordLogins / OnePasswordLogin always strip any caller-supplied token &
+    //   allowed_vaults and inject the Hub's encrypted per-user Service Account config
+    //   (after checking machine eligibility). Bots never see or supply the SA token.
+    match &mut command {
+        AgentBrowserCommand::OnePasswordVerify { .. } => {
+            if auth_user.api_token_name.is_some() || !auth_user.is_full() {
+                return error_response(
+                    StatusCode::FORBIDDEN,
+                    "1Password verification requires a signed-in human session",
+                );
+            }
+        }
+        AgentBrowserCommand::OnePasswordLogins {
+            token,
+            allowed_vaults,
+            ..
+        }
+        | AgentBrowserCommand::OnePasswordLogin {
+            token,
+            allowed_vaults,
+            ..
+        } => {
+            *token = None;
+            allowed_vaults.clear();
+            let conn = match state.db.get() {
+                Ok(c) => c,
+                Err(e) => {
+                    return error_response(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        &format!("DB error: {e}"),
+                    );
+                }
+            };
+            let key = crate::db::vault::derive_vault_key(&state.jwt_secret);
+            match crate::db::onepassword::load_runtime_config(&conn, &key, &auth_user.user_id) {
+                Ok(Some(cfg)) => {
+                    if !cfg.allowed_machine_ids.is_empty()
+                        && !cfg.allowed_machine_ids.iter().any(|m| m == &machine_id)
+                    {
+                        return error_response(
+                            StatusCode::FORBIDDEN,
+                            "1Password browser login is not enabled for this machine (check Settings > 1Password)",
+                        );
+                    }
+                    *token = Some(cfg.token);
+                    *allowed_vaults = cfg.allowed_vaults;
+                }
+                Ok(None) => {
+                    // Not configured on Hub: forward without token so the node can
+                    // fall back to local `op` desktop app integration if available.
+                }
+                Err(e) => {
+                    return error_response(StatusCode::INTERNAL_SERVER_ERROR, &e);
+                }
+            }
+        }
+        _ => {}
+    }
+
     // While a person controls the browser the agent may look but not touch.
     if let Some(browser_id) = mutated_browser(&command) {
         if let Some(info) = state
