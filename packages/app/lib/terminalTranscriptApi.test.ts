@@ -9,6 +9,7 @@ import {
   mergeTranscriptMessages,
   shouldPruneOptimisticMessage,
   typedPromptShape,
+  withoutMissedCopies,
   type TerminalTranscriptMessage,
 } from "./terminalTranscriptApi";
 import { mergeTranscriptDelta } from "./usePrecisionTranscripts";
@@ -442,5 +443,66 @@ describe("shouldPruneOptimisticMessage timestamp skew guard", () => {
     // Even if a stale hub-error arrives alongside newer messages on initial load, prune it
     const freshLoadWithStaleErr = mergeTranscriptMessages([], [prevUser, nextUser, hubErr]);
     expect(freshLoadWithStaleErr.map((m) => m.id)).toEqual(["100:0", "200:0"]);
+  });
+});
+
+describe("withoutMissedCopies: events the Hub sends again after a lost connection", () => {
+  const LOST = 1_000_000;
+  const BACK = LOST + 240_000;
+  const read: TerminalTranscriptMessage[] = [
+    { id: "10:0", role: "user", text: "Is this right?", at_ms: LOST - 1_000 },
+    { id: "20:0", role: "agent", text: "Right. I'll check first.", at_ms: LOST + 30_000 },
+    { id: "30:0", role: "tool", text: "grep", tool_name: "Bash", at_ms: LOST + 31_000 },
+    { id: "40:0", role: "agent", text: "Checked:\n\n1. One\n2. Two", at_ms: LOST + 70_000 },
+  ];
+  const again = (
+    id: string,
+    role: TerminalTranscriptMessage["role"],
+    text: string,
+  ): TerminalTranscriptMessage => ({ id, role, text, at_ms: BACK, missed_since_ms: LOST });
+
+  it("leaves out a turn the transcript already has", () => {
+    const stored = [
+      ...read,
+      again("live-agent-turn-2", "agent", "Right. I'll check first."),
+      again("live-tool-a", "tool", "grep"),
+      again("live-agent-turn-4", "agent", "Checked:\n\n1. One\n2. Two"),
+    ];
+    // Reading the transcript once more brings nothing new, so the copies would stay
+    expect(mergeTranscriptMessages(stored, read)).toHaveLength(7);
+    expect(withoutMissedCopies(stored)).toEqual(read);
+  });
+
+  it("leaves out an answer while it comes in again, and what is left of one", () => {
+    expect(withoutMissedCopies([...read, again("live-agent-turn-4", "agent", "Checked:\n")])).toEqual(read);
+    expect(withoutMissedCopies([...read, again("live-agent-turn-5", "agent", "One\n2. Tw")])).toEqual(read);
+  });
+
+  it("keeps what the transcript doesn't have yet", () => {
+    const next = again("live-agent-turn-6", "agent", "One more thing");
+    expect(withoutMissedCopies([...read, next])).toEqual([...read, next]);
+    const nothingRead = [again("live-agent-turn-2", "agent", "Right.")];
+    expect(withoutMissedCopies(nothingRead)).toBe(nothingRead);
+  });
+
+  it("keeps words that were also said before the connection was lost", () => {
+    const before: TerminalTranscriptMessage[] = [
+      { id: "1:0", role: "user", text: "Go on", at_ms: LOST - 90_000 },
+      { id: "2:0", role: "agent", text: "Done.", at_ms: LOST - 60_000 },
+    ];
+    const stored = [
+      ...before,
+      again("live-seq-7", "user", "Go on"),
+      again("live-agent-turn-8", "agent", "Done."),
+    ];
+    expect(withoutMissedCopies(stored)).toEqual(stored);
+  });
+
+  it("leaves messages that came in on time alone", () => {
+    const stored: TerminalTranscriptMessage[] = [
+      ...read,
+      { id: "live-agent-turn-9", role: "agent", text: "Checked:", at_ms: BACK },
+    ];
+    expect(withoutMissedCopies(stored)).toBe(stored);
   });
 });

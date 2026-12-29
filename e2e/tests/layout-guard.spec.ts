@@ -1439,6 +1439,65 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
     await context.close();
   });
 
+  test("An answer finished while the phone was away is there once after it reconnects", async ({ browser }) => {
+    const context = await browser.newContext({ viewport: { width: 914, height: 1000 }, hasTouch: true, isMobile: true, locale: "zh-CN" });
+    const page = await context.newPage();
+    await setupApiMocks(page);
+    const from = Date.now();
+    const asked = { id: "100:0", role: "user", text: "这个方向对吗？", at_ms: from - 60_000 };
+    const finished = [
+      { id: "200:0", role: "agent", text: "方向是对的，我先核一下。", at_ms: from + 100 },
+      { id: "300:0", role: "tool", tool_name: "Bash", text: "git log", at_ms: from + 200 },
+      { id: "400:0", role: "agent", text: "核过了：\n\n1. 触发器已经有了\n2. 还缺一个表单", at_ms: from + 300 },
+    ];
+    let written = [asked];
+    await page.route(/\/terminals\/[^/]+\/(session-view|transcript|session)/, (route) => {
+      const url = new URL(route.request().url());
+      if (!url.pathname.endsWith("/session-view")) return route.fulfill({ status: 404, body: "" });
+      const after = parseInt(url.searchParams.get("after") ?? "0");
+      return route.fulfill({ json: { terminal_id: "term-14", machine_id: "m1", found: true, messages: written.filter((m) => parseInt(m.id) > after), queued_prompts: [], activity: "idle", revision_ms: from, can_rewind: true } });
+    });
+    const sockets: { url: string; send: (event: unknown) => void; close: () => void }[] = [];
+    await page.routeWebSocket(/\/ws\/events/, (ws) => {
+      sockets.push({ url: ws.url(), send: (event) => ws.send(JSON.stringify(event)), close: () => void ws.close() });
+    });
+    const frame = (seq: number, event: Record<string, unknown>) =>
+      ({ seq: 500 + seq, event: { type: "agent_session_event", session_id: "term-14", seq, event } });
+
+    await hideFeedbackHint(page);
+    await page.goto(`${baseUrl}/?token=layout-guard`, { waitUntil: "networkidle" });
+    await page.locator('[data-testid="message-row-term-14"] button').first().click();
+    const chat = page.locator('[data-testid="precision-live-chat"]');
+    await expect(chat).toContainText("这个方向对吗？");
+    sockets.at(-1)!.send(frame(1, { type: "thought_chunk", text: "…" }));
+
+    // The phone goes away, and the whole answer is written meanwhile
+    const before = sockets.length;
+    written = [asked, ...finished];
+    sockets.at(-1)!.close();
+    await expect.poll(() => sockets.length, { timeout: 10_000 }).toBeGreaterThan(before);
+    expect(new URL(sockets.at(-1)!.url).searchParams.get("after_seq")).toBe("501");
+    // The transcript is read first, then the Hub sends what was missed
+    await expect(chat).toContainText("还缺一个表单");
+    const missed = [
+      { type: "agent_message_chunk", text: "方向是对的，" },
+      { type: "agent_message_chunk", text: "我先核一下。" },
+      { type: "tool_call", tool_call_id: "t1", title: "git log", kind: "execute" },
+      { type: "agent_message_chunk", text: "核过了：\n\n1. 触发器已经有了" },
+      { type: "agent_message_chunk", text: "\n2. 还缺一个表单" },
+      { type: "turn_ended", stop_reason: "end_turn" },
+    ];
+    missed.forEach((event, i) => sockets.at(-1)!.send(frame(2 + i, event)));
+    await page.waitForTimeout(1500);
+    await expect(chat.getByText("方向是对的，我先核一下。")).toHaveCount(1);
+    await expect(chat.getByText("还缺一个表单")).toHaveCount(1);
+
+    // What comes next still shows as it is written
+    sockets.at(-1)!.send(frame(8, { type: "agent_message_chunk", text: "表单我来加。" }));
+    await expect(chat.getByText("表单我来加。")).toHaveCount(1);
+    await context.close();
+  });
+
   for (const scr of [
     { name: "phone", width: 390, height: 844, touch: true },
     { name: "foldable", width: 914, height: 1000, touch: true },

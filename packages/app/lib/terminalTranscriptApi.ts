@@ -33,6 +33,11 @@ export interface TerminalTranscriptMessage {
   role: TerminalTranscriptRole;
   text: string;
   at_ms?: number;
+  /**
+   * On a live message made from events the Hub sent again after a lost connection: it was
+   * said after this time, and `at_ms` is only when it arrived.
+   */
+  missed_since_ms?: number;
   tool_name?: string;
   questions?: TerminalTranscriptQuestion[];
   /** The agent's whole plan, on a plan-update tool call. */
@@ -591,6 +596,56 @@ export function shouldPruneLiveMessage(
     }
   }
   return false;
+}
+
+/** How far this device's clock may be ahead of the machine's. */
+const MISSED_CLOCK_SKEW_MS = 10_000;
+
+/**
+ * After a lost connection the transcript is read again and the Hub also sends the missed
+ * events again, in either order. Live messages made from those events go once the
+ * transcript has the same words, or the answer would be there twice.
+ *
+ * Use it for what is shown, not for what is stored: an answer still coming in can match
+ * by chance while it is a few characters long, and must be able to grow.
+ */
+export function withoutMissedCopies(
+  messages: readonly TerminalTranscriptMessage[],
+): readonly TerminalTranscriptMessage[] {
+  const since = messages.reduce(
+    (min, m) => Math.min(min, m.missed_since_ms ?? Infinity),
+    Infinity,
+  );
+  if (since === Infinity) return messages;
+
+  const read = messages.filter(
+    (m) =>
+      !isLocalPlaceholderMessageId(m.id) &&
+      (m.at_ms ?? 0) >= since - MISSED_CLOCK_SKEW_MS,
+  );
+  if (read.length === 0) return messages;
+  const bare = (text: string) => text.replace(/\s+/g, "");
+  // One live message can hold what the transcript has as several, so look in all of it
+  const said = bare(
+    read.filter((m) => m.role === "agent").map((m) => m.text).join(""),
+  );
+
+  const kept: TerminalTranscriptMessage[] = [];
+  // From the end: what came before words the transcript has is in it as well
+  let covered = false;
+  for (let i = messages.length - 1; i >= 0; i -= 1) {
+    const m = messages[i];
+    if (m.missed_since_ms !== undefined && isSyntheticLiveMessageId(m.id)) {
+      covered ||=
+        m.role === "agent"
+          ? m.text.trim() !== "" && said.includes(bare(m.text))
+          : m.role === "user" &&
+            read.some((r) => r.role === "user" && matchesOptimisticUserPrompt(r.text, m.text));
+      if (covered) continue;
+    }
+    kept.push(m);
+  }
+  return kept.length === messages.length ? messages : kept.reverse();
 }
 
 export function mergeTranscriptMessages(
