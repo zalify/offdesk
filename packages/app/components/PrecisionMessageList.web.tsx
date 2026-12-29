@@ -86,7 +86,11 @@ import {
   selectSelectionRange,
   toggleSelectionId,
 } from "@/lib/inboxMultiSelect";
-import { moveItemInList, resolvePinnedRowKey } from "@/lib/pinnedOrder";
+import {
+  collectPinnedRowAliases,
+  moveItemInList,
+  resolvePinnedRowKey,
+} from "@/lib/pinnedOrder";
 import { EMPTY_THREAD_FORKS, canBranch, canUnnest, doneThreadIds, type ThreadForkMap } from "@/lib/threadForks";
 import type { ThreadLiveActivity } from "@/lib/threadLiveActivity";
 import { useImInboxList, useInboxJump } from "@/lib/useImInboxList";
@@ -107,7 +111,7 @@ import type { PrecisionAgentMember } from "./PrecisionDesktopShell.web";
 
 /** What can be done with a chat from its row; what the shell leaves out isn't offered. */
 export interface MessageRowHandlers {
-  onTogglePinThread?: (threadId: string) => void;
+  onTogglePinThread?: (threadId: string, aliases?: readonly string[]) => void;
   /** Reorder visible pinned conversations (persisted to Hub across devices). */
   onReorderPinnedThreads?: (nextVisibleIds: readonly string[]) => void;
   onRenameThread?: (record: LocalAgentTaskRecord, nextTitle: string) => void;
@@ -1269,6 +1273,8 @@ function MessageActions({
     row && row.kind === "thread"
       ? (thread?.id ?? (agent?.terminalId?.trim() || agent?.id) ?? null)
       : null;
+  const pinAliases =
+    row && row.kind === "thread" ? collectPinnedRowAliases(row) : undefined;
   // An agent nobody has talked to yet isn't in the list, so no group can show it
   const listed = Boolean(row && row.id !== agent?.id);
   const folderId = row ? (folders.assignments[row.id] ?? null) : null;
@@ -1298,7 +1304,7 @@ function MessageActions({
             <ActionsItem
               icon={row.pinned ? <PinOff /> : <Pin />}
               testId="message-pin"
-              onSelect={() => onTogglePinThread(pinId)}
+              onSelect={() => onTogglePinThread(pinId, pinAliases)}
             >
               {row.pinned ? (isZh ? "取消置顶" : "Unpin") : isZh ? "置顶" : "Pin"}
             </ActionsItem>

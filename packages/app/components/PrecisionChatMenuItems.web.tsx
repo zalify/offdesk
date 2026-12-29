@@ -11,6 +11,8 @@ export interface ChatMenuItemsProps {
   isZh: boolean;
   /** Optional pin-state override (defaults to `useOdkUiStore`). */
   isPinned?: boolean;
+  /** Optional alias keys (e.g. owning Bot id / terminalId) for primary Bot chats. */
+  pinAliases?: readonly string[];
   onSwitchThreadRuntime?: (record: LocalAgentTaskRecord) => void;
   /** Upgrade a legacy PTY AI conversation (clone / side chat / standalone) to Native Structured mode. */
   onUpgradeToStructured?: (record: LocalAgentTaskRecord) => void;
@@ -28,6 +30,7 @@ export function ChatMenuItems({
   thread,
   isZh,
   isPinned: controlledIsPinned,
+  pinAliases,
   onSwitchThreadRuntime,
   onUpgradeToStructured,
   onReloadThread,
@@ -36,7 +39,10 @@ export function ChatMenuItems({
   onNewClone,
   onUnnestThread,
 }: ChatMenuItemsProps) {
-  const storeIsPinned = useOdkUiStore((s) => s.pinnedThreadIds.includes(thread.id));
+  const storeIsPinned = useOdkUiStore((s) => {
+    if (s.pinnedThreadIds.includes(thread.id)) return true;
+    return Boolean(pinAliases?.some((alias) => s.pinnedThreadIds.includes(alias)));
+  });
   const isPinned = controlledIsPinned ?? storeIsPinned;
   const togglePinThread = useOdkUiStore((s) => s.togglePinThread);
   const reloadRunning = useOdkUiStore(
@@ -48,7 +54,7 @@ export function ChatMenuItems({
     <>
       <MenuItem
         data-testid="precision-chat-menu-toggle-pin"
-        onClick={() => togglePinThread(thread.id)}
+        onClick={() => togglePinThread(thread.id, pinAliases)}
       >
         {isPinned ? <PinOff size={14} /> : <Pin size={14} />}
         <span className="flex-1">

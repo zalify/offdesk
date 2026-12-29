@@ -76,18 +76,57 @@ export function resolvePinnedRowKey(
   row: {
     id: string;
     thread?: { id?: string | null } | null;
-    agent?: { id?: string | null; terminalId?: string | null } | null;
+    agent?: {
+      id?: string | null;
+      terminalId?: string | null;
+      structuredSessionId?: string | null;
+    } | null;
   },
   pinnedSet: ReadonlySet<string>,
 ): string {
   if (pinnedSet.has(row.id)) return row.id;
   const threadId = row.thread?.id?.trim();
   if (threadId && pinnedSet.has(threadId)) return threadId;
+  const structuredId = row.agent?.structuredSessionId?.trim();
+  if (structuredId && pinnedSet.has(structuredId)) return structuredId;
   const terminalId = row.agent?.terminalId?.trim();
   if (terminalId && pinnedSet.has(terminalId)) return terminalId;
   const agentId = row.agent?.id?.trim();
   if (agentId && pinnedSet.has(agentId)) return agentId;
   return row.id;
+}
+
+/**
+ * Collect all keys that identify the same inbox row across hibernated/woken states
+ * so unpinning a Bot's primary conversation clears every alias (e.g. `agent.id`,
+ * `terminalId`, `structuredSessionId`, and `thread.id`). Non-primary clone rows
+ * only return their own thread/row key.
+ */
+export function collectPinnedRowAliases(row: {
+  id: string;
+  primary?: boolean;
+  thread?: { id?: string | null } | null;
+  agent?: {
+    id?: string | null;
+    terminalId?: string | null;
+    structuredSessionId?: string | null;
+  } | null;
+}): string[] {
+  const out: string[] = [];
+  const add = (value: string | null | undefined) => {
+    const trimmed = value?.trim();
+    if (trimmed && !out.includes(trimmed)) {
+      out.push(trimmed);
+    }
+  };
+  add(row.thread?.id);
+  add(row.id);
+  if (row.primary && row.agent) {
+    add(row.agent.structuredSessionId);
+    add(row.agent.terminalId);
+    add(row.agent.id);
+  }
+  return out;
 }
 
 /** The slot nearest to the tile being dragged, in a grid whose tiles were at `rects`. */

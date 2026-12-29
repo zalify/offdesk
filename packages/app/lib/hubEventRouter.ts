@@ -89,6 +89,11 @@ export type RoutedHubEvent =
       items: QueuedPromptInfo[];
     }
   | {
+      kind: "settings-updated";
+      seq: number | null;
+      settings: Record<string, string>;
+    }
+  | {
       kind: "state-sync";
       seq: number | null;
       eventType: string;
@@ -217,6 +222,25 @@ export function routeHubWsEvent(raw: Record<string, unknown>): RoutedHubEvent {
       pauseReason:
         typeof payload.pause_reason === "string" ? payload.pause_reason : null,
       items: payload.items as QueuedPromptInfo[],
+    };
+  }
+
+  if (
+    eventType === "settings_updated" &&
+    payload.settings &&
+    typeof payload.settings === "object" &&
+    !Array.isArray(payload.settings)
+  ) {
+    const settings: Record<string, string> = {};
+    for (const [k, v] of Object.entries(
+      payload.settings as Record<string, unknown>,
+    )) {
+      if (typeof v === "string") settings[k] = v;
+    }
+    return {
+      kind: "settings-updated",
+      seq,
+      settings,
     };
   }
 

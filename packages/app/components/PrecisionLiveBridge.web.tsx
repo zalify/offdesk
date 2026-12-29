@@ -194,12 +194,16 @@ import {
 } from "@/lib/cloudDeepLinks";
 import { openInStack } from "@/lib/commandGrid";
 import {
-  parsePinnedThreadsSetting,
   PINNED_THREADS_SETTING,
   resolveThreadMainView,
+  setPinnedThreadsMutationHandler,
   setPinnedThreadsPersistence,
   useOdkUiStore,
 } from "@/lib/odkUiStore";
+import {
+  createPinnedThreadsSyncController,
+  type PinnedThreadsSyncController,
+} from "@/lib/pinnedThreadsSync";
 import { resolveMobileFormFactor } from "@/lib/mobileFormFactor";
 import { useTerminalThreadIds } from "@/lib/terminalThreads";
 import {
@@ -809,6 +813,7 @@ export function PrecisionLiveBridge({
     | null
   >(null);
   const markReconcilingForResyncRef = useRef<(() => void) | null>(null);
+  const pinnedSyncRef = useRef<PinnedThreadsSyncController | null>(null);
   const prevHubAgentSessionsRef = useRef(hubSnapshot?.agent_sessions);
   const wsPatchedAgentSessionsRef = useRef(
     new WeakSet<readonly AgentSessionInfo[]>(),
@@ -969,6 +974,14 @@ export function PrecisionLiveBridge({
           paused: routed.paused,
           items: routed.items,
         });
+        return;
+      }
+      if (routed.kind === "settings-updated") {
+        if (PINNED_THREADS_SETTING in routed.settings) {
+          pinnedSyncRef.current?.applyRemoteSetting(
+            routed.settings[PINNED_THREADS_SETTING],
+          );
+        }
         return;
       }
       if (routed.kind === "state-sync") {
@@ -1559,39 +1572,65 @@ export function PrecisionLiveBridge({
     () => workspaceLogos.enrichSpacesWithLogos(rawUnifiedSpaces),
     [rawUnifiedSpaces, workspaceLogos],
   );
-  // Sync pinned top-bar sessions with Hub settings so pins follow the user across devices.
+  // Sync pinned conversations with Hub settings across devices via serialized
+  // read-modify-write ops, live `/ws/events` `settings_updated` broadcasts, and
+  // foreground/focus reconciliation so stale devices never overwrite each other.
   useEffect(() => {
     if (!hubConnected) {
+      pinnedSyncRef.current?.dispose();
+      pinnedSyncRef.current = null;
+      setPinnedThreadsMutationHandler(null);
       setPinnedThreadsPersistence(null);
       return;
     }
-    setPinnedThreadsPersistence((ids) => {
-      void updateSettings({
-        [PINNED_THREADS_SETTING]: JSON.stringify(ids),
-      }).catch(() => {});
+    const controller = createPinnedThreadsSyncController({
+      getSettings,
+      updateSettings,
+      onApply: hydratePinnedThreadIds,
+      getInitialLocalIds: () => useOdkUiStore.getState().pinnedThreadIds,
     });
+    pinnedSyncRef.current = controller;
+    setPinnedThreadsPersistence(null);
+    setPinnedThreadsMutationHandler((op) => controller.enqueueOp(op));
+
     let cancelled = false;
-    void getSettings()
-      .then((res) => {
-        if (cancelled) return;
-        const raw = res?.settings?.[PINNED_THREADS_SETTING];
-        if (raw !== undefined) {
-          hydratePinnedThreadIds(parsePinnedThreadsSetting(raw));
-        } else {
-          const local = useOdkUiStore.getState().pinnedThreadIds;
-          if (local.length > 0) {
-            void updateSettings({
-              [PINNED_THREADS_SETTING]: JSON.stringify(local),
-            }).catch(() => {});
-          }
-        }
-      })
-      .catch(() => {})
+    void controller
+      .refreshFromHub({ force: true, seedLegacyIfUnset: true })
       .finally(() => {
         if (!cancelled) setPinsLoaded(true);
       });
+
+    const refreshOnResume = () => {
+      if (
+        typeof document !== "undefined" &&
+        document.visibilityState !== "visible"
+      ) {
+        return;
+      }
+      void controller.refreshFromHub();
+    };
+    if (typeof document !== "undefined") {
+      document.addEventListener("visibilitychange", refreshOnResume);
+    }
+    if (typeof window !== "undefined") {
+      window.addEventListener("focus", refreshOnResume);
+      window.addEventListener("online", refreshOnResume);
+    }
+
     return () => {
       cancelled = true;
+      if (typeof document !== "undefined") {
+        document.removeEventListener("visibilitychange", refreshOnResume);
+      }
+      if (typeof window !== "undefined") {
+        window.removeEventListener("focus", refreshOnResume);
+        window.removeEventListener("online", refreshOnResume);
+      }
+      controller.dispose();
+      if (pinnedSyncRef.current === controller) {
+        pinnedSyncRef.current = null;
+      }
+      setPinnedThreadsMutationHandler(null);
       setPinnedThreadsPersistence(null);
     };
   }, [hubConnected, hydratePinnedThreadIds]);

@@ -27,6 +27,7 @@ import type {
 import { ChatTaskButton, type ChatOverview } from "./PrecisionChatSummary.web";
 import { PrecisionChatTitle } from "./PrecisionChatTitle.web";
 import { ChatMenuItems } from "./PrecisionChatMenuItems.web";
+import { collectPinnedRowAliases } from "@/lib/pinnedOrder";
 import {
   PrecisionDeleteChatDialog,
   deleteChatLabel,
@@ -638,6 +639,18 @@ export function PrecisionLiveChatHeader({
                   {hasViewItems ? <MenuSeparator /> : null}
                   <ChatMenuItems
                     thread={activeThread}
+                    pinAliases={
+                      activeAgent &&
+                      (activeAgent.structuredSessionId === activeThread.id ||
+                        activeAgent.terminalId === activeThread.id)
+                        ? collectPinnedRowAliases({
+                            id: activeThread.id,
+                            primary: true,
+                            thread: activeThread,
+                            agent: activeAgent,
+                          })
+                        : undefined
+                    }
                     isZh={isZh}
                     onSwitchThreadRuntime={onSwitchThreadRuntime}
                     onUpgradeToStructured={

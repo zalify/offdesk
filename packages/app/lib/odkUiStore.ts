@@ -9,6 +9,13 @@ import type { OutputsFilter } from "@/lib/outputsList";
 import { ORG_OVERVIEW_SCOPE_ID } from "@/lib/unifiedSpaces";
 import { reorderVisiblePinnedIds } from "@/lib/pinnedOrder";
 import {
+  MAX_PINNED_THREADS,
+  PINNED_THREADS_SETTING,
+  normalizePinnedThreadIds,
+  parsePinnedThreadsSetting,
+  type PinnedThreadsOp,
+} from "@/lib/pinnedThreadsSync";
+import {
   DEFAULT_COMMAND_GRID_STATE,
   readPersistedCommandGrid,
   writePersistedCommandGrid,
@@ -39,10 +46,15 @@ export interface ExportedFileState {
 
 const ACTIVE_THREAD_STORAGE_KEY = "odk.precision.activeThreadId";
 const PINNED_THREADS_STORAGE_KEY = "odk.precision.pinnedThreadIds";
-export const PINNED_THREADS_SETTING = "pinned.threads";
-export const MAX_PINNED_THREADS = 12;
+export {
+  MAX_PINNED_THREADS,
+  PINNED_THREADS_SETTING,
+  parsePinnedThreadsSetting,
+  type PinnedThreadsOp,
+};
 
 let persistPinnedThreadsToHub: ((ids: string[]) => void) | null = null;
+let onPinnedThreadsMutation: ((op: PinnedThreadsOp) => void) | null = null;
 
 export function setPinnedThreadsPersistence(
   fn: ((ids: string[]) => void) | null,
@@ -50,28 +62,26 @@ export function setPinnedThreadsPersistence(
   persistPinnedThreadsToHub = fn;
 }
 
-function normalizePinnedThreadIds(raw: unknown): string[] {
-  if (!Array.isArray(raw)) return [];
-  const seen = new Set<string>();
-  const out: string[] = [];
-  for (const item of raw) {
-    if (typeof item !== "string") continue;
-    const trimmed = item.trim();
-    if (!trimmed || seen.has(trimmed)) continue;
-    seen.add(trimmed);
-    out.push(trimmed);
-    if (out.length >= MAX_PINNED_THREADS) break;
-  }
-  return out;
+export function setPinnedThreadsMutationHandler(
+  fn: ((op: PinnedThreadsOp) => void) | null,
+): void {
+  onPinnedThreadsMutation = fn;
 }
 
-export function parsePinnedThreadsSetting(raw: string | null | undefined): string[] {
-  if (!raw?.trim()) return [];
-  try {
-    return normalizePinnedThreadIds(JSON.parse(raw));
-  } catch {
-    return [];
+function uniquePinKeys(
+  primaryId: string,
+  aliases?: readonly string[],
+): string[] {
+  const out: string[] = [];
+  const add = (value: string | null | undefined) => {
+    const trimmed = value?.trim();
+    if (trimmed && !out.includes(trimmed)) out.push(trimmed);
+  };
+  add(primaryId);
+  if (aliases) {
+    for (const alias of aliases) add(alias);
   }
+  return out;
 }
 
 /**
@@ -317,8 +327,8 @@ export interface OdkUiState {
   setActiveThreadId: (
     next: string | null | ((prev: string | null) => string | null),
   ) => void;
-  togglePinThread: (threadId: string) => void;
-  unpinThread: (threadId: string) => void;
+  togglePinThread: (threadId: string, aliases?: readonly string[]) => void;
+  unpinThread: (threadId: string, aliases?: readonly string[]) => void;
   reorderPinnedThreads: (nextVisibleIds: readonly string[]) => void;
   hydratePinnedThreadIds: (ids: readonly string[]) => void;
   setCommandGridState: (next: Partial<PersistedCommandGridState>) => void;
@@ -532,23 +542,38 @@ export const useOdkUiStore = create<OdkUiState>((set, get) => ({
       return { activeThreadId: resolved };
     }),
 
-  togglePinThread: (threadId) =>
+  togglePinThread: (threadId, aliases) =>
     set((state) => {
-      const id = threadId.trim();
+      const keys = uniquePinKeys(threadId, aliases);
+      const id = keys[0];
       if (!id) return state;
-      const exists = state.pinnedThreadIds.includes(id);
+      const keySet = new Set(keys);
+      const exists = state.pinnedThreadIds.some((item) => keySet.has(item));
       const next = exists
-        ? state.pinnedThreadIds.filter((item) => item !== id)
+        ? state.pinnedThreadIds.filter((item) => !keySet.has(item))
         : [...state.pinnedThreadIds, id].slice(-MAX_PINNED_THREADS);
-      persistPinnedThreadsToHub?.(next);
+      if (onPinnedThreadsMutation) {
+        onPinnedThreadsMutation(
+          exists ? { kind: "unpin", ids: keys } : { kind: "pin", id },
+        );
+      } else {
+        persistPinnedThreadsToHub?.(next);
+      }
       return { pinnedThreadIds: next };
     }),
 
-  unpinThread: (threadId) =>
+  unpinThread: (threadId, aliases) =>
     set((state) => {
-      if (!state.pinnedThreadIds.includes(threadId)) return state;
-      const next = state.pinnedThreadIds.filter((item) => item !== threadId);
-      persistPinnedThreadsToHub?.(next);
+      const keys = uniquePinKeys(threadId, aliases);
+      if (keys.length === 0) return state;
+      const keySet = new Set(keys);
+      if (!state.pinnedThreadIds.some((item) => keySet.has(item))) return state;
+      const next = state.pinnedThreadIds.filter((item) => !keySet.has(item));
+      if (onPinnedThreadsMutation) {
+        onPinnedThreadsMutation({ kind: "unpin", ids: keys });
+      } else {
+        persistPinnedThreadsToHub?.(next);
+      }
       return { pinnedThreadIds: next };
     }),
 
@@ -561,7 +586,11 @@ export const useOdkUiStore = create<OdkUiState>((set, get) => ({
       ) {
         return state;
       }
-      persistPinnedThreadsToHub?.(next);
+      if (onPinnedThreadsMutation) {
+        onPinnedThreadsMutation({ kind: "reorder", visibleIds: [...nextVisibleIds] });
+      } else {
+        persistPinnedThreadsToHub?.(next);
+      }
       return { pinnedThreadIds: next };
     }),
 
