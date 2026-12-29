@@ -896,6 +896,115 @@ pub fn member_file_scope(
     Ok(scope)
 }
 
+/// Returns true when `clean_path` is a direct child of `/tmp/` and appears as an
+/// `[Attached image: ...]` or `[Attached file: ...]` reference in a chat/session,
+/// bot group, or queued prompt belonging to a Space that `user_id` is a member of.
+///
+/// This allows Space Members (colleagues) to preview and download attachments posted
+/// by the Space owner or other members in shared chats — persistently across Hub
+/// restarts — while still denying unposted `/tmp` uploads and attachments belonging
+/// to other Spaces.
+pub fn member_shared_attachment_visible(
+    conn: &Connection,
+    user_id: &str,
+    machine_id: &str,
+    clean_path: &str,
+) -> rusqlite::Result<bool> {
+    let Some(name) = clean_path.strip_prefix("/tmp/") else {
+        return Ok(false);
+    };
+    if name.is_empty()
+        || name == "."
+        || name == ".."
+        || name.contains(['/', '\\', '\0'])
+    {
+        return Ok(false);
+    }
+
+    let img_marker = format!("[Attached image: {clean_path}]");
+    let file_marker = format!("[Attached file: {clean_path}]");
+
+    // Collect every session/terminal ID on `machine_id` visible to `user_id` via joined Spaces:
+    // both active Bots (and their secondary/clone sessions) and Space-scoped `agent_sessions`.
+    let mut session_ids = member_file_scope(conn, user_id, machine_id)?.terminal_ids;
+    let mut space_sess_stmt = conn.prepare(
+        "SELECT a.id
+         FROM agent_sessions a
+         JOIN space_members sm ON sm.space_id = a.space_id
+         JOIN spaces s ON s.id = a.space_id
+         WHERE sm.user_id = ?1
+           AND a.machine_id = ?2
+           AND a.user_id = s.user_id
+           AND NOT EXISTS (
+               SELECT 1 FROM terminal_bots tb
+               WHERE tb.archived_at IS NOT NULL
+                 AND tb.user_id = a.user_id
+                 AND (tb.structured_session_id = a.id OR tb.terminal_id = a.id)
+           )",
+    )?;
+    for row in space_sess_stmt.query_map(params![user_id, machine_id], |r| r.get::<_, String>(0))? {
+        let sid = row?;
+        if !session_ids.contains(&sid) {
+            session_ids.push(sid);
+        }
+    }
+
+    // 1. Check durable `agent_session_events` for any of those shared sessions.
+    let mut event_stmt = conn.prepare(
+        "SELECT 1
+         FROM agent_session_events
+         WHERE session_id = ?1
+           AND (INSTR(event_json, ?2) > 0 OR INSTR(event_json, ?3) > 0)
+         LIMIT 1",
+    )?;
+    for sid in &session_ids {
+        let found: Option<i64> = event_stmt
+            .query_row(params![sid, &img_marker, &file_marker], |r| r.get(0))
+            .optional()?;
+        if found.is_some() {
+            return Ok(true);
+        }
+    }
+
+    // 2. Check queued prompts for those shared sessions.
+    let mut queue_stmt = conn.prepare(
+        "SELECT 1
+         FROM terminal_prompt_queue
+         WHERE terminal_id = ?1
+           AND machine_id = ?2
+           AND (INSTR(body, ?3) > 0 OR INSTR(body, ?4) > 0)
+         LIMIT 1",
+    )?;
+    for sid in &session_ids {
+        let found: Option<i64> = queue_stmt
+            .query_row(params![sid, machine_id, &img_marker, &file_marker], |r| {
+                r.get(0)
+            })
+            .optional()?;
+        if found.is_some() {
+            return Ok(true);
+        }
+    }
+
+    // 3. Check `bot_group_messages` in any active Bot Group belonging to a Space `user_id` joined
+    //    (whose Bots run on `machine_id`, already verified by `user_shares_machine`).
+    let group_found: Option<i64> = conn
+        .query_row(
+            "SELECT 1
+             FROM bot_group_messages bgm
+             JOIN bot_groups bg ON bg.id = bgm.group_id
+             JOIN space_members sm ON sm.space_id = bg.space_id
+             WHERE sm.user_id = ?1
+               AND bg.archived_at IS NULL
+               AND (INSTR(bgm.text, ?2) > 0 OR INSTR(bgm.text, ?3) > 0)
+             LIMIT 1",
+            params![user_id, &img_marker, &file_marker],
+            |r| r.get(0),
+        )
+        .optional()?;
+    Ok(group_found.is_some())
+}
+
 /// Returns true when `user_id` is a Space Member of at least one Space whose
 /// active Bots run on `machine_id`, allowing the member to preview/download
 /// deliverables and upload chat attachments on that shared Space's machine.
