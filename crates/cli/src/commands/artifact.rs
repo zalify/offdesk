@@ -15,7 +15,7 @@ use crate::commands::draft::{
 };
 use crate::commands::open_artifact::{resolve_oa_id, wrap_page_html};
 use crate::commands::terminal_bots::terminal_id_from_env;
-use crate::commands::{json_pretty, out_line, share};
+use crate::commands::{canvas, json_pretty, out_line, share};
 use crate::resolve::short_id;
 use crate::CliError;
 
@@ -438,7 +438,141 @@ async fn push_once(
 // Commands
 // ---------------------------------------------------------------------------
 
+/// A folder of screens becomes a design canvas: one artboard per `.html` file.
+async fn push_canvas(client: &HubClient, dir: &Path, opts: PushOptions) -> Result<(), CliError> {
+    let given_title = opts.title.as_deref().map(str::trim).filter(|t| !t.is_empty());
+    let name = given_title
+        .map(ToOwned::to_owned)
+        .or_else(|| {
+            dir.canonicalize()
+                .ok()
+                .and_then(|p| p.file_name().and_then(|n| n.to_str()).map(ToOwned::to_owned))
+        })
+        .unwrap_or_else(|| "Untitled Canvas".to_string());
+    let space_id = match opts.space.as_deref() {
+        Some(q) => Some(resolve_space_id(client, q).await?),
+        None => None,
+    };
+    let tags = clean_tags(&opts.tags);
+    let project_group = opts.project.clone().unwrap_or_else(infer_project_group);
+
+    let by_id = opts.id.as_deref().map(str::trim).filter(|s| !s.is_empty());
+    let target_id = if let Some(explicit) = by_id {
+        Some(resolve_oa_id(client, explicit).await?)
+    } else if !opts.force_new {
+        let list = client.oa_list(Some("design"), space_id.as_deref()).await?;
+        list.get("artifacts").and_then(Value::as_array).and_then(|arr| {
+            arr.iter().find_map(|item| {
+                let t = item.get("title").and_then(Value::as_str)?;
+                t.trim()
+                    .eq_ignore_ascii_case(name.trim())
+                    .then(|| item.get("id").and_then(Value::as_str).map(ToOwned::to_owned))
+                    .flatten()
+            })
+        })
+    } else {
+        None
+    };
+
+    // What is there already: its title stays unless a new one is given, and a canvas made
+    // in the Design editor is not this command's to overwrite
+    let mut title = name;
+    let mut existing: Vec<String> = Vec::new();
+    if let Some(existing_id) = target_id.as_deref() {
+        let current = client.oa_get(existing_id).await?;
+        if current.pointer("/artifact/artifact_type").and_then(Value::as_str) != Some("design") {
+            return Err(CliError::Usage(format!(
+                "{existing_id} is not a design canvas: push a folder to a canvas, or a single file to a page"
+            )));
+        }
+        existing = current
+            .get("files")
+            .and_then(Value::as_array)
+            .map(|fs| {
+                fs.iter()
+                    .filter_map(|f| f.get("path").and_then(Value::as_str).map(ToOwned::to_owned))
+                    .collect()
+            })
+            .unwrap_or_default();
+        if canvas::has_design_components(&existing) {
+            return Err(CliError::Usage(format!(
+                "{existing_id} was made in the Design editor (it has .dc.html artboards), and pushing a folder would replace them: pass --new, or another --title, to make a separate canvas"
+            )));
+        }
+        if given_title.is_none() {
+            if let Some(kept) = current
+                .pointer("/artifact/title")
+                .and_then(Value::as_str)
+                .filter(|t| !t.trim().is_empty())
+            {
+                title = kept.to_string();
+            }
+        }
+    }
+    let files = canvas::build_canvas_files(&title, dir)?;
+
+    let boards = files.len() - 1;
+    let (oa_id, updated) = if let Some(existing_id) = target_id {
+        let deletes = canvas::removed_boards(&existing, &files);
+        client
+            .oa_publish(
+                &existing_id,
+                &json!({ "writes": files, "deletes": deletes, "record_history": true }),
+            )
+            .await?;
+        let mut patch = serde_json::Map::new();
+        if given_title.is_some() {
+            patch.insert("title".into(), json!(title));
+        }
+        if !tags.is_empty() {
+            patch.insert("tags".into(), json!(tags));
+        }
+        if !patch.is_empty() {
+            let _ = client.oa_patch(&existing_id, &Value::Object(patch)).await;
+        }
+        (existing_id, true)
+    } else {
+        let resp = client
+            .oa_create(&json!({
+                "artifact_type": "design",
+                "title": title,
+                "space_id": space_id,
+                "terminal_id": terminal_id_from_env(),
+                "tags": tags,
+                "project_group": project_group,
+                "files": files,
+            }))
+            .await?;
+        let id = resp.pointer("/artifact/id").and_then(Value::as_str).unwrap_or("?").to_string();
+        (id, false)
+    };
+
+    if opts.json {
+        out_line(&json_pretty(&json!({
+            "id": oa_id,
+            "artifact_type": "design",
+            "title": title,
+            "boards": boards,
+            "updated": updated,
+            "link": format!("odk://open-artifact/{oa_id}"),
+        }))?);
+    } else {
+        let verb = if updated { "updated" } else { "created" };
+        out_line(&format!("artifact {oa_id} \"{title}\" (design · {boards} artboards · {verb})"));
+        out_line(&format!("link: odk://open-artifact/{oa_id}"));
+        out_line(&format!(
+            "iterate: offdesk artifact push {} --id {oa_id}  ·  one artboard: offdesk oa write {oa_id} project/<Name>.html --file <file>",
+            dir.display()
+        ));
+    }
+    Ok(())
+}
+
 pub async fn push(client: &HubClient, opts: PushOptions) -> Result<(), CliError> {
+    if let Some(dir) = opts.file.as_deref().map(Path::new).filter(|p| p.is_dir()) {
+        let dir = dir.to_path_buf();
+        return push_canvas(client, &dir, opts).await;
+    }
     let raw = if let Some(path) = opts.file.as_deref() {
         read_file_or_stdin(path)?
     } else if !std::io::stdin().is_terminal() {

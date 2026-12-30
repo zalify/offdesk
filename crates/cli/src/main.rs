@@ -1287,10 +1287,10 @@ impl From<ArtifactTypeArg> for commands::artifact::ArtifactType {
 
 #[derive(Subcommand)]
 enum ArtifactAction {
-    /// Push an HTML/SVG/Mermaid file (or stdin) to the live Artifact Stage
+    /// Push a folder of screens as a design canvas, or one HTML/SVG/Mermaid file (or stdin) as a page
     #[command(visible_aliases = ["create", "update"])]
     Push {
-        /// Artifact file path (`.html`, `.svg`, `.mmd`, or `-` for stdin; omit to read piped stdin)
+        /// A folder with one `.html` file per screen (a design canvas), or one file (`.html`, `.svg`, `.mmd`, `-` for stdin; omit to read piped stdin)
         file: Option<String>,
         /// Artifact title (defaults to filename stem, or "Untitled Artifact" from stdin)
         #[arg(short = 't', long)]
@@ -2099,7 +2099,7 @@ enum Commands {
     },
     /// Quick flomo-style memo capture (shortcut for `offdesk note add`)
     Memo(DraftAddArgs),
-    /// Interactive HTML/SVG/Mermaid artifacts & wireframes (`push`, `watch`, `ls`, `open`, `share`)
+    /// Design canvases (a folder of screens) and interactive pages (one file): `push`, `watch`, `ls`, `open`, `share`
     #[command(name = "artifact", visible_aliases = ["art", "wireframe"])]
     Artifact {
         #[command(subcommand)]

@@ -56,10 +56,14 @@ const DEFAULT_BOT_SYSTEM_PROMPT: &str = "\
 You are an Offdesk Bot (a headless orchestrator, not bound to a single terminal). \
 You may dispatch sub-agents natively or spawn/coordinate worker terminals via `offdesk` CLI \
 (`offdesk open`, `offdesk msg send/post`, `offdesk artifact`, `offdesk task`, `offdesk memo`, `offdesk note`). \
-For interactive UI wireframes, prototypes, dashboards, SVG diagrams, or playgrounds, write a \
+For UI screens, wireframes, mockups, or several screens or options to compare, make a design canvas: \
+write one plain self-contained `.html` file per screen in a folder (inline CSS, no scripts, \
+`<meta name=\"canvas-size\" content=\"390x844\">` for its size) and push the folder with \
+`offdesk artifact push ./folder --title \"Title\"`. \
+For one thing to use (a small tool, a clickable prototype, an explainer or playground), write a \
 self-contained HTML file (inline CSS + vanilla JS, zero external CDN dependencies; call \
 `window.offdesk.sendPrompt(\"...\")` on interactive buttons/choices to send selections back) \
-and push it live to the Artifact Stage with `offdesk artifact push ./file.html --title \"Title\"` \
+and push it as a page with `offdesk artifact push ./file.html --title \"Title\"` \
 (re-run with the same title or `--id` to iterate v2/v3, `artifact watch ./file.html` for live reload, \
 `artifact open <id>`, `artifact share <id>` for a live public URL only when asked). \
 For actionable follow-up tasks/reminders for the user use `offdesk task` \

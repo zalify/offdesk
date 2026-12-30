@@ -131,7 +131,11 @@ fn extract_cookie<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
 
 pub fn router() -> Router<AppState> {
     Router::new()
-        .route("/api/open-artifacts", get(list_artifacts).post(create_artifact))
+        .route(
+            "/api/open-artifacts",
+            // A canvas's screens come in one request, pictures inside them
+            get(list_artifacts).post(create_artifact).layer(DefaultBodyLimit::max(MAX_PUBLISH_BYTES)),
+        )
         .route("/api/open-artifacts/guides", get(list_guides))
         .route("/api/open-artifacts/guides/{artifact_type}", get(get_guide))
         .route(
@@ -144,7 +148,10 @@ pub fn router() -> Router<AppState> {
             "/api/open-artifacts/{id}/file",
             get(read_file).put(write_file).delete(delete_file),
         )
-        .route("/api/open-artifacts/{id}/publish", post(publish_files))
+        .route(
+            "/api/open-artifacts/{id}/publish",
+            post(publish_files).layer(DefaultBodyLimit::max(MAX_PUBLISH_BYTES)),
+        )
         .route(
             "/api/open-artifacts/{id}/blobs",
             // The largest file, as base64
@@ -832,6 +839,8 @@ fn resolve_artifact_user(
 }
 
 const MAX_BLOB_BYTES: usize = 25 * 1024 * 1024;
+/// The files of one create or publish request, together.
+const MAX_PUBLISH_BYTES: usize = 32 * 1024 * 1024;
 
 #[derive(Deserialize, Default)]
 struct UploadQuery {
