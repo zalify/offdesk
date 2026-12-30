@@ -79,6 +79,8 @@ export const odkQueryKeys = {
   /** A slides artifact's file list, then the slides themselves for that state of the files. */
   slideDeckFiles: (id: string) => ["odk", "slide-deck-files", id] as const,
   slideDeck: (id: string, filesKey: string) => ["odk", "slide-deck", id, filesKey] as const,
+  designCanvasFiles: (id: string) => ["odk", "design-canvas-files", id] as const,
+  designCanvas: (id: string, filesKey: string) => ["odk", "design-canvas", id, filesKey] as const,
   threadForks: () => ["odk", "hub", "thread-forks"] as const,
   computerSections: () => ["odk", "hub", "computer-sections"] as const,
   agentDossier: (agentId: string) => ["odk", "hub", "agent-dossier", agentId] as const,

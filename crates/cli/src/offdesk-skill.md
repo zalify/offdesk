@@ -19,27 +19,39 @@ When `$OFFDESK_TERMINAL_ID` is set, you are running inside an **Offdesk** termin
 
 ## When to use which command
 
-- **All rich / visual / interactive / editable Artifacts** (slides, UI designs, design systems, whiteboards, formula sheets, data dashboards, collaborative docs, motion videos, interactive HTML/SVG pages & wireframes) → `offdesk oa` *(1-command HTML/SVG shortcut: `offdesk artifact push`)*
+- **Something to look at: UI screens, wireframes, mockups, several screens or options side by side** → a **design canvas**: `offdesk artifact push <folder>` (one `.html` file per screen)
+- **Something to use: a small tool, a clickable prototype, an explainer or playground on one page** → a **page**: `offdesk artifact push <file.html>`
+- **Other rich / editable Artifacts** (slides, sheets, whiteboards, data dashboards, docs, motion videos) → `offdesk oa`
 - **Actionable personal or follow-up tasks** (has a checkbox / due date / priority) → `offdesk task`
 - **Everyday Markdown notes, reports, plans & quick memos** (fast text/code/mermaid/embedded tables) → `offdesk note` / `offdesk memo` *(alias: `offdesk draft`)*
 - **Structured multi-row business ledgers with typed columns, views & filters** (standalone or embedded inside a Note) → `offdesk db`
 - **Live coding-agent execution status / blockers** (not personal reminders) → `offdesk run`
 
-### 1. Unified Open Artifacts (Slides, Design, Whiteboard, Sheets, Data, Docs, Motion, Interactive Pages & Wireframes) → `offdesk oa` & `offdesk artifact`
-Offdesk uses **Open Artifacts** as its single unified Artifact engine for every visual, interactive, or structured deliverable:
-- **Interactive HTML/SVG wireframes, prototypes, playgrounds & visual explainers** → `offdesk artifact push` *(aliases: `offdesk art`, `offdesk wireframe`, `offdesk oa push-page`)* creates/updates a native Open Artifact `page` by default (self-contained HTML with inline CSS + vanilla JS, **zero external CDN dependencies**):
+### 1. Design canvases, pages and other Open Artifacts → `offdesk artifact` & `offdesk oa`
+Offdesk uses **Open Artifacts** as its single unified Artifact engine for every visual, interactive, or structured deliverable. Pick the form by what the person will do with it, and don't mix the two for one piece of work:
+- **A design canvas, for anything to look at and compare**: UI screens, wireframes, mockups, the same screen on desktop / foldable / phone, before and after, options A / B / C. Write **one plain, self-contained `.html` file per screen** in a folder (inline CSS, no external files, **no scripts: an artboard is shown as a still page**, so draw each state as its own artboard) and push the folder. Each file is one artboard; the app lays them side by side on a canvas the person can pan, zoom and step through, on desktop and phone:
 ```bash
-offdesk artifact push ./wireframe.html --title "Checkout Wireframe"
+mkdir vault-in-chat    # Desktop.html, Foldable.html, Phone.html, Phone-form.html ...
+offdesk artifact push ./vault-in-chat --title "Vault in chat"
+# Change a file, add or remove one, then push again to update in place (same title or --id oa_...):
+offdesk artifact push ./vault-in-chat --id <oa_id>
+offdesk oa write <oa_id> project/Phone.html --file ./vault-in-chat/Phone.html   # just one artboard
+```
+  - **Size**: put `<meta name="canvas-size" content="390x844">` in an artboard's `<head>` (width x height in px; 1280x800 when left out). Draw the screen at that size.
+  - **Layout** (optional): a `canvas.json` in the folder places and names artboards, `{"boards": {"Phone.html": {"x": 1360, "y": 0, "w": 390, "h": 844, "title": "手机"}}, "order": ["Desktop.html", "Phone.html"]}`. Leave 80 px between artboards in a row and 120 between rows; one row per state or option reads best. Those it leaves out follow in a row.
+- **A page, for one thing to use**: a small tool, a calculator, a clickable prototype, an explainer or a playground. One self-contained HTML file with inline CSS + vanilla JS, **zero external CDN dependencies** *(aliases: `offdesk art`, `offdesk oa push-page`)*:
+```bash
+offdesk artifact push ./pricing-calculator.html --title "Pricing Calculator"
 # Re-run with the same title or --id oa_... to iterate v2 / v3 in-place (live-reloads + saves history):
-offdesk artifact push ./wireframe.html --id <oa_id>
+offdesk artifact push ./pricing-calculator.html --id <oa_id>
 # Or live-reload on every file save:
-offdesk artifact watch ./wireframe.html --title "Checkout Wireframe"
+offdesk artifact watch ./pricing-calculator.html --title "Pricing Calculator"
 offdesk artifact ls                    # lists Open Artifacts (and any legacy #artifact drafts)
 offdesk artifact share <oa_id>         # public read-only link (only when user asks); a page is kept on Offdesk Cloud when `offdesk cloud login` was done, else the link opens only on this computer and the command says so
 ```
   - **Interactive feedback bridge**: Inside private HTML `page` artifacts, call `window.offdesk.sendPrompt("Use layout B with sticky header")` on buttons/choices so user clicks send structured feedback straight back into this terminal! (Also supports `window.offdesk.notify("Saved")`. Public `/s/...` shares never expose `window.offdesk`.)
   - Passing `--type mermaid` / `.mmd`, `--legacy-draft`, or an existing legacy draft `--id` preserves backward compatibility with legacy `#artifact` drafts.
-- **Structured editable artifacts** (`slides` with native PPTX/PDF export, `design`, `design-system`, `whiteboard`, `sheets` with WASM formulas, `data`, `docs`, `motion`):
+- **Structured editable artifacts** (`slides` with native PPTX/PDF export, `design-system`, `whiteboard`, `sheets` with WASM formulas, `data`, `docs`, `motion`; apart from `slides` they open only on a Hub that carries their editors, so prefer a canvas, a page or slides unless the person asks for one of them):
 ```bash
 # ALWAYS read the official authoring guide & schema before authoring a structured type!
 offdesk oa guide slides                          # prints official SKILL.md + available reference docs

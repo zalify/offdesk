@@ -259,23 +259,25 @@ function StripArtboardFrame({
  * - Infinite 2D canvas with all artboards at 1:1 inside a GPU-scaled layer
  * - Drag to pan, 2-finger pinch to zoom, wheel pan/zoom, board focus & Fit All
  */
-function CloudCanvasViewerOverlay({
-  canvas,
+export function CanvasBoardsView({
+  boards: placed,
+  title,
   initialBoardIndex,
-  cloudWorkspace,
   isZh,
+  actions,
   onClose,
 }: {
-  canvas: CloudFullCanvas;
+  boards: readonly CloudCanvasBoard[];
+  /** Named in the bar; left out where the page around it already names the canvas. */
+  title?: string;
   initialBoardIndex: number | null;
-  cloudWorkspace?: CloudWorkspaceState;
   isZh: boolean;
-  onClose: () => void;
+  /** More buttons for the bar, before the close button. */
+  actions?: React.ReactNode;
+  /** Set where the canvas covers the screen: it gets a close button and the keys. */
+  onClose?: () => void;
 }) {
-  const boards = useMemo(
-    () => layoutCanvasBoards(canvas.boards),
-    [canvas.boards],
-  );
+  const boards = useMemo(() => layoutCanvasBoards(placed), [placed]);
   const [focusIdx, setFocusIdx] = useState<number | null>(initialBoardIndex);
   const [stageEl, setStageEl] = useState<HTMLDivElement | null>(null);
   const stageSizeRef = useRef<{ w: number; h: number }>({ w: 0, h: 0 });
@@ -388,8 +390,9 @@ function CloudCanvasViewerOverlay({
     return () => stageEl.removeEventListener("wheel", onWheel);
   }, [stageEl]);
 
-  // Keyboard shortcuts
+  // Keyboard shortcuts, only where the canvas has the whole screen
   useEffect(() => {
+    if (!onClose) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         e.preventDefault();
@@ -477,28 +480,23 @@ function CloudCanvasViewerOverlay({
     focusIdx !== null ? (boards[focusIdx] ?? boards[0]) : boards[0];
 
   return (
-    <Sheet
-      open
-      onOpenChange={(next) => {
-        if (!next) onClose();
-      }}
-    >
-      <SheetPopup
-        side="bottom"
-        showCloseButton={false}
-        initialFocus={false}
-        data-testid={`cloud-canvas-viewer-${canvas.id}`}
-        className="flex h-[100dvh] max-h-[100dvh] w-screen max-w-none flex-col overflow-hidden rounded-none border-0 bg-background-secondary p-0 text-foreground"
-        onClick={(e) => e.stopPropagation()}
-      >
+    <>
       {/* Clean single-row top bar with safe-area padding & ONE close button */}
-      <header className="flex shrink-0 items-center justify-between gap-2 border-b border-border-outline bg-surface px-3 py-2 pt-[max(0.5rem,env(safe-area-inset-top))]">
+      <header
+        className={cn(
+          "flex shrink-0 items-center justify-between gap-2 border-b border-border-outline bg-surface px-3 py-2",
+          // Over the whole screen it sits under the phone's status bar
+          onClose && "pt-[max(0.5rem,env(safe-area-inset-top))]",
+        )}
+      >
         <div className="flex min-w-0 flex-1 items-center gap-2">
-          <LayoutGrid size={15} className="shrink-0 text-brand" />
+          {title ? <LayoutGrid size={15} className="shrink-0 text-brand" /> : null}
           <div className="flex min-w-0 flex-col">
-            <span className="truncate text-xs font-semibold text-foreground sm:text-sm">
-              {canvas.title}
-            </span>
+            {title ? (
+              <span className="truncate text-xs font-semibold text-foreground sm:text-sm">
+                {title}
+              </span>
+            ) : null}
             <span className="truncate text-[11px] text-foreground-muted">
               {focusIdx !== null && boards[focusIdx]
                 ? `${boardDisplayName(boards[focusIdx], focusIdx)} · ${focusIdx + 1}/${boards.length}`
@@ -588,21 +586,22 @@ function CloudCanvasViewerOverlay({
             </Button>
           ) : null}
 
-          {cloudWorkspace ? (
-            <CanvasShareButton canvas={canvas} cloudWorkspace={cloudWorkspace} isZh={isZh} />
+          {actions}
+
+          {onClose ? (
+            <>
+              <span className="mx-0.5 h-3.5 w-px bg-border-outline/80" />
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-xs"
+                onClick={onClose}
+                aria-label={isZh ? "关闭画布" : "Close canvas"}
+              >
+                <X size={15} />
+              </Button>
+            </>
           ) : null}
-
-          <span className="mx-0.5 h-3.5 w-px bg-border-outline/80" />
-
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon-xs"
-            onClick={onClose}
-            aria-label={isZh ? "关闭画布" : "Close canvas"}
-          >
-            <X size={15} />
-          </Button>
         </div>
       </header>
 
@@ -704,6 +703,51 @@ function CloudCanvasViewerOverlay({
           })}
         </div>
       </div>
+    </>
+  );
+}
+
+/** The canvas over the whole screen, opened from its strip in a task or a doc. */
+function CloudCanvasViewerOverlay({
+  canvas,
+  initialBoardIndex,
+  cloudWorkspace,
+  isZh,
+  onClose,
+}: {
+  canvas: CloudFullCanvas;
+  initialBoardIndex: number | null;
+  cloudWorkspace?: CloudWorkspaceState;
+  isZh: boolean;
+  onClose: () => void;
+}) {
+  return (
+    <Sheet
+      open
+      onOpenChange={(next) => {
+        if (!next) onClose();
+      }}
+    >
+      <SheetPopup
+        side="bottom"
+        showCloseButton={false}
+        initialFocus={false}
+        data-testid={`cloud-canvas-viewer-${canvas.id}`}
+        className="flex h-[100dvh] max-h-[100dvh] w-screen max-w-none flex-col overflow-hidden rounded-none border-0 bg-background-secondary p-0 text-foreground"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <CanvasBoardsView
+          boards={canvas.boards}
+          title={canvas.title}
+          initialBoardIndex={initialBoardIndex}
+          isZh={isZh}
+          onClose={onClose}
+          actions={
+            cloudWorkspace ? (
+              <CanvasShareButton canvas={canvas} cloudWorkspace={cloudWorkspace} isZh={isZh} />
+            ) : null
+          }
+        />
       </SheetPopup>
     </Sheet>
   );

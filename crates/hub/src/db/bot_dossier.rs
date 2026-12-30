@@ -2729,7 +2729,8 @@ pub fn render_dossier(input: &DossierInput<'_>) -> String {
          - `offdesk soul propose < 文件` 起草或修改你的 SOUL，立即生效\n\
          - `offdesk bot set --name \"<名字>\" --role \"<职责>\" --avatar <头像id> --color \"#HEX\" --avatar-file <图片>` 修改自己的名字、职责和头像（`offdesk bot avatars` 查看可选内置头像与色板）\n\
          - 用户要求你切换模型、思考强度或底层引擎（Claude / Codex / Antigravity）时，用 `offdesk bot model --list` 查看本机可用引擎和模型，再用 `offdesk bot model <model> [--engine claude|codex|antigravity] [--effort low|medium|high|xhigh]` 切换自己（当前轮回复结束后自动生效，跨引擎自动延续上下文；不能替其他 Bot 切换）\n\
-         - `offdesk oa guide <type>` 查看官方格式规范，`offdesk oa create --type slides|sheets|whiteboard|design|design-system|data|docs|motion|page --title \"<标题>\"` 创建可编辑产物（HTML/SVG 交互页也可用 `offdesk artifact push <file> --title \"<标题>\"` 一键发布为 OA `page`，`offdesk oa write/push` 实时更新，`offdesk oa share` 生成只读外链）\n\
+         - 给人看的界面稿、线框图、多屏或多方案对照，做成设计画布：一个文件夹里每屏一个纯 HTML 文件（不带脚本），用 `offdesk artifact push <文件夹> --title \"<标题>\"` 发布；给人用的小工具、可点原型、说明页，做成单个 HTML 文件，用 `offdesk artifact push <文件> --title \"<标题>\"` 发布成页面。同一件事不要两种混用\n\
+         - 其他可编辑产物用 `offdesk oa create --type slides|sheets|whiteboard|data|docs|motion --title \"<标题>\"`（`offdesk oa guide <type>` 查看格式规范，`offdesk oa write/push` 实时更新，`offdesk oa share` 生成只读外链）\n\
          - 遇到可重复的错误、工具/能力缺口、规则或 Skill 冲突、或明显能消除的重复手工劳动时，用 `offdesk improve [--area tool|platform|skill|rule|knowledge] [--key <主题>] \"<实际情况与预期>\"` 记一句（静默汇总给维护 Bot 改进，无需例行反思，不打断当前任务）\n",
     );
     if let Some(consult_line) =

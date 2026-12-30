@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import {
   BarChart3,
   Check,
@@ -42,7 +43,15 @@ import {
   attachOpenArtifactBroker,
   type OpenArtifactChromeReport,
 } from "@/lib/openArtifactsBroker";
+import {
+  canvasFilesKey,
+  listCanvasFiles,
+  loadDesignCanvas,
+  showsCanvasItself,
+  type DesignCanvas,
+} from "@/lib/designCanvas";
 import { isImeComposingEvent } from "@/lib/imeGuard";
+import { odkQueryClient, odkQueryKeys } from "@/lib/queryClient";
 import { exportSlideDeck, type DeckExportFormat } from "@/lib/slideDeckExport";
 import { showExported } from "@/lib/exportedFile";
 import { showNotice } from "@/lib/workspaceToast";
@@ -65,6 +74,7 @@ import {
   usePageFrame,
 } from "@/components/odk-ui";
 
+import { CanvasBoardsView } from "./CloudCanvasEmbed.web";
 import { OpenArtifactTypeIcon } from "./OpenArtifactTypeIcon.web";
 import { ShareControl } from "./draftdb/ShareControl.web";
 import { OutputChatAction, type OutputMade } from "./PrecisionOutputsParts.web";
@@ -83,6 +93,34 @@ export interface OpenArtifactStageProps {
   onArtifactDeleted?: (id: string) => void;
 }
 
+/** A design canvas of plain artboards, read again when an agent changes one. */
+function useDesignCanvas(artifactId: string | null) {
+  const files = useQuery(
+    {
+      queryKey: odkQueryKeys.designCanvasFiles(artifactId ?? ""),
+      queryFn: () => listCanvasFiles(artifactId!),
+      enabled: Boolean(artifactId),
+      staleTime: 0,
+      refetchInterval: 4_000,
+    },
+    odkQueryClient,
+  );
+  const canvas = useQuery<DesignCanvas, Error>(
+    {
+      queryKey: odkQueryKeys.designCanvas(artifactId ?? "", files.data ? canvasFilesKey(files.data) : ""),
+      queryFn: () => loadDesignCanvas(artifactId!, files.data!),
+      enabled: Boolean(artifactId && files.data),
+      staleTime: Infinity,
+      gcTime: 60_000,
+      // The old artboards stay up while the changed ones load, but never another canvas's
+      placeholderData: (previous, query) =>
+        query?.queryKey[2] === artifactId ? keepPreviousData(previous) : undefined,
+    },
+    odkQueryClient,
+  );
+  return { boards: canvas.data?.boards ?? null, error: canvas.error ?? (files.data ? null : files.error) };
+}
+
 export function OpenArtifactStage({
   artifactId,
   isZh,
@@ -96,6 +134,8 @@ export function OpenArtifactStage({
   const [error, setError] = useState<string | null>(null);
   /** Set where the app itself serves the editor (the paired iOS app). */
   const [shellOrigin, setShellOrigin] = useState<string | null>(null);
+  /** A design canvas of plain artboards: the app shows it, with or without the editor. */
+  const [ownCanvas, setOwnCanvas] = useState(false);
   const [chrome, setChrome] = useState<OpenArtifactChromeReport>({});
   const [askText, setAskText] = useState("");
   const [askOpen, setAskOpen] = useState(false);
@@ -115,15 +155,20 @@ export function OpenArtifactStage({
     setLoading(true);
     setError(null);
     setSession(null);
+    setOwnCanvas(false);
     void issueOpenArtifactFrameToken(artifactId)
       .then(async (res) => {
-        // The app shows slides itself, and a page is its own; the rest need their editor
+        // The app shows slides and a canvas of plain artboards itself, and a page is its
+        // own; the rest need their editor
         const type = res.artifact.artifact_type;
-        const shell = type === "slides" ? null : await shellEditorOrigin(res);
-        if (type !== "slides" && type !== "page" && !shell && !(await hubHasEditors())) {
+        const canvas = type === "design" && showsCanvasItself(await listCanvasFiles(artifactId));
+        const own = type === "slides" || canvas;
+        const shell = own ? null : await shellEditorOrigin(res);
+        if (!own && type !== "page" && !shell && !(await hubHasEditors())) {
           throw new Error("no_editor");
         }
         if (cancelled) return;
+        setOwnCanvas(canvas);
         setShellOrigin(shell);
         setSession(res);
         setLoading(false);
@@ -187,6 +232,7 @@ export function OpenArtifactStage({
   const isDeck = session?.artifact.artifact_type === "slides";
   const deck = useSlideDeck(isDeck ? artifactId : null);
   const [exporting, setExporting] = useState(false);
+  const canvas = useDesignCanvas(ownCanvas ? artifactId : null);
 
   const handleExport = async (format: DeckExportFormat) => {
     if (!session || !deck.slides?.length || exporting) return;
@@ -421,6 +467,23 @@ export function OpenArtifactStage({
           </div>
         ) : isDeck ? (
           <SlideDeckViewer slides={deck.slides} error={deck.error} isZh={isZh} />
+        ) : ownCanvas ? (
+          canvas.boards ? (
+            <div data-testid="design-canvas-viewer" className="flex min-h-0 flex-1 flex-col">
+              <CanvasBoardsView boards={canvas.boards} initialBoardIndex={null} isZh={isZh} />
+            </div>
+          ) : (
+            <div className="flex flex-1 items-center justify-center gap-2 text-sub text-foreground-muted">
+              {canvas.error ? (
+                <span>{canvas.error.message}</span>
+              ) : (
+                <>
+                  <Loader2 size={15} className="animate-spin" />
+                  <span>{isZh ? "正在加载画布…" : "Loading the canvas…"}</span>
+                </>
+              )}
+            </div>
+          )
         ) : session && frameSrc ? (
           <iframe
             ref={iframeRef}
