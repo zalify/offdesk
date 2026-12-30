@@ -1569,6 +1569,121 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
     await context.close();
   });
 
+  for (const scr of [
+    { name: "phone", width: 390, height: 844, touch: true },
+    { name: "foldable", width: 914, height: 1000, touch: true },
+    { name: "desktop", width: 1360, height: 860, touch: false },
+  ]) test(`${scr.name} chat shows an agent's vault commands as a form that saves straight to the Vault`, async ({ browser }) => {
+    const context = await browser.newContext({ viewport: { width: scr.width, height: scr.height }, hasTouch: scr.touch, isMobile: scr.touch, locale: "zh-CN" });
+    const page = await context.newPage();
+    await setupApiMocks(page);
+    const text = [
+      "接下来要三个密钥，存进 Vault：",
+      "",
+      "```bash",
+      'offdesk vault set "Chat Bot ID" --env CHAT_BOT_ID --project chat-bridge',
+      'offdesk vault set "Chat Bot Secret" --env CHAT_BOT_SECRET --project chat-bridge',
+      'offdesk vault set "Chat Hook Token" --env CHAT_HOOK_TOKEN --project chat-bridge --value written-in-chat',
+      "```",
+      "",
+      "存好告诉我。",
+    ].join("\n");
+    const messages = [{ id: "0:0", role: "assistant", text, at_ms: Date.now() - 60_000 }];
+    await page.route(/\/terminals\/[^/]+\/(session-view|transcript|session)/, (route) => {
+      const url = new URL(route.request().url());
+      if (!url.pathname.endsWith("/session-view")) return route.fulfill({ status: 404, body: "" });
+      return route.fulfill({ json: { terminal_id: /terminals\/([^/]+)/.exec(url.pathname)![1], machine_id: "m1", found: true, messages: url.searchParams.get("after") ? [] : messages, queued_prompts: [], next_cursor: null } });
+    });
+    const secret = (n: number, name: string, env: string, project = "chat-bridge") => ({
+      id: `${n}`.repeat(8) + "-0000", name, category: "api_key", project_group: project, env_var: env, username: null,
+      masked_preview: "••••9f3a", notes: null, created_at: 1, updated_at: 1,
+    });
+    // The same env var in another project is another secret: it must not count as saved here
+    const vault = [secret(1, "Chat Bot ID", "CHAT_BOT_ID"), secret(9, "Other Hook", "CHAT_HOOK_TOKEN", "shop")];
+    const writes: { method: string; path: string; body: Record<string, unknown> }[] = [];
+    await page.route(/\/api\/vault(\/[^/?]+)?(\?.*)?$/, (route) => {
+      const req = route.request();
+      const path = new URL(req.url()).pathname;
+      if (req.method() === "GET") return route.fulfill({ json: vault });
+      const body = req.postDataJSON() as Record<string, unknown>;
+      writes.push({ method: req.method(), path, body });
+      if (req.method() === "POST") {
+        const made = secret(vault.length + 1, String(body.name), String(body.env_var), String(body.project_group));
+        vault.push(made);
+        return route.fulfill({ json: made });
+      }
+      return route.fulfill({ json: vault.find((row) => path.endsWith(row.id)) });
+    });
+    const elsewhere: string[] = [];
+    page.on("request", (req) => {
+      if (!/\/api\/vault/.test(req.url())) elsewhere.push(`${req.url()} ${req.postData() ?? ""}`);
+    });
+    await hideFeedbackHint(page);
+    await page.goto(`${baseUrl}/?token=layout-guard`, { waitUntil: "networkidle" });
+    await page.locator('[data-testid="message-row-term-14"] button').first().click();
+
+    const chat = page.locator('[data-testid="precision-live-chat"]');
+    const card = chat.locator('[data-testid="vault-set-card"]');
+    await expect(card).toHaveCount(1);
+    await expect(card.locator('[data-testid="vault-set-row"]')).toHaveCount(3);
+    await expect(card.locator('[data-testid="vault-set-count"]')).toHaveText("已存 1 / 3");
+    await expect(card.locator('[data-testid="vault-set-status"]')).toHaveText(["已存", "未填", "未填"]);
+    // The commands are a form now, and a value an agent wrote into one is shown nowhere
+    await expect(chat.locator("pre")).toHaveCount(0);
+    await expect(chat).toContainText("存好告诉我。");
+    await card.locator('[data-testid="vault-set-toggle-commands"]').click();
+    await expect(card.locator('[data-testid="vault-set-commands"]')).toContainText("offdesk vault set \"Chat Hook Token\" --env CHAT_HOOK_TOKEN --project chat-bridge");
+    await expect(chat).not.toContainText("written-in-chat");
+    await card.locator('[data-testid="vault-set-toggle-commands"]').click();
+    expect(await auditLayout(page, `${scr.name}/vault-card`)).toEqual([]);
+
+    // A phone lists the secrets and fills them in on a page of their own; wider screens type in the card
+    const phone = scr.name === "phone";
+    await expect(card).toHaveAttribute("data-layout", phone ? "page" : "inline");
+    let form = card;
+    if (phone) {
+      await expect(card.locator('[data-testid="vault-set-input"]')).toHaveCount(0);
+      await card.locator('[data-testid="vault-set-open-form"]').click();
+      form = page.locator('[data-testid="vault-set-form"]');
+      await expect(form.locator('[data-testid="vault-set-form-row"]')).toHaveCount(3);
+      expect(await auditLayout(page, `${scr.name}/vault-form`)).toEqual([]);
+    } else {
+      const row = card.locator('[data-testid="vault-set-row"]').nth(1);
+      const [nameBox, inputBox] = await Promise.all([
+        row.locator("span").first().boundingBox(),
+        row.locator('[data-testid="vault-set-input"]').boundingBox(),
+      ]);
+      // Beside the name where the card is wide, under it where it is not
+      const cardWidth = (await card.boundingBox())!.width;
+      if (cardWidth >= 512) expect(inputBox!.x).toBeGreaterThan(nameBox!.x + nameBox!.width - 1);
+      else expect(inputBox!.y).toBeGreaterThan(nameBox!.y + nameBox!.height - 1);
+    }
+    const save = form.locator('[data-testid="vault-set-save"]');
+    await expect(save).toBeDisabled();
+    const inputs = form.locator('[data-testid="vault-set-input"]');
+    await expect(inputs).toHaveCount(3);
+    await expect(inputs.nth(1)).toHaveAttribute("type", "password");
+    await inputs.nth(0).fill("new-bot-id-value");
+    await inputs.nth(1).fill("plain-secret-value");
+    await expect(save).toHaveText("加密存入 2 项");
+    await save.click();
+
+    // One already there is updated, a new one is created in its project; the third waits
+    await expect(card.locator('[data-testid="vault-set-count"]')).toHaveText("已存 2 / 3");
+    await expect(card.locator('[data-testid="vault-set-status"]')).toHaveText(["已存", "已存", "可稍后"]);
+    expect(writes).toEqual([
+      { method: "PATCH", path: "/api/vault/11111111-0000", body: { secret_value: "new-bot-id-value" } },
+      { method: "POST", path: "/api/vault", body: { name: "Chat Bot Secret", category: "api_key", project_group: "chat-bridge", env_var: "CHAT_BOT_SECRET", secret_value: "plain-secret-value" } },
+    ]);
+    if (phone) await expect(page.locator('[data-testid="vault-set-form"]')).toHaveCount(0);
+    else await expect(inputs.nth(1)).toHaveValue("");
+    // The agent is told what was saved by name; what was typed went to the Vault and nowhere else
+    await expect.poll(() => elsewhere.some((sent) => sent.includes("Chat Bot Secret") && sent.includes("CHAT_BOT_SECRET"))).toBe(true);
+    expect(elsewhere.filter((sent) => /plain-secret-value|new-bot-id-value|written-in-chat/.test(sent))).toEqual([]);
+    expect(await auditLayout(page, `${scr.name}/vault-card-saved`)).toEqual([]);
+    await context.close();
+  });
+
   test("An answer finished while the phone was away is there once after it reconnects", async ({ browser }) => {
     const context = await browser.newContext({ viewport: { width: 914, height: 1000 }, hasTouch: true, isMobile: true, locale: "zh-CN" });
     const page = await context.newPage();
