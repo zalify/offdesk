@@ -51,7 +51,11 @@ import {
   upsertDraft,
   type DraftDatabase,
   type DraftInfo,
+  type VaultSecretSummary,
 } from "@/lib/api";
+import { formatVaultSavedNotice } from "@/lib/secretPasteGuard";
+import { mentionsVaultSet, splitMarkdownWithVaultSets } from "@/lib/vaultSetCommands";
+import { VaultSetCard } from "./VaultSetCard.web";
 import { describeFetchError } from "@/lib/fetchRemoteFile";
 import { blobToBase64, downloadRemote } from "@/lib/fileManager";
 import {
@@ -595,7 +599,7 @@ class ChatScrollAnchor extends React.Component<ChatScrollAnchorProps> {
   }
 }
 
-const MarkdownBubble = React.memo(function MarkdownBubble({
+const MarkdownProse = React.memo(function MarkdownProse({
   text,
   knownDrafts,
   knownAgents,
@@ -625,6 +629,45 @@ const MarkdownBubble = React.memo(function MarkdownBubble({
       onClick={onClick}
       html={html}
     />
+  );
+});
+
+/** What an agent's message needs to show its `offdesk vault set` commands as a form. */
+interface VaultFormContext {
+  isZh: boolean;
+  onSaved: (saved: VaultSecretSummary[]) => void;
+}
+
+const MarkdownBubble = React.memo(function MarkdownBubble({
+  vaultForms,
+  ...prose
+}: React.ComponentProps<typeof MarkdownProse> & {
+  /** Set for an agent's own message; everything else keeps the commands as code. */
+  vaultForms?: VaultFormContext;
+}) {
+  const { text } = prose;
+  const segments = useMemo(
+    () => (vaultForms && mentionsVaultSet(text) ? splitMarkdownWithVaultSets(text) : null),
+    [text, vaultForms],
+  );
+  if (!vaultForms || !segments || !segments.some((segment) => segment.kind === "vault")) {
+    return <MarkdownProse {...prose} />;
+  }
+  return (
+    <>
+      {segments.map((segment, index) =>
+        segment.kind === "vault" ? (
+          <VaultSetCard
+            key={`vault-${index}`}
+            items={segment.items}
+            isZh={vaultForms.isZh}
+            onSaved={vaultForms.onSaved}
+          />
+        ) : (
+          <MarkdownProse key={`prose-${index}`} {...prose} text={segment.content} />
+        ),
+      )}
+    </>
   );
 });
 
@@ -788,6 +831,7 @@ interface TranscriptMessageRowProps {
   onNudgeQuestionConfirm: () => Promise<void> | void;
   canImproveMessage: boolean;
   onImproveMessage: (messageId: string, messageText: string) => void;
+  onVaultSaved: (saved: VaultSecretSummary[]) => void;
 }
 
 /** The list is rebuilt on every poll: what matters is whether its cards look the same. */
@@ -838,7 +882,8 @@ function areTranscriptMessageRowPropsEqual(
     prev.hasNudgeQuestionConfirm !== next.hasNudgeQuestionConfirm ||
     prev.onNudgeQuestionConfirm !== next.onNudgeQuestionConfirm ||
     prev.canImproveMessage !== next.canImproveMessage ||
-    prev.onImproveMessage !== next.onImproveMessage
+    prev.onImproveMessage !== next.onImproveMessage ||
+    prev.onVaultSaved !== next.onVaultSaved
   ) {
     return false;
   }
@@ -1031,7 +1076,9 @@ const TranscriptMessageRow = React.memo(function TranscriptMessageRow({
   onNudgeQuestionConfirm,
   canImproveMessage,
   onImproveMessage,
+  onVaultSaved,
 }: TranscriptMessageRowProps) {
+  const vaultForms = useMemo(() => ({ isZh, onSaved: onVaultSaved }), [isZh, onVaultSaved]);
   const timeStr = chatBubbleTimeLabel(msg.at_ms, isZh);
   const timeTitle = chatBubbleFullTime(msg.at_ms, isZh);
 
@@ -1269,6 +1316,7 @@ const TranscriptMessageRow = React.memo(function TranscriptMessageRow({
         knownDrafts={knownDraftRefs}
         knownAgents={knownAgentRefs}
         onClick={onProseClick}
+        vaultForms={vaultForms}
       />
       {artifacts && artifacts.length > 0 ? (
         <ChatArtifactCards items={artifacts} onOpen={onOpenArtifact} isZh={isZh} />
@@ -2982,6 +3030,15 @@ export function PrecisionChatPane({
     [onSend, scrollToBottom],
   );
 
+  // Tells the agent what the Vault now holds: names and ids, never a value
+  const handleVaultSaved = useCallback(
+    (saved: VaultSecretSummary[]) => {
+      const notice = formatVaultSavedNotice(saved, isZh);
+      if (notice) void handleComposerSend(notice);
+    },
+    [handleComposerSend, isZh],
+  );
+
   const handleComposerSteerSend = useMemo(
     () =>
       onSteerSend
@@ -3333,6 +3390,7 @@ export function PrecisionChatPane({
               onNudgeQuestionConfirm={handleNudgeQuestionConfirmStable}
               canImproveMessage={canImproveTranscriptMessage}
               onImproveMessage={handleImproveMessage}
+              onVaultSaved={handleVaultSaved}
             />
             </React.Fragment>
           );
@@ -3362,6 +3420,7 @@ export function PrecisionChatPane({
       cardsByMessage,
       expandedToolGroups,
       handleImproveMessage,
+      handleVaultSaved,
       handleNudgeQuestionConfirmStable,
       handleOpenMedia,
       handleOpenMentioned,

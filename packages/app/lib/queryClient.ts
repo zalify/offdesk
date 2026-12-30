@@ -81,6 +81,8 @@ export const odkQueryKeys = {
   slideDeck: (id: string, filesKey: string) => ["odk", "slide-deck", id, filesKey] as const,
   designCanvasFiles: (id: string) => ["odk", "design-canvas-files", id] as const,
   designCanvas: (id: string, filesKey: string) => ["odk", "design-canvas", id, filesKey] as const,
+  /** The Vault's secrets as the Hub lists them: names and masked tails, never values. */
+  vaultSecrets: () => ["odk", "hub", "vault-secrets"] as const,
   threadForks: () => ["odk", "hub", "thread-forks"] as const,
   computerSections: () => ["odk", "hub", "computer-sections"] as const,
   agentDossier: (agentId: string) => ["odk", "hub", "agent-dossier", agentId] as const,
