@@ -285,6 +285,12 @@ export function CanvasBoardsView({
   const viewRef = useRef<CanvasViewState>(view);
   viewRef.current = view;
   const didInitialFitRef = useRef(false);
+  /** Set once the person pans or zooms: from then on a resize leaves their view alone. */
+  const movedRef = useRef(false);
+  /** The focused artboard by name: its place in the list changes when an agent edits the canvas. */
+  const focusNameRef = useRef<string | null>(
+    initialBoardIndex !== null ? (boards[initialBoardIndex]?.name ?? null) : null,
+  );
 
   // Active pointer tracking for 1-finger pan + 2-finger pinch zoom
   const pointersRef = useRef<Map<number, { x: number; y: number }>>(new Map());
@@ -296,6 +302,7 @@ export function CanvasBoardsView({
     (targetIdx: number | null, size?: { w: number; h: number }) => {
       const s = size ?? stageSizeRef.current;
       if (s.w <= 0 || s.h <= 0 || boards.length === 0) return;
+      movedRef.current = false;
       if (targetIdx !== null && boards[targetIdx]) {
         const b = boards[targetIdx];
         setView(
@@ -317,17 +324,33 @@ export function CanvasBoardsView({
 
   const selectBoard = useCallback(
     (nextIdx: number | null) => {
+      focusNameRef.current = nextIdx !== null ? (boards[nextIdx]?.name ?? null) : null;
       setFocusIdx(nextIdx);
       fitTarget(nextIdx);
     },
-    [fitTarget],
+    [boards, fitTarget],
   );
+
+  // The canvas changed under the view (an agent added, removed, moved or resized an artboard):
+  // the focus follows its artboard, or goes back to all of them, and the view fits again
+  const layoutKey = boards.map((b) => `${b.name}:${b.rx}:${b.ry}:${b.rw}:${b.rh}`).join("|");
+  const layoutKeyRef = useRef(layoutKey);
+  useEffect(() => {
+    if (layoutKeyRef.current === layoutKey) return;
+    layoutKeyRef.current = layoutKey;
+    const at = focusNameRef.current ? boards.findIndex((b) => b.name === focusNameRef.current) : -1;
+    const next = at >= 0 ? at : null;
+    if (next === null) focusNameRef.current = null;
+    setFocusIdx(next);
+    fitTarget(next);
+  }, [boards, fitTarget, layoutKey]);
 
   const zoomAtCenter = useCallback((factor: number) => {
     const s = stageSizeRef.current;
     if (s.w <= 0 || s.h <= 0) return;
     const cx = s.w / 2;
     const cy = s.h / 2;
+    movedRef.current = true;
     setView((prev) => {
       const nextZ = Math.min(MAX_Z, Math.max(MIN_Z, prev.z * factor));
       const ratio = nextZ / prev.z;
@@ -346,8 +369,11 @@ export function CanvasBoardsView({
       const rect = stageEl.getBoundingClientRect();
       if (rect.width <= 0 || rect.height <= 0) return;
       const next = { w: rect.width, h: rect.height };
+      const resized =
+        Math.abs(next.w - stageSizeRef.current.w) > 1 || Math.abs(next.h - stageSizeRef.current.h) > 1;
       stageSizeRef.current = next;
-      if (!didInitialFitRef.current) {
+      // The first time, and whenever the pane changes size while the view is still a fit
+      if (!didInitialFitRef.current || (resized && !movedRef.current)) {
         didInitialFitRef.current = true;
         fitTarget(focusIdx, next);
       }
@@ -364,6 +390,7 @@ export function CanvasBoardsView({
     if (!stageEl) return;
     const onWheel = (e: WheelEvent) => {
       e.preventDefault();
+      movedRef.current = true;
       const rect = stageEl.getBoundingClientRect();
       const px = e.clientX - rect.left;
       const py = e.clientY - rect.top;
@@ -436,6 +463,7 @@ export function CanvasBoardsView({
   const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
     const prevPt = pointersRef.current.get(e.pointerId);
     if (!prevPt) return;
+    movedRef.current = true;
     pointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
 
     if (pointersRef.current.size === 1) {

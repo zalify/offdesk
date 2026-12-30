@@ -93,7 +93,10 @@ export interface OpenArtifactStageProps {
   onArtifactDeleted?: (id: string) => void;
 }
 
-/** A design canvas of plain artboards, read again when an agent changes one. */
+/**
+ * A design canvas, read again when an agent changes it: whether its artboards are all plain
+ * pages (the app's to show, null until its files are known), and those artboards.
+ */
 function useDesignCanvas(artifactId: string | null) {
   const files = useQuery(
     {
@@ -109,7 +112,7 @@ function useDesignCanvas(artifactId: string | null) {
     {
       queryKey: odkQueryKeys.designCanvas(artifactId ?? "", files.data ? canvasFilesKey(files.data) : ""),
       queryFn: () => loadDesignCanvas(artifactId!, files.data!),
-      enabled: Boolean(artifactId && files.data),
+      enabled: Boolean(artifactId && files.data && showsCanvasItself(files.data)),
       staleTime: Infinity,
       gcTime: 60_000,
       // The old artboards stay up while the changed ones load, but never another canvas's
@@ -118,7 +121,15 @@ function useDesignCanvas(artifactId: string | null) {
     },
     odkQueryClient,
   );
-  return { boards: canvas.data?.boards ?? null, error: canvas.error ?? (files.data ? null : files.error) };
+  // A read that fails once (a phone between networks) leaves the artboards that were up
+  const shown = useRef<{ id: string; boards: DesignCanvas["boards"] } | null>(null);
+  if (artifactId && canvas.data) shown.current = { id: artifactId, boards: canvas.data.boards };
+  const boards = artifactId && shown.current?.id === artifactId ? shown.current.boards : null;
+  return {
+    own: files.data ? showsCanvasItself(files.data) : null,
+    boards,
+    error: boards ? null : (canvas.error ?? (files.data ? null : files.error)),
+  };
 }
 
 export function OpenArtifactStage({
@@ -136,6 +147,9 @@ export function OpenArtifactStage({
   const [shellOrigin, setShellOrigin] = useState<string | null>(null);
   /** A design canvas of plain artboards: the app shows it, with or without the editor. */
   const [ownCanvas, setOwnCanvas] = useState(false);
+  const [isDesign, setIsDesign] = useState(false);
+  /** Counts up when a canvas the app was showing gets an artboard only the editor can show. */
+  const [reopened, setReopened] = useState(0);
   const [chrome, setChrome] = useState<OpenArtifactChromeReport>({});
   const [askText, setAskText] = useState("");
   const [askOpen, setAskOpen] = useState(false);
@@ -156,6 +170,7 @@ export function OpenArtifactStage({
     setError(null);
     setSession(null);
     setOwnCanvas(false);
+    setIsDesign(false);
     void issueOpenArtifactFrameToken(artifactId)
       .then(async (res) => {
         // The app shows slides and a canvas of plain artboards itself, and a page is its
@@ -164,10 +179,12 @@ export function OpenArtifactStage({
         const canvas = type === "design" && showsCanvasItself(await listCanvasFiles(artifactId));
         const own = type === "slides" || canvas;
         const shell = own ? null : await shellEditorOrigin(res);
-        if (!own && type !== "page" && !shell && !(await hubHasEditors())) {
-          throw new Error("no_editor");
-        }
+        const noEditor = !own && type !== "page" && !shell && !(await hubHasEditors());
+        // A design stays watched: an empty one opens by itself once an agent fills it
+        if (noEditor && type !== "design") throw new Error("no_editor");
         if (cancelled) return;
+        if (noEditor) setError("no_editor");
+        setIsDesign(type === "design");
         setOwnCanvas(canvas);
         setShellOrigin(shell);
         setSession(res);
@@ -187,7 +204,7 @@ export function OpenArtifactStage({
     return () => {
       cancelled = true;
     };
-  }, [artifactId]);
+  }, [artifactId, reopened]);
 
   const { frameSrc, targetOrigin } = useMemo(() => {
     if (!session) return { frameSrc: "", targetOrigin: "*" };
@@ -232,7 +249,12 @@ export function OpenArtifactStage({
   const isDeck = session?.artifact.artifact_type === "slides";
   const deck = useSlideDeck(isDeck ? artifactId : null);
   const [exporting, setExporting] = useState(false);
-  const canvas = useDesignCanvas(ownCanvas ? artifactId : null);
+  const canvas = useDesignCanvas(isDesign ? artifactId : null);
+  // What the canvas's files say now wins over what they said when it was opened
+  const showsCanvas = isDesign && (canvas.own ?? ownCanvas);
+  useEffect(() => {
+    if (ownCanvas && canvas.own === false) setReopened((n) => n + 1);
+  }, [ownCanvas, canvas.own]);
 
   const handleExport = async (format: DeckExportFormat) => {
     if (!session || !deck.slides?.length || exporting) return;
@@ -444,6 +466,23 @@ export function OpenArtifactStage({
             <Loader2 size={15} className="animate-spin" />
             <span>{isZh ? "正在加载编辑器…" : "Loading editor…"}</span>
           </div>
+        ) : showsCanvas ? (
+          canvas.boards ? (
+            <div data-testid="design-canvas-viewer" className="flex min-h-0 flex-1 flex-col">
+              <CanvasBoardsView boards={canvas.boards} initialBoardIndex={null} isZh={isZh} />
+            </div>
+          ) : (
+            <div className="flex flex-1 items-center justify-center gap-2 text-sub text-foreground-muted">
+              {canvas.error ? (
+                <span>{canvas.error.message}</span>
+              ) : (
+                <>
+                  <Loader2 size={15} className="animate-spin" />
+                  <span>{isZh ? "正在加载画布…" : "Loading the canvas…"}</span>
+                </>
+              )}
+            </div>
+          )
         ) : error ? (
           <div className="flex flex-1 flex-col items-center justify-center gap-2 p-6 text-center">
             <div className="text-sm font-medium text-foreground">
@@ -467,23 +506,6 @@ export function OpenArtifactStage({
           </div>
         ) : isDeck ? (
           <SlideDeckViewer slides={deck.slides} error={deck.error} isZh={isZh} />
-        ) : ownCanvas ? (
-          canvas.boards ? (
-            <div data-testid="design-canvas-viewer" className="flex min-h-0 flex-1 flex-col">
-              <CanvasBoardsView boards={canvas.boards} initialBoardIndex={null} isZh={isZh} />
-            </div>
-          ) : (
-            <div className="flex flex-1 items-center justify-center gap-2 text-sub text-foreground-muted">
-              {canvas.error ? (
-                <span>{canvas.error.message}</span>
-              ) : (
-                <>
-                  <Loader2 size={15} className="animate-spin" />
-                  <span>{isZh ? "正在加载画布…" : "Loading the canvas…"}</span>
-                </>
-              )}
-            </div>
-          )
         ) : session && frameSrc ? (
           <iframe
             ref={iframeRef}

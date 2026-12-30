@@ -5924,8 +5924,10 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
       await setupApiMocks(page);
       const now = new Date().toISOString();
       const made = { id: "oa_canvas", artifact_type: "design", title: "对话里的密钥", created_at: now, updated_at: now };
-      const board = (text: string, color: string) => `<!doctype html><html><body style="margin:0;background:${color};font:48px sans-serif">${text}</body></html>`;
-      const canvasFiles: Record<string, string> = {
+      const board = (text: string, color: string, size = "") => `<!doctype html><html><head>${size}</head><body style="margin:0;background:${color};font:48px sans-serif">${text}</body></html>`;
+      // Made empty from the app's menu; the agent fills it afterwards
+      let canvasFiles: Record<string, string> = { "project/canvas.json": JSON.stringify({ boards: {}, order: [] }) };
+      const filled: Record<string, string> = {
         "project/canvas.json": JSON.stringify({
           boards: {
             "Desktop.html": { x: 0, y: 0, w: 1280, h: 800, title: "桌面" },
@@ -5935,14 +5937,14 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
         }),
         "project/Desktop.html": board("桌面稿", "#dbeafe"),
         "project/Phone.html": board("手机稿", "#dcfce7"),
-        // Not in the index: it follows the others
-        "project/Fold.html": board("折叠屏稿", "#fef9c3"),
+        // Written into the canvas by itself: not in the index, so it follows the others at its own size
+        "project/Fold.html": board("折叠屏稿", "#fef9c3", '<meta name="canvas-size" content="700x350">'),
       };
       await page.route(/\/api\/open-artifacts(\/|\?|$)/, async (route) => {
         const { pathname, searchParams } = new URL(route.request().url());
         if (pathname.endsWith("/open-artifacts")) return route.fulfill({ json: { artifacts: [made] } });
         if (pathname.endsWith("/files")) {
-          return route.fulfill({ json: { files: Object.keys(canvasFiles).map((f) => ({ path: f, size: canvasFiles[f].length, hash: f, updated_at: now })) } });
+          return route.fulfill({ json: { files: Object.keys(canvasFiles).map((f) => ({ path: f, size: canvasFiles[f].length, hash: `${f}:${canvasFiles[f].length}`, updated_at: now })) } });
         }
         if (pathname.endsWith("/file")) return route.fulfill({ body: canvasFiles[searchParams.get("path") ?? ""], contentType: "text/plain; charset=utf-8" });
         if (pathname.endsWith("/frame-token")) return route.fulfill({ json: { token: "t", artifact: made, editor_url: "/oa/design/oa_canvas/" } });
@@ -5953,7 +5955,11 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
       await page.getByTestId("precision-nav-docs").click();
       await page.getByTestId("output-row-open-artifact:oa_canvas").getByRole("button").click();
       const viewer = page.getByTestId("design-canvas-viewer");
-      await expect(viewer).toBeVisible();
+      // Nothing on it yet, so it is not the app's to show; it opens by itself once it has artboards
+      await expect(page.getByTestId("open-artifact-stage").getByText("对话里的密钥")).toBeVisible();
+      await expect(viewer).toHaveCount(0);
+      canvasFiles = filled;
+      await expect(viewer).toBeVisible({ timeout: 10_000 });
       await expect(page.locator('iframe[name="open-artifacts-shell"]')).toHaveCount(0);
       await expect(page.getByText("还不带这类文件的编辑器")).toHaveCount(0);
       // All three artboards, each in a frame of its own, fitted into what the screen has
@@ -5967,11 +5973,22 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
         expect(at.x, `artboard ${i}`).toBeGreaterThanOrEqual(box.x);
         expect(at.x + at.width, `artboard ${i}`).toBeLessThanOrEqual(box.x + box.width + 1);
       }
+      const fold = (await frames.nth(2).boundingBox())!;
+      expect(fold.width / fold.height).toBeCloseTo(2, 1);
       // One artboard at a time: it takes the width
       await viewer.getByRole("button", { name: "手机", exact: true }).click();
       await expect(viewer.getByText("手机 · 2/3")).toBeVisible();
       const phone = (await frames.nth(1).boundingBox())!;
       expect(phone.width).toBeGreaterThan(Math.min(300, box.width * 0.6));
+      // The agent takes the first artboard away: the view stays on the one that was picked
+      const { "project/Desktop.html": _gone, ...rest } = filled;
+      canvasFiles = rest;
+      await expect(frames).toHaveCount(2, { timeout: 10_000 });
+      await expect(viewer.getByText("手机 · 1/2")).toBeVisible();
+      await expect.poll(async () => (await frames.nth(0).boundingBox())!.x).toBeGreaterThanOrEqual(box.x);
+      const kept = (await frames.nth(0).boundingBox())!;
+      expect(kept.x + kept.width).toBeLessThanOrEqual(box.x + box.width + 1);
+      await expect(frames.nth(0).contentFrame().getByText("手机稿")).toBeVisible();
       expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(0);
       if (process.env.LAYOUT_SHOTS) await page.screenshot({ path: path.join(process.env.LAYOUT_SHOTS, `design-canvas-${scr.name}.png`) });
       await context.close();

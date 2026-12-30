@@ -154,6 +154,16 @@ pub fn build_canvas_files(title: &str, dir: &Path) -> Result<BTreeMap<String, St
     Ok(files)
 }
 
+/// Whether a canvas has an artboard only the Design editor can show (a `.dc.html` outside
+/// its design system): a folder is never pushed over such a canvas.
+pub fn has_design_components(existing: &[String]) -> bool {
+    existing.iter().any(|path| {
+        path.strip_prefix("project/").is_some_and(|name| {
+            !name.starts_with("ds/") && name.to_ascii_lowercase().contains(".dc.htm")
+        })
+    })
+}
+
 /// Artboards the canvas had that the folder no longer has: they go when it is pushed again.
 pub fn removed_boards(existing: &[String], files: &BTreeMap<String, String>) -> Vec<String> {
     existing
@@ -257,5 +267,14 @@ mod tests {
             "project/ds/kit/Button.html".to_string(),
         ];
         assert_eq!(removed_boards(&existing, &files), ["project/Old.html"]);
+        assert!(!has_design_components(&existing));
+    }
+
+    #[test]
+    fn a_canvas_made_in_the_design_editor_is_told_apart() {
+        let paths = |all: &[&str]| all.iter().map(|p| p.to_string()).collect::<Vec<_>>();
+        assert!(has_design_components(&paths(&["project/canvas.json", "project/Main.dc.html"])));
+        assert!(has_design_components(&paths(&["project/parts/Card.DC.html"])));
+        assert!(!has_design_components(&paths(&["project/A.html", "project/ds/kit/Button.dc.html"])));
     }
 }

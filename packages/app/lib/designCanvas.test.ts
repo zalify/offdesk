@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { canvasBoardPaths, orderCanvasBoards, showsCanvasItself } from "./designCanvas";
+import { canvasBoardPaths, metaCanvasSize, orderCanvasBoards, showsCanvasItself } from "./designCanvas";
 
 const files = (...paths: string[]) => paths.map((path) => ({ path }));
 
@@ -41,6 +41,13 @@ describe("a design canvas the app shows itself", () => {
     expect(canvas.boards.map((b) => b.name)).toEqual(["Phone.html", "Desktop.html", "Fold.html"]);
     expect(canvas.boards[1]).toMatchObject({ x: 0, w: 1200, h: 800, title: "桌面" });
     expect(canvas.boards[2]).toMatchObject({ x: undefined, w: undefined, title: null });
+  });
+
+  it("reads the size an artboard asks for itself", () => {
+    expect(metaCanvasSize('<head><meta name="canvas-size" content="390x844"></head>')).toEqual({ w: 390, h: 844 });
+    expect(metaCanvasSize("<meta content=' 1200 x 700 ' name='canvas-size'>")).toEqual({ w: 1200, h: 700 });
+    expect(metaCanvasSize('<meta name="viewport" content="390x844">')).toBeNull();
+    expect(metaCanvasSize('<meta name="canvas-size" content="9x99999">')).toBeNull();
   });
 
   it("still shows the artboards when the index is missing or half-written", () => {

@@ -41,6 +41,18 @@ export function showsCanvasItself(files: readonly Pick<OpenArtifactFileEntry, "p
   return boards.length > 0 && !boards.some(isComponent);
 }
 
+/** The size an artboard asks for itself: `<meta name="canvas-size" content="390x844">`. */
+export function metaCanvasSize(html: string): { w: number; h: number } | null {
+  const tag = /<meta\b[^>]*\bname=["']canvas-size["'][^>]*>/i.exec(html)?.[0];
+  const size = tag ? /\bcontent=["']\s*(\d+(?:\.\d+)?)\s*x\s*(\d+(?:\.\d+)?)\s*["']/i.exec(tag) : null;
+  if (!size) return null;
+  const [w, h] = [Number(size[1]), Number(size[2])];
+  return w >= 40 && w <= 8000 && h >= 40 && h <= 8000 ? { w, h } : null;
+}
+
+/** An artboard that says no size anywhere, the same as `offdesk artifact push` gives it. */
+const DEFAULT_SIZE = { w: 1280, h: 800 };
+
 const num = (value: unknown): number | undefined =>
   typeof value === "number" && Number.isFinite(value) ? value : undefined;
 
@@ -101,7 +113,12 @@ export async function loadDesignCanvas(
   return {
     title,
     boards: await Promise.all(
-      boards.map(async (board) => ({ ...board, html: await text(`project/${board.name}`) })),
+      boards.map(async (board) => {
+        const html = await text(`project/${board.name}`);
+        // Written straight into the canvas (`offdesk oa write`), the index may not have it
+        const own = metaCanvasSize(html) ?? DEFAULT_SIZE;
+        return { ...board, w: board.w ?? own.w, h: board.h ?? own.h, html };
+      }),
     ),
   };
 }
