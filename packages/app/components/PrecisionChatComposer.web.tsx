@@ -79,9 +79,10 @@ import {
   MAX_PROMPT_CHARS,
   formatAttachmentSize,
   getPersistedAttachmentsSnapshot,
-  MAX_ATTACHMENTS,
+  CHAT_UPLOAD_CONCURRENCY,
   MAX_IN_MEMORY_SNAPSHOT_BYTES,
   persistedUploadMap,
+  runWithConcurrency,
   sanitizeAttachFilename,
   subscribePersistedAttachments,
   updatePersistedAttachmentsForThread,
@@ -987,16 +988,6 @@ export function PrecisionChatComposer({
         return;
       }
       const targetKey = threadKey;
-      const room = MAX_ATTACHMENTS - attachments.length;
-      if (room <= 0) {
-        onAttachNoticeChange(
-          isZh
-            ? `单次最多附加 ${MAX_ATTACHMENTS} 个文件`
-            : `Up to ${MAX_ATTACHMENTS} attachments per message`,
-        );
-        onSnapshotDone?.();
-        return;
-      }
 
       const nextItems: StagedChatAttachment[] = [];
       const pendingSnapshots: Array<{
@@ -1005,8 +996,9 @@ export function PrecisionChatComposer({
         readPromise: Promise<File>;
       }> = [];
       let warning: string | null = null;
+      let batchSnapshotBytes = 0;
 
-      for (const file of picked.slice(0, room)) {
+      for (const file of picked) {
         if (file.size <= 0) {
           warning = isZh ? "跳过空文件" : "Skipped empty file";
           continue;
@@ -1019,12 +1011,17 @@ export function PrecisionChatComposer({
         const id = `att-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
         // Synchronously kick off reading smaller/medium files into memory BEFORE
         // `FileInput.value = ""` or `uploadBegin` network RTT can invalidate
-        // WKWebView's OS file handle. Larger files (> 100 MB) stream directly in
-        // 2 MiB chunks so huge documents/videos upload without spiking browser RAM.
-        const readPromise =
-          file.size <= MAX_IN_MEMORY_SNAPSHOT_BYTES
-            ? snapshotFileIntoMemory(file, safeName)
-            : Promise.resolve(file);
+        // WKWebView's OS file handle, bounded by a cumulative batch RAM budget
+        // so dropping dozens of large files streams directly in 2 MiB chunks.
+        const canSnapshotInMemory =
+          file.size <= MAX_IN_MEMORY_SNAPSHOT_BYTES &&
+          batchSnapshotBytes + file.size <= MAX_IN_MEMORY_SNAPSHOT_BYTES;
+        if (canSnapshotInMemory) {
+          batchSnapshotBytes += file.size;
+        }
+        const readPromise = canSnapshotInMemory
+          ? snapshotFileIntoMemory(file, safeName)
+          : Promise.resolve(file);
         uploadMapRef.current.set(id, {
           file,
           abort: new AbortController(),
@@ -1050,6 +1047,7 @@ export function PrecisionChatComposer({
       }
       updateAttachmentsForThread(targetKey, (prev) => [...prev, ...nextItems]);
 
+      const readyToUpload: string[] = [];
       void Promise.allSettled(
         pendingSnapshots.map(async ({ id, readPromise }) => {
           try {
@@ -1057,7 +1055,7 @@ export function PrecisionChatComposer({
             const entry = uploadMapRef.current.get(id);
             if (!entry) return;
             entry.file = bufferedFile;
-            void uploadOne(targetKey, id, machineId);
+            readyToUpload.push(id);
           } catch (err) {
             if (!uploadMapRef.current.has(id)) return;
             const detail =
@@ -1080,8 +1078,15 @@ export function PrecisionChatComposer({
             onAttachNoticeChange(msg);
           }
         }),
-      ).finally(() => {
+      ).then(() => {
         onSnapshotDone?.();
+        return runWithConcurrency(
+          readyToUpload,
+          CHAT_UPLOAD_CONCURRENCY,
+          async (id) => {
+            await uploadOne(targetKey, id, machineId);
+          },
+        );
       });
     },
     [
@@ -1858,10 +1863,10 @@ export function PrecisionChatComposer({
           >
             {ask}
 
-            {/* Staged Attachment Tray — crisp 56×56 squares, click to zoom with filename & size */}
+            {/* Staged Attachment Tray — crisp 56×56 squares, scrolls cleanly when many files are attached */}
             {attachments.length > 0 ? (
               <div
-                className="flex flex-wrap gap-2.5 px-3 pt-3 pb-1"
+                className="flex max-h-40 flex-wrap gap-2.5 overflow-y-auto px-3 pt-3 pb-1"
                 data-testid="coss-composer-attachments"
               >
                 {attachments.map((att) => {

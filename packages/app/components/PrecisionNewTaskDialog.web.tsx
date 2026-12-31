@@ -6,7 +6,6 @@ import { useI18n } from "@/lib/i18n";
 import { useDialogOpenInit } from "@/lib/useDialogOpenInit";
 import { resolveNewTaskDraftPlan } from "@/lib/taskAiEnrich";
 import {
-  MAX_NEW_TASK_FILES,
   extractTransferFiles,
   isTaskImageFile,
 } from "@/lib/taskAttachments";
@@ -84,7 +83,7 @@ export function PrecisionNewTaskDialog({
   const [notes, setNotes] = useState("");
   const [targetListId, setTargetListId] = useState(resolvedDefaultId);
   // Screenshots, videos and files; the local PM AI reads the screenshots only
-  const staged = useStagedTaskFiles(MAX_NEW_TASK_FILES, isZh);
+  const staged = useStagedTaskFiles(undefined, isZh);
   const images = useMemo(
     () => staged.items.filter((item) => isTaskImageFile(item.file)),
     [staged.items],
@@ -263,14 +262,13 @@ export function PrecisionNewTaskDialog({
             label={
               fileCount > 0
                 ? isZh
-                  ? `添加附件 (${fileCount}/${MAX_NEW_TASK_FILES})`
-                  : `Add attachment (${fileCount}/${MAX_NEW_TASK_FILES})`
+                  ? `添加附件 (${fileCount})`
+                  : `Add attachment (${fileCount})`
                 : isZh
                   ? "添加图片 / 视频 / 文件"
                   : "Add image / video / file"
             }
             short={isZh ? "附件" : "Attach"}
-            disabled={fileCount >= MAX_NEW_TASK_FILES}
             onClick={() => fileInputRef.current?.click()}
             testId="precision-new-task-add-image"
           />

@@ -27,7 +27,7 @@ import {
 } from "@/lib/commentMentions";
 import { applyAgentMention } from "@/lib/composerAgentMention";
 import { isImeComposingEvent } from "@/lib/imeGuard";
-import { MAX_COMMENT_FILES, extractTransferFiles } from "@/lib/taskAttachments";
+import { extractTransferFiles } from "@/lib/taskAttachments";
 import { StagedTaskFileList, type StagedTaskFiles } from "./TaskFileChips.web";
 import type { PrecisionAgentMember } from "./PrecisionDesktopShell.web";
 
@@ -352,7 +352,7 @@ export function TaskCommentComposer({
                 variant="ghost"
                 size="icon-sm"
                 className="rounded-full text-foreground-secondary"
-                disabled={busy || fileCount >= MAX_COMMENT_FILES}
+                disabled={busy}
                 onClick={() => fileInputRef.current?.click()}
                 aria-label={attachLabel}
                 title={`${attachLabel}${isZh ? "（单个最大 25 MB）" : " (up to 25 MB each)"}`}

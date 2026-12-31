@@ -18,7 +18,34 @@ export interface StagedChatAttachment {
   error?: string;
 }
 
-export const MAX_ATTACHMENTS = 8;
+/**
+ * Maximum number of concurrent chat attachment uploads so selecting or dropping
+ * dozens of files at once never saturates the browser, Hub, or remote Node.
+ */
+export const CHAT_UPLOAD_CONCURRENCY = 4;
+
+/**
+ * Runs async tasks with a bounded concurrency pool while preserving full
+ * execution of every item (no count limit).
+ */
+export async function runWithConcurrency<T>(
+  items: readonly T[],
+  concurrency: number,
+  worker: (item: T, index: number) => Promise<void>,
+): Promise<void> {
+  if (items.length === 0) return;
+  const limit = Math.max(1, Math.min(Math.floor(concurrency) || 1, items.length));
+  let cursor = 0;
+  const workers = Array.from({ length: limit }, async () => {
+    while (cursor < items.length) {
+      const idx = cursor;
+      cursor += 1;
+      await worker(items[idx], idx);
+    }
+  });
+  await Promise.allSettled(workers);
+}
+
 /**
  * Files up to this size are eagerly snapshotted into RAM before resetting the
  * file input so WKWebView does not drop the OS security-scoped handle. Larger

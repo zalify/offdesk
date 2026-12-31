@@ -1,12 +1,15 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  CHAT_UPLOAD_CONCURRENCY,
   MAX_PROMPT_CHARS,
   chooseChatUploadChunkBytes,
+  composeMessageWithAttachments,
   extractAllAttachments,
   isTooLongForPrompt,
   longTextAsFile,
   isImageAttachmentPath,
+  runWithConcurrency,
   sentAttachmentName,
   sentAttachmentPreviewItems,
 } from "./precisionChatAttachments";
@@ -55,5 +58,34 @@ describe("chooseChatUploadChunkBytes", () => {
     expect(chooseChatUploadChunkBytes(2 * 1024 * 1024)).toBe(256 * 1024);
     expect(chooseChatUploadChunkBytes(10 * 1024 * 1024)).toBe(512 * 1024);
     expect(chooseChatUploadChunkBytes(40 * 1024 * 1024)).toBe(2 * 1024 * 1024);
+  });
+});
+
+describe("unlimited attachments & bounded upload concurrency", () => {
+  it("composes messages with more than 8 attachments without truncating", () => {
+    const many = Array.from({ length: 20 }, (_, i) => ({
+      isImage: i % 2 === 0,
+      remotePath: `/tmp/odk-batch-${i}.png`,
+    }));
+    const text = composeMessageWithAttachments("看下这批图", many, true);
+    const { paths } = extractAllAttachments(text);
+    expect(paths).toHaveLength(20);
+  });
+
+  it("uploads all queued files while bounding concurrent uploads", async () => {
+    const items = Array.from({ length: 20 }, (_, i) => i);
+    let active = 0;
+    let peak = 0;
+    const completed: number[] = [];
+    await runWithConcurrency(items, CHAT_UPLOAD_CONCURRENCY, async (item) => {
+      active += 1;
+      peak = Math.max(peak, active);
+      await new Promise((r) => setTimeout(r, 2));
+      completed.push(item);
+      active -= 1;
+    });
+    expect(completed).toHaveLength(20);
+    expect(peak).toBeLessThanOrEqual(CHAT_UPLOAD_CONCURRENCY);
+    expect(peak).toBeGreaterThan(1);
   });
 });

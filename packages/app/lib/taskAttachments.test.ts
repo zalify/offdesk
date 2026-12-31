@@ -45,6 +45,13 @@ describe("task attachments", () => {
     expect(selectTaskFiles(0, [file("a.png", 10)], 3, true).problem).toBeNull();
   });
 
+  it("accepts unlimited valid files when no count cap is passed", () => {
+    const many = Array.from({ length: 25 }, (_, i) => file(`f-${i}.png`, 100, "image/png"));
+    const { accepted, problem } = selectTaskFiles(10, many, undefined, true);
+    expect(accepted).toHaveLength(25);
+    expect(problem).toBeNull();
+  });
+
   it("tells pictures the AI can read from other files", () => {
     expect(isTaskImageFile(file("a.PNG", 1))).toBe(true);
     expect(isTaskImageFile(file("clip", 1, "image/webp"))).toBe(true);
