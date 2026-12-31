@@ -37,15 +37,16 @@ export function taskFileProblem(file: FileLike, isZh: boolean): string | null {
 }
 
 /**
- * Which of the new files can join `existingCount` already-staged ones (at most `max` in
- * all), and one sentence about those that can't.
+ * Which of the new files can join `existingCount` already-staged ones (optionally capped at
+ * `max` when finite; unlimited by default), and one sentence about those that can't.
  */
 export function selectTaskFiles<T extends FileLike>(
   existingCount: number,
   files: readonly T[],
-  max: number,
+  max: number | undefined,
   isZh: boolean,
 ): { accepted: T[]; problem: string | null } {
+  const cap = typeof max === "number" && Number.isFinite(max) ? max : Number.POSITIVE_INFINITY;
   const accepted: T[] = [];
   const problems: string[] = [];
   let overflow = 0;
@@ -53,17 +54,17 @@ export function selectTaskFiles<T extends FileLike>(
     const problem = taskFileProblem(file, isZh);
     if (problem) {
       problems.push(problem);
-    } else if (existingCount + accepted.length >= max) {
+    } else if (existingCount + accepted.length >= cap) {
       overflow += 1;
     } else {
       accepted.push(file);
     }
   }
-  if (overflow > 0) {
+  if (overflow > 0 && Number.isFinite(cap)) {
     problems.push(
       isZh
-        ? `一次最多 ${max} 个附件，有 ${overflow} 个没有加入`
-        : `Up to ${max} attachments at a time; ${overflow} left out`,
+        ? `一次最多 ${cap} 个附件，有 ${overflow} 个没有加入`
+        : `Up to ${cap} attachments at a time; ${overflow} left out`,
     );
   }
   return { accepted, problem: problems.length > 0 ? problems.join(isZh ? "；" : "; ") : null };

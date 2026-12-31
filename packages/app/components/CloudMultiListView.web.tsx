@@ -3,7 +3,6 @@ import { cloudHostLabel } from "@/lib/cloudEndpoints";
 import { useQuery } from "@tanstack/react-query";
 import { isImeComposingEvent } from "@/lib/imeGuard";
 import {
-  MAX_COMMENT_FILES,
   selectTaskFiles,
   taskUploadErrorMessage,
 } from "@/lib/taskAttachments";
@@ -958,7 +957,7 @@ export function CloudMultiListView({
   const [editTags, setEditTags] = useState<string[]>([]);
   const [taskComments, setTaskComments] = useState<TaskCommentRow[]>([]);
   // Images, videos and files going out with the comment being written (Cloud tasks)
-  const commentFiles = useStagedTaskFiles(MAX_COMMENT_FILES, isZh);
+  const commentFiles = useStagedTaskFiles(undefined, isZh);
   const clearCommentFiles = commentFiles.clear;
   // What is being written, by task: it never goes along to another one
   const [commentDrafts, setCommentDrafts] = useState<Record<string, string>>({});
@@ -1349,7 +1348,7 @@ export function CloudMultiListView({
     files: FileList | null,
   ) => {
     if (!files || files.length === 0 || !cloudWorkspace) return;
-    const picked = selectTaskFiles(0, Array.from(files), 50, isZh);
+    const picked = selectTaskFiles(0, Array.from(files), undefined, isZh);
     const problems = picked.problem ? [picked.problem] : [];
     setAttachmentProblem(picked.problem);
     setUploadingAttachment(true);

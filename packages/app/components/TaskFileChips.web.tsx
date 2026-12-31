@@ -61,7 +61,10 @@ export interface StagedTaskFiles {
   clear: () => void;
 }
 
-export function useStagedTaskFiles(max: number, isZh: boolean): StagedTaskFiles {
+export function useStagedTaskFiles(
+  max: number | undefined,
+  isZh: boolean,
+): StagedTaskFiles {
   const [items, setItems] = useState<StagedTaskFile[]>([]);
   const [problem, setProblem] = useState<string | null>(null);
   const itemsRef = useRef(items);
@@ -76,8 +79,11 @@ export function useStagedTaskFiles(max: number, isZh: boolean): StagedTaskFiles 
       setProblem(picked.problem);
       if (picked.accepted.length === 0) return [];
       const kept = await Promise.all(picked.accepted.map(keepInMemory));
-      const room = Math.max(0, max - itemsRef.current.length);
-      const staged = kept.slice(0, room).map((file, i) => ({
+      const finiteCap =
+        typeof max === "number" && Number.isFinite(max)
+          ? Math.max(0, max - itemsRef.current.length)
+          : kept.length;
+      const staged = kept.slice(0, finiteCap).map((file, i) => ({
         id: `${Date.now()}-${i}-${Math.random().toString(36).slice(2, 6)}`,
         file,
         previewUrl:
