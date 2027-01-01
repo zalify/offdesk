@@ -359,7 +359,7 @@ export function ComputerBrowsers({
       </DetailBar>
       {notice}
       <DetailRows testId="computer-browsers">
-        <form onSubmit={tabs.submit} className="flex shrink-0 items-center gap-2 px-3">
+        <form onSubmit={tabs.submit} className="flex shrink-0 items-center gap-2">
           <Input
             value={tabs.address}
             onChange={(e) => {

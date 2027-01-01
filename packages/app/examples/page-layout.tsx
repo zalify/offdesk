@@ -38,10 +38,7 @@ import {
   DetailTabs,
   DetailTitle,
   FilterChips,
-  ListAsk,
-  ListAskRow,
-  ListAsks,
-  ListAsksMore,
+  ListAnswers,
   ListAvatar,
   ListBody,
   ListCount,
@@ -164,7 +161,6 @@ function ExamplePage() {
   const [items, setItems] = useState<
     { id: string; kind: "doc" | "table"; title: string; meta: string }[]
   >([...ITEMS]);
-  const [moreAsks, setMoreAsks] = useState(false);
   const [kind, setKind] = useState<"all" | "doc" | "table">("all");
   const [query, setQuery] = useState("");
   const loading = false;
@@ -245,28 +241,6 @@ function ExamplePage() {
                   onOpenActions={(_, at) => setActionsAt(at)}
                   onReorder={setPins}
                 />
-                <ListAsks label="等你处理">
-                  <ListAsk
-                    who="数据分析 问你"
-                    question="退款要不要算进月报？"
-                    choices={["算进去", "单独列"].map((label) => ({
-                      key: `example:${label}`,
-                      label,
-                      onChoose: () => {},
-                    }))}
-                    open="去回答"
-                    onOpen={() => {}}
-                    figure={<AgentFigure agent={{ name: "数据分析" }} pose="asking" />}
-                  />
-                  <ListAskRow
-                    picture={<ListAvatar size="sm" text="acme-shop" mark={<Bot />} />}
-                    title="有一步操作等你允许"
-                    meta="升级依赖"
-                    open="看看"
-                    onOpen={() => {}}
-                  />
-                  <ListAsksMore count={2} open={moreAsks} onToggle={() => setMoreAsks((on) => !on)} />
-                </ListAsks>
                 <FilterChips
                   testId="example"
                   label="类型"
@@ -281,6 +255,37 @@ function ExamplePage() {
               </>
             }
           >
+            <ListSection label="等你处理" count={2}>
+              <ListRow
+                who={
+                  <ListAvatar size="line">
+                    <AgentPortrait agent={{ name: "数据分析" }} />
+                  </ListAvatar>
+                }
+                title="12 月月报"
+                time="刚刚"
+                meta="退款要不要算进月报？"
+                metaTone="attention"
+                answers={
+                  <ListAnswers
+                    choices={["算进去", "单独列"].map((label) => ({
+                      key: `example:${label}`,
+                      label,
+                      onChoose: () => {},
+                    }))}
+                    onOpen={() => {}}
+                  />
+                }
+                onOpen={() => {}}
+              />
+              <ListRow
+                title="升级依赖"
+                time="6 分钟"
+                meta="做完了，等你确认"
+                metaTone="attention"
+                onOpen={() => {}}
+              />
+            </ListSection>
             <ListTiles>
               {["新年邮件", "首页改版"].map((title, i) => (
                 <ListTile
@@ -328,18 +333,25 @@ function ExamplePage() {
               onToggle={() => setFolded((prev) => !prev)}
             >
               <ListRow
-                picture={
-                  <ListAvatar working plain>
-                    <Bot />
+                who={
+                  <ListAvatar size="line">
+                    <AgentPortrait agent={{ name: "写作" }} />
                   </ListAvatar>
                 }
                 title="长按或右键看操作"
                 time="刚刚"
-                meta="正在写周报"
-                metaTone="live"
-                metaEnd={<ListCount count={3} label="3 条未读" />}
+                meta="周报写好了"
+                metaTone="new"
+                metaEnd={<ListCount quiet count={3} label="3 条未读" />}
                 onOpen={() => {}}
                 onOpenActions={setActionsAt}
+              />
+              <ListRow
+                from="↳ 首页改版"
+                title="从别的对话分出来，正在做"
+                working="工作中"
+                meta="正在改导航"
+                onOpen={() => {}}
               />
               <ListRow
                 picture={

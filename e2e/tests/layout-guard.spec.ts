@@ -943,13 +943,20 @@ async function auditLayout(page: Page, stateLabel: string): Promise<LayoutFindin
     }
 
     // 6. One look (docs/STYLEGUIDE.md › Ground, Tray, Panel): a row is in a ListSection or
-    // ListRows, and a tray holds panels, never another tray
+    // ListRows, never on a tray, and a tray holds panels, never another tray
     for (const row of Array.from(document.querySelectorAll('[data-slot="list-row"]'))) {
       if (isVisible(row) && !row.closest('[data-slot="list-rows"]')) {
         findings.push({
           type: "OFF_STYLE",
           state: label,
           detail: `${describeEl(row)} is a ListRow outside ListSection / ListRows`,
+        });
+      }
+      if (isVisible(row) && row.closest('[data-slot="frame"]')) {
+        findings.push({
+          type: "OFF_STYLE",
+          state: label,
+          detail: `${describeEl(row)} is a ListRow on a tray (CardFrame); rows lie on the ground`,
         });
       }
     }
@@ -1964,28 +1971,19 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
       const seat = page.getByTestId("precision-chat-seat");
       const card = page.locator('[data-slot="composer-card"]');
 
-      // The list says in words who works; on the desktop it stands beside the chat
+      // The list says who works with moving dots, and in words to a screen reader; no colour,
+      // which is for what waits. On the desktop it stands beside the chat
       if (!screen.touch) {
-        const working = page.getByTestId("message-row-term-11").getByTestId("list-working");
+        const row = page.getByTestId("message-row-term-11");
+        // Under the pointer its ⋯ stands there instead
+        await page.mouse.move(700, 300);
+        const working = row.getByTestId("list-working");
         await expect(working).toHaveText("工作中");
-        // In the theme colour the person picked, whichever it is
-        for (const accent of ["orange", "emerald"]) {
-          const [is, theme] = await working.evaluate((el, name) => {
-            const root = document.documentElement;
-            const was = root.dataset.accent;
-            root.dataset.accent = name;
-            const probe = document.createElement("i");
-            probe.style.color = "rgb(var(--color-brand-rgb))";
-            document.body.append(probe);
-            const out = [getComputedStyle(el).color, getComputedStyle(probe).color];
-            probe.remove();
-            if (was === undefined) delete root.dataset.accent;
-            else root.dataset.accent = was;
-            return out;
-          }, accent);
-          expect(is).toBe(theme);
-        }
-        expect(await working.evaluate((el) => getComputedStyle(el).color)).not.toBe("rgb(29, 78, 216)");
+        await expect(working.locator(".odk-working-dots")).toBeVisible();
+        expect((await working.boundingBox())!.width).toBeLessThan(24);
+        const ink = (el: Element) => getComputedStyle(el).color;
+        const title = row.getByText("正在改首页导航").locator("xpath=preceding::span[contains(@class,'text-row')][1]");
+        expect(await working.evaluate(ink)).toBe(await title.evaluate(ink));
       }
       // It is first on the box's tray (4px in), and the box stays one row under it on a phone
       await expect(seat).toContainText("正在改首页导航");
@@ -3797,7 +3795,7 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
       };
       await expect(rows).toHaveCount(4);
       await expect(page.getByTestId("detail-placeholder")).toHaveCount(phone ? 0 : 1);
-      // A card is white on the ground, and its cover and icon have the colour of its kind
+      // Nothing is drawn around it, and its cover and icon have the colour of its kind
       const looks = await rows.evaluateAll((tiles) =>
         tiles.map((tile) => {
           const card = tile.querySelector("button")!;
@@ -3807,7 +3805,7 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
         }),
       );
       expect(new Set(looks.map(([card]) => card)).size).toBe(1);
-      expect(looks[0][0]).toBe(await page.evaluate(() => getComputedStyle(document.body).getPropertyValue("--background") && (() => { const p = document.createElement("i"); p.className = "bg-background"; document.body.append(p); const c = getComputedStyle(p).backgroundColor; p.remove(); return c; })()));
+      expect(looks[0][0]).toBe("rgba(0, 0, 0, 0)");
       // A table, a memo and the docs: three colours, and the two docs alike
       expect(new Set(looks.map(([, plate]) => plate)).size).toBe(3);
       expect(new Set(looks.map(([, , icon]) => icon)).size).toBe(3);
@@ -6824,7 +6822,7 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
   }
 
   // An agent's own chat is its picture over the list; its other chats are rows under it, each
-  // showing what it is for: a task's number, or a branch for one without a task
+  // with the agent's face before its last words and, for a task, its number at the end
   for (const screen of [
     { name: "desktop", width: 1280, height: 800, touch: false },
     { name: "foldable", width: 820, height: 900, touch: true },
@@ -6869,13 +6867,22 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
 
       // Its own chat is not also a row
       await expect(page.getByTestId("message-row-term-2")).toHaveCount(0);
-      // The one for a task shows the task, with the agent's face on its corner
       const forTask = page.getByTestId("message-row-term-1");
-      await expect(forTask.locator("[data-list-avatar-code]")).toHaveText(/ODK\s*34/);
-      await expect(forTask.locator("[data-list-avatar-mark]")).toHaveCount(1);
-      // The one without a task shows that it is a side chat
+      await expect(forTask).toContainText("ODK-34");
       const side = page.getByTestId("message-row-term-5");
-      await expect(side.locator("[data-list-avatar-icon]")).toHaveCount(1);
+      for (const row of [forTask, side]) {
+        await expect(row.locator("[data-avatar]")).toHaveCount(1);
+        // Nothing in front of its name, which begins where every other row's does
+        const left = await row.evaluate((el) => {
+          const title = el.querySelector(".text-row")!.getBoundingClientRect().left;
+          const first = el.querySelector("button, [role='button']")!.getBoundingClientRect().left;
+          return Math.round(title - first);
+        });
+        expect(left).toBe(12);
+      }
+      // No tray, panel or line around the rows
+      const list = page.getByTestId("message-list");
+      await expect(list.locator('[data-slot="frame"], [data-slot="frame-panel"]')).toHaveCount(0);
       // The pictures are one row, inside the column, above every row
       const stripBox = (await strip.boundingBox())!;
       const firstRow = (await page.locator('[data-testid^="message-row-"][role="listitem"]').first().boundingBox())!;

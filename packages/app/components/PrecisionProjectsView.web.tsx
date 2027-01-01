@@ -5,7 +5,6 @@ import {
   ClipboardList,
   Folder,
   FileText,
-  MessageSquare,
   Pencil,
   Settings,
   Plus,
@@ -157,7 +156,7 @@ function ProjectPicture({ project, size }: { project: Project; size: "sm" | "md"
 function projectLine(
   project: Project,
   isZh: boolean,
-): { text: string; tone: "live" | "attention" | "default" } {
+): { text: string; tone: "attention" | "default" } {
   const parts: string[] = [];
   if (project.waiting > 0) parts.push(isZh ? `${project.waiting} 个等你确认` : `${project.waiting} need you`);
   if (project.working > 0) parts.push(isZh ? `${project.working} 个在工作` : `${project.working} working`);
@@ -173,7 +172,7 @@ function projectLine(
   }
   return {
     text: parts.join(" · "),
-    tone: project.waiting > 0 ? "attention" : project.working > 0 ? "live" : "default",
+    tone: project.waiting > 0 ? "attention" : "default",
   };
 }
 
@@ -491,16 +490,12 @@ function ProjectPage({
       <ListRow
         key={thread.id}
         testId={`project-chat-${thread.id}`}
-        picture={
+        who={
           agent ? (
-            <ListAvatar size="sm" working={works}>
+            <ListAvatar size="line" working={works}>
               <AgentPortrait agent={agent} />
             </ListAvatar>
-          ) : (
-            <ListAvatar plain size="sm" working={works}>
-              <MessageSquare />
-            </ListAvatar>
-          )
+          ) : undefined
         }
         title={cleanConversationTitle(thread.title) || thread.ref}
         time={works ? undefined : (formatThreadActivityAge(thread.updatedAt, now, isZh) ?? undefined)}
@@ -509,7 +504,7 @@ function ProjectPage({
           [agent?.name, waits || works ? live?.summary : null].filter(Boolean).join(" · ") ||
           undefined
         }
-        metaTone={waits ? "attention" : works ? "live" : "default"}
+        metaTone={waits ? "attention" : "default"}
         onOpen={() => onOpenThread(thread.id)}
       />
     );
@@ -660,7 +655,7 @@ function ProjectPage({
       <div ref={pageRef} className="flex min-h-0 flex-1">
       <DetailBody lists className="gap-4">
         {narrow ? null : (
-          <div className="mx-2 flex items-center gap-3" data-testid="project-hero">
+          <div className="flex items-center gap-3" data-testid="project-hero">
             <ProjectPicture project={project} size="md" />
             <div className="min-w-0">
               <h2 className="truncate text-page font-semibold text-foreground">{name}</h2>
@@ -671,8 +666,6 @@ function ProjectPage({
           </div>
         )}
         {composer}
-        {/* In line with the sections under it */}
-        <div className="mx-2">
         <DetailTabs<ProjectTab>
           label={isZh ? "项目里的内容" : "In this project"}
           testId="project-tab"
@@ -688,7 +681,6 @@ function ProjectPage({
               : [{ id: "members" as const, label: isZh ? "成员" : "Members", count: members }]),
           ]}
         />
-        </div>
 
         {shownTab === "chats" ? (
           project.threads.length === 0 ? (
