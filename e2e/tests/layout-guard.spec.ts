@@ -3089,7 +3089,7 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
     await context.close();
   });
 
-  for (const width of [360, 390]) {
+  for (const width of [360, 390, 430]) {
     test(`Artifact preview opened from a phone chat fits the screen at ${width}px (OFF-204)`, async ({
       browser,
     }) => {
