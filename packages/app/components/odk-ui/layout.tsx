@@ -1274,7 +1274,7 @@ function Chip({
       className={cn(
         "inline-flex shrink-0 items-center justify-center gap-1 whitespace-nowrap font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
         "rounded-lg text-sub",
-        touch ? "h-9 px-3 @max-[400px]:px-2.5" : "h-7 px-2.5",
+        touch ? "h-9 px-3 @max-[400px]:px-2" : "h-7 px-2.5",
         on
           ? "border border-foreground bg-foreground text-background"
           : "border border-transparent text-muted-foreground hover:bg-accent hover:text-foreground",
@@ -1335,7 +1335,7 @@ export function FilterChips<Id extends string>({
           touch ? "gap-1.5 @max-[400px]:gap-1" : "gap-1",
           // Over the words of the rows stands the edge of the one that is on, or where none has to
           // be, the first one's own words
-          onClear ? (touch ? "px-2" : "px-1.5") : touch ? "px-5" : "px-4",
+          onClear ? (touch ? "px-2" : "px-1.5") : touch ? "ps-5 pe-3" : "ps-4 pe-3",
         )}
       >
         {items.map((item) => (
