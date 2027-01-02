@@ -26,7 +26,7 @@
 </p>
 
 <p align="center">
-  <img src="site/public/_site/shots/results-zh.webp" alt="Offdesk 桌面端：左边是消息列表，中间是和设计助手的对话，右边的画布上是它做的两版首页，一上一下。" width="880">
+  <img src="site/public/_site/shots/results-zh.webp" alt="Offdesk 桌面端：左边是消息列表，中间是和设计助手的对话，右边的画布上并排打开它做的两版首页。" width="880">
 </p>
 
 <p align="center">

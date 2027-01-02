@@ -138,7 +138,7 @@ const en = {
           phoneAlt: "Summer release notes open full screen on a phone, with what's new, a pricing table, and a launch checklist.",
           title: "Not chat logs—docs, tables, and canvases",
           caption: "Open designs, specs, and tables beside the chat on desktop, or full screen on your phone. Just say in chat what to change.",
-          shotAlt: "Two homepage versions, one above the other, on a live canvas beside the Designer Agent's chat.",
+          shotAlt: "Two homepage versions open side by side on a live canvas beside the Designer Agent's chat.",
         },
         {
           id: "profile",
