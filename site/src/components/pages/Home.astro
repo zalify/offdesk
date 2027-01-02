@@ -22,7 +22,7 @@ const closingRoles = ["product", "dev", "design", "growth", "qa", "night"].flatM
 ---
 
 <Base lang={lang} title={t.meta.homeTitle} description={t.meta.homeDescription} path="/" translated>
-  <!-- ═══ ACT 1 · HERO: Headline + 20-Agent Legion + Engine Logos + 3 Dynamic Island iPhones ═══ -->
+  <!-- ═══ ACT 1 · HERO: Headline + 20-Agent Legion + Engine Logos + 4 Dynamic Island iPhones ═══ -->
   <section class="relative overflow-x-clip px-4 pb-16 pt-9 sm:px-6 sm:pb-24 sm:pt-18">
     <div class="mx-auto max-w-6xl">
       <div class="mx-auto max-w-3xl text-center">
@@ -100,20 +100,21 @@ const closingRoles = ["product", "dev", "design", "growth", "qa", "night"].flatM
         <EngineLogos label={h.hero.enginesLabel} />
       </div>
 
-      <!-- 3 distinct mobile app views in latest Dynamic Island iPhone frames -->
+      <!-- 4 views of the phone app: a row to swipe until all of them fit -->
       <ul
-        class="-mx-4 mt-12 flex snap-x snap-mandatory gap-4.5 overflow-x-auto px-[calc(50%-137px)] pb-4 sm:mx-0 sm:mt-14 sm:justify-center sm:gap-8 sm:overflow-visible sm:px-0"
+        class="-mx-4 mt-12 flex snap-x snap-mandatory gap-4.5 overflow-x-auto px-[calc(50%-137px)] pb-4 sm:-mx-6 sm:mt-14 sm:scroll-px-6 sm:gap-6 sm:px-6 lg:mx-0 lg:gap-5 lg:overflow-visible lg:px-0"
         tabindex="0"
         aria-label={h.hero.howCta}
       >
         {
           h.hero.shots.map((item, idx) => (
-            <li class:list={["shrink-0 snap-center", idx !== 1 && "sm:pt-9"]}>
+            <li class:list={["shrink-0 snap-center sm:snap-start lg:min-w-0 lg:flex-1", (idx === 0 || idx === 3) && "lg:pt-9"]}>
               <IphoneFrame
                 src={shot(item.name)}
                 alt={item.alt}
                 label={item.label}
                 priority={idx === 0}
+                class="lg:!w-full"
               />
             </li>
           ))

@@ -219,6 +219,7 @@ await Promise.all(["zh", "en"].map(async (lang) => {
     shoot(lang, "messages-small", { open: "eng", now: at("19:44"), phone: true, size: PHONE }),
     shoot(lang, "chat-small", { open: "csv", now: at("14:36"), phone: true, size: PHONE, act: (p, d) => openChat(p, d, "csv") }),
     shoot(lang, "tasks-small", { open: "pm", now: at("19:44"), phone: true, size: PHONE, act: async (p) => { await dock(p, /^(项目|Projects)$/); await allTasks(p); } }),
+    shoot(lang, "phone-task", { open: "pm", now: at("19:44"), phone: true, size: PHONE, act: async (p) => { await dock(p, /^(项目|Projects)$/); await allTasks(p); await p.locator('[data-testid="task-row-OFF-24"]').first().click(); await p.waitForTimeout(800); } }),
     shoot(lang, "phone-eng", { open: "eng", now: at("19:22"), phone: true, size: PHONE, act: (p, d) => openChat(p, d, "eng") }),
     shoot(lang, "phone-outputs", { open: "growth", now: at("18:40"), phone: true, size: PHONE, act: (p) => dock(p, /^(产出|Artifacts)$/) }),
     shoot(lang, "phone-doc", { open: "pm", now: morning, phone: true, size: PHONE, act: async (p, d) => { await dock(p, /^(产出|Artifacts)$/); await p.locator('[data-testid="output-row-draft:d0c00001"]').getByRole("button").first().click(); } }),

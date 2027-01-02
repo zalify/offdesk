@@ -100,6 +100,7 @@ const en = {
       cloudLink: "join the Offdesk Cloud waitlist",
       shots: [
         { name: "messages-small", label: "Messages", alt: "The message list on a phone: four Agents at the top, then two things waiting for you, one with an email subject line to pick right in the list, then today's and yesterday's chats." },
+        { name: "tasks-small", label: "Tasks", alt: "The task list on a phone: grouped by today, tomorrow, and this week, assigned to colleagues and Agents, with the summer release notes done and waiting for your review." },
         { name: "phone-eng", label: "Chat", alt: "A phone chat with the Engineer Agent: it fixed blank Safari sign-in, all 42 tests pass, and asks when to deploy." },
         { name: "phone-outputs", label: "Artifacts", alt: "The Artifacts page on a phone: release notes, an email draft, and a canvas with two homepage versions, each marked with the Agent that made it, plus a table of most wanted features." },
       ],
@@ -124,8 +125,8 @@ const en = {
           id: "tasks",
           label: "Tasks",
           deskShot: "tasks",
-          phoneShot: "tasks-small",
-          phoneAlt: "The task list on a phone: grouped by today, tomorrow, and this week, assigned to colleagues and Agents.",
+          phoneShot: "phone-task",
+          phoneAlt: "The Summer release notes task open on a phone: with the Product Agent, waiting for your review, and what the notes should cover.",
           title: "Assign tasks straight to an Agent",
           caption: "Set an Agent as the assignee—or @mention it in a comment—and it claims the task, posts progress, and hands it back for review. Works locally on your computer; shared team lists run on Offdesk Cloud.",
           shotAlt: "Tasks in Offdesk on desktop: grouped by today, tomorrow, and this week, assigned to colleagues and Agents. Summer release notes is open on the right, finished by the Product Agent and waiting for Approve or Needs changes.",
