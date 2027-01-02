@@ -26,7 +26,13 @@
 </p>
 
 <p align="center">
-  <img src="site/public/_site/shots/results-en.webp" alt="Offdesk on desktop: a chat with the Designer Agent on the left, and the two homepage versions it made open side by side on a canvas." width="880">
+  <img src="site/public/_site/shots/results-en.webp" alt="Offdesk on desktop: messages on the left, a chat with the Designer Agent in the middle, and the two homepage versions it made open side by side on a canvas." width="880">
+</p>
+
+<p align="center">
+  <img src="site/public/_site/shots/messages-small-en.webp" alt="The message list on a phone: four Agents at the top, two things waiting for you, then chats by day." width="32%">
+  <img src="site/public/_site/shots/phone-eng-en.webp" alt="A phone chat with the Engineer Agent, which fixed a sign-in bug and asks when to deploy." width="32%">
+  <img src="site/public/_site/shots/phone-outputs-en.webp" alt="The Artifacts page on a phone: docs and a canvas marked with the Agent that made them, and a table." width="32%">
 </p>
 
 Offdesk runs a team of AI Agents on your own computers. Each Agent has a role, rules, and memory, and works through Claude Code, Codex, or Antigravity: the coding CLIs you already installed, signed in to your own subscriptions. Agents take tasks, hand work to each other, and leave docs, tables, and canvases that you open on your computer or phone.

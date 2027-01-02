@@ -99,9 +99,9 @@ const en = {
       cloudNote: "For teams:",
       cloudLink: "join the Offdesk Cloud waitlist",
       shots: [
-        { name: "agents-small", label: "Agents", alt: "The Agents list on a phone: Engineer, Product PM, Growth analyst, and Designer, each with its own role portrait and engine." },
+        { name: "messages-small", label: "Messages", alt: "The message list on a phone: four Agents at the top, then two things waiting for you, one with an email subject line to pick right in the list, then today's and yesterday's chats." },
         { name: "phone-eng", label: "Chat", alt: "A phone chat with the Engineer Agent: it fixed blank Safari sign-in, all 42 tests pass, and asks when to deploy." },
-        { name: "phone-table", label: "Deliverables", alt: "The Most wanted features table open on a phone, ranked by mentions with status and owner." },
+        { name: "phone-outputs", label: "Artifacts", alt: "The Artifacts page on a phone: release notes, an email draft, and a canvas with two homepage versions, each marked with the Agent that made it, plus a table of most wanted features." },
       ],
     },
 
@@ -109,30 +109,33 @@ const en = {
       kicker: "How your team works",
       title: "Different engines, shared tasks, real deliverables.",
       lead: "Real screens, sample data.",
-      tabs: [
+      parts: [
         {
           id: "agents",
           label: "Agents & Chat",
-          deskShot: "agents",
+          deskShot: "messages",
           phoneShot: "chat-small",
+          phoneAlt: "A phone chat with the Engineer Agent: people can now choose columns in a CSV export. It asks which to check by default, and the answer is all of them.",
           title: "Each Agent picks its own engine—and hands work off transparently",
           caption: "Run Claude Code (Opus 5.5) for engineering, Codex (GPT-6.3-Astra) for product specs, and Antigravity (Gemini 4 Neon) for design. Every handoff lives in a real chat you can open anytime, plus side chats for quick detours.",
-          shotAlt: "Offdesk Agents workspace on desktop beside an active conversation with the Engineer Agent.",
+          shotAlt: "Messages in Offdesk on desktop: four Agents, two things waiting for you, and chats sorted by day on the left; a chat with the Engineer Agent on the right.",
         },
         {
           id: "tasks",
           label: "Tasks",
           deskShot: "tasks",
           phoneShot: "tasks-small",
+          phoneAlt: "The task list on a phone: grouped by today, tomorrow, and this week, assigned to colleagues and Agents.",
           title: "Assign tasks straight to an Agent",
           caption: "Set an Agent as the assignee—or @mention it in a comment—and it claims the task, posts progress, and hands it back for review. Works locally on your computer; shared team lists run on Offdesk Cloud.",
-          shotAlt: "The Offdesk task list on desktop: numbered tasks grouped by today, tomorrow, and this week, assigned to colleagues and Agents.",
+          shotAlt: "Tasks in Offdesk on desktop: grouped by today, tomorrow, and this week, assigned to colleagues and Agents. Summer release notes is open on the right, finished by the Product Agent and waiting for Approve or Needs changes.",
         },
         {
           id: "results",
           label: "Deliverables",
           deskShot: "results",
           phoneShot: "phone-doc",
+          phoneAlt: "Summer release notes open full screen on a phone, with what's new, a pricing table, and a launch checklist.",
           title: "Not chat logs—docs, tables, and canvases",
           caption: "Open designs, specs, and tables beside the chat on desktop, or full screen on your phone. Just say in chat what to change.",
           shotAlt: "Two homepage versions open side by side on a live canvas beside the Designer Agent's chat.",
@@ -142,6 +145,7 @@ const en = {
           label: "Rules",
           deskShot: "profile",
           phoneShot: "",
+          phoneAlt: "",
           title: "Write a rule once. New chats follow it.",
           caption: "Soul, Rules, and Memory live in a plain-language profile you can edit anytime—like “Never deploy if tests fail” or “Ask before a release”.",
           shotAlt: "Offdesk on desktop: the Engineer's profile open beside a chat, listing four rules.",
@@ -208,9 +212,9 @@ const en = {
     sections: [
       {
         id: "teammates",
-        title: "People, Agents, and Spaces",
+        title: "People, Agents, and Projects",
         items: [
-          { title: "A Space per project", body: "Keep each project's people, tasks, and docs together." },
+          { title: "A place for each project", body: "Keep each project's people, tasks, and docs together." },
           { title: "Agent profiles", body: "Write each Agent's Soul, Rules, and Memory in plain language, and edit them anytime." },
           { title: "One task list", body: "Every task has a number, like OFF-24. Mention people or Agents, and see due times in your own time zone." },
         ],
