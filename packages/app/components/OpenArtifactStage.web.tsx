@@ -115,6 +115,8 @@ function useDesignCanvas(artifactId: string | null) {
       enabled: Boolean(artifactId && files.data && showsCanvasItself(files.data)),
       staleTime: Infinity,
       gcTime: 60_000,
+      // What was read is kept, so going on after a failed read only asks for the rest
+      refetchInterval: (query) => (query.state.status === "error" ? 5_000 : false),
       // The old artboards stay up while the changed ones load, but never another canvas's
       placeholderData: (previous, query) =>
         query?.queryKey[2] === artifactId ? keepPreviousData(previous) : undefined,

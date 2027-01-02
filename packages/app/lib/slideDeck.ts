@@ -4,11 +4,10 @@
 // takes) or a whole HTML page. Both are plain HTML, so the app shows and exports either one
 // without the editor, which the Hub installed on a computer doesn't carry.
 
+import { readArtifactFile, readArtifactFileText } from "./openArtifactFileCache";
 import {
   listOpenArtifactFiles,
   readOpenArtifactBlob,
-  readOpenArtifactFileBytes,
-  readOpenArtifactFileText,
   type OpenArtifactFileEntry,
 } from "./openArtifactsApi";
 
@@ -180,7 +179,11 @@ export function slideOrder(order: unknown, paths: readonly string[]): string[] {
 
 export async function loadSlideDeck(id: string, files: readonly OpenArtifactFileEntry[]): Promise<SlideDeck> {
   const paths = files.map((f) => f.path);
-  const text = async (path: string) => (await readOpenArtifactFileText(id, path))?.text ?? "";
+  const byPath = new Map(files.map((f) => [f.path, f]));
+  const text = async (path: string) => {
+    const file = byPath.get(path);
+    return file ? readArtifactFileText(id, file) : "";
+  };
   let index: { order?: unknown; size?: unknown; format?: { shared?: unknown } } = {};
   if (paths.includes("project/deck.json")) {
     try {
@@ -208,10 +211,11 @@ export async function loadSlideDeck(id: string, files: readonly OpenArtifactFile
           const blob = await readOpenArtifactBlob(id, blobId);
           return blob ? toDataUrl(blob.bytes, blob.mime) : null;
         }
-        if (!paths.includes(path)) return null;
-        const file = await readOpenArtifactFileBytes(id, path);
+        const entry = byPath.get(path);
+        if (!entry) return null;
+        const bytes = await readArtifactFile(id, entry);
         const mime = MIME[path.split(".").pop()?.toLowerCase() ?? ""];
-        return file && mime ? toDataUrl(file.bytes, mime) : null;
+        return bytes && mime ? toDataUrl(bytes, mime) : null;
       })();
       assets.set(path, asset);
     }
