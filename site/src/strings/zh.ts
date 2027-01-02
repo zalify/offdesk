@@ -101,6 +101,7 @@ const zh: Strings = {
       cloudLink: "加入 Offdesk Cloud waitlist",
       shots: [
         { name: "messages-small", label: "消息", alt: "手机上的消息列表：最上面是四位 Agent，下面两件事等你处理，其中一件可以直接在列表里选邮件标题，再往下是今天和昨天的对话。" },
+        { name: "tasks-small", label: "任务", alt: "手机上的任务列表：按今天、明天、本周排列，负责人里有同事也有各位 Agent，其中《夏季版发布说明》做完了，等你审核。" },
         { name: "phone-eng", label: "对话", alt: "手机上与开发助手的对话：修好 Safari 登录页空白，42 个测试全过，询问何时部署，用户回复「今晚 11 点吧」。" },
         { name: "phone-outputs", label: "产出", alt: "手机上的产出页：发布说明、邮件草稿和首页两版方案的画布，都标着是哪位 Agent 做的，还有一张《用户最想要的功能》表格。" },
       ],
@@ -125,8 +126,8 @@ const zh: Strings = {
           id: "tasks",
           label: "排任务",
           deskShot: "tasks",
-          phoneShot: "tasks-small",
-          phoneAlt: "手机上的任务列表：按今天、明天、本周排列，负责人里有同事也有各位 Agent。",
+          phoneShot: "phone-task",
+          phoneAlt: "手机上打开的任务《夏季版发布说明》：交给产品助手，状态是「等你审核」，下面写着要写清楚什么。",
           title: "任务直接派给 Agent，进度自动回传",
           caption: "把任务指派给任意 Agent，或在评论里 @ 它，它就自动认领开工、同步进度，做完交给你验收。单人本机就能用；团队共享任务表需要 Offdesk Cloud。",
           shotAlt: "Offdesk 桌面端的任务：左边按今天、明天、本周排列，负责人里有同事也有各位 Agent；右边打开了《夏季版发布说明》，产品助手做完了，等你点「通过」或「还要改」。",
