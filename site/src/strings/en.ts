@@ -109,7 +109,7 @@ const en = {
       kicker: "How your team works",
       title: "Different engines, shared tasks, real deliverables.",
       lead: "Real screens, sample data.",
-      tabs: [
+      parts: [
         {
           id: "agents",
           label: "Agents & Chat",

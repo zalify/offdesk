@@ -110,7 +110,7 @@ const zh: Strings = {
       kicker: "工作方式",
       title: "各选引擎，分工接力，成果直接验收。",
       lead: "真实界面，示例内容。",
-      tabs: [
+      parts: [
         {
           id: "agents",
           label: "分工对话",

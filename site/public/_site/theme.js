@@ -2,9 +2,8 @@
 // Handles:
 // 1. Light/Dark appearance via cookie (`offdesk-theme`) + system preference fallback
 // 2. Locale switch persistence via cookie (`offdesk-locale`, read by src/i18n.ts)
-// 3. Accessible Coss UI segmented tabs (`[data-coss-tabs]`) with keyboard navigation
-// 4. Copy-to-clipboard buttons (`[data-copy]`) and mobile menu auto-close
-// 5. Phone or computer (`data-device` on <html>), sharing the download link, starting the Mac download
+// 3. Copy-to-clipboard buttons (`[data-copy]`) and mobile menu auto-close
+// 4. Phone or computer (`data-device` on <html>), sharing the download link, starting the Mac download
 (function () {
   function readCookie(name) {
     var parts = document.cookie ? document.cookie.split(";") : [];
@@ -65,22 +64,6 @@
     }, 1800);
   }
 
-  function activateTab(group, tabId) {
-    var tabs = group.querySelectorAll('[role="tab"]');
-    var panels = group.querySelectorAll('[role="tabpanel"]');
-    for (var i = 0; i < tabs.length; i++) {
-      var t = tabs[i];
-      var active = t.getAttribute("data-tab") === tabId;
-      t.setAttribute("aria-selected", active ? "true" : "false");
-      t.setAttribute("tabindex", active ? "0" : "-1");
-    }
-    for (var j = 0; j < panels.length; j++) {
-      var p = panels[j];
-      var show = p.getAttribute("data-panel") === tabId;
-      p.hidden = !show;
-    }
-  }
-
   document.addEventListener("click", function (event) {
     var target = event.target;
     if (!(target instanceof Element)) return;
@@ -102,15 +85,6 @@
     if (localeLink) {
       var locale = localeLink.getAttribute("data-locale");
       if (locale) writeCookie("offdesk-locale", locale);
-      return;
-    }
-
-    // Coss UI segmented tabs
-    var tabBtn = target.closest('[data-coss-tabs] [role="tab"]');
-    if (tabBtn) {
-      var group = tabBtn.closest("[data-coss-tabs]");
-      var id = tabBtn.getAttribute("data-tab");
-      if (group && id) activateTab(group, id);
       return;
     }
 
@@ -161,28 +135,7 @@
       if (menu) {
         menu.removeAttribute("open");
         menu.querySelector("summary").focus();
-        return;
       }
-    }
-    var target = event.target;
-    if (!(target instanceof Element)) return;
-    var tabBtn = target.closest('[data-coss-tabs] [role="tab"]');
-    if (!tabBtn) return;
-    if (event.key !== "ArrowRight" && event.key !== "ArrowLeft") return;
-    var group = tabBtn.closest("[data-coss-tabs]");
-    if (!group) return;
-    var tabs = Array.prototype.slice.call(group.querySelectorAll('[role="tab"]'));
-    var idx = tabs.indexOf(tabBtn);
-    if (idx < 0) return;
-    var nextIdx =
-      event.key === "ArrowRight"
-        ? (idx + 1) % tabs.length
-        : (idx - 1 + tabs.length) % tabs.length;
-    var nextTab = tabs[nextIdx];
-    var id = nextTab.getAttribute("data-tab");
-    if (id) {
-      activateTab(group, id);
-      nextTab.focus();
     }
   });
 

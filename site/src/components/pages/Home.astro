@@ -122,7 +122,7 @@ const closingRoles = ["product", "dev", "design", "growth", "qa", "night"].flatM
     </div>
   </section>
 
-  <!-- ═══ ACT 2 · WORKFLOW: One unified 4-tab showcase, zero repeated screenshots ═══ -->
+  <!-- ═══ ACT 2 · WORKFLOW: every part in the open, words beside a real screen ═══ -->
   <section id="workflow" class="border-t border-line bg-subtle px-4 py-14 sm:px-6 sm:py-22">
     <div class="mx-auto max-w-6xl">
       <div class="max-w-2xl">
@@ -135,62 +135,35 @@ const closingRoles = ["product", "dev", "design", "growth", "qa", "night"].flatM
         </p>
       </div>
 
-      <div data-coss-tabs class="mt-8">
-        <div role="tablist" aria-label={h.workflow.kicker} class="coss-tabs-list w-full sm:w-auto">
-          {
-            h.workflow.tabs.map((tab, idx) => (
-              <button
-                type="button"
-                role="tab"
-                id={`wf-tab-${tab.id}`}
-                aria-controls={`wf-${tab.id}`}
-                data-tab={tab.id}
-                aria-selected={idx === 0 ? "true" : "false"}
-                tabindex={idx === 0 ? "0" : "-1"}
-                class="coss-tab flex-1 whitespace-nowrap !px-2 sm:flex-initial sm:!px-4"
-              >
-                {tab.label}
-              </button>
-            ))
-          }
-        </div>
+      {
+        h.workflow.parts.map((part, idx) => (
+          // On a phone the cut-off screen stands on the next part's line
+          <article id={`workflow-${part.id}`} class:list={["grid gap-6 border-t border-line pt-8 sm:mt-14 sm:pt-10 lg:grid-cols-[minmax(0,17.5rem)_minmax(0,1fr)] lg:gap-12", idx === 0 && "mt-10"]}>
+            <div class="lg:pt-2">
+              <p class="text-[13px] font-medium text-ink-subtle">{part.label}</p>
+              <h3 class="mt-2 text-xl font-semibold leading-snug text-ink sm:text-[1.4rem]">{part.title}</h3>
+              <p class="mt-3 max-w-2xl text-[15px] leading-relaxed text-ink-muted">{part.caption}</p>
+            </div>
 
-        <div class="mt-7">
-          {
-            h.workflow.tabs.map((tab, idx) => (
-              <div role="tabpanel" id={`wf-${tab.id}`} aria-labelledby={`wf-tab-${tab.id}`} data-panel={tab.id} hidden={idx !== 0}>
-                <div class="mb-6 grid gap-2 md:grid-cols-[minmax(0,0.8fr)_minmax(0,1fr)] md:gap-10">
-                  <h3 class="text-lg font-semibold leading-snug text-ink sm:text-xl">{tab.title}</h3>
-                  <p class="text-sm leading-relaxed text-ink-muted sm:text-base">{tab.caption}</p>
-                </div>
-
-                {tab.phoneShot ? (
-                  <>
-                    <div class="hidden sm:block overflow-hidden rounded-2xl border border-line-strong bg-white shadow-[0_24px_60px_-28px_rgba(24,24,27,0.2),0_4px_12px_-4px_rgba(24,24,27,0.06)] dark:shadow-[0_24px_60px_-24px_rgba(0,0,0,0.7)]">
-                      <img src={shot(tab.deskShot)} alt={tab.shotAlt} width="2560" height="1600" loading="lazy" decoding="async" class="block h-auto w-full" />
-                    </div>
-                    <div class="flex justify-center sm:hidden">
-                      <IphoneFrame src={shot(tab.phoneShot)} alt={tab.phoneAlt} class="!w-[292px]" />
-                    </div>
-                  </>
-                ) : (
-                  <div class="overflow-hidden rounded-2xl border border-line-strong bg-white shadow-[0_24px_60px_-28px_rgba(24,24,27,0.2),0_4px_12px_-4px_rgba(24,24,27,0.06)] dark:shadow-[0_24px_60px_-24px_rgba(0,0,0,0.7)]">
-                    <img
-                      src={shot(tab.deskShot)}
-                      alt={tab.shotAlt}
-                      width="2560"
-                      height="1600"
-                      loading="lazy"
-                      decoding="async"
-                      class="block h-[27rem] w-full object-cover object-right-top sm:h-auto"
-                    />
-                  </div>
-                )}
+            <div class:list={["overflow-hidden rounded-2xl border border-line-strong bg-white shadow-[0_24px_60px_-28px_rgba(24,24,27,0.2),0_4px_12px_-4px_rgba(24,24,27,0.06)] dark:shadow-[0_24px_60px_-24px_rgba(0,0,0,0.7)]", part.phoneShot && "hidden sm:block"]}>
+              <img
+                src={shot(part.deskShot)}
+                alt={part.shotAlt}
+                width="2560"
+                height="1600"
+                loading="lazy"
+                decoding="async"
+                class:list={["block w-full", part.phoneShot ? "h-auto" : "h-[27rem] object-cover object-right-top sm:h-auto"]}
+              />
+            </div>
+            {part.phoneShot && (
+              <div class="flex h-[25rem] justify-center overflow-hidden sm:hidden">
+                <IphoneFrame src={shot(part.phoneShot)} alt={part.phoneAlt} class="!w-[292px]" />
               </div>
-            ))
-          }
-        </div>
-      </div>
+            )}
+          </article>
+        ))
+      }
     </div>
   </section>
 

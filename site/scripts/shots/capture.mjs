@@ -197,16 +197,18 @@ const canvasShown = async (page) => {
   await page.locator('[data-testid="design-canvas-viewer"] iframe').nth(1).waitFor();
   await page.waitForTimeout(1200);
 };
-const DESK = { width: 1280, height: 800 };
+// Both 16:10. The small window keeps the words readable on the page; a screen with a side panel needs the room
+const DESK = { width: 1120, height: 700 };
+const WIDE = { width: 1280, height: 800 };
 const PHONE = { width: 390, height: 780 };
 
 await Promise.all(["zh", "en"].map(async (lang) => {
   const morning = at("08:30", 1);
   await Promise.all([
     shoot(lang, "messages", { open: "eng", now: at("19:44"), size: DESK }),
-    shoot(lang, "results", { open: "design", now: at("16:02"), frames: true, size: DESK, act: async (p, d) => { await p.getByText(d.canvasTitle).last().click(); await canvasShown(p); } }),
+    shoot(lang, "results", { open: "design", now: at("16:02"), frames: true, size: WIDE, act: async (p, d) => { await p.getByText(d.canvasTitle).last().click(); await canvasShown(p); } }),
     shoot(lang, "tasks", { open: "pm", now: at("19:44"), size: DESK, act: async (p) => { await p.locator('[data-testid="precision-nav-tasks"]').first().click(); await allTasks(p); await p.locator('[data-testid="task-row-OFF-24"]').first().click(); await p.waitForTimeout(800); } }),
-    shoot(lang, "profile", { open: "eng", now: at("19:30"), size: DESK, act: async (p, d) => {
+    shoot(lang, "profile", { open: "eng", now: at("19:30"), size: WIDE, act: async (p, d) => {
       await p.locator('[data-testid="precision-stage-expand"]').first().click();
       await p.locator('[data-testid="precision-stage-tab-agent"]').first().click();
       await p.getByText(/^(规则|Rules) \(\d+\)$/).first().click();
