@@ -36,9 +36,7 @@ import {
   Button,
   ConfirmDialog,
   FilterChips,
-  ListAsk,
-  ListAskRow,
-  ListAsks,
+  ListAnswers,
   ListAvatar,
   ListBody,
   ListCount,
@@ -92,9 +90,14 @@ import {
   parseAgentsLayoutPref,
   shouldShowAgentsOnTop,
   splitOlderChats,
-  splitTaskRef,
 } from "@/lib/imInboxAgents";
-import { formatInboxTime, type ImInboxRow } from "@/lib/imInboxModel";
+import {
+  formatInboxTime,
+  formatInboxTimeUnder,
+  groupRowsByDay,
+  type ImInboxRow,
+  type InboxDay,
+} from "@/lib/imInboxModel";
 import { useHubPref } from "@/lib/useHubPref";
 import {
   collectVisibleDeletableRows,
@@ -111,7 +114,6 @@ import {
 import { EMPTY_THREAD_FORKS, canBranch, canUnnest, doneThreadIds, type ThreadForkMap } from "@/lib/threadForks";
 import type { ThreadLiveActivity } from "@/lib/threadLiveActivity";
 import { useImInboxList, useInboxJump } from "@/lib/useImInboxList";
-import { AgentFigure } from "./AgentFigure.web";
 import { AgentPortrait } from "./AgentPortrait.web";
 import {
   ConversationAgentLogo,
@@ -190,12 +192,13 @@ const NO_GROUPS: readonly BotGroupSummary[] = [];
 
 const PINNED = "__pinned__";
 const DONE = "__done__";
+const NO_ROWS: readonly ImInboxRow[] = [];
 
 /**
  * 消息: the agents as pictures (each opens its own chat), what waits for the person, what they
- * pinned, and under those every other conversation of the space in one list by time: a task an
- * agent is on, something asked on the side, a plain chat. Searched or narrowed to a group, it is
- * one list again, the agents' own chats among the rows.
+ * pinned, and under those every other conversation of the space by day: a task an agent is on,
+ * something asked on the side, a plain chat. A chat is there once: one that waits is with those
+ * that wait. Searched, it is one list, the agents' own chats among the rows.
  */
 export function PrecisionMessageList({
   loading = false,
@@ -269,10 +272,24 @@ export function PrecisionMessageList({
   // An agent's own chat is its picture on top, not also a row under it
   const isOnTop = (row: ImInboxRow) =>
     agentsOnTop && row.primary && Boolean(row.agent && ownRowByAgent.get(row.agent.id)?.id === row.id);
+  // What the person has to answer, then what was handed back to them to look at
+  const waitingRows = useMemo(() => {
+    if (searching) return NO_ROWS;
+    const ids = new Set(view.waiting.map((row) => row.id));
+    const handedBack = all.filter(
+      (row) => !ids.has(row.id) && !row.working && isHandedBack(row, threadForks),
+    );
+    const waiting = [...view.waiting, ...handedBack];
+    if (filter === "all") return waiting;
+    // A group shows only its own chats
+    const shown = new Set(view.rows.map((row) => row.id));
+    return waiting.filter((row) => shown.has(row.id));
+  }, [searching, filter, view.waiting, view.rows, all, threadForks]);
+  const waitingIds = useMemo(() => new Set(waitingRows.map((row) => row.id)), [waitingRows]);
   const listPins = useMemo(
-    () => (agentsOnTop ? view.pins.filter((row) => !isOnTop(row)) : view.pins),
+    () => view.pins.filter((row) => !waitingIds.has(row.id) && !(agentsOnTop && isOnTop(row))),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [agentsOnTop, view.pins, ownRowByAgent],
+    [agentsOnTop, view.pins, ownRowByAgent, waitingIds],
   );
   const showPinned = !searching && filter === "all" && listPins.length > 0;
   const isActive = (row: ImInboxRow): boolean => {
@@ -285,16 +302,21 @@ export function PrecisionMessageList({
   };
   // Under the agents: every other chat by time, the long-quiet side chats put away below
   const { recent: listRows, older: olderRows } = useMemo(
-    () =>
-      agentsOnTop
+    () => {
+      const rows = view.rows.filter((row) => !waitingIds.has(row.id));
+      return agentsOnTop
         ? splitOlderChats(
-            view.rows.filter((row) => !isOnTop(row)),
+            rows.filter((row) => !isOnTop(row)),
             { nowMs, isActive },
           )
-        : { recent: view.rows, older: [] as ImInboxRow[] },
+        : { recent: rows, older: [] as ImInboxRow[] };
+    },
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [agentsOnTop, view.rows, ownRowByAgent, nowMs, activeBotGroupId, activeThreadId, selectedAgentId],
+    [agentsOnTop, view.rows, waitingIds, ownRowByAgent, nowMs, activeBotGroupId, activeThreadId, selectedAgentId],
   );
+  const days = useMemo(() => groupRowsByDay(listRows, nowMs), [listRows, nowMs]);
+  const titleById = useMemo(() => new Map(all.map((row) => [row.id, row.title])), [all]);
+  const waitingFor = useWaitingFor(threadLiveActivityById, isZh);
   const olderFolded = collapsedMap[IM_INBOX_OLDER_SECTION] ?? true;
   const agentsUnfolded = collapsedMap[IM_INBOX_AGENTS_SECTION] === false;
   const cloneSummaries = useMemo(
@@ -304,13 +326,13 @@ export function PrecisionMessageList({
   const pinnedCollapsed = Boolean(collapsedMap[PINNED]);
   const doneFolded = collapsedMap[DONE] ?? true;
   const jumpRows = useMemo(
-    () => (showPinned ? [...listPins, ...listRows] : listRows),
-    [showPinned, listPins, listRows],
+    () => [...waitingRows, ...(showPinned ? listPins : []), ...listRows],
+    [waitingRows, showPinned, listPins, listRows],
   );
   const activeTargetId = activeBotGroupId || activeThreadId || selectedAgentId || null;
   const shownView = useMemo(
-    () => ({ pins: listPins, rows: listRows, done: view.done }),
-    [listPins, listRows, view.done],
+    () => ({ pins: listPins, rows: [...waitingRows, ...listRows], done: view.done }),
+    [listPins, waitingRows, listRows, view.done],
   );
   const { listRef, highlightedRowId } = useInboxJump(jumpRows, {
     view: shownView,
@@ -351,10 +373,10 @@ export function PrecisionMessageList({
         pinnedCollapsed,
         doneFolded,
         pins: listPins,
-        rows: olderFolded ? listRows : [...listRows, ...olderRows],
+        rows: [...waitingRows, ...listRows, ...(olderFolded ? [] : olderRows)],
         done: view.done,
       }),
-    [showPinned, pinnedCollapsed, doneFolded, listPins, listRows, olderRows, olderFolded, view.done],
+    [showPinned, pinnedCollapsed, doneFolded, listPins, waitingRows, listRows, olderRows, olderFolded, view.done],
   );
   const visibleDeletableIds = useMemo(
     () => visibleDeletableRows.map((r) => r.id),
@@ -514,7 +536,7 @@ export function PrecisionMessageList({
     setRowActions({ row, at });
   };
 
-  const renderRow = (row: ImInboxRow) => {
+  const renderRow = (row: ImInboxRow, day?: InboxDay) => {
     const active = isActive(row);
     const unread = unreadOf(row);
     const deletable = isRowBatchDeletable(row);
@@ -528,47 +550,45 @@ export function PrecisionMessageList({
     const cloneSummary =
       row.primary && row.agent ? cloneSummaries.get(row.agent.id) : undefined;
     const fork = !row.primary && row.kind === "thread" ? threadForks.get(row.id) : undefined;
-    const lineageBadge =
-      fork?.state === "review" ? (
-        <Badge
-          variant="warning"
-          size="sm"
-          data-testid={`clone-review-badge-${row.id}`}
-          className="shrink-0"
-        >
-          {isZh ? "待确认" : "Review"}
-        </Badge>
-      ) : fork?.kind === "branch" ? (
-        <Badge
-          variant="secondary"
-          size="sm"
-          data-testid={`clone-branch-badge-${row.id}`}
-          className="shrink-0"
-        >
-          {isZh ? "↳ 支线" : "↳ Branch"}
-        </Badge>
-      ) : undefined;
+    const handedBack = !row.needsApproval && !row.working && isHandedBack(row, threadForks);
+    const asks = row.needsApproval ? waitingFor(row) : null;
+    const waits = Boolean(asks) || handedBack;
+    const words = handedBack
+      ? isZh
+        ? "做完了，等你确认"
+        : "Done, for you to check"
+      : (asks?.question ?? (row.preview || row.statusLabel));
     return (
       <ListRow
         key={row.id}
         testId={`message-row-${row.id}`}
-        picture={<RowPicture row={row} compactSideRow={agentsOnTop} />}
         title={row.title}
-        badge={lineageBadge}
-        time={formatInboxTime(row.lastActivityMs, nowMs, isZh) || undefined}
+        time={formatInboxTimeUnder(day, row.lastActivityMs, nowMs, isZh) || undefined}
         working={workingLabel(row, isZh)}
-        meta={
-          row.author
-            ? `${row.author}${isZh ? "：" : ": "}${row.preview || row.statusLabel}`
-            : row.preview || row.statusLabel
+        who={rowWho(row)}
+        from={
+          waits
+            ? undefined
+            : fork?.kind === "branch"
+              ? `↳ ${titleById.get(fork.parentId) ?? (isZh ? "支线" : "Branch")}`
+              : // Nothing said yet: the words are its place already (终端 · ODK)
+                row.agent || (row.project && words.endsWith(` · ${row.project}`))
+                ? undefined
+                : row.project
         }
-        metaTone={rowTone(row)}
+        // Whoever has a face here doesn't say their name too; it is in the hint
+        meta={row.author && !row.agent ? `${row.author}${isZh ? "：" : ": "}${words}` : words}
+        metaTone={waits ? "attention" : rowTone(row)}
         metaEnd={
-          unread > 0 ? (
+          unread > 0 && !waits ? (
             <ListCount quiet count={unread} label={unreadLabel(unread, isZh)} />
-          ) : row.taskRef && !(agentsOnTop && row.agent && !row.primary && splitTaskRef(row.taskRef)) ? (
-            // On the tile already when the row has one
+          ) : row.taskRef ? (
             { label: row.taskRef }
+          ) : undefined
+        }
+        answers={
+          !selectionMode && asks && asks.choices.length > 0 ? (
+            <ListAnswers detail={asks.detail} choices={asks.choices} onOpen={() => open(row)} />
           ) : undefined
         }
         action={
@@ -589,7 +609,9 @@ export function PrecisionMessageList({
             <ClonePillFace summary={cloneSummary} isZh={isZh} />
           ) : undefined
         }
-        hint={[row.title, row.subtitle].filter(Boolean).join(" · ")}
+        hint={[...new Set([row.title, row.agent?.name ?? runtimeOf(row, isZh), row.subtitle])]
+          .filter(Boolean)
+          .join(" · ")}
         active={active}
         marked={highlightedRowId === row.id || rowActions?.row.id === row.id}
         selection={rowSelection}
@@ -664,7 +686,12 @@ export function PrecisionMessageList({
   const narrowed = searching || filter !== "all";
   // The agents over the list are something to open: with them there, it is not empty
   const isEmpty =
-    !agentsOnTop && !showPinned && listRows.length === 0 && olderRows.length === 0 && view.done.length === 0;
+    !agentsOnTop &&
+    !showPinned &&
+    waitingRows.length === 0 &&
+    listRows.length === 0 &&
+    olderRows.length === 0 &&
+    view.done.length === 0;
 
   if (loading) {
     return (
@@ -742,44 +769,49 @@ export function PrecisionMessageList({
                 onSortingChange={setSortingAgents}
               />
             ) : null}
-            {searching ? null : (
-              <>
-                <WaitingCard
-                  rows={view.waiting}
-                  threadLiveActivityById={threadLiveActivityById}
-                  compactSideRow={agentsOnTop}
-                  onOpen={open}
-                />
-                {chips.length > 0 && all.length > 0 ? (
-                  <FilterChips
-                    testId="messages"
-                    label={isZh ? "看哪些对话" : "Which chats"}
-                    items={chips}
-                    value={filter}
-                    onChange={(next) => onFilterChange?.(next)}
-                    onClear={() => onFilterChange?.("all")}
-                  />
-                ) : null}
-              </>
-            )}
+            {!searching && chips.length > 0 && all.length > 0 ? (
+              <FilterChips
+                testId="messages"
+                label={isZh ? "看哪些对话" : "Which chats"}
+                items={chips}
+                value={filter}
+                onChange={(next) => onFilterChange?.(next)}
+                onClear={() => onFilterChange?.("all")}
+              />
+            ) : null}
           </>
         }
       >
-        {showPinned ? (
-          <>
-            <ListSection
-              testId="message-section-__pinned__"
-              label={isZh ? "置顶" : "Pinned"}
-              count={listPins.length}
-              unread={pinnedUnread}
-              collapsed={pinnedCollapsed}
-              onToggle={() => toggleCollapsed(PINNED, pinnedCollapsed)}
-            >
-              {listPins.map(renderRow)}
-            </ListSection>
-          </>
+        {waitingRows.length > 0 ? (
+          <ListSection
+            testId="message-waiting"
+            label={isZh ? "等你处理" : "Waiting for you"}
+            count={waitingRows.length}
+          >
+            {waitingRows.map((row) => renderRow(row))}
+          </ListSection>
         ) : null}
-        <ListRows>{listRows.map(renderRow)}</ListRows>
+        {showPinned ? (
+          <ListSection
+            testId="message-section-__pinned__"
+            label={isZh ? "置顶" : "Pinned"}
+            count={listPins.length}
+            unread={pinnedUnread}
+            collapsed={pinnedCollapsed}
+            onToggle={() => toggleCollapsed(PINNED, pinnedCollapsed)}
+          >
+            {listPins.map((row) => renderRow(row))}
+          </ListSection>
+        ) : null}
+        {searching ? (
+          <ListRows>{listRows.map((row) => renderRow(row))}</ListRows>
+        ) : (
+          days.map(({ day, rows }) => (
+            <ListSection key={day} testId={`message-day-${day}`} label={dayLabel(day, isZh)}>
+              {rows.map((row) => renderRow(row, day))}
+            </ListSection>
+          ))
+        )}
         {isEmpty ? (
           <ListEmpty
             testId="message-list-empty"
@@ -816,7 +848,7 @@ export function PrecisionMessageList({
             collapsed={olderFolded}
             onToggle={() => toggleCollapsed(IM_INBOX_OLDER_SECTION, olderFolded)}
           >
-            {olderRows.map(renderRow)}
+            {olderRows.map((row) => renderRow(row))}
           </ListSection>
         ) : null}
         {view.done.length > 0 ? (
@@ -827,7 +859,7 @@ export function PrecisionMessageList({
             collapsed={doneFolded}
             onToggle={() => toggleCollapsed(DONE, doneFolded)}
           >
-            {view.done.map(renderRow)}
+            {view.done.map((row) => renderRow(row))}
           </ListSection>
         ) : null}
       </ListBody>
@@ -1267,7 +1299,7 @@ function BotClonePill({
   );
 }
 
-/** Said at the end of the row: a portrait that types is easy to miss. */
+/** Dots at the end of the row say it, and this is their word: a face that types is easy to miss. */
 function workingLabel(row: ImInboxRow, isZh: boolean): string | undefined {
   if (row.statusTone === "working") return isZh ? "工作中" : "Working";
   if (row.statusTone === "waking") return isZh ? "唤醒中" : "Waking";
@@ -1276,134 +1308,69 @@ function workingLabel(row: ImInboxRow, isZh: boolean): string | undefined {
 
 function rowTone(row: ImInboxRow): ListTone {
   if (row.statusTone === "error") return "danger";
-  if (row.statusTone === "working") return "live";
   return unreadOf(row) > 0 ? "new" : "default";
+}
+
+function dayLabel(day: InboxDay, isZh: boolean): string {
+  if (day === "today") return isZh ? "今天" : "Today";
+  if (day === "yesterday") return isZh ? "昨天" : "Yesterday";
+  return isZh ? "更早" : "Earlier";
+}
+
+/** A side chat whose agent says it is done, and that waits for the person to agree. */
+function isHandedBack(row: ImInboxRow, threadForks: ThreadForkMap): boolean {
+  return !row.primary && row.kind === "thread" && threadForks.get(row.id)?.state === "review";
 }
 
 /** The tool a chat runs on. */
 export const chatToolOf = (thread: LocalAgentTaskRecord | undefined) =>
   resolveConversationAgent({ agentKind: thread?.agentKind, title: thread?.title });
 
-/** An agent is its figure; a chat without one is its project, with the tool's mark on the corner. */
-function RowPicture({
-  row,
-  size,
-  working = row.statusTone === "working" || row.statusTone === "waking",
-  compactSideRow = false,
-}: {
-  row: ImInboxRow;
-  size?: "sm" | "md" | "lg";
-  working?: boolean;
-  /** When agents sit over the list, non-primary chats show a task card / branch icon + small face. */
-  compactSideRow?: boolean;
-}) {
+const runtimeOf = (row: ImInboxRow, isZh: boolean): string | undefined =>
+  row.thread ? runtimeName(chatToolOf(row.thread), isZh) : undefined;
+
+/** Who a chat is with, small before its last words; a chat with no agent says its project instead. */
+function rowWho(row: ImInboxRow) {
   if (row.kind === "group") {
     return (
-      <ListAvatar plain size={size}>
+      <ListAvatar plain size="line">
         <Users />
       </ListAvatar>
     );
   }
-  if (row.agent) {
-    const portrait = (
+  if (!row.agent) return undefined;
+  const working = row.statusTone === "working" || row.statusTone === "waking";
+  return (
+    <ListAvatar size="line" working={working}>
       <AgentPortrait
         agent={row.agent}
         mood={row.needsApproval ? "approval" : working ? "thinking" : "idle"}
       />
-    );
-    // When agents sit over the list, an agent's face is its own chat; what it does for a task,
-    // or was asked on the side, is a card with the task's number (or a branch) and the face small
-    // on the corner. In classic full-row list mode, show the agent's portrait directly.
-    if (compactSideRow && !row.primary && row.kind === "thread") {
-      const whose = <span className="flex size-full overflow-hidden rounded-full">{portrait}</span>;
-      const code = row.taskRef ? splitTaskRef(row.taskRef) : null;
-      return code ? (
-        <ListAvatar size={size} working={working} code={code} mark={whose} />
-      ) : (
-        <ListAvatar size={size} working={working} icon={<GitBranch />} mark={whose} />
-      );
-    }
-    return (
-      <ListAvatar size={size} working={working}>
-        {portrait}
-      </ListAvatar>
-    );
-  }
-  const logo = <ConversationAgentLogo agent={chatToolOf(row.thread)} size={18} />;
-  return row.project ? (
-    <ListAvatar size={size} working={working} text={row.project} mark={logo} />
-  ) : (
-    <ListAvatar size={size} working={working} plain>
-      {logo}
     </ListAvatar>
   );
 }
 
-/** What waits for the person: the newest question with its answers, then the others in a line. */
-function WaitingCard({
-  rows,
-  threadLiveActivityById,
-  compactSideRow = false,
-  onOpen,
-}: {
-  rows: readonly ImInboxRow[];
-  threadLiveActivityById?: ReadonlyMap<string, ThreadLiveActivity>;
-  compactSideRow?: boolean;
-  onOpen: (row: ImInboxRow) => void;
-}) {
-  const { locale } = useI18n();
-  const isZh = locale === "zh-CN";
+/** What a chat that waits asks, and the answers that can be given from the list. */
+function useWaitingFor(
+  threadLiveActivityById: ReadonlyMap<string, ThreadLiveActivity> | undefined,
+  isZh: boolean,
+) {
   const agentRuns = useHubSnapshotCache()?.agent_runs;
   const runs = useMemo(() => waitingRunsByTerminal(agentRuns ?? []), [agentRuns]);
-  if (rows.length === 0) return null;
-
-  const asks = rows.map((row) => {
-    const live = threadLiveActivityById?.get(row.id);
+  return (row: ImInboxRow): { question?: string; detail?: string; choices: AskChoice[] } => {
     const run = runs.get(row.id);
     // Never offer to allow something without saying what it is
     const said = run?.request?.prompt?.trim();
-    const approval = live?.asks === "approval";
-    const choices = run && said ? choicesOf(run, isZh) : [];
     const step =
-      approval && said && run?.request ? resolveApprovalPromptPreview(run.request, []) : null;
-    return { row, asks: live?.asks ?? "other", choices, step };
-  });
-  const first = asks.find((ask) => ask.row.agent || ask.choices.length > 0);
-  const others = asks.filter((ask) => ask !== first);
-  const whoOf = (row: ImInboxRow) => row.agent?.name ?? runtimeName(chatToolOf(row.thread), isZh);
-  const wants = { approval: "等你允许", question: "问你", other: "等你" };
-  const wantsEn = { approval: "needs your OK", question: "asks", other: "needs you" };
-  return (
-    <ListAsks testId="message-waiting" label={isZh ? "等你处理" : "Waiting for you"}>
-      {first ? (
-        <ListAsk
-          testId={`message-waiting-${first.row.id}`}
-          who={`${whoOf(first.row)} ${isZh ? wants[first.asks] : wantsEn[first.asks]}`}
-          question={first.step ? approvalQuestion(first.step, isZh) : first.row.preview}
-          detail={first.step?.command || undefined}
-          choices={first.choices}
-          open={first.asks === "question" ? (isZh ? "去回答" : "Answer") : isZh ? "看看" : "Look"}
-          onOpen={() => onOpen(first.row)}
-          figure={
-            <AgentFigure agent={first.row.agent} tool={chatToolOf(first.row.thread)} pose="asking" />
-          }
-        />
-      ) : null}
-      {others.map(({ row }) => (
-        <ListAskRow
-          key={row.id}
-          testId={`message-waiting-${row.id}`}
-          picture={<RowPicture row={row} size="sm" working={false} compactSideRow={compactSideRow} />}
-          title={row.preview}
-          meta={[whoOf(row), row.title === whoOf(row) ? "" : row.title]
-            .filter(Boolean)
-            .join(isZh ? "，" : ", ")}
-          open={isZh ? "看看" : "Look"}
-          onOpen={() => onOpen(row)}
-        />
-      ))}
-    </ListAsks>
-  );
+      said && run?.request && threadLiveActivityById?.get(row.id)?.asks === "approval"
+        ? resolveApprovalPromptPreview(run.request, [])
+        : null;
+    return {
+      question: step ? approvalQuestion(step, isZh) : undefined,
+      detail: step?.command || undefined,
+      choices: run && said ? choicesOf(run, isZh) : [],
+    };
+  };
 }
 
 function choicesOf(run: AgentRunInfo, isZh: boolean): AskChoice[] {

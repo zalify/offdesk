@@ -24,7 +24,7 @@ export interface ListPin {
   count?: number;
   /** For screen readers: 3 条未读. */
   countLabel?: string;
-  /** Under the name, what it is doing or waiting for: 工作中, 等你确认. */
+  /** What it is doing or waiting for (工作中, 等你确认): dots, or a dot, at the picture's corner, which say this. */
   status?: string;
   /** `live`: at work; `attention`: it waits for the person. */
   statusTone?: "live" | "attention";
@@ -83,6 +83,7 @@ export function ListPins({
 }) {
   const { locale } = useI18n();
   const isZh = locale === "zh-CN";
+  const touch = usePageFrame().density === "touch";
   const open = expanded || sorting;
   // Nothing pinned yet: the row shows who there is instead
   const lead = pins.length > 0 ? pins : others;
@@ -154,7 +155,10 @@ export function ListPins({
       aria-label={label}
       data-testid={testId}
       data-sorting={sorting ? "" : undefined}
-      className="grid shrink-0 grid-cols-5 gap-x-0.5 gap-y-1 px-2 pt-1 pb-2.5"
+      className={cn(
+        "grid shrink-0 grid-cols-5 gap-x-0.5 gap-y-1 pb-1",
+        touch ? "px-2" : "px-1",
+      )}
     >
       {first.map(tile)}
       {toggle}
@@ -180,8 +184,8 @@ export function ListPins({
 }
 
 const TILE =
-  "relative flex min-w-0 flex-col items-center gap-1.5 rounded-xl pt-1.5 pb-[5px] text-center transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring";
-const TILE_NAME = "w-full truncate px-px text-xs leading-[1.35] text-muted-foreground";
+  "relative flex min-w-0 flex-col items-center gap-1 rounded-xl pt-1.5 pb-[5px] text-center transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring";
+const TILE_NAME = "w-full truncate px-0.5 text-tiny leading-[1.35] text-muted-foreground";
 
 interface TileDrag {
   ref: (el: HTMLElement | null) => void;
@@ -210,6 +214,7 @@ function PinTile({
 }) {
   const { locale } = useI18n();
   const press = useActionsPress(onOpen, sorting ? undefined : onOpenActions);
+  const touch = usePageFrame().density === "touch";
   const count = pin.count ?? 0;
   return (
     <div
@@ -231,7 +236,7 @@ function PinTile({
       <UnstyledAction
         data-testid={testId}
         data-active={pin.active ? "" : undefined}
-        title={pin.title}
+        title={pin.status ? `${pin.title} · ${pin.status}` : pin.title}
         aria-label={
           sorting
             ? locale === "zh-CN"
@@ -266,29 +271,34 @@ function PinTile({
       >
         <span className={cn("relative", pin.dim && !pin.active && "opacity-50")}>
           {pin.picture}
-          {count > 0 && !sorting ? (
-            <span className="absolute -top-1.5 -right-1.5 flex rounded-full ring-2 ring-background-secondary">
-              <ListCount count={count} label={pin.countLabel} />
+          {sorting ? null : pin.status && pin.statusTone === "attention" ? (
+            <span
+              className={cn(
+                "absolute top-0 -right-1 size-2.5 rounded-full bg-amber-600 ring-2 dark:bg-amber-400",
+                touch ? "ring-canvas" : "ring-background",
+              )}
+            />
+          ) : count > 0 ? (
+            <span
+              className={cn(
+                "absolute -top-1 -right-1.5 flex rounded-full ring-2",
+                touch ? "ring-canvas" : "ring-background",
+              )}
+            >
+              <ListCount quiet count={count} label={pin.countLabel} />
+            </span>
+          ) : pin.status ? (
+            <span aria-hidden="true" className="odk-working-dots absolute top-0.5 left-full -ml-2">
+              <i />
+              <i />
+              <i />
             </span>
           ) : null}
         </span>
         <span className={cn(TILE_NAME, pin.active && "font-medium text-foreground")}>
           {pin.title}
         </span>
-        {pin.status && !sorting ? (
-          <span
-            className={cn(
-              "-mt-1 w-full truncate px-[3px] text-tiny leading-[1.3]",
-              pin.statusTone === "attention"
-                ? "text-amber-700 dark:text-amber-400"
-                : pin.statusTone === "live"
-                  ? "text-brand"
-                  : "text-muted-foreground",
-            )}
-          >
-            {pin.status}
-          </span>
-        ) : null}
+        {pin.status && !sorting ? <span className="sr-only">{pin.status}</span> : null}
       </UnstyledAction>
     </div>
   );
@@ -319,9 +329,9 @@ function ActionTile({
     >
       <span
         className={cn(
-          "flex shrink-0 items-center justify-center [&_svg]:size-[18px] [&_svg]:stroke-[1.8]",
-          touch ? "size-[54px] rounded-[15px]" : "size-11 rounded-xl",
-          strong ? "bg-foreground text-background" : "bg-foreground/5 text-muted-foreground",
+          "flex shrink-0 items-center justify-center [&_svg]:size-5.5 [&_svg]:stroke-[1.5]",
+          touch ? "h-11.5" : "h-10",
+          strong ? "text-foreground" : "text-muted-foreground",
         )}
       >
         {icon}

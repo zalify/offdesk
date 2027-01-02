@@ -1005,31 +1005,23 @@ export function ListDetailPage({
 
 // ── The list ────────────────────────────────────────────────────────────────
 
-/** How far everything in a list stands from its edge, and from the next thing. */
-const LIST_INSET = "mx-2";
-const LIST_GAP = "gap-2.5";
-
-/** The rows around this one stand in a panel of their own: a hairline parts them. */
-const ListPanelContext = React.createContext(false);
+/** Between the things in a list; a group's own heading brings the rest of its room. */
+const LIST_GAP = "gap-1";
 
 /**
- * Whether a group of rows gets a tray and a panel. Not in the desktop's list, where the pane
- * itself is the panel and rows lie on it; everywhere else (a touch screen's canvas, a detail).
+ * Where a list's rows stand. Nothing is drawn around them: they lie on the ground, and only the
+ * fill of the one that is pressed, pointed at or open shows how wide they are. In a list's own
+ * column the words begin 20px from its edge on touch and 16px on the desktop; among other content
+ * (`ListFlushContext`) they begin where its text does, and the fill goes past that.
  */
-function useListFramed(): boolean {
+function useListInset(): { row: string; text: string } {
   const touch = usePageFrame().density === "touch";
-  const inDetail = React.useContext(DetailFrameContext) !== null;
-  return touch || inDetail;
+  if (React.useContext(ListFlushContext)) return { row: "-mx-3", text: "px-0" };
+  return touch ? { row: "mx-2", text: "px-5" } : { row: "mx-1", text: "px-4" };
 }
 
-/** The panel a group's rows stand in, edge to edge. */
-function ListPanel({ className, children }: { className?: string; children?: React.ReactNode }) {
-  return (
-    <CardPanel className={cn("flex flex-col overflow-hidden p-0", className)}>
-      <ListPanelContext.Provider value={true}>{children}</ListPanelContext.Provider>
-    </CardPanel>
-  );
-}
+/** The rows are in a column with room of its own beside them: a detail's, or a form's fields. */
+const ListFlushContext = React.createContext(false);
 
 /**
  * The one row over every list: the avatar (where the shell has no rail), the page's name,
@@ -1282,10 +1274,10 @@ function Chip({
       className={cn(
         "inline-flex shrink-0 items-center justify-center gap-1 whitespace-nowrap font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
         "rounded-lg text-sub",
-        touch ? "h-9 px-3 @max-[380px]:px-2.5" : "h-7 px-2.5",
+        touch ? "h-9 px-3 @max-[448px]:px-2 @max-[380px]:px-1.5" : "h-7 px-2.5",
         on
           ? "border border-foreground bg-foreground text-background"
-          : "border border-transparent text-muted-foreground hover:bg-frame hover:text-foreground",
+          : "border border-transparent text-muted-foreground hover:bg-accent hover:text-foreground",
         onOpenActions && "select-none [-webkit-touch-callout:none]",
       )}
     >
@@ -1339,8 +1331,11 @@ export function FilterChips<Id extends string>({
         data-testid={`${testId}-filters`}
         className={cn(
           "scrollbar-hidden flex shrink-0 items-center overflow-x-auto",
-          // A narrow column: closer together, so a row that nearly fits does
-          touch ? "gap-1.5 px-3 @max-[380px]:gap-1" : "gap-1 px-3",
+          // A phone's width: closer together, so the kinds fit in English too (and see `Chip`)
+          touch ? "gap-1.5 @max-[448px]:gap-1 @max-[400px]:gap-0.5" : "gap-1",
+          // Over the words of the rows stands the edge of the one that is on, or where none has to
+          // be, the first one's own words
+          onClear ? (touch ? "px-2" : "px-1.5") : touch ? "ps-5 pe-3 @max-[380px]:pe-1" : "ps-4 pe-3",
         )}
       >
         {items.map((item) => (
@@ -1365,8 +1360,8 @@ export function ListTiles({ children }: { children?: React.ReactNode }) {
   return (
     <div
       className={cn(
-        "grid shrink-0 grid-cols-[repeat(auto-fill,minmax(min(128px,calc(50%-4px)),1fr))] items-start gap-2",
-        LIST_INSET,
+        "grid shrink-0 grid-cols-[repeat(auto-fill,minmax(min(128px,calc(50%-6px)),1fr))] items-start gap-x-3 gap-y-4 pt-px",
+        useListInset().text,
       )}
     >
       {children}
@@ -1405,28 +1400,28 @@ export function ListTile({
   const on = split && active;
   return (
     <div role="listitem" data-testid={testId} data-active={on ? "" : undefined} className="min-w-0">
-      {/* A panel of its own on the ground: the cover brings the colour, the name stands under it */}
+      {/* The cover is the tile: nothing is drawn around it, and the name stands on the ground */}
       <UnstyledAction
         title={hint}
         aria-label={hint}
         aria-current={on ? "true" : undefined}
         onClick={onOpen}
         className={cn(
-          "group/tile flex w-full min-w-0 flex-col rounded-2xl border bg-background bg-clip-padding p-1 text-left shadow-xs/5 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
-          on ? "border-foreground/50" : "border-border hover:border-foreground/25",
+          "group/tile flex w-full min-w-0 flex-col rounded-xl text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
         )}
       >
         <span
           aria-hidden="true"
           className={cn(
-            "@container/cover relative block aspect-[4/3] w-full shrink-0 overflow-hidden rounded-xl bg-muted",
+            "@container/cover relative block aspect-[4/3] w-full shrink-0 overflow-hidden rounded-xl bg-muted ring-1 transition-shadow",
+            on ? "ring-foreground/70" : "ring-border group-hover/tile:ring-foreground/25",
             // A cover is drawn to its own width; one out of sight is not redrawn while the list is made wider
             "[content-visibility:auto]",
           )}
         >
           {cover}
         </span>
-        <span className="flex w-full min-w-0 items-center gap-2 px-1.5 pt-2 pb-1.5">
+        <span className="flex w-full min-w-0 items-center gap-2 px-0.5 pt-2">
           {picture}
           <span className="flex min-w-0 flex-1 flex-col gap-0.5">
             <span className="truncate text-sub leading-tight font-medium text-foreground">{title}</span>
@@ -1445,7 +1440,7 @@ export function ListTile({
 
 /**
  * The scrolling part of a list. What stands in it keeps the same distance from the edge and from
- * each other: a `ListSection`, `ListRows`, `ListTiles`, `ListAsks`, `ListHost`, `ListLinks`.
+ * each other: a `ListSection`, `ListRows`, `ListTiles`, `ListHost`, `ListLinks`.
  */
 export function ListBody({
   ref,
@@ -1456,7 +1451,7 @@ export function ListBody({
   /** To scroll to a row. */
   ref?: React.Ref<HTMLDivElement>;
   testId?: string;
-  /** Over the rows, and scrolls with them: `ListAsks`, `FilterChips`. */
+  /** Over the rows, and scrolls with them: `ListPins`, `FilterChips`. */
   top?: React.ReactNode;
   children?: React.ReactNode;
 }) {
@@ -1567,7 +1562,7 @@ export function ListSelectionFooter({
 /** At the top of a `ListBody`: what the rows can't say themselves, and what to do about it. */
 export function ListNotice(props: React.ComponentProps<typeof NoticeBanner>) {
   return (
-    <div className={cn("shrink-0", LIST_INSET)}>
+    <div className={cn("shrink-0", useListInset().row)}>
       <NoticeBanner {...props} />
     </div>
   );
@@ -1642,9 +1637,9 @@ export function useActionsPress(
 }
 
 /**
- * The line over a group of rows. With `onToggle` it folds them and says how many there are; with
- * `onOpenActions` a long press (right click) on it shows what can be done with the group.
- * `strip`: it stands on the tray of its group, not on the pane.
+ * The line over a group of rows: small and grey, its first letter over theirs. With `onToggle` it
+ * folds them; with `onOpenActions` a long press (right click) on it shows what can be done with
+ * the group.
  */
 function ListSectionHeading({
   label,
@@ -1653,7 +1648,6 @@ function ListSectionHeading({
   tone = "default",
   named = false,
   collapsed = false,
-  strip = false,
   action,
   onToggle,
   onOpenActions,
@@ -1667,7 +1661,6 @@ function ListSectionHeading({
   /** A name the person gave, so it stands out from 最近 and 已完成. */
   named?: boolean;
   collapsed?: boolean;
-  strip?: boolean;
   /** At its end, something to do with the whole group: 排序. */
   action?: React.ReactNode;
   onToggle?: () => void;
@@ -1676,9 +1669,9 @@ function ListSectionHeading({
 }) {
   const { locale } = useI18n();
   const touch = usePageFrame().density === "touch";
+  const inset = useListInset();
   const press = useActionsPress(onToggle ?? (() => {}), onOpenActions);
-  const ink = tone === "danger" ? "text-danger" : strip ? "text-foreground" : "text-muted-foreground";
-  const size = strip ? "text-sub font-semibold" : "text-tiny";
+  const ink = tone === "danger" ? "text-danger" : named ? "text-foreground" : "text-muted-foreground";
   const number =
     count === undefined ? null : (
       <span className="font-normal tabular-nums text-muted-foreground">{count}</span>
@@ -1687,16 +1680,15 @@ function ListSectionHeading({
     return (
       <div
         className={cn(
-          "flex shrink-0 items-center gap-1.5",
-          size,
-          strip ? "min-h-8 pr-1 pl-2.5" : "px-4 pt-1.5 pb-1",
+          "flex shrink-0 items-center gap-1.5 pt-3 pb-1 text-tiny font-medium",
+          inset.text,
         )}
       >
-        <h3 data-testid={testId} className={cn("m-0 min-w-0 truncate", ink)}>
+        <h3 data-testid={testId} className={cn("m-0 min-w-0 truncate font-medium", ink)}>
           {label}
         </h3>
         {number}
-        {action ? <span className="ml-auto flex shrink-0 items-center">{action}</span> : null}
+        {action ? <span className="-my-1 ml-auto flex shrink-0 items-center">{action}</span> : null}
       </div>
     );
   }
@@ -1707,22 +1699,19 @@ function ListSectionHeading({
       aria-expanded={!collapsed}
       {...press}
       className={cn(
-        "flex shrink-0 items-center gap-1.5 text-left transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
-        size,
-        strip
-          ? cn("rounded-xl pr-2 pl-2", touch ? "min-h-10" : "min-h-8")
-          : cn("mx-2 rounded-lg px-2", touch ? "min-h-11" : "min-h-8"),
+        "flex shrink-0 items-center gap-1.5 rounded-lg px-3 text-left text-tiny font-medium transition-colors hover:bg-accent/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+        inset.row,
+        touch ? "min-h-11" : "mt-1 min-h-8",
         onOpenActions && "select-none [-webkit-touch-callout:none]",
       )}
     >
-      <Chevron aria-hidden="true" className="size-3.5 shrink-0 stroke-2 text-muted-foreground" />
-      <span className={cn("min-w-0 truncate", ink, named && !strip && "font-semibold text-foreground")}>
-        {label}
-      </span>
+      <span className={cn("min-w-0 truncate", ink)}>{label}</span>
       {number}
+      <Chevron aria-hidden="true" className="size-3.5 shrink-0 stroke-2 text-muted-foreground" />
       {collapsed && unread > 0 ? (
         <span className="flex flex-1 justify-end">
           <ListCount
+            quiet
             count={unread}
             label={locale === "zh-CN" ? `${unread} 条未读` : `${unread} unread`}
             testId={testId ? `${testId}-unread` : undefined}
@@ -1733,95 +1722,65 @@ function ListSectionHeading({
   );
 }
 
-/**
- * Rows that belong together, under their name. On a touch screen and in a detail they stand in a
- * panel on a tray, which carries the name; in the desktop's list they lie on the pane itself.
- * Folded, only the name stays.
- */
+/** Rows that belong together, under their name. Folded, only the name stays. */
 export function ListSection({
   testId,
   empty,
   children,
   ...heading
-}: Omit<React.ComponentProps<typeof ListSectionHeading>, "testId" | "strip"> & {
+}: Omit<React.ComponentProps<typeof ListSectionHeading>, "testId"> & {
   /** On the section; its heading is `<testId>-heading`. */
   testId?: string;
   /** In place of the rows when it has none: how something gets here. */
   empty?: string;
   children?: React.ReactNode;
 }) {
-  const framed = useListFramed();
+  const inset = useListInset();
   const collapsed = Boolean(heading.onToggle && heading.collapsed);
   const has = React.Children.count(children) > 0;
-  const none = empty ? <p className="m-0 text-sub text-muted-foreground">{empty}</p> : null;
-  const head = (
-    <ListSectionHeading
-      {...heading}
-      strip={framed}
-      testId={testId ? `${testId}-heading` : undefined}
-    />
-  );
   return (
     <section
       aria-label={heading.label}
       data-testid={testId}
       data-collapsed={collapsed ? "" : undefined}
       data-slot="list-rows"
-      className={cn("flex shrink-0 flex-col", framed && LIST_INSET)}
+      className="flex shrink-0 flex-col"
     >
-      {framed ? (
-        <CardFrame>
-          {head}
-          {collapsed || !(has || none) ? null : (
-            <ListPanel>{has ? children : <div className="px-3 py-3">{none}</div>}</ListPanel>
-          )}
-        </CardFrame>
-      ) : (
-        <>
-          {head}
-          {collapsed ? null : has ? children : none ? <div className="px-4 py-1.5">{none}</div> : null}
-        </>
-      )}
+      <ListSectionHeading {...heading} testId={testId ? `${testId}-heading` : undefined} />
+      {collapsed ? null : has ? (
+        children
+      ) : empty ? (
+        <p className={cn("m-0 py-1.5 text-sub text-muted-foreground", inset.text)}>{empty}</p>
+      ) : null}
     </section>
   );
 }
 
-/** Rows that belong together and need no name: the same panel on a tray, without a line over it. */
+/** Rows that belong together and need no name. */
 export function ListRows({
   testId,
   flush = false,
   children,
 }: {
   testId?: string;
-  /** Among the fields of a form: as wide as they are, with no inset of its own. */
+  /** Among the fields of a form: their words begin where the fields do. */
   flush?: boolean;
   children?: React.ReactNode;
 }) {
-  const framed = useListFramed();
+  const among = React.useContext(ListFlushContext);
   if (React.Children.count(children) === 0) return null;
-  if (!framed) {
-    return (
+  return (
+    <ListFlushContext.Provider value={flush || among}>
       <div data-testid={testId} data-slot="list-rows" className="flex shrink-0 flex-col">
         {children}
       </div>
-    );
-  }
-  return (
-    <div
-      data-testid={testId}
-      data-slot="list-rows"
-      className={cn("flex shrink-0 flex-col", !flush && LIST_INSET)}
-    >
-      <CardFrame>
-        <ListPanel>{children}</ListPanel>
-      </CardFrame>
-    </div>
+    </ListFlushContext.Provider>
   );
 }
 
 const AVATAR_SIZE = {
-  touch: { line: 20, xs: 26, sm: 36, md: 44, lg: 54 },
-  dense: { line: 18, xs: 22, sm: 28, md: 32, lg: 44 },
+  touch: { line: 20, xs: 26, sm: 36, md: 44, lg: 46 },
+  dense: { line: 18, xs: 22, sm: 28, md: 34, lg: 40 },
 } as const;
 
 /** A folder's name short enough for a tile: "acme-shop" → "acme". */
@@ -1834,94 +1793,54 @@ export function shortPlaceName(name: string): string {
 }
 
 /**
- * Who or what a row is about, for `ListRow`'s `picture`. A portrait shows by itself that its Agent
- * works. What has no portrait shows an icon (`plain`) or a name in letters (`text`, with the
- * `mark` of the tool on its corner), and moves a little while `working`.
+ * Who or what a row is about: a portrait, which shows by itself that its Agent works; an icon
+ * (`plain`), bare; or a person's or a folder's name in letters (`text`, with the `mark` of the
+ * tool on its corner). In a chat's or a task's row it is small, before the second line (`who`).
  */
 export function ListAvatar({
   working = false,
   plain = false,
   tint,
   text,
-  code,
-  icon,
   mark,
   size = "md",
   children,
 }: {
   working?: boolean;
-  /** An icon in place of a portrait, on grey. */
+  /** An icon in place of a portrait. */
   plain?: boolean;
-  /** With `plain`: a colour for the icon and, thinned, under it, in place of grey. */
+  /** With `plain`: a colour for the icon and, thinned, a tile of it under the icon. */
   tint?: string;
-  /** In place of a portrait, a name: the folder a chat works in. */
+  /** In place of a portrait, a name: a person without one, the folder a chat works in. */
   text?: string;
-  /** In place of a portrait, a task's number in two lines: its list, then the number. */
-  code?: { list: string; number: string };
-  /** In place of a portrait, an icon on a card, which `mark` says whose it is. */
-  icon?: React.ReactNode;
-  /** With `text`, `code` or `icon`: a small picture on the corner. */
+  /** With `text`: a small picture on the corner. */
   mark?: React.ReactNode;
-  /** `line` in a row's second line (`who`), `xs` in a `ListTile`, `sm` in a card, `lg` in `ListPins`. */
+  /** `line` in a row's second line (`who`), `xs` in a `ListTile`, `sm` in a detail, `lg` in `ListPins`. */
   size?: "line" | "xs" | "sm" | "md" | "lg";
   children?: React.ReactNode;
 }) {
   const { density } = usePageFrame();
   const px = AVATAR_SIZE[density][size];
   const box = { width: px, height: px, borderRadius: Math.round(px * 0.27) };
-  if (text !== undefined || code || icon) {
-    const letters = text !== undefined ? shortPlaceName(text) : "";
+  if (text !== undefined) {
+    const letters = shortPlaceName(text);
     const widths = Array.from(letters).reduce((sum, ch) => sum + (ch > "\u2e80" ? 1 : 0.58), 0);
     const markPx = Math.round(px * 0.42);
     return (
       <span
         data-working={working ? "" : undefined}
         style={box}
-        className="relative flex shrink-0 items-center justify-center border border-border bg-card font-semibold tracking-tight text-foreground shadow-xs/5"
+        className="relative flex shrink-0 items-center justify-center bg-muted font-medium tracking-tight text-muted-foreground"
       >
-        {code ? (
-          // Up and left a little, clear of the picture on the corner
-          <span
-            aria-hidden="true"
-            data-list-avatar-code=""
-            className="flex -translate-x-px -translate-y-0.5 flex-col items-center font-mono leading-none tabular-nums"
-          >
-            <span
-              className="text-muted-foreground"
-              style={{ fontSize: Math.min(px * 0.22, (px * 0.9) / Math.max(code.list.length, 3)) }}
-            >
-              {code.list}
-            </span>
-            <span
-              style={{
-                fontSize: Math.min(px * 0.31, (px * 1.25) / Math.max(code.number.length, 3)),
-                marginTop: Math.round(px * 0.05),
-              }}
-            >
-              {code.number}
-            </span>
-          </span>
-        ) : icon ? (
-          <span
-            aria-hidden="true"
-            data-list-avatar-icon=""
-            className="flex -translate-x-px -translate-y-0.5 text-muted-foreground [&_svg]:size-[1em] [&_svg]:stroke-[1.8]"
-            style={{ fontSize: Math.round(px * 0.42) }}
-          >
-            {icon}
-          </span>
-        ) : (
-          <span
-            aria-hidden="true"
-            className="leading-none"
-            style={{ fontSize: Math.min(px * 0.29, (px * 0.84) / Math.max(widths, 1)) }}
-          >
-            {letters}
-          </span>
-        )}
+        <span
+          aria-hidden="true"
+          className="leading-none"
+          style={{ fontSize: Math.min(px * 0.29, (px * 0.84) / Math.max(widths, 1)) }}
+        >
+          {letters}
+        </span>
         {mark ? (
           <span
-            data-list-avatar-mark=""
             style={{ width: markPx, height: markPx }}
             className="absolute -right-[3px] -bottom-[3px] flex items-center justify-center rounded-full border border-border bg-card [&_svg]:size-[72%]"
           >
@@ -1937,17 +1856,20 @@ export function ListAvatar({
       style={plain && tint ? ({ ...box, "--tint": tint } as React.CSSProperties) : box}
       className={cn(
         "flex shrink-0 items-center justify-center overflow-hidden",
-        plain && "[&_svg]:stroke-[1.8]",
+        // An Agent's figure stands on the list itself, with no plate of its own
+        !plain && "[&_.odk-bloub]:bg-transparent",
+        size === "line" && "[&_.odk-bloub>*]:scale-125",
+        plain && "[&_svg]:stroke-[1.7]",
         plain &&
           (tint
             ? "bg-[color-mix(in_oklab,var(--tint)_14%,var(--background))] text-(--tint) dark:bg-[color-mix(in_oklab,var(--tint)_24%,var(--background))]"
-            : "bg-muted text-muted-foreground"),
+            : "text-muted-foreground"),
         plain &&
-          (size === "xs"
+          (size === "xs" || size === "line"
             ? "[&_svg]:size-3.5"
             : density === "touch"
-              ? "[&_svg]:size-5"
-              : "[&_svg]:size-[17px]"),
+              ? "[&_svg]:size-5.5"
+              : "[&_svg]:size-4.5"),
       )}
     >
       {plain && working ? <span className="odk-avatar-icon-working">{children}</span> : children}
@@ -1961,15 +1883,17 @@ export type ListTone = "default" | "new" | "live" | "attention" | "danger";
 const LIST_TONE: Record<ListTone, string> = {
   default: "text-muted-foreground",
   new: "text-foreground",
-  // The theme colour the person picked, not a blue of its own
-  live: "text-brand",
+  // Moving dots say it; colour is kept for what waits for the person
+  live: "text-foreground",
   attention: "text-amber-700 dark:text-amber-400",
   danger: "text-danger",
 };
 
 /**
- * One thing in a list: a picture or a control, its name, and a second line about it. Its text
- * is as wide as the row; what is at the end of a line stays while the rest is cut off.
+ * One thing in a list: its name, and a second line about it, as wide as the row; what is at the
+ * end of a line stays while the rest is cut off. A chat or a task has no picture in front: who is
+ * on it is small at the start of the second line (`who`). A `picture` is for a row that is about
+ * somebody or something with a look of its own: an Agent, a project.
  */
 export function ListRow({
   testId,
@@ -1981,9 +1905,11 @@ export function ListRow({
   time,
   working,
   who,
+  from,
   meta,
   metaTone = "default",
   metaEnd,
+  answers,
   actionOnHover,
   trailing,
   action,
@@ -1998,7 +1924,7 @@ export function ListRow({
   onHoverEnd,
 }: {
   testId?: string;
-  /** An icon; it gets a tile of its own. */
+  /** An icon, bare. */
   icon?: React.ReactNode;
   /** In place of the icon, who it is about: a `ListAvatar`. */
   picture?: React.ReactNode;
@@ -2009,19 +1935,23 @@ export function ListRow({
   badge?: React.ReactNode;
   /** At the end of the first line: when it last changed. */
   time?: string;
-  /** In place of `time`, that it is being worked on right now: 工作中. */
+  /** In place of `time`, that it is being worked on right now (工作中): three moving dots, which say this. */
   working?: string;
   /**
-   * Before `meta`, whose it is when the row's own picture says something else (a task's state):
-   * a `ListAvatar` of size `line`. Their name is the first of the words in `meta`.
+   * Before `meta`, who is on it: a `ListAvatar` of size `line`. Their name is in `hint`, or the
+   * first of the words in `meta`.
    */
   who?: React.ReactNode;
-  /** Who and when, or what is happening. */
+  /** Before `meta`, where it belongs: its project, or `↳` and the chat it came from. */
+  from?: string;
+  /** What was said last, what is happening, who and when. */
   meta?: React.ReactNode;
-  /** `live`: it is happening now. `attention`: it waits for the person. */
+  /** `attention`: it waits for the person, which a dot before its name says too. */
   metaTone?: ListTone;
   /** At the end of the second line: when it is due, or a `ListCount`. */
   metaEnd?: { label: string; hint?: string; tone?: "default" | "danger" } | React.ReactElement;
+  /** Under its two lines, what the person can answer right here: `ListAnswers`. */
+  answers?: React.ReactNode;
   /** At the end of the row: a count, a state. */
   trailing?: React.ReactNode;
   /** At the end of the row, a `Button` of its own: 恢复. */
@@ -2056,7 +1986,7 @@ export function ListRow({
   const { density, split } = usePageFrame();
   const { locale } = useI18n();
   const touch = density === "touch";
-  const framed = React.useContext(ListPanelContext);
+  const inset = useListInset();
   const inSelection = selection !== undefined;
   const isSelected = selection === "checked";
   const isDisabledSelection = selection === "disabled";
@@ -2067,7 +1997,7 @@ export function ListRow({
   const Body = effectiveOnOpen ? UnstyledAction : "div";
   const more = Boolean(effectiveOnOpenActions) && !touch;
   // What ⋯ takes the place of
-  const underMore = more && "group-hover/listrow:invisible group-focus-within/listrow:invisible";
+  const underMore = more && "group-hover/listrow:invisible group-has-[:focus-visible]/listrow:invisible";
   const hoverAction = !inSelection && Boolean(action && actionOnHover) && !touch;
   return (
     <div
@@ -2080,20 +2010,8 @@ export function ListRow({
       onMouseEnter={!inSelection && onHover ? (e) => onHover(e.buttons) : undefined}
       onMouseLeave={!inSelection ? onHoverEnd : undefined}
       className={cn(
-        "group/listrow relative flex shrink-0 items-start transition-colors",
-        framed
-          ? cn(
-              // A hairline over every row but the first, from where its words begin
-              "before:pointer-events-none before:absolute before:top-0 before:right-0 before:h-px before:bg-border first:before:hidden",
-              control || !(picture || icon)
-                ? "before:left-3"
-                : touch
-                  ? picture
-                    ? "before:left-17"
-                    : "before:left-16"
-                  : "before:left-13",
-            )
-          : "mx-2 rounded-lg",
+        "group/listrow relative flex shrink-0 flex-wrap items-start rounded-lg transition-colors",
+        inset.row,
         isSelected
           ? "bg-brand/10 hover:bg-brand/14"
           : on
@@ -2105,7 +2023,8 @@ export function ListRow({
       )}
     >
       {control ? (
-        <span className={cn("flex shrink-0 pt-1", framed ? "pl-1.5" : "pl-0.5")}>{control}</span>
+        // Its icon stands where the words of a row without one begin
+        <span className={cn("flex shrink-0", touch ? "pt-px pl-0.75" : "pt-0.5 pl-1.5")}>{control}</span>
       ) : null}
       <Body
         {...(effectiveOnOpen ? press : {})}
@@ -2113,18 +2032,9 @@ export function ListRow({
         aria-current={on ? "true" : undefined}
         className={cn(
           "flex min-w-0 flex-1 items-center rounded-[inherit] text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
-          touch ? "gap-3 py-2.5" : picture || control ? "gap-2.5 py-2" : "gap-2.5 py-1.5",
-          control
-            ? touch
-              ? "pr-3 pl-1"
-              : "pr-2 pl-0.5"
-            : framed
-              ? touch
-                ? "px-3"
-                : "px-2.5"
-              : touch
-                ? "px-2.5"
-                : "px-2",
+          touch ? "gap-3 py-2.25" : "gap-2.5 py-1.75",
+          control ? "pr-3 pl-1" : "px-3",
+          answers && "pb-1",
         )}
       >
         {inSelection ? (
@@ -2149,20 +2059,24 @@ export function ListRow({
           <span
             aria-hidden="true"
             className={cn(
-              "flex shrink-0 items-center justify-center [&_svg]:stroke-[1.7]",
-              "rounded-lg",
-              touch ? "size-10 [&_svg]:size-4.5" : "size-8 [&_svg]:size-4",
-              on ? "bg-brand/10 text-brand" : "bg-muted text-muted-foreground",
+              "flex shrink-0 items-center justify-center text-muted-foreground [&_svg]:stroke-[1.7]",
+              touch ? "[&_svg]:size-5" : "[&_svg]:size-4.5",
             )}
           >
             {icon}
           </span>
         ) : null}
-        <span className={cn("flex min-w-0 flex-1 flex-col", touch ? "gap-1" : "gap-0.5")}>
-          <span className="flex min-w-0 items-center gap-1.5">
+        <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+          <span className="flex min-w-0 items-center gap-2">
+            {metaTone === "attention" ? (
+              <span
+                aria-hidden="true"
+                className={cn("size-1.75 shrink-0 rounded-full bg-current", LIST_TONE.attention)}
+              />
+            ) : null}
             <span
               className={cn(
-                "min-w-0 truncate text-row font-medium leading-tight",
+                "min-w-0 truncate text-row font-medium leading-snug",
                 ended ? "text-muted-foreground line-through" : "text-foreground",
               )}
             >
@@ -2171,7 +2085,7 @@ export function ListRow({
             {badge}
             {working ? (
               <span className={cn("ml-auto flex shrink-0 pl-0.5", underMore)}>
-                <ListWorking>{working}</ListWorking>
+                <ListWorking quiet>{working}</ListWorking>
               </span>
             ) : time ? (
               <span
@@ -2187,22 +2101,25 @@ export function ListRow({
           {meta || metaEnd ? (
             <span
               className={cn(
-                "flex min-w-0 items-center text-sub leading-tight",
-                who ? "gap-1.5" : "gap-2",
-                // As tall with a `ListCount` as without
-                picture && "min-h-4.5",
+                // As tall with a `ListCount` or a face as without
+                "flex min-h-4.5 min-w-0 gap-1.5 text-sub leading-snug",
+                answers ? "items-start" : "items-center",
                 LIST_TONE[metaTone],
               )}
             >
               {who}
-              <span className="min-w-0 flex-1 truncate">{meta}</span>
+              {/* What is asked is read before it is answered: not cut off after a line */}
+              <span className={cn("min-w-0 flex-1", answers ? "line-clamp-3" : "truncate")}>
+                {from ? <span className="text-muted-foreground">{`${from} · `}</span> : null}
+                {meta}
+              </span>
               {!metaEnd ? null : React.isValidElement(metaEnd) ? (
                 metaEnd
               ) : (
                 <span
                   title={metaEnd.hint}
                   className={cn(
-                    "shrink-0 tabular-nums",
+                    "shrink-0 text-tiny tabular-nums",
                     metaEnd.tone === "danger" ? "text-danger" : "text-muted-foreground",
                   )}
                 >
@@ -2229,10 +2146,7 @@ export function ListRow({
       {hoverAction ? (
         <span
           data-slot="list-row-hover-action"
-          className={cn(
-            "absolute bottom-[7px] hidden group-hover/listrow:flex has-[[data-popup-open]]:flex",
-            framed ? "right-2.5" : "right-2",
-          )}
+          className="absolute right-3 bottom-[7px] hidden group-hover/listrow:flex has-[[data-popup-open]]:flex"
         >
           {action}
         </span>
@@ -2240,8 +2154,8 @@ export function ListRow({
         <span
           className={cn(
             "flex shrink-0",
+            "pr-3",
             time || working ? (touch ? "self-end pb-2.5" : "self-end pb-1.5") : "self-center",
-            touch ? "pr-3" : "pr-2",
           )}
         >
           {action}
@@ -2258,22 +2172,27 @@ export function ListRow({
             onOpenActions?.({ x: box.left, y: box.bottom });
           }}
           className={cn(
-            "absolute right-1.5 text-muted-foreground opacity-0 hover:text-foreground focus-visible:opacity-100 group-hover/listrow:opacity-100",
+            "absolute right-1.5 text-muted-foreground opacity-0 hover:text-foreground group-hover/listrow:opacity-100 group-has-[:focus-visible]/listrow:opacity-100",
             time || working ? "top-1" : "top-1/2 -translate-y-1/2",
           )}
         >
           <MoreHorizontal />
         </IconButton>
       ) : null}
+      {answers ? <div className="w-full min-w-0 px-3 pt-1 pb-2.5">{answers}</div> : null}
     </div>
   );
 }
 
-/** Three dots that take turns, and a word: it is being worked on right now. */
-export function ListWorking({ children }: { children: string }) {
+/**
+ * Three dots that take turns, and a word: it is being worked on right now. `quiet`: in a row the
+ * dots are enough, and the word is for a screen reader and the pointer.
+ */
+export function ListWorking({ quiet = false, children }: { quiet?: boolean; children: string }) {
   return (
     <span
       data-testid="list-working"
+      title={quiet ? children : undefined}
       className={cn(
         "inline-flex shrink-0 items-center gap-1.5 text-tiny leading-tight font-medium",
         LIST_TONE.live,
@@ -2284,7 +2203,7 @@ export function ListWorking({ children }: { children: string }) {
         <i />
         <i />
       </span>
-      {children}
+      {quiet ? <span className="sr-only">{children}</span> : children}
     </span>
   );
 }
@@ -2359,12 +2278,12 @@ export interface Meter {
   alert?: string | null;
 }
 
-/** How much of each is used, side by side on one panel; without its own tray inside a card. */
+/** How much of each is used, side by side: on a panel in a detail, `bare` under a list's `ListHost`. */
 export function Meters({ items, bare = false }: { items: readonly Meter[]; bare?: boolean }) {
   const cells = items.map(({ label, percent, detail, alert }) => (
     <span
       key={label}
-      className={cn("flex min-w-0 flex-col bg-background px-3 pt-2 pb-3", alert && "text-danger")}
+      className={cn("flex min-w-0 flex-col", !bare && "bg-background px-3 pt-2 pb-3", alert && "text-danger")}
     >
       <span className={cn("truncate text-xs leading-4", !alert && "text-muted-foreground")}>
         {alert && detail === undefined ? alert : label}
@@ -2388,11 +2307,11 @@ export function Meters({ items, bare = false }: { items: readonly Meter[]; bare?
       ) : null}
     </span>
   ));
-  const grid = "grid min-w-0 shrink-0 auto-cols-fr grid-flow-col gap-px bg-border";
-  if (bare) return <span className={cn(grid, "w-full border-t border-border")}>{cells}</span>;
+  const grid = "grid min-w-0 shrink-0 auto-cols-fr grid-flow-col";
+  if (bare) return <span className={cn(grid, "w-full gap-4 pt-2")}>{cells}</span>;
   return (
     <CardFrame>
-      <CardPanel className={cn(grid, "overflow-hidden p-0")}>{cells}</CardPanel>
+      <CardPanel className={cn(grid, "gap-px overflow-hidden bg-border p-0")}>{cells}</CardPanel>
     </CardFrame>
   );
 }
@@ -2423,43 +2342,41 @@ export function ListHost({
   const touch = density === "touch";
   const on = split && active;
   return (
-    <CardFrame className={cn("shrink-0", LIST_INSET)}>
-      <CardPanel className={cn("overflow-hidden p-0 transition-colors", on && "border-foreground/40")}>
-        <UnstyledAction
-          data-testid={testId}
-          data-active={on ? "" : undefined}
-          aria-current={on ? "true" : undefined}
-          onClick={onOpen}
-          className="flex w-full flex-col text-left text-foreground transition-colors hover:bg-accent/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
-        >
-          {touch && figures?.length ? (
-            <span aria-hidden="true" className="flex h-29 w-full gap-1 px-1 pt-1">
-              {figures.map((figure, i) => (
-                <span key={i} className="flex min-w-0 flex-1">
-                  {figure}
-                </span>
-              ))}
+    <UnstyledAction
+      data-testid={testId}
+      data-active={on ? "" : undefined}
+      aria-current={on ? "true" : undefined}
+      onClick={onOpen}
+      className={cn(
+        "flex shrink-0 flex-col rounded-lg px-3 py-2.5 text-left text-foreground transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+        useListInset().row,
+        on ? "bg-accent" : "hover:bg-accent/60 active:bg-accent",
+      )}
+    >
+      {touch && figures?.length ? (
+        <span aria-hidden="true" className="mb-2.5 flex h-29 w-full gap-1">
+          {figures.map((figure, i) => (
+            <span key={i} className="flex min-w-0 flex-1">
+              {figure}
             </span>
-          ) : null}
-          <span className="flex w-full min-w-0 flex-col gap-0.5 px-3 pt-2.5 pb-3">
-            <span className="truncate text-row font-semibold">{title}</span>
-            {meta ? (
-              <span className="flex min-w-0 items-center gap-1.5 text-sub leading-4 text-muted-foreground">
-                <StatusDot tone={tone === "off" ? "offline" : "online"} size="xs" />
-                <span className="min-w-0 truncate">{meta}</span>
-              </span>
-            ) : null}
-          </span>
-          {meters?.length ? <Meters bare items={meters} /> : null}
-        </UnstyledAction>
-      </CardPanel>
-    </CardFrame>
+          ))}
+        </span>
+      ) : null}
+      <span className="w-full truncate text-row font-semibold">{title}</span>
+      {meta ? (
+        <span className="mt-0.5 flex w-full min-w-0 items-center gap-1.5 text-sub leading-4 text-muted-foreground">
+          <StatusDot tone={tone === "off" ? "offline" : "online"} size="xs" />
+          <span className="min-w-0 truncate">{meta}</span>
+        </span>
+      ) : null}
+      {meters?.length ? <Meters bare items={meters} /> : null}
+    </UnstyledAction>
   );
 }
 
 /**
- * A short, fixed set of places to go (the parts of a computer, its folders) on one panel, where
- * `ListRow` is for things people make. `titled` says its `label` on the tray, over the panel.
+ * A short, fixed set of places to go (the parts of a computer, its folders), where
+ * `ListRow` is for things people make. `titled` writes its `label` over them.
  */
 export function ListLinks({
   label,
@@ -2471,10 +2388,10 @@ export function ListLinks({
   children?: React.ReactNode;
 }) {
   return (
-    <CardFrame role="group" aria-label={label} className={cn("shrink-0", LIST_INSET)}>
-      {titled ? <ListSectionHeading strip label={label} /> : null}
-      <CardPanel className="flex flex-col overflow-hidden p-0">{children}</CardPanel>
-    </CardFrame>
+    <div role="group" aria-label={label} className={cn("flex shrink-0 flex-col", !titled && "py-1")}>
+      {titled ? <ListSectionHeading label={label} /> : null}
+      {children}
+    </div>
   );
 }
 
@@ -2512,8 +2429,9 @@ export function ListLink({
       title={hint}
       onClick={onOpen}
       className={cn(
-        "flex w-full min-w-0 shrink-0 items-center border-t border-border text-left text-row text-foreground transition-colors first:border-t-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
-        touch ? "min-h-12 gap-3 px-3 [&>svg]:size-4.5" : "min-h-9 gap-2.5 px-2.5 [&>svg]:size-4",
+        "flex min-w-0 shrink-0 items-center rounded-lg px-3 text-left text-row text-foreground transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+        useListInset().row,
+        touch ? "min-h-11.5 gap-3 [&>svg]:size-5" : "min-h-8.5 gap-2.5 [&>svg]:size-4",
         "[&>svg]:shrink-0 [&>svg]:stroke-[1.7] [&>svg]:text-muted-foreground",
         on ? "bg-accent" : "hover:bg-accent/60 active:bg-accent",
       )}
@@ -2588,40 +2506,27 @@ const LOADING_ROWS = [
 /** In place of the rows while the list loads for the first time: rows without their words. */
 export function ListLoading() {
   const touch = usePageFrame().density === "touch";
-  const framed = useListFramed();
+  const inset = useListInset();
   const { locale } = useI18n();
-  const rows = LOADING_ROWS.map(([title, meta], i) => (
-    <div
-      key={i}
-      aria-hidden="true"
-      className={cn(
-        "flex shrink-0 items-center",
-        touch ? "gap-3 px-3 py-2.5" : "mx-2 gap-2.5 px-2 py-2",
-      )}
-      // Fades out downwards: how many there will be isn't known
-      style={{ opacity: 1 - i / (LOADING_ROWS.length + 2) }}
-    >
-      <Skeleton className={cn("shrink-0 rounded-lg", touch ? "size-10" : "size-8")} />
-      <span className={cn("flex min-w-0 flex-1 flex-col", touch ? "gap-2" : "gap-1.5")}>
-        <Skeleton className={touch ? "h-3.5" : "h-3"} style={{ width: `${title}%` }} />
-        <Skeleton className={touch ? "h-3" : "h-2.5"} style={{ width: `${meta}%` }} />
-      </span>
-    </div>
-  ));
   return (
     <div
       role="status"
       aria-label={locale === "zh-CN" ? "正在加载…" : "Loading…"}
       data-testid="list-loading"
-      className={cn("flex shrink-0 flex-col", framed && LIST_INSET)}
+      className="flex shrink-0 flex-col"
     >
-      {framed ? (
-        <CardFrame>
-          <CardPanel className="flex flex-col overflow-hidden p-0">{rows}</CardPanel>
-        </CardFrame>
-      ) : (
-        rows
-      )}
+      {LOADING_ROWS.map(([title, meta], i) => (
+        <span
+          key={i}
+          aria-hidden="true"
+          className={cn("flex shrink-0 flex-col", inset.text, touch ? "gap-2.5 py-3.5" : "gap-2 py-3")}
+          // Fades out downwards: how many there will be isn't known
+          style={{ opacity: 1 - i / (LOADING_ROWS.length + 2) }}
+        >
+          <Skeleton className={touch ? "h-3.5" : "h-3"} style={{ width: `${title}%` }} />
+          <Skeleton className={touch ? "h-3" : "h-2.5"} style={{ width: `${meta}%` }} />
+        </span>
+      ))}
     </div>
   );
 }
@@ -3024,7 +2929,7 @@ export function DetailBody({
 }: {
   /** For the column: its gaps, or `flex-1` for a field that takes the height. */
   className?: string;
-  /** It holds lists and not text: they keep the inset they have on a list's own page, and get more width. */
+  /** It holds lists and not text, which get more width. */
   lists?: boolean;
   children?: React.ReactNode;
 }) {
@@ -3033,7 +2938,7 @@ export function DetailBody({
     <div
       className={cn(
         "flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain",
-        lists ? (touch ? "px-1 py-3" : "px-4 py-5") : touch ? "px-5 py-4" : "px-6 py-5",
+        touch ? (lists ? "px-5 py-3" : "px-5 py-4") : "px-6 py-5",
       )}
     >
       <div
@@ -3043,7 +2948,7 @@ export function DetailBody({
           className,
         )}
       >
-        {children}
+        <ListFlushContext.Provider value={true}>{children}</ListFlushContext.Provider>
       </div>
     </div>
   );
@@ -3106,9 +3011,9 @@ export function DetailRows({ testId, children }: { testId?: string; children?: R
     >
       <div
         role="list"
-        className={cn("mx-auto flex w-full max-w-190 flex-1 flex-col py-2.5", LIST_GAP, !touch && "px-2")}
+        className={cn("mx-auto flex w-full max-w-190 flex-1 flex-col py-2.5", LIST_GAP, touch ? "px-5" : "px-6")}
       >
-        {children}
+        <ListFlushContext.Provider value={true}>{children}</ListFlushContext.Provider>
       </div>
     </div>
   );

@@ -298,7 +298,7 @@ export function PrecisionNewChatPage({
             onAttachNoticeChange={setAttachNotice}
             contentClassName={inProject ? "max-w-none" : undefined}
             dockClassName={
-        inProject ? "px-2 pt-0 pb-0 sm:px-2 sm:pt-0 sm:pb-0" : "pt-0 sm:pt-0"
+        inProject ? "px-0 pt-0 pb-0 sm:px-0 sm:pt-0 sm:pb-0" : "pt-0 sm:pt-0"
       }
             autoFocus={!inProject && place?.density === "dense"}
           />

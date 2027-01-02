@@ -790,3 +790,37 @@ export function formatInboxTime(atMs: number, nowMs: number, isZh: boolean): str
   const day = `${MONTHS_EN[at.getMonth()]} ${at.getDate()}`;
   return sameYear ? day : `${day}, ${at.getFullYear()}`;
 }
+
+export type InboxDay = "today" | "yesterday" | "earlier";
+
+/** Rows under the day they last moved, in the order they come in; one at work is today's. */
+export function groupRowsByDay(
+  rows: readonly ImInboxRow[],
+  nowMs: number,
+): { day: InboxDay; rows: ImInboxRow[] }[] {
+  const now = new Date(nowMs);
+  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  const yesterday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1).getTime();
+  const byDay: Record<InboxDay, ImInboxRow[]> = { today: [], yesterday: [], earlier: [] };
+  for (const row of rows) {
+    const at = row.lastActivityMs;
+    byDay[row.working || at >= today ? "today" : at >= yesterday ? "yesterday" : "earlier"].push(row);
+  }
+  return (["today", "yesterday", "earlier"] as const)
+    .map((day) => ({ day, rows: byDay[day] }))
+    .filter((group) => group.rows.length > 0);
+}
+
+/** `formatInboxTime` under a heading that says 昨天 already: the time of day. */
+export function formatInboxTimeUnder(
+  day: InboxDay | undefined,
+  atMs: number,
+  nowMs: number,
+  isZh: boolean,
+): string {
+  if (day !== "yesterday") return formatInboxTime(atMs, nowMs, isZh);
+  const at = new Date(atMs);
+  const minutes = String(at.getMinutes()).padStart(2, "0");
+  if (isZh) return `${String(at.getHours()).padStart(2, "0")}:${minutes}`;
+  return `${at.getHours() % 12 || 12}:${minutes} ${at.getHours() < 12 ? "AM" : "PM"}`;
+}

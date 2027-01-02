@@ -50,7 +50,7 @@ When reviewing screens, replace these common hand-rolled anti-patterns with the 
 
 ## 5. One Look: Ground, Tray, Panel and Five Text Sizes
 The full rules are in `docs/STYLEGUIDE.md` (› Ground, Tray, Panel · Five Text Sizes · Keeping It One Look). In short:
-- **Three layers, one of each**: the ground (`bg-canvas` on touch, a white pane on the desktop), a tray (`CardFrame`: light grey, `rounded-2xl`), a panel on it (`CardPanel`: white, `rounded-xl`, hairline, `shadow-xs/5`). Rows, fields and text are on a panel. A group's name stands on the tray as a strip.
+- **Three layers, one of each**: the ground (`bg-canvas` on touch, a white pane on the desktop), a tray (`CardFrame`: light grey, `rounded-2xl`), a panel on it (`CardPanel`: white, `rounded-xl`, hairline, `shadow-xs/5`). Fields and text are on a panel. **Lists have neither**: rows lie on the ground on every screen, with no box, line or tile, under a small grey heading (`ListSection`); who it is with is small on the second line (`who`), not a picture in front.
 - **Screens never paint these**: no `bg-frame` / `bg-canvas`, no hand-made `rounded-* border shadow-*` box. Take `ListSection`, `ListRows`, `ListLinks`, `SectionCard`, `ComposerCard`, `DetailProperties` … and fill their slots.
 - **Five text sizes by role**: `text-page`, `text-row`, `text-body`, `text-sub`, `text-tiny`. They are smaller on the desktop by themselves (`text-body` is 14 everywhere). Never `text-[13px]`, never `touch ? "text-…" : "text-…"`.
 - **Corners** `rounded-lg` / `rounded-xl` / `rounded-2xl` / `rounded-full` only. **Colour** only from an Agent's picture and from a state.

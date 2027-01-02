@@ -380,7 +380,6 @@
     "radius": 1
   },
   "components/odk-ui/list-pins.tsx": {
-    "radius": 1,
     "shadow": 1
   },
   "components/odk-ui/overlays.tsx": {

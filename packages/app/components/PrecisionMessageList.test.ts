@@ -211,13 +211,14 @@ describe("PrecisionMessageList", () => {
     pinnedThreadIds: ["term-own-a", "term-alpha", "term-own-b"],
   };
 
-  it("shows the agents over the list, then what waits, the Pinned section in pin order, then chats by time", () => {
+  it("shows the agents over the list, then what waits, the Pinned section in pin order, then chats by day", () => {
     const html = render({ ...withOwn, pinnedThreadIds: ["term-own-a", "term-alpha"] });
     const order = [
       "message-agents",
       "message-agents-bot-alpha",
       "message-agents-bot-beta",
-      "message-waiting-term-beta",
+      "message-waiting",
+      "message-row-term-beta",
       "message-section-__pinned__",
       "message-section-__pinned__-heading",
       "message-row-term-own-a",
@@ -225,8 +226,10 @@ describe("PrecisionMessageList", () => {
     ].map((id) => at(html, id));
     expect(order).toEqual([...order].sort((a, b) => a - b));
     expect(html).toContain("置顶");
-    // An agent's own chat is its picture, pinned or not, and never also a row
-    for (const id of ["alpha", "beta", "gamma", "delta"]) {
+    // An agent's own chat is its picture, pinned or not, and a row only while it waits
+    at(html, "message-agents-bot-beta");
+    expect(html.split('data-testid="message-row-term-beta"')).toHaveLength(2);
+    for (const id of ["alpha", "gamma", "delta"]) {
       at(html, `message-agents-bot-${id}`);
       expect(html).not.toContain(`data-testid="message-row-term-${id}"`);
     }
@@ -294,7 +297,7 @@ describe("PrecisionMessageList", () => {
     expect(rowOf("term-own-a")).toContain("工作中");
     expect(rowOf("term-own-a")).toContain("正在跑脚本");
     expect(rowOf("term-own-b")).not.toContain('data-testid="list-working"');
-    // An agent says it under its name; waiting for the person is not work
+    // An agent says it at its picture's corner, and in words to a screen reader; waiting for the person is not work
     const faceOf = (id: string) => html.slice(at(html, `message-agents-${id}`)).split("</button>")[0];
     expect(faceOf("bot-alpha")).toContain("工作中");
     expect(faceOf("bot-delta")).toContain("唤醒中");
@@ -304,9 +307,28 @@ describe("PrecisionMessageList", () => {
 
   it("offers answers only with what they are about", () => {
     const html = render();
-    expect(html).toContain("Beta 审批官 等你");
-    expect(html).toContain('data-pose="asking"');
+    const row = html.slice(at(html, "message-row-term-beta")).split('role="listitem"')[0];
+    expect(row).toContain("请确认是否执行生产部署");
     expect(html).not.toContain("不允许");
+  });
+
+  it("has a chat once: one that waits is not in the list or among the pinned too", () => {
+    const html = render({
+      ...withOwn,
+      threadLiveActivityById: new Map<string, ThreadLiveActivity>([
+        ["term-own-a", { state: "waiting", summary: "要删掉旧的脚本吗？" }],
+        ["term-own-b", { state: "waiting", summary: "用哪一版？" }],
+      ]),
+      pinnedThreadIds: ["term-own-a"],
+    });
+    const group = html.slice(at(html, "message-waiting")).split("</section>")[0];
+    for (const id of ["term-own-a", "term-own-b"]) {
+      expect(group).toContain(`data-testid="message-row-${id}"`);
+      expect(html.split(`data-testid="message-row-${id}"`)).toHaveLength(2);
+    }
+    expect(html).not.toContain('data-testid="message-section-__pinned__"');
+    // Searched, it is among what was found
+    expect(render({ ...withOwn, query: "脚本" })).not.toContain('data-testid="message-waiting"');
   });
 
   it("shows only unread conversations, those waiting for the user included", () => {
@@ -331,6 +353,8 @@ describe("PrecisionMessageList", () => {
     expect(html).not.toContain('data-testid="message-section-__pinned__"');
     at(html, "message-row-term-gamma");
     expect(html).not.toContain('data-testid="message-row-term-alpha"');
+    // Nor one that waits but is not in the group
+    expect(html).not.toContain('data-testid="message-waiting"');
     // A search goes through everything (including pinned chats) without a separate Pinned section
     const searched = render({ ...vip, filter: "folder:vip", query: "Alpha" });
     expect(searched).not.toContain('data-testid="message-section-__pinned__"');
@@ -377,7 +401,7 @@ describe("PrecisionMessageList", () => {
     expect(html).toContain("架构评审群");
   });
 
-  it("keeps an agent's other chats as rows with branch/review badges, each marked with whose it is", () => {
+  it("keeps an agent's other chats as rows that say whose they are and where they came from", () => {
     const cloneBranch = makeThread({
       id: "term-alpha-branch",
       ref: "ODK-10",
@@ -410,22 +434,21 @@ describe("PrecisionMessageList", () => {
     expect(html).not.toContain('data-testid="message-row-term-alpha"');
     expect(html).not.toContain('data-testid="bot-clones-pill-bot-alpha"');
     const cloneRow = html.slice(at(html, "message-row-term-alpha-branch")).split('role="listitem"')[0];
-    expect(cloneRow).toContain("data-list-avatar-mark");
+    expect(cloneRow).toContain("data-avatar=");
 
-    // Clones stay first-class rows in the flat list with clear branch / review badges
-    at(html, "message-row-term-alpha-branch");
-    at(html, "clone-branch-badge-term-alpha-branch");
-    expect(html).toContain("↳ 支线");
-    at(html, "message-row-term-alpha-review");
-    at(html, "clone-review-badge-term-alpha-review");
-    expect(html).toContain("待确认");
+    // It names the chat it came from; one that was handed back waits for the person
+    expect(cloneRow).toContain("↳ Alpha 助手 · ");
+    const waiting = html.slice(at(html, "message-waiting")).split("</section>")[0];
+    expect(waiting).toContain('data-testid="message-row-term-alpha-review"');
+    expect(waiting).toContain("做完了，等你确认");
+    expect(waiting).not.toContain('data-testid="message-row-term-alpha-branch"');
 
     // Batch selection chrome is hidden at rest (zero visual clutter until entered)
     expect(html).not.toContain('data-testid="message-selection-bar"');
     expect(html).not.toContain('data-testid="message-selection-footer"');
   });
 
-  it("falls back to classic chronological rows with full agent portraits when agents exceed the top-bar threshold or user prefers list mode", () => {
+  it("has the agents' own chats as rows too when agents exceed the top-bar threshold or user prefers list mode", () => {
     const extraAgents = Array.from({ length: 6 }, (_, i) =>
       makeAgent({
         id: `bot-extra-${i}`,
@@ -461,9 +484,7 @@ describe("PrecisionMessageList", () => {
     const cloneRow = manyHtml
       .slice(at(manyHtml, "message-row-term-alpha-branch"))
       .split('role="listitem"')[0];
-    // Option A: classic full agent portraits (no grey branch tile or corner mark)
-    expect(cloneRow).not.toContain("data-list-avatar-icon");
-    expect(cloneRow).not.toContain("data-list-avatar-mark");
+    expect(cloneRow).toContain("↳ Alpha 助手 · ");
 
     // Explicit "list" preference also restores classic rows for smaller teams
     const listPrefHtml = render({
