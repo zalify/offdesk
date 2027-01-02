@@ -8,9 +8,7 @@ import {
   Hash,
   History,
   Loader2,
-  Maximize2,
   MessageSquare,
-  Minimize2,
   Monitor,
   Pencil,
   RotateCcw,
@@ -431,7 +429,7 @@ export function DraftArtifactStage({
     <DetailPanel
       density={density}
       expanded={expanded}
-      // On a phone widening is in ⋯
+      // On a phone it already has the whole screen
       onToggleExpanded={compact ? undefined : onToggleExpanded}
       onClose={onClose}
     >
@@ -555,23 +553,6 @@ export function DraftArtifactStage({
                     <span className="text-[11px] text-foreground-muted">{comments.length}</span>
                   ) : null}
                 </MenuItem>
-                {onToggleExpanded ? (
-                  <MenuItem
-                    data-testid="draft-artifact-stage-expand-item"
-                    onClick={onToggleExpanded}
-                  >
-                    {expanded ? <Minimize2 size={14} /> : <Maximize2 size={14} />}
-                    <span>
-                      {expanded
-                        ? isZh
-                          ? "退出全屏"
-                          : "Exit full screen"
-                        : isZh
-                          ? "全屏"
-                          : "Full screen"}
-                    </span>
-                  </MenuItem>
-                ) : null}
                 <MenuSeparator />
               </>
             ) : null}

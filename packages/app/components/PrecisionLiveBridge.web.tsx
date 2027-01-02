@@ -10,6 +10,7 @@ import { useQuery } from "@tanstack/react-query";
 import type { NewChatStart } from "./PrecisionNewChatPage.web";
 import type { NewAgentPayload } from "./PrecisionNewAgentDialog.web";
 import { createCloudWebClient } from "@/lib/cloudWebApi";
+import { ChatWithPreview } from "./ChatPreviewPlace.web";
 import type { NewProjectInput } from "./PrecisionNewProjectForm.web";
 import { hydrateHubPrefs, setHubPrefsWriter } from "@/lib/hubPrefs";
 import { useFirstLoad } from "@/lib/useFirstLoad";
@@ -5077,11 +5078,11 @@ export function PrecisionLiveBridge({
           : baseSessionUsage;
 
       return (
-        <div
+        <ChatWithPreview
           data-testid="precision-live-chat"
           data-main-view={showTerminalMain ? "terminal" : "chat"}
           data-theme-mode={isDark ? "dark" : "light"}
-          className="flex h-full min-h-0 flex-col bg-background-secondary text-foreground"
+          className="bg-background-secondary text-foreground"
         >
           <PrecisionLiveChatHeader
             activeThread={activeThread}
@@ -5791,7 +5792,7 @@ export function PrecisionLiveBridge({
             </div>
             )}
           </div>
-        </div>
+        </ChatWithPreview>
       );
     },
     [

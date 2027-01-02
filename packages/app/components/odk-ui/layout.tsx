@@ -2533,6 +2533,9 @@ export function ListLoading() {
 
 // ── What is picked ──────────────────────────────────────────────────────────
 
+/** The bar at the top of a pane, so that the lines of panes side by side meet. */
+export const PANE_BAR_HEIGHT = "h-[52px]";
+
 /**
  * The bar over what is open, as tall as the row over the list: the way back, what it is
  * (`children`), its buttons, the button that gives it the list's room, and ⋯.
@@ -2561,7 +2564,8 @@ export function DetailBar({
       data-testid="detail-bar"
       className={cn(
         "@container/detailbar box-border flex shrink-0 items-center gap-1 border-b border-border bg-surface",
-        panel ? "h-11" : "h-[52px]",
+        // In a side panel it is as tall as the bar beside it, or a little lower under a row of tabs
+        panel && !onClose ? "h-11" : PANE_BAR_HEIGHT,
         density === "touch" ? "px-2" : "px-3",
       )}
     >
@@ -2628,6 +2632,34 @@ export function DetailBar({
           <X />
         </DetailBarAction>
       ) : null}
+    </div>
+  );
+}
+
+/**
+ * A few buttons that float at the foot of what is open (a canvas, a picture), so that it keeps
+ * the whole pane. Its parent is `relative`; it takes `DetailBarAction`s.
+ */
+export function DetailFloatingBar({
+  label,
+  testId,
+  children,
+}: {
+  /** What the buttons are for, for screen readers. */
+  label: string;
+  testId?: string;
+  children?: React.ReactNode;
+}) {
+  return (
+    <div className="pointer-events-none absolute inset-x-0 bottom-0 z-10 flex justify-center px-3 pb-[max(0.75rem,env(safe-area-inset-bottom))]">
+      <div
+        role="toolbar"
+        aria-label={label}
+        data-testid={testId}
+        className="pointer-events-auto flex max-w-full items-center gap-0.5 rounded-xl border bg-popover p-1 not-dark:bg-clip-padding shadow-xs/5"
+      >
+        {children}
+      </div>
     </div>
   );
 }

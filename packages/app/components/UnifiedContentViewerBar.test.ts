@@ -109,7 +109,7 @@ describe("UnifiedContentViewerBar", () => {
     expect(html).toContain('data-testid="unified-viewer-expand-toggle"');
     expect(html).toContain('data-testid="unified-viewer-close-all"');
     expect(html).toContain("max-w-[160px]");
-    expect(html).toContain("Widen preview");
+    expect(html).toContain("Full screen");
     expect(html).toContain("Close all previews");
   });
 
@@ -136,7 +136,7 @@ describe("UnifiedContentViewerBar", () => {
     );
 
     expect(html).toContain('data-tab-icon="spreadsheet"');
-    expect(html).toContain("还原宽度");
+    expect(html).toContain("退出全屏");
     expect(html).toContain("关闭全部预览");
   });
 

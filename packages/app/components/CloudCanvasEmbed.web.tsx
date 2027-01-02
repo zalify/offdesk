@@ -10,7 +10,7 @@ import {
   Minus,
   Plus,
   RefreshCw,
-  X,
+  Scan,
 } from "lucide-react";
 import type {
   CloudCanvasBoard,
@@ -19,9 +19,14 @@ import type {
 } from "@/lib/cloudClient";
 import { odkQueryClient, odkQueryKeys } from "@/lib/queryClient";
 import { cn } from "@/lib/cn";
+import { useCoarsePointer } from "@/lib/useIsPhone";
 import {
   ActionChip,
   Button,
+  DetailBar,
+  DetailBarAction,
+  DetailFloatingBar,
+  DetailPane,
   Sheet,
   SheetPopup,
   UnstyledAction,
@@ -251,13 +256,15 @@ function StripArtboardFrame({
   );
 }
 
+/** What the floating bar takes at the foot of the canvas: the artboards are fitted above it. */
+const BAR_ROOM = 64;
+/** A finger or the mouse that moved less than this has tapped, not dragged. */
+const TAP_SLOP = 6;
+
 /**
- * Full-viewport interactive pan & zoom wireframe viewer modeled after
- * `offdesk-cloud/web/src/components/canvas/canvas.tsx`:
- * - True full-screen overlay (zero duplicate close buttons, zero boxed clipping)
- * - Callback-ref ResizeObserver so initial Fit always matches actual screen width
- * - Infinite 2D canvas with all artboards at 1:1 inside a GPU-scaled layer
- * - Drag to pan, 2-finger pinch to zoom, wheel pan/zoom, board focus & Fit All
+ * The artboards of a canvas on one plane. Drag to pan, pinch or ctrl-wheel to zoom; a tap on an
+ * artboard brings it up close, a tap beside them shows them all again. What buttons there are
+ * float at the foot, so the canvas has the whole pane.
  */
 export function CanvasBoardsView({
   boards: placed,
@@ -287,6 +294,13 @@ export function CanvasBoardsView({
   const didInitialFitRef = useRef(false);
   /** Set once the person pans or zooms: from then on a resize leaves their view alone. */
   const movedRef = useRef(false);
+  const [moved, setMovedState] = useState(false);
+  const setMoved = useCallback((next: boolean) => {
+    movedRef.current = next;
+    setMovedState(next);
+  }, []);
+  /** Fingers pan and pinch: no zoom buttons, on a phone and a foldable alike. */
+  const touch = useCoarsePointer();
   /** The focused artboard by name: its place in the list changes when an agent edits the canvas. */
   const focusNameRef = useRef<string | null>(
     initialBoardIndex !== null ? (boards[initialBoardIndex]?.name ?? null) : null,
@@ -297,12 +311,15 @@ export function CanvasBoardsView({
   const pinchRef = useRef<{ dist: number; midX: number; midY: number } | null>(
     null,
   );
+  /** Where the one finger that is down came down; null once it dragged or a second one joined. */
+  const tapRef = useRef<{ x: number; y: number } | null>(null);
 
   const fitTarget = useCallback(
     (targetIdx: number | null, size?: { w: number; h: number }) => {
-      const s = size ?? stageSizeRef.current;
-      if (s.w <= 0 || s.h <= 0 || boards.length === 0) return;
-      movedRef.current = false;
+      const stage = size ?? stageSizeRef.current;
+      if (stage.w <= 0 || stage.h <= 0 || boards.length === 0) return;
+      const s = { w: stage.w, h: Math.max(80, stage.h - BAR_ROOM) };
+      setMoved(false);
       if (targetIdx !== null && boards[targetIdx]) {
         const b = boards[targetIdx];
         setView(
@@ -319,7 +336,7 @@ export function CanvasBoardsView({
         setView(computeFitView(allRect, s, { pad: s.w < 540 ? 16 : 36 }));
       }
     },
-    [boards],
+    [boards, setMoved],
   );
 
   const selectBoard = useCallback(
@@ -350,7 +367,7 @@ export function CanvasBoardsView({
     if (s.w <= 0 || s.h <= 0) return;
     const cx = s.w / 2;
     const cy = s.h / 2;
-    movedRef.current = true;
+    setMoved(true);
     setView((prev) => {
       const nextZ = Math.min(MAX_Z, Math.max(MIN_Z, prev.z * factor));
       const ratio = nextZ / prev.z;
@@ -360,7 +377,7 @@ export function CanvasBoardsView({
         y: cy - (cy - prev.y) * ratio,
       };
     });
-  }, []);
+  }, [setMoved]);
 
   // Measure actual mounted stage via callback-ref state + ResizeObserver
   useEffect(() => {
@@ -390,7 +407,7 @@ export function CanvasBoardsView({
     if (!stageEl) return;
     const onWheel = (e: WheelEvent) => {
       e.preventDefault();
-      movedRef.current = true;
+      setMoved(true);
       const rect = stageEl.getBoundingClientRect();
       const px = e.clientX - rect.left;
       const py = e.clientY - rect.top;
@@ -415,7 +432,7 @@ export function CanvasBoardsView({
     };
     stageEl.addEventListener("wheel", onWheel, { passive: false });
     return () => stageEl.removeEventListener("wheel", onWheel);
-  }, [stageEl]);
+  }, [setMoved, stageEl]);
 
   // Keyboard shortcuts, only where the canvas has the whole screen
   useEffect(() => {
@@ -450,6 +467,7 @@ export function CanvasBoardsView({
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     e.currentTarget.setPointerCapture(e.pointerId);
     pointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    tapRef.current = pointersRef.current.size === 1 ? { x: e.clientX, y: e.clientY } : null;
     if (pointersRef.current.size === 2) {
       const [a, b] = Array.from(pointersRef.current.values());
       pinchRef.current = {
@@ -463,7 +481,10 @@ export function CanvasBoardsView({
   const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
     const prevPt = pointersRef.current.get(e.pointerId);
     if (!prevPt) return;
-    movedRef.current = true;
+    const tap = tapRef.current;
+    if (tap && Math.hypot(e.clientX - tap.x, e.clientY - tap.y) < TAP_SLOP) return;
+    tapRef.current = null;
+    setMoved(true);
     pointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
 
     if (pointersRef.current.size === 1) {
@@ -502,163 +523,34 @@ export function CanvasBoardsView({
     if (pointersRef.current.size < 2) {
       pinchRef.current = null;
     }
+    const tap = tapRef.current;
+    tapRef.current = null;
+    if (!tap || e.type !== "pointerup" || e.button > 0 || !stageEl) return;
+    const rect = stageEl.getBoundingClientRect();
+    const x = (tap.x - rect.left - view.x) / view.z;
+    const y = (tap.y - rect.top - view.y) / view.z;
+    const hit = boards.findIndex((b) => x >= b.rx && x <= b.rx + b.rw && y >= b.ry && y <= b.ry + b.rh);
+    if (hit < 0) selectBoard(null);
+    else if (hit !== focusIdx) selectBoard(hit);
   };
 
-  const activeBoard =
-    focusIdx !== null ? (boards[focusIdx] ?? boards[0]) : boards[0];
+  const focused = focusIdx !== null ? boards[focusIdx] : undefined;
+  const activeBoard = focused ?? boards[0];
 
   return (
     <>
-      {/* Clean single-row top bar with safe-area padding & ONE close button */}
-      <header
-        className={cn(
-          "flex shrink-0 items-center justify-between gap-2 border-b border-border-outline bg-surface px-3 py-2",
-          // Over the whole screen it sits under the phone's status bar
-          onClose && "pt-[max(0.5rem,env(safe-area-inset-top))]",
-        )}
-      >
-        <div className="flex min-w-0 flex-1 items-center gap-2">
-          {title ? <LayoutGrid size={15} className="shrink-0 text-brand" /> : null}
-          <div className="flex min-w-0 flex-col">
-            {title ? (
-              <span className="truncate text-xs font-semibold text-foreground sm:text-sm">
-                {title}
-              </span>
-            ) : null}
-            <span className="truncate text-[11px] text-foreground-muted">
-              {focusIdx !== null && boards[focusIdx]
-                ? `${boardDisplayName(boards[focusIdx], focusIdx)} · ${focusIdx + 1}/${boards.length}`
-                : isZh
-                  ? `全部 ${boards.length} 个画板 · 拖拽平移，双指缩放`
-                  : `${boards.length} boards · Drag to pan, pinch to zoom`}
-            </span>
+      {/* Over the whole screen it has no page around it to name and close it */}
+      {onClose ? (
+        <DetailPane density={touch ? "touch" : "dense"} onClose={onClose}>
+          <div className="shrink-0 bg-surface pt-[env(safe-area-inset-top)]">
+            <DetailBar actions={actions}>
+              <span className="truncate px-1 text-row font-semibold text-foreground">{title}</span>
+            </DetailBar>
           </div>
-        </div>
-
-        <div className="flex shrink-0 items-center gap-1">
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon-xs"
-            onClick={() => zoomAtCenter(0.82)}
-            aria-label={isZh ? "缩小" : "Zoom out"}
-            className="hidden sm:inline-flex"
-          >
-            <Minus size={13} />
-          </Button>
-          <Button
-            type="button"
-            variant="outline"
-            size="xs"
-            onClick={() => fitTarget(focusIdx)}
-            className="min-w-[46px] px-1.5 font-mono text-[11px]"
-            title={isZh ? "适配窗口" : "Fit to screen"}
-          >
-            {Math.round(view.z * 100)}%
-          </Button>
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon-xs"
-            onClick={() => zoomAtCenter(1.22)}
-            aria-label={isZh ? "放大" : "Zoom in"}
-            className="hidden sm:inline-flex"
-          >
-            <Plus size={13} />
-          </Button>
-
-          {boards.length > 1 ? (
-            <>
-              <span className="mx-0.5 hidden h-3.5 w-px bg-border-outline/80 sm:inline-block" />
-              <Button
-                type="button"
-                variant="ghost"
-                size="icon-xs"
-                disabled={focusIdx !== null && focusIdx <= 0}
-                onClick={() => selectBoard(Math.max(0, (focusIdx ?? 1) - 1))}
-                aria-label={isZh ? "上一画板" : "Previous board"}
-                className="hidden sm:inline-flex"
-              >
-                <ChevronLeft size={14} />
-              </Button>
-              <Button
-                type="button"
-                variant="ghost"
-                size="icon-xs"
-                disabled={focusIdx !== null && focusIdx >= boards.length - 1}
-                onClick={() =>
-                  selectBoard(
-                    Math.min(boards.length - 1, (focusIdx ?? -1) + 1),
-                  )
-                }
-                aria-label={isZh ? "下一画板" : "Next board"}
-                className="hidden sm:inline-flex"
-              >
-                <ChevronRight size={14} />
-              </Button>
-            </>
-          ) : null}
-
-          {activeBoard?.url ? (
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon-xs"
-              onClick={() =>
-                window.open(activeBoard.url!, "_blank", "noopener,noreferrer")
-              }
-              aria-label={isZh ? "在浏览器打开" : "Open in browser"}
-              title={isZh ? "在浏览器打开" : "Open in browser"}
-            >
-              <ExternalLink size={13} />
-            </Button>
-          ) : null}
-
-          {actions}
-
-          {onClose ? (
-            <>
-              <span className="mx-0.5 h-3.5 w-px bg-border-outline/80" />
-              <Button
-                type="button"
-                variant="ghost"
-                size="icon-xs"
-                onClick={onClose}
-                aria-label={isZh ? "关闭画布" : "Close canvas"}
-              >
-                <X size={15} />
-              </Button>
-            </>
-          ) : null}
-        </div>
-      </header>
-
-      {/* Artboard switcher bar (All + each individual board) */}
-      {boards.length > 1 ? (
-        <div className="flex shrink-0 items-center gap-1.5 overflow-x-auto border-b border-border-outline/70 bg-surface/80 px-3 py-1.5">
-          <ActionChip
-            active={focusIdx === null}
-            onClick={() => selectBoard(null)}
-            className="h-7 shrink-0 rounded-lg px-2.5 text-[11.5px]"
-          >
-            <span>{isZh ? "全部画板" : "All"}</span>
-          </ActionChip>
-          {boards.map((b, idx) => (
-            <ActionChip
-              key={b.name}
-              active={focusIdx === idx}
-              onClick={() => selectBoard(idx)}
-              className="h-7 shrink-0 rounded-lg px-2.5 text-[11.5px]"
-            >
-              <span className="max-w-[200px] truncate">
-                {boardDisplayName(b, idx)}
-              </span>
-            </ActionChip>
-          ))}
-        </div>
+        </DetailPane>
       ) : null}
 
-      {/* Infinite pan & zoom canvas plane (exact offdesk-cloud architecture) */}
+      <div className="relative flex min-h-0 flex-1 flex-col">
       <div
         ref={setStageEl}
         onPointerDown={handlePointerDown}
@@ -685,16 +577,15 @@ export function CanvasBoardsView({
                 className="absolute"
                 style={{ left: `${board.rx}px`, top: `${board.ry}px` }}
               >
-                <div
-                  className="pointer-events-none absolute bottom-full left-0 whitespace-nowrap font-medium text-foreground-muted"
-                  style={{
-                    fontSize: `calc(13px / var(--z))`,
-                    paddingBottom: `calc(6px / var(--z))`,
-                    lineHeight: 1.2,
-                  }}
+                {/* Its name keeps its size at any zoom; for the keyboard it is the way to the artboard */}
+                <UnstyledAction
+                  onPointerDown={(e) => e.stopPropagation()}
+                  onClick={() => selectBoard(idx)}
+                  className="absolute bottom-full left-0 origin-bottom-left whitespace-nowrap pb-1.5 text-sub font-medium text-foreground-muted hover:text-foreground"
+                  style={{ transform: `scale(calc(1 / var(--z)))` }}
                 >
                   {label}
-                </div>
+                </UnstyledAction>
                 <div
                   className="relative overflow-hidden bg-white"
                   style={{
@@ -730,6 +621,70 @@ export function CanvasBoardsView({
             );
           })}
         </div>
+      </div>
+
+      {focused || !touch || moved || activeBoard?.url ? (
+        <DetailFloatingBar label={isZh ? "画布" : "Canvas"} testId="canvas-bar">
+          {focused && boards.length > 1 ? (
+            <>
+              <DetailBarAction label={isZh ? "全部画板" : "All artboards"} onClick={() => selectBoard(null)}>
+                <LayoutGrid />
+              </DetailBarAction>
+              <DetailBarAction
+                label={isZh ? "上一个画板" : "Previous artboard"}
+                disabled={focusIdx === 0}
+                onClick={() => selectBoard(focusIdx! - 1)}
+              >
+                <ChevronLeft />
+              </DetailBarAction>
+              <span className="min-w-0 truncate px-0.5 text-sub text-foreground tabular-nums">
+                {`${boardDisplayName(focused, focusIdx!)} · ${focusIdx! + 1}/${boards.length}`}
+              </span>
+              <DetailBarAction
+                label={isZh ? "下一个画板" : "Next artboard"}
+                disabled={focusIdx === boards.length - 1}
+                onClick={() => selectBoard(focusIdx! + 1)}
+              >
+                <ChevronRight />
+              </DetailBarAction>
+            </>
+          ) : null}
+          {/* Fingers pinch; they only need the way back to where everything is in view */}
+          {touch ? (
+            moved ? (
+              <DetailBarAction label={isZh ? "适应屏幕" : "Fit to screen"} onClick={() => fitTarget(focusIdx)}>
+                <Scan />
+              </DetailBarAction>
+            ) : null
+          ) : (
+            <>
+              <DetailBarAction label={isZh ? "缩小" : "Zoom out"} onClick={() => zoomAtCenter(0.82)}>
+                <Minus />
+              </DetailBarAction>
+              <Button
+                variant="ghost"
+                size="sm"
+                className="min-w-12 tabular-nums"
+                title={isZh ? "适应窗口" : "Fit to screen"}
+                onClick={() => fitTarget(focusIdx)}
+              >
+                {Math.round(view.z * 100)}%
+              </Button>
+              <DetailBarAction label={isZh ? "放大" : "Zoom in"} onClick={() => zoomAtCenter(1.22)}>
+                <Plus />
+              </DetailBarAction>
+            </>
+          )}
+          {activeBoard?.url ? (
+            <DetailBarAction
+              label={isZh ? "在浏览器打开" : "Open in browser"}
+              onClick={() => window.open(activeBoard.url!, "_blank", "noopener,noreferrer")}
+            >
+              <ExternalLink />
+            </DetailBarAction>
+          ) : null}
+        </DetailFloatingBar>
+      ) : null}
       </div>
     </>
   );
