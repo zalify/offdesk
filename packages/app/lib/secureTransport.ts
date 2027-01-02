@@ -1,4 +1,5 @@
 import { useSyncExternalStore } from "react";
+import { createSlots } from "./requestSlots";
 import { isBundledOrigin, isTauri, isTauriMobile } from "./platform";
 
 export interface SecureStatus {
@@ -198,13 +199,29 @@ async function changeHub(action: () => Promise<SecureStatus>): Promise<void> {
 export const openSavedHub = (publicKey: string, url: string) => changeHub(() => invoke<SecureStatus>("secure_switch_hub", { publicKey, url }));
 export const pairAndOpenHub = (uri: string) => changeHub(() => pairSecureConnection(uri));
 
+/** The Hub answers 16 requests of a device at a time and, before it learned to let the others wait,
+ * refused them. So they wait here; the rest is for what native reads by itself (an editor's files). */
+const requestSlots = createSlots(12);
+const BUSY_RETRY_MS = [200, 400, 800, 1_600];
+/** One request, sent again only when the Hub refused it for having too many: it never ran. */
+async function request(method: string, path: string, body: string | undefined, signal?: AbortSignal): Promise<WireResponse> {
+  for (let attempt = 0; ; attempt++) {
+    if (changingHub) throw new Error("Switching Hubs. Wait for the new connection to open.");
+    signal?.throwIfAborted();
+    try { return await invoke<WireResponse>("secure_request", { method, path, body: body ?? null }); }
+    catch (error) {
+      if (attempt >= BUSY_RETRY_MS.length || detail(error) !== "Too many pending requests") throw error;
+      await new Promise(resolve => setTimeout(resolve, BUSY_RETRY_MS[attempt]));
+    }
+  }
+}
 export async function secureFetch(method: string, path: string, body?: string, signal?: AbortSignal): Promise<Response> {
   if (changingHub) throw new Error("Switching Hubs. Wait for the new connection to open.");
   if (!enabled) throw new Error("No encrypted connection is configured");
   signal?.throwIfAborted();
   // Aborting the UI wait never implies the Hub did not execute a mutation.
   // Request/receipt IDs remain responsible for safe composer retries.
-  const pending = invoke<WireResponse>("secure_request", { method, path, body: body ?? null });
+  const pending = requestSlots(() => request(method, path, body, signal), { urgent: method !== "GET", signal });
   let removeAbort = () => {};
   const abort = new Promise<never>((_, reject) => {
     const handler = () => reject(new DOMException("Aborted", "AbortError"));

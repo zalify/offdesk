@@ -24,6 +24,8 @@ export function useSlideDeck(artifactId: string | null) {
       enabled: Boolean(artifactId && files.data),
       staleTime: Infinity,
       gcTime: 60_000,
+      // What was read is kept, so going on after a failed read only asks for the rest
+      refetchInterval: (query) => (query.state.status === "error" ? 5_000 : false),
       // The old slides stay up while the changed ones load, but never another deck's
       placeholderData: (previous, query) =>
         query?.queryKey[2] === artifactId ? keepPreviousData(previous) : undefined,

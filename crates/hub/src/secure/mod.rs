@@ -40,6 +40,18 @@ use tower::ServiceExt;
 static REVOCATION_EPOCH: AtomicU64 = AtomicU64::new(0);
 static REVOCATION_NOTIFY: Notify = Notify::const_new();
 const REVOCATION_RECHECK_INTERVAL: Duration = Duration::from_secs(30);
+/// Requests of one device that run at a time.
+const HTTP_RUNNING: usize = 16;
+/// Requests of one device that run or wait for their turn.
+const HTTP_ADMITTED: usize = 256;
+/// The longest a request waits for its turn. With the 30 s it may then run this stays under the
+/// 40 s after which the app gives up on the whole connection.
+const HTTP_TURN_TIMEOUT: Duration = Duration::from_secs(8);
+/// A page that reads forty files at once waits for them instead of being refused.
+struct HttpSlots {
+    running: Arc<Semaphore>,
+    admitted: Arc<Semaphore>,
+}
 
 #[derive(Clone)]
 struct SecureState {
@@ -394,7 +406,10 @@ async fn serve(
     });
     let token = crate::auth::sign_jwt(&device.user_id, &state.app.jwt_secret);
     let sockets: Sockets = Arc::new(Mutex::new(HashMap::new()));
-    let http_slots = Arc::new(Semaphore::new(16));
+    let http_slots = HttpSlots {
+        running: Arc::new(Semaphore::new(HTTP_RUNNING)),
+        admitted: Arc::new(Semaphore::new(HTTP_ADMITTED)),
+    };
     let mut tasks = JoinSet::new();
     let mut checked_epoch = REVOCATION_EPOCH.load(Ordering::Acquire);
     let mut revocations = tokio::time::interval(REVOCATION_RECHECK_INTERVAL);
@@ -559,7 +574,7 @@ async fn dispatch(
     token: &str,
     sockets: &Sockets,
     out: &offdesk_secure::outbound::Sender,
-    slots: &Arc<Semaphore>,
+    slots: &HttpSlots,
     tasks: &mut JoinSet<()>,
 ) {
     match request {
@@ -582,7 +597,7 @@ async fn dispatch(
                 error(out, id, "Invalid API request").await;
                 return;
             }
-            let Ok(permit) = slots.clone().try_acquire_owned() else {
+            let Ok(admitted) = slots.admitted.clone().try_acquire_owned() else {
                 error(out, id, "Too many pending requests").await;
                 return;
             };
@@ -596,6 +611,7 @@ async fn dispatch(
                 error(out, id, "Invalid API request").await;
                 return;
             };
+            let running = slots.running.clone();
             let router = state.inner.clone();
             let out = out.clone();
             let supports_binary = out.compression_enabled();
@@ -611,6 +627,13 @@ async fn dispatch(
                 Duration::from_secs(30)
             };
             tasks.spawn(async move {
+                let Ok(Ok(permit)) =
+                    tokio::time::timeout(HTTP_TURN_TIMEOUT, running.acquire_owned()).await
+                else {
+                    drop(admitted);
+                    error(&out, id, "Too many pending requests").await;
+                    return;
+                };
                 let response =
                     tokio::time::timeout(request_timeout, router.oneshot(request)).await;
                 let answer = match response {
@@ -671,6 +694,7 @@ async fn dispatch(
                     },
                 };
                 drop(permit);
+                drop(admitted);
                 let _ = out.send(answer).await;
             });
         }
@@ -1627,6 +1651,13 @@ mod tests {
                 }),
             )
             .route(
+                "/api/test/slow",
+                get(|| async {
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                    "done"
+                }),
+            )
+            .route(
                 "/api/test/raw-non-utf8",
                 get(|| async { (StatusCode::OK, vec![0xffu8, 0xfe, 0x00, 0x80]) }),
             )
@@ -1702,6 +1733,13 @@ mod tests {
                 assert!(!headers.iter().any(|(k, _)| k == "x-internal-secret"));
             }
             _ => panic!("expected HttpBinary response on v3 session"),
+        }
+
+        // More at once than run at a time: the others wait their turn, none is refused.
+        let burst = (0..HTTP_RUNNING * 4)
+            .map(|_| client.request("GET".into(), "/api/test/slow".into(), None));
+        for answer in futures::future::join_all(burst).await {
+            assert!(matches!(answer, Ok(Response::Http { status: 200, .. })));
         }
 
         // Editors: text files keep their content type, and only files are readable.

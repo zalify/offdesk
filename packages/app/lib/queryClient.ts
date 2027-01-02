@@ -76,6 +76,9 @@ export const odkQueryKeys = {
   orgFeishu: (origin: string, org: string) => ["odk", "cloud", "org-feishu", origin, org] as const,
   taskAiSettings: () => ["odk", "hub", "task-ai-settings"] as const,
   workspaceLogos: () => ["odk", "hub", "workspace-logos"] as const,
+  /** One file of an artifact as it was when it had this hash, so it never goes stale. */
+  openArtifactFile: (id: string, path: string, hash: string) =>
+    ["odk", "open-artifact-file", id, path, hash] as const,
   /** A slides artifact's file list, then the slides themselves for that state of the files. */
   slideDeckFiles: (id: string) => ["odk", "slide-deck-files", id] as const,
   slideDeck: (id: string, filesKey: string) => ["odk", "slide-deck", id, filesKey] as const,

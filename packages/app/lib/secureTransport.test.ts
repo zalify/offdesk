@@ -229,6 +229,33 @@ describe("encrypted native transport", () => {
     await expect(pending).rejects.toThrow("Aborted");
     expect(mock.invoke.mock.calls.filter(([c]) => c === "secure_request")).toHaveLength(1);
   });
+  it("keeps within what the Hub takes at a time, and lets a message go ahead of waiting reads", async () => {
+    const asked: { path: string; answer: () => void }[] = [];
+    mock.invoke.mockImplementation((command, args) => command === "secure_status" ? Promise.resolve(paired) : new Promise(resolve => { asked.push({ path: args.path, answer: () => resolve({ type: "http", status: 200, body: "{}" }) }); }));
+    const transport = await import("./secureTransport"); await transport.restoreSecureConnection();
+    const all = Array.from({ length: 40 }, (_, i) => transport.secureFetch("GET", `/api/file/${i}`));
+    all.push(transport.secureFetch("POST", "/api/send", "{}"));
+    await tick();
+    expect(asked).toHaveLength(12);
+    asked[0].answer(); await tick();
+    expect(asked[12].path).toBe("/api/send");
+    for (let i = 1; i < 41; i++) { asked[i].answer(); await tick(); }
+    expect((await Promise.all(all)).every(response => response.ok)).toBe(true);
+  });
+  it("asks again when the Hub had too many requests, and only then", async () => {
+    let refusals = 2;
+    mock.invoke.mockImplementation(async command => {
+      if (command === "secure_status") return paired;
+      if (refusals-- > 0) throw "Too many pending requests";
+      return { type: "http", status: 200, body: "{}" };
+    });
+    const transport = await import("./secureTransport"); await transport.restoreSecureConnection();
+    expect((await transport.secureFetch("GET", "/api/machines")).status).toBe(200);
+    expect(mock.invoke.mock.calls.filter(([c]) => c === "secure_request")).toHaveLength(3);
+    mock.invoke.mockClear(); mock.invoke.mockRejectedValue("Encrypted request timed out or was interrupted");
+    await expect(transport.secureFetch("POST", "/api/terminals", "{}")).rejects.toThrow("timed out");
+    expect(mock.invoke.mock.calls).toHaveLength(1);
+  });
   it("decodes http_binary responses with exact bytes and forwarded headers", async () => {
     const expected = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0xff, 0x00]);
     const base64 = btoa(String.fromCharCode(...expected));

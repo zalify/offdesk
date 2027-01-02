@@ -1,9 +1,6 @@
 import type { CloudCanvasBoard } from "@/lib/cloudClient";
-import {
-  listOpenArtifactFiles,
-  readOpenArtifactFileText,
-  type OpenArtifactFileEntry,
-} from "@/lib/openArtifactsApi";
+import { readArtifactFileText } from "@/lib/openArtifactFileCache";
+import { listOpenArtifactFiles, type OpenArtifactFileEntry } from "@/lib/openArtifactsApi";
 
 /**
  * A design artifact as the app shows it by itself: artboards laid out on a canvas, each one
@@ -104,10 +101,13 @@ export async function loadDesignCanvas(
   id: string,
   files: readonly OpenArtifactFileEntry[],
 ): Promise<DesignCanvas> {
-  const text = async (path: string) => (await readOpenArtifactFileText(id, path))?.text ?? "";
-  const hasIndex = files.some((f) => f.path === "project/canvas.json");
+  const byPath = new Map(files.map((f) => [f.path, f]));
+  const text = async (path: string) => {
+    const file = byPath.get(path);
+    return file ? readArtifactFileText(id, file) : "";
+  };
   const { title, boards } = orderCanvasBoards(
-    hasIndex ? await text("project/canvas.json") : null,
+    byPath.has("project/canvas.json") ? await text("project/canvas.json") : null,
     canvasBoardPaths(files),
   );
   return {
