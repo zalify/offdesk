@@ -1,28 +1,49 @@
 // The sample team, chats, tasks and files shown in the homepage's screenshots.
 // The app is the real one; only this data is made up.
 
-/** The design canvas: one artboard per homepage version. */
+/** The design canvas: one artboard per homepage version, a desktop page each. */
 const canvas = (zh) => {
   const c = zh
-    ? { a: "方案 A", b: "方案 B", ta: "夏季版来了", tb: "离开工位，<br>工作接着走", sa: "电脑、手机、网页，同一份进度。", sb: "电脑留在桌上，你带着手机就行。", cta: "下载", more: "看看有什么新的", f: ["实时同步", "CSV 导出", "Safari 登录"], nav: ["功能", "价格", "登录"], l: "夏季发布", r: ["写完发布说明", "对一遍价格", "首页选定方案", "发布邮件", "更新截图", "周四 9:00 发布"] }
-    : { a: "Version A", b: "Version B", ta: "The summer release", tb: "Leave the desk.<br>Work goes on.", sa: "Desktop, phone, and web, always in step.", sb: "Your computer stays. You take the phone.", cta: "Download", more: "See what's new", f: ["Live sync", "CSV export", "Safari sign-in"], nav: ["Features", "Pricing", "Sign in"], l: "Summer launch", r: ["Write the release notes", "Check the prices", "Pick a homepage", "Launch email", "New screenshots", "Publish Thursday, 9 AM"] };
-  const board = (k, t, sub) => `<!doctype html><html><head><meta charset="utf-8"><style>
-*{box-sizing:border-box;margin:0}body{font:20px/1.5 Inter,-apple-system,"PingFang SC",sans-serif;height:100vh;overflow:hidden;display:flex;flex-direction:column;background:#fff;color:#18181b}
-.n{display:flex;justify-content:space-between;padding:26px 36px;font-weight:650;font-size:20px}.n i{display:flex;gap:24px;font-style:normal;font-weight:400;font-size:17px;opacity:.62}
-.h{padding:38px 36px 34px;text-align:center}h1{font-size:60px;line-height:1.1;letter-spacing:-.03em;font-weight:680}.h p{margin:18px 0 26px;opacity:.68;font-size:22px}
-.btn{display:inline-block;padding:13px 30px;border-radius:13px;font-weight:600;background:#18181b;color:#fff}.l{margin-left:20px;font-size:18px;opacity:.7}
-.g{display:flex;flex-wrap:wrap;justify-content:center;gap:10px;margin-top:28px}.g span{white-space:nowrap;border-radius:99px;padding:5px 15px;font-size:16px;font-weight:500;box-shadow:inset 0 0 0 1.5px #e4e4e7;color:#52525b}
-.w{flex:1;margin:0 36px;border-radius:18px 18px 0 0;background:#fafafa;box-shadow:0 0 0 1.5px #e4e4e7;overflow:hidden}.w b{display:block;padding:17px 24px;font-size:18px;font-weight:600;border-bottom:1.5px solid #e4e4e7}
-.r{display:flex;align-items:center;gap:14px;padding:15px 24px;border-bottom:1.5px solid #f0f0f1;font-size:18px}.r u{width:19px;height:19px;border-radius:50%;box-shadow:inset 0 0 0 2px #a1a1aa;flex:none}.r.d{color:#a1a1aa}.r.d u{background:#18181b;box-shadow:none}
-.b{background:#17201b;color:#f3f6ef}.b .h{text-align:left}.b .g{justify-content:flex-start}.b h1{font-size:76px;line-height:1.06}.b .btn{background:#cfe8a9;color:#17201b;padding:16px 38px;font-size:22px}.b .g span{box-shadow:inset 0 0 0 1.5px #34443a;color:#b9c7b4}
-.b .w{background:#1f2b24;box-shadow:0 0 0 1.5px #34443a}.b .w b,.b .r{border-color:#2c3b32}.b .r u{box-shadow:inset 0 0 0 2px #6f8275}.b .r.d{color:#6f8275}.b .r.d u{background:#cfe8a9;box-shadow:none}</style></head><body class="${k}">
-<div class="n">Acme<i>${c.nav.map((x) => `<span>${x}</span>`).join("")}</i></div><div class="h"><h1>${t}</h1><p>${sub}</p><span class="btn">${c.cta}</span><span class="l">${c.more}</span><div class="g">${c.f.map((x) => `<span>${x}</span>`).join("")}</div></div>
-<div class="w"><b>${c.l}</b>${c.r.map((x, i) => `<div class="r${i < 3 ? " d" : ""}"><u></u>${x}</div>`).join("")}</div></body></html>`;
-  const boards = { "A.html": { x: 0, y: 0, w: 640, h: 940, title: c.a }, "B.html": { x: 690, y: 0, w: 640, h: 940, title: c.b } };
+    ? { a: "方案 A", b: "方案 B", ta: "夏季版来了", tb: "离开工位，<br>工作接着走", sa: "电脑、手机、网页，同一份进度。", sb: "电脑留在桌上，你带着手机就行。", cta: "免费下载", more: "看看有什么新的", nav: ["功能", "价格", "帮助"], sign: "登录", l: "夏季发布", side: ["今天", "夏季发布", "客户增长", "日常运营"], cols: ["待办", "进行中", "完成"], cards: [["确认案例授权", "更新截图"], ["发布邮件", "手机画面"], ["发布说明", "核对价格", "选定首页"]], r: ["写完发布说明", "核对价格", "选定首页", "发布邮件", "更新截图"], done: "完成 3 / 5" }
+    : { a: "Version A", b: "Version B", ta: "The summer release", tb: "Leave the desk.<br>Work goes on.", sa: "Desktop, phone, and web, always in step.", sb: "Your computer stays. You take the phone.", cta: "Download free", more: "See what's new", nav: ["Features", "Pricing", "Help"], sign: "Sign in", l: "Summer launch", side: ["Today", "Summer launch", "Growth", "Operations"], cols: ["To do", "Doing", "Done"], cards: [["Customer story", "Screenshots"], ["Launch email", "Phone layout"], ["Release notes", "Check prices", "Pick a homepage"]], r: ["Release notes", "Check prices", "Pick a homepage", "Launch email", "Screenshots"], done: "3 of 5 done" };
+  const mark = (fill, dot) => `<svg width="34" height="34" viewBox="0 0 34 34"><rect width="34" height="34" rx="10" fill="${fill}"/><path d="M9.5 24 17 9.5 24.500 24" fill="none" stroke="${dot}" stroke-width="3.600" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+  const nav = (fill, dot) => `<div class="n"><b>${mark(fill, dot)}Acme</b><i>${c.nav.map((x) => `<span>${x}</span>`).join("")}<em>${c.sign}</em></i></div>`;
+  const list = c.r.map((x, i) => `<div class="r${i < 3 ? " d" : ""}"><u></u>${x}</div>`).join("");
+  const phone = `<div class="ph"><div class="sc"><small>9:41</small><h3>${c.l}</h3><p>${c.done}</p><div class="bar"><s></s></div>${list}</div></div>`;
+  const base = `*{box-sizing:border-box;margin:0}body{font:22px/1.5 Inter,-apple-system,"PingFang SC",sans-serif;width:1280px;height:800px;overflow:hidden;position:relative}
+.n{position:relative;z-index:2;display:flex;justify-content:space-between;align-items:center;padding:30px 56px}.n b{display:flex;align-items:center;gap:12px;font-size:25px;font-weight:680;letter-spacing:-.02em}.n i{display:flex;align-items:center;gap:38px;font-style:normal;font-size:20px}.n em{font-style:normal;font-weight:600;border-radius:99px;padding:8px 22px}
+h1{font-weight:720;letter-spacing:-.035em;line-height:1.1}.btn{display:inline-block;border-radius:99px;font-weight:620}.l{margin-left:28px;font-weight:500}
+.ph{position:absolute;border-radius:46px;background:#101312;padding:9px;box-shadow:0 34px 70px rgba(10,20,15,.34),0 0 0 1.5px rgba(255,255,255,.12)}.sc{border-radius:38px;height:100%;padding:16px 22px;overflow:hidden;background:#fff;color:#17201b}.sc small{display:block;font-size:14px;font-weight:650}.sc h3{margin-top:18px;font-size:27px;letter-spacing:-.02em}.sc p{font-size:16px;color:#78837b}
+.bar{height:8px;border-radius:9px;background:#e9eee6;margin:14px 0 12px}.bar s{display:block;width:60%;height:100%;border-radius:9px;background:#3f9b62}
+.r{display:flex;align-items:center;gap:13px;height:52px;font-size:18px;font-weight:520;white-space:nowrap}.r u{width:23px;height:23px;border-radius:50%;box-shadow:inset 0 0 0 2px #c3cbc2;flex:none}.r.d{color:#939d94}.r.d u{box-shadow:none;background:#3f9b62 url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 23 23'%3E%3Cpath d='m7 11.800 3.200 3.200L16 8.600' fill='none' stroke='%23fff' stroke-width='2.400' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E")}`;
+  const page = (css, body) => `<!doctype html><html><head><meta charset="utf-8"><style>${base}${css}</style></head><body>${body}</body></html>`;
+  const tint = ["#f3b562", "#6aa9f4", "#3f9b62"];
+  const A = page(
+    `body{background:#fff;color:#18181b}.n i{color:#52525b}.n em{color:#18181b;background:#f4f4f5}
+.h{text-align:center;padding-top:34px}h1{font-size:92px}.h p{margin:14px 0 28px;font-size:28px;color:#63636b}.btn{background:#18181b;color:#fff;padding:15px 36px;font-size:23px}.l{color:#52525b}
+.glow{position:absolute;left:90px;right:90px;bottom:-190px;height:520px;border-radius:50%;background:radial-gradient(closest-side,#d8ead0,#eef5e6 60%,transparent)}
+.win{position:absolute;left:150px;top:450px;width:900px;height:420px;border-radius:20px 20px 0 0;background:#fff;box-shadow:0 30px 80px rgba(30,50,35,.18),0 0 0 1.5px #e4e7e2;display:flex;overflow:hidden}
+.sd{width:200px;background:#f7f8f5;padding:22px 16px;border-right:1.5px solid #eceee9;font-size:18px;color:#5d665f}.sd div{padding:8px 14px;border-radius:10px;white-space:nowrap}.sd .on{background:#e3eedd;color:#1f4d31;font-weight:600}
+.bd{flex:1;display:flex;gap:18px;padding:22px 24px}.co{flex:1;min-width:0}.co h4{display:flex;align-items:center;gap:9px;font-size:17px;font-weight:600;color:#5d665f;margin-bottom:12px}.co h4 u{width:11px;height:11px;border-radius:50%}
+.cd{border-radius:13px;box-shadow:0 0 0 1.5px #e8ebe5,0 3px 8px rgba(30,50,35,.05);padding:14px 16px;margin-bottom:12px;font-size:18px;font-weight:540;white-space:nowrap;overflow:hidden}.cd s{display:block;width:62%;height:8px;border-radius:9px;background:#eceee9;margin-top:12px}
+.ph{right:96px;top:396px;width:250px;height:500px}.ph h3{font-size:24px;white-space:nowrap}`,
+    `${nav("#18181b", "#fff")}<div class="h"><h1>${c.ta}</h1><p>${c.sa}</p><span class="btn">${c.cta}</span><span class="l">${c.more}</span></div><div class="glow"></div>
+<div class="win"><div class="sd">${c.side.map((x, i) => `<div${i === 1 ? ' class="on"' : ""}>${x}</div>`).join("")}</div><div class="bd">${c.cols.map((x, i) => `<div class="co"><h4><u style="background:${tint[i]}"></u>${x}</h4>${c.cards[i].map((t) => `<div class="cd">${t}<s></s></div>`).join("")}</div>`).join("")}</div></div>${phone}`,
+  );
+  const B = page(
+    `body{background:#10231d;color:#fbf6e9}.sky{position:absolute;inset:0}.n i{color:#dbe3d3}.n em{color:#10231d;background:#fbf6e9}
+.h{position:absolute;z-index:2;left:56px;top:186px;width:760px}h1{font-size:${zh ? 112 : 100}px}.h p{margin:26px 0 40px;font-size:29px;color:#d5decf}.btn{background:#ffc978;color:#2a1c08;padding:21px 50px;font-size:28px}.l{color:#fbf6e9}
+.ph{right:112px;top:138px;width:318px;height:600px;transform:rotate(5deg)}.sc{padding:20px 26px}.sc h3{font-size:31px}.r{height:62px;font-size:21px}`,
+    `<svg class="sky" viewBox="0 0 1280 800"><defs><linearGradient id="k" x1="0" y1="0" x2=".35" y2="1"><stop offset="0" stop-color="#10231d"/><stop offset=".52" stop-color="#245043"/><stop offset=".8" stop-color="#c98a55"/><stop offset="1" stop-color="#f6c27a"/></linearGradient><radialGradient id="g"><stop offset="0" stop-color="#ffe2a8" stop-opacity=".75"/><stop offset="1" stop-color="#ffe2a8" stop-opacity="0"/></radialGradient></defs>
+<rect width="1280" height="800" fill="url(#k)"/><circle cx="930" cy="520" r="400" fill="url(#g)"/><circle cx="930" cy="520" r="128" fill="#ffdc97"/>
+<path d="M0 640C160 560 290 590 430 622S720 560 880 590s260-60 400-30v240H0z" fill="#4b7a5f"/><path d="M0 690c190-60 330 10 520-10s300-70 470-34 200 10 290-14v168H0z" fill="#2c5a47"/><path d="M0 742c220-50 420 24 640 2s420-60 640-16v72H0z" fill="#173a2e"/>
+<g fill="#173a2e"><path d="m150 742 26-92 26 92zM206 744l20-70 20 70zM96 744l18-62 18 62zM640 748l22-80 22 80zM690 746l16-58 16 58z"/></g></svg>${nav("#fbf6e9", "#10231d")}<div class="h"><h1>${c.tb}</h1><p>${c.sb}</p><span class="btn">${c.cta}</span><span class="l">${c.more}</span></div>${phone}`,
+  );
+  const boards = { "A.html": { x: 0, y: 0, w: 1280, h: 800, title: c.a }, "B.html": { x: 0, y: 940, w: 1280, h: 800, title: c.b } };
   return {
     "project/canvas.json": JSON.stringify({ boards, order: Object.keys(boards) }),
-    "project/A.html": board("a", c.ta, c.sa),
-    "project/B.html": board("b", c.tb, c.sb),
+    "project/A.html": A,
+    "project/B.html": B,
   };
 };
 
@@ -153,7 +174,7 @@ const en = {
     ] },
     design: { title: "Two homepage versions", msgs: [
       ["15:12", "user", "Make me two homepages: one safe, one bold."],
-      ["15:48", "agent", "Both are on one canvas, side by side: [Two homepage versions](odk://open-artifact/oa_homepage)\n\n- **Version A**: white and centered. Clear, and familiar to current users\n- **Version B**: dark, with a headline about leaving the desk\n\nI'd go with **B**. You get what the release is about right away."],
+      ["15:48", "agent", "Both are on one canvas, easy to compare: [Two homepage versions](odk://open-artifact/oa_homepage)\n\n- **Version A**: white and centered. Clear, and familiar to current users\n- **Version B**: dark, with a headline about leaving the desk\n\nI'd go with **B**. You get what the release is about right away."],
       ["15:55", "user", "Go with B. Make the button bigger."],
       ["15:58", "agent", "Done. The button is one size up, and I checked it on a phone too."],
     ] },

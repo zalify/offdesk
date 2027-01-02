@@ -26,7 +26,7 @@
 </p>
 
 <p align="center">
-  <img src="site/public/_site/shots/results-en.webp" alt="Offdesk on desktop: messages on the left, a chat with the Designer Agent in the middle, and the two homepage versions it made open side by side on a canvas." width="880">
+  <img src="site/public/_site/shots/results-en.webp" alt="Offdesk on desktop: messages on the left, a chat with the Designer Agent in the middle, and the two homepage versions it made on a canvas, one above the other." width="880">
 </p>
 
 <p align="center">
