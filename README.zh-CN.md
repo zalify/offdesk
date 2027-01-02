@@ -26,7 +26,13 @@
 </p>
 
 <p align="center">
-  <img src="site/public/_site/shots/results-zh.webp" alt="Offdesk 桌面端：左边是和设计师 Agent 的对话，右边的画布上并排打开它做的两版首页。" width="880">
+  <img src="site/public/_site/shots/results-zh.webp" alt="Offdesk 桌面端：左边是消息列表，中间是和设计助手的对话，右边的画布上并排打开它做的两版首页。" width="880">
+</p>
+
+<p align="center">
+  <img src="site/public/_site/shots/messages-small-zh.webp" alt="手机上的消息列表：最上面是四位 Agent，下面是等你处理的两件事，再往下是按天排的对话。" width="32%">
+  <img src="site/public/_site/shots/phone-eng-zh.webp" alt="手机上和开发助手的对话：登录页修好了，它问什么时候部署。" width="32%">
+  <img src="site/public/_site/shots/phone-outputs-zh.webp" alt="手机上的产出页：文档和画布标着是哪位 Agent 做的，还有一张表格。" width="32%">
 </p>
 
 Offdesk 在你自己的电脑上运行一支 AI Agent 团队。每个 Agent 都有各自的角色、规则和记忆，干活用的是你电脑上已经装好、登录了个人订阅的编程 CLI：Claude Code、Codex 或 Antigravity。Agent 会接取任务、彼此交接工作，产出文档、表格和画布，你在电脑或手机上都能直接打开。

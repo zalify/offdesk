@@ -32,5 +32,5 @@
   const lang = new URLSearchParams(location.search).get("lang") ?? "en";
   document.documentElement.lang = lang;
   document.querySelectorAll("h1, p").forEach((el, i) => { el.innerHTML = copy[lang][i]; });
-  document.querySelector(".screen img").src = `agents-small-${lang}.webp`;
+  document.querySelector(".screen img").src = `messages-small-${lang}.webp`;
 </script>

@@ -16,10 +16,9 @@ const t = strings(lang);
 const h = t.home;
 const [mac, , , iphone, android] = h.download.platforms;
 const shot = (name: string) => `/_site/shots/${name}-${lang}.webp`;
-const closingIds = ["product", "dev", "design", "growth", "qa", "night"];
-const closingAvatars = closingIds
-  .map((id) => AGENT_AVATARS.find((a) => a.id === id))
-  .filter((a): a is (typeof AGENT_AVATARS)[number] => Boolean(a));
+// The roles are the app's; the pictures come from site/scripts/figures
+const roles = AGENT_AVATARS.map((a) => ({ id: a.id, name: lang === "zh" ? a.labelZh : a.labelEn, src: `/_site/agents/${a.id}.webp` }));
+const closingRoles = ["product", "dev", "design", "growth", "qa", "night"].flatMap((id) => roles.filter((r) => r.id === id));
 ---
 
 <Base lang={lang} title={t.meta.homeTitle} description={t.meta.homeDescription} path="/" translated>
@@ -50,17 +49,17 @@ const closingAvatars = closingIds
         ]}
       >
         {
-          AGENT_AVATARS.map((avatar) => (
+          roles.map((role) => (
             <li class="inline-flex items-center justify-center gap-1.5 rounded-[9px] border border-line bg-panel py-1 pl-1 pr-2 text-xs font-medium text-ink shadow-[0_1px_2px_rgba(24,24,27,0.03)] sm:justify-start sm:pr-2.5 sm:text-[12.5px]">
               <img
-                src={avatar.src}
-                alt={lang === "zh" ? avatar.labelZh : avatar.labelEn}
-                width="24"
-                height="24"
+                src={role.src}
+                alt=""
+                width="128"
+                height="128"
                 decoding="async"
-                class="block size-[22px] shrink-0 rounded-md sm:size-6"
+                class="block size-[22px] shrink-0 sm:size-6"
               />
-              <span class="truncate">{lang === "zh" ? avatar.labelZh : avatar.labelEn}</span>
+              <span class="truncate">{role.name}</span>
             </li>
           ))
         }
@@ -171,7 +170,7 @@ const closingAvatars = closingIds
                       <img src={shot(tab.deskShot)} alt={tab.shotAlt} width="2560" height="1600" loading="lazy" decoding="async" class="block h-auto w-full" />
                     </div>
                     <div class="flex justify-center sm:hidden">
-                      <IphoneFrame src={shot(tab.phoneShot)} alt={tab.shotAlt} class="!w-[292px]" />
+                      <IphoneFrame src={shot(tab.phoneShot)} alt={tab.phoneAlt} class="!w-[292px]" />
                     </div>
                   </>
                 ) : (
@@ -237,17 +236,17 @@ const closingAvatars = closingIds
 
       <!-- Closing Card + Waitlist -->
       <div class="mt-14 rounded-[20px] border border-line bg-panel px-5 py-10 text-center sm:px-12 sm:py-14">
-        <div class="mb-4.5 flex justify-center">
+        <div class="mb-4.5 flex justify-center gap-1 sm:gap-2">
           {
-            closingAvatars.map((avatar, idx) => (
+            closingRoles.map((role) => (
               <img
-                src={avatar.src}
-                alt={lang === "zh" ? avatar.labelZh : avatar.labelEn}
-                width="38"
-                height="38"
+                src={role.src}
+                alt={role.name}
+                width="128"
+                height="128"
                 loading="lazy"
                 decoding="async"
-                class:list={["size-[38px] rounded-[10px] border-2 border-panel", idx > 0 && "-ml-2"]}
+                class="size-[42px]"
               />
             ))
           }

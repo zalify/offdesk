@@ -2,7 +2,7 @@
 // from the HTML beside this file, with Chrome. Run from the repo root after
 // site/scripts/brand.mjs:
 //
-//   node site/scripts/brand/render.mjs
+//   node site/scripts/brand/render.mjs [page-filter]
 //
 // The pages load Geist and Geist Mono from Google Fonts, so this needs the
 // network; the SVGs come from docs/media.
@@ -27,6 +27,7 @@ const server = createServer((req, res) => {
 }).listen(0);
 const port = server.address().port;
 
+const only = process.argv[2] ?? "";
 const browser = await chromium.launch({ channel: "chrome" });
 for (const [file, sel, w, h, dpr, out] of [
   ["banner.html", ".banner", 1600, 900, 2, "docs/media/hero-banner.png"],
@@ -36,6 +37,7 @@ for (const [file, sel, w, h, dpr, out] of [
   ["avatar.html", ".a", 400, 400, 1, "docs/media/avatar-400.png"],
   ["dmg.html", ".d", 600, 400, 1, "packages/desktop/src-tauri/dmg/background.png"],
 ]) {
+  if (!file.includes(only)) continue;
   const page = await browser.newPage({ viewport: { width: w, height: h }, deviceScaleFactor: dpr });
   await page.goto(`http://127.0.0.1:${port}/${file}`, { waitUntil: "networkidle" });
   await page.evaluate(() => document.fonts.ready);
@@ -46,5 +48,7 @@ for (const [file, sel, w, h, dpr, out] of [
 }
 await browser.close();
 server.close();
-copyFileSync(join(media, "og-1200x630.png"), join(root, "site/public/brand/og-square.png"));
-console.log("copied the share card to site/public/brand/og-square.png");
+if ("og.html".includes(only)) {
+  copyFileSync(join(media, "og-1200x630.png"), join(root, "site/public/brand/og-square.png"));
+  console.log("copied the share card to site/public/brand/og-square.png");
+}
