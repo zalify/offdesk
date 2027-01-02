@@ -3171,17 +3171,19 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
       await expect(page.locator('[data-testid="precision-chat-composer"]').first()).toBeHidden();
       await shot("artifact-doc");
 
-      // 全屏 takes the app's top bar too, and gives it back
+      // It has the whole screen: one bar, its own, and nothing to expand
       const topBar = page.locator(
         '[data-testid="precision-live-chat"] [data-testid="detail-bar"]:not([data-testid="draft-artifact-stage"] *)',
       );
+      await expect(topBar).toBeHidden();
+      expect((await stage.boundingBox())!.height).toBeGreaterThan(780);
+      await expect(stage.getByTestId("detail-expand")).toHaveCount(0);
       const more = page.locator('[data-testid="draft-artifact-stage-more"]');
-      const expandItem = page.locator('[data-testid="draft-artifact-stage-expand-item"]');
       // The header keeps one row: the title, 预览 / 编辑 / 源码, ⋯ and close
       const titleBox = (await stage.locator('[data-testid="draft-artifact-stage-title"]').boundingBox())!;
       expect(titleBox.width).toBeGreaterThan(100);
       await more.click();
-      await expect(expandItem).toBeVisible();
+      await expect(page.locator('[data-testid="draft-history-button"]')).toBeVisible();
       await page.waitForTimeout(300);
       findings.push(...(await auditLayout(page, `phone-${width}/artifact-menu`)));
       await shot("artifact-menu");
@@ -3192,16 +3194,9 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
       await expect(historySheet).toBeVisible();
       await historySheet.getByRole("button", { name: /^(done|完成)$/ }).click();
       await expect(historySheet).toHaveCount(0);
-      await more.click();
-      await expandItem.click();
-      await expect(topBar).toHaveCount(0);
-      expect((await stage.boundingBox())!.height).toBeGreaterThan(780);
-      await shot("artifact-doc-full");
-      await more.click();
-      await expandItem.click();
-      await expect(topBar).toBeVisible();
       await stage.getByTestId("detail-close").click();
       await expect(stage).toHaveCount(0);
+      await expect(topBar).toBeVisible();
       await expect(page.locator('[data-testid="precision-chat-composer"]').first()).toBeVisible();
 
       // An HTML page is a canvas file: only the canvas, no 预览 / 源码
@@ -3305,8 +3300,12 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
       // One bar, the same as over any other detail: no row of tabs over a single output
       await expect(page.getByTestId("unified-content-viewer-bar")).toHaveCount(0);
       const header = (await stage.getByTestId("detail-bar").boundingBox())!;
-      expect(header.height).toBe(44);
-      expect(header.y).toBe((await page.getByTestId("chat-unified-content-viewer").boundingBox())!.y);
+      const viewer = page.getByTestId("chat-unified-content-viewer");
+      expect(header.y).toBe((await viewer.boundingBox())!.y);
+      // It starts beside the chat's own bar, not under it, and their lines meet
+      const chat = page.getByTestId("precision-live-chat");
+      const chatBar = (await chat.getByTestId("detail-bar").first().boundingBox())!;
+      expect([header.y, header.height]).toEqual([chatBar.y, chatBar.height]);
       const title = (await stage.locator('[data-testid="draft-artifact-stage-title"]').boundingBox())!;
       expect(title.width).toBeGreaterThan(100);
       for (const id of ["comments-btn", "more"]) {
@@ -3321,6 +3320,14 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
       expect(close.x + close.width).toBeLessThanOrEqual(width);
       // Nothing under the canvas or the page: no strip of hints
       await expect(stage.locator("footer")).toHaveCount(0);
+
+      // Full screen is over the whole chat, its bar too: on a foldable that is the whole screen
+      await stage.getByTestId("detail-expand").click();
+      await expect.poll(() => viewer.boundingBox()).toEqual(await chat.boundingBox());
+      if (name === "foldable") expect((await viewer.boundingBox())!.width).toBe(width);
+      await shot("full");
+      await stage.getByTestId("detail-expand").click();
+      await expect.poll(async () => (await viewer.boundingBox())!.width).toBeLessThan(width * 0.6);
 
       const more = stage.locator('[data-testid="draft-artifact-stage-more"]');
       await more.click();
@@ -6089,8 +6096,17 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
       const fold = (await frames.nth(2).boundingBox())!;
       expect(fold.width / fold.height).toBeCloseTo(2, 1);
       // One artboard at a time: it takes the width
+      const bar = viewer.getByTestId("canvas-bar");
+      await expect(bar).toHaveCount(scr.touch ? 0 : 1);
+      const second = (await frames.nth(1).boundingBox())!;
+      const press = (x: number, y: number) => (scr.touch ? page.touchscreen.tap(x, y) : page.mouse.click(x, y));
+      await press(second.x + second.width / 2, second.y + second.height / 2);
+      await expect(bar.getByText("手机 · 2/3")).toBeVisible();
+      // Back to all of them, and in again by its name
+      await bar.getByRole("button", { name: "全部画板" }).click();
+      await expect(viewer.getByText("手机 · 2/3")).toHaveCount(0);
       await viewer.getByRole("button", { name: "手机", exact: true }).click();
-      await expect(viewer.getByText("手机 · 2/3")).toBeVisible();
+      await expect(bar.getByText("手机 · 2/3")).toBeVisible();
       const phone = (await frames.nth(1).boundingBox())!;
       expect(phone.width).toBeGreaterThan(Math.min(300, box.width * 0.6));
       // The agent takes the first artboard away: the view stays on the one that was picked

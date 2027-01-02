@@ -86,6 +86,8 @@ export interface OpenArtifactStageProps {
   isZh: boolean;
   /** Who made it and when, for the bar, and the way to the chat it came from. */
   made?: (artifact: OpenArtifactInfo) => OutputMade | null;
+  /** The chat it came from is right beside it: changes are asked for there, not from a button. */
+  besideChat?: boolean;
   /** Optional override to deliver comments/Ask straight into the active chat composer/session. */
   onSendToAgent?: (text: string) => Promise<void> | void;
   /** Called when the artifact title changes or is deleted. */
@@ -138,6 +140,7 @@ export function OpenArtifactStage({
   artifactId,
   isZh,
   made,
+  besideChat = false,
   onSendToAgent,
   onArtifactUpdated,
   onArtifactDeleted,
@@ -334,7 +337,7 @@ export function OpenArtifactStage({
   }, [session, onArtifactDeleted]);
 
   const maker = session ? made?.(session.artifact) : null;
-  const canAskAgent = Boolean(onSendToAgent || session?.artifact.terminal_id);
+  const canAskAgent = !besideChat && Boolean(onSendToAgent || session?.artifact.terminal_id);
 
   return (
     <div
@@ -466,7 +469,7 @@ export function OpenArtifactStage({
         {loading ? (
           <div className="flex flex-1 items-center justify-center gap-2 text-xs text-foreground-muted">
             <Loader2 size={15} className="animate-spin" />
-            <span>{isZh ? "正在加载编辑器…" : "Loading editor…"}</span>
+            <span>{isZh ? "正在打开…" : "Opening…"}</span>
           </div>
         ) : showsCanvas ? (
           canvas.boards ? (

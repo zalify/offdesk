@@ -135,6 +135,7 @@ import {
 
 import { hasStageableArtifact } from "@/lib/artifactStage";
 import { useHidePhoneDock } from "@/lib/useHidePhoneDock";
+import { ChatPreview, useChatPreviewPlace } from "./ChatPreviewPlace.web";
 import { useOdkUiStore } from "@/lib/odkUiStore";
 import { useMobileBackHandler } from "@/lib/mobileBackNavigation";
 
@@ -1867,7 +1868,7 @@ export interface PrecisionChatPaneProps {
 /** From this pane width the artifact preview sits beside the chat; below it (phones) it covers it. */
 const ARTIFACT_SPLIT_MIN_WIDTH = 640;
 const ARTIFACT_SPLIT_CLASS =
-  "flex min-h-0 flex-col bg-surface @max-[640px]:absolute @max-[640px]:inset-0 @max-[640px]:z-20 @min-[640px]:h-full @min-[640px]:shrink-0 @min-[640px]:border-l @min-[640px]:border-border-outline";
+  "@max-[640px]:absolute @max-[640px]:inset-0 @max-[640px]:z-20 @min-[640px]:h-full @min-[640px]:shrink-0 @min-[640px]:border-l @min-[640px]:border-border-outline";
 
 export function PrecisionChatPane({
   activeThread,
@@ -2258,9 +2259,11 @@ export function PrecisionChatPane({
   }, [closeUnifiedViewerNonce]);
 
   const paneRef = useRef<HTMLDivElement>(null);
+  const previewPlace = useChatPreviewPlace();
   const [previewCoversChat, setPreviewCoversChat] = useState(false);
   useLayoutEffect(() => {
-    const el = paneRef.current;
+    // The chat and its preview together: the chat alone narrows when one opens beside it
+    const el = previewPlace?.parentElement ?? paneRef.current;
     if (!el) return;
     const measure = () =>
       setPreviewCoversChat(el.clientWidth > 0 && el.clientWidth < ARTIFACT_SPLIT_MIN_WIDTH);
@@ -2268,9 +2271,10 @@ export function PrecisionChatPane({
     const observer = new ResizeObserver(measure);
     observer.observe(el);
     return () => observer.disconnect();
-  }, []);
-  // On a phone the preview already covers the chat, so 全屏 also takes the top bar and dock
-  useHidePhoneDock(anySplitArtifactOpen && openArtifactExpanded);
+  }, [previewPlace]);
+  /** Over the whole chat and its bar. On a phone it always is, so there is nothing to expand. */
+  const previewFull = openArtifactExpanded && !previewCoversChat;
+  useHidePhoneDock(anySplitArtifactOpen && previewFull);
   // On a foldable, opening an inline artifact preview yields the left master list
   // so Chat and Artifact share the full unfolded width cleanly across the hinge.
   useEffect(() => {
@@ -2288,7 +2292,7 @@ export function PrecisionChatPane({
         setReaderModalState(null);
         return;
       }
-      if (openArtifactExpanded) {
+      if (previewFull) {
         setOpenArtifactExpanded(false);
         return;
       }
@@ -2838,7 +2842,7 @@ export function PrecisionChatPane({
     viewerHasTabs || !activeViewerTab
       ? {}
       : {
-          onToggleExpanded: () => setOpenArtifactExpanded((v) => !v),
+          onToggleExpanded: previewCoversChat ? undefined : () => setOpenArtifactExpanded((v) => !v),
           onClose: () => handleCloseViewerTab(activeViewerTab.key),
         };
 
@@ -3588,7 +3592,7 @@ export function PrecisionChatPane({
         className={cn(
           "flex min-h-0 min-w-0 flex-1 flex-col",
           // Covered by the preview: keep the layout (and scroll position), drop paint and focus
-          anySplitArtifactOpen && "@max-[640px]:invisible",
+          anySplitArtifactOpen && !previewPlace && "@max-[640px]:invisible",
         )}
       >
         {/* Scrollable conversation stream */}
@@ -3995,143 +3999,147 @@ export function PrecisionChatPane({
       </div>
 
       {anySplitArtifactOpen && activeViewerTab ? (
-        <div
-          data-testid="chat-unified-content-viewer"
-          className={cn(
-            ARTIFACT_SPLIT_CLASS,
-            openArtifactExpanded
-              ? "@min-[640px]:w-[70%] @min-[640px]:min-w-[480px]"
-              : "@min-[640px]:w-[52%] @min-[640px]:min-w-[380px] @min-[640px]:max-w-[860px]",
-          )}
-        >
-          {viewerHasTabs ? (
-            <UnifiedContentViewerBar
-              tabs={resolvedViewerTabs}
-              activeKey={activeViewerTab.key}
-              expanded={openArtifactExpanded}
-              isZh={isZh}
-              leadingSlot={artifactSwitcher(false)}
-              onSelectTab={handleSelectViewerTab}
-              onCloseTab={handleCloseViewerTab}
-              onToggleExpanded={() => setOpenArtifactExpanded((v) => !v)}
-              onCloseAll={handleCloseAllViewerTabs}
-            />
-          ) : null}
+        <ChatPreview>
+          <div
+            data-testid="chat-unified-content-viewer"
+            className={cn(
+              "flex min-h-0 flex-col bg-surface font-sans text-foreground",
+              !previewFull && ARTIFACT_SPLIT_CLASS,
+              previewFull
+                ? "absolute inset-0 z-20"
+                : "@min-[640px]:w-[52%] @min-[640px]:min-w-[380px] @min-[640px]:max-w-[860px]",
+            )}
+          >
+            {viewerHasTabs ? (
+              <UnifiedContentViewerBar
+                tabs={resolvedViewerTabs}
+                activeKey={activeViewerTab.key}
+                expanded={previewFull}
+                isZh={isZh}
+                leadingSlot={artifactSwitcher(false)}
+                onSelectTab={handleSelectViewerTab}
+                onCloseTab={handleCloseViewerTab}
+                onToggleExpanded={previewCoversChat ? undefined : () => setOpenArtifactExpanded((v) => !v)}
+                onCloseAll={handleCloseAllViewerTabs}
+              />
+            ) : null}
 
-          {activeViewerTab.kind === "file" ? (
-            <div
-              data-testid="chat-file-viewer-split"
-              className="flex min-h-0 flex-1 flex-col overflow-hidden bg-background"
-            >
-              <React.Suspense fallback={<PaneLoading />}>
-                <PrecisionRemoteFilePreview
-                  key={activeViewerTab.key}
-                  machineId={activeViewerTab.machineId || machineId}
-                  path={activeViewerTab.filePath || ""}
-                  cwd={activeViewerTab.cwd ?? activeThread?.cwd}
-                  galleryPaths={activeViewerTab.galleryPaths}
-                  onSelectGalleryPath={(nextPath) =>
-                    handleSelectGalleryPath(activeViewerTab, nextPath)
-                  }
-                  embeddedInTabs
-                  onReferenceInChat={handleReferenceFileInChat}
-                />
-              </React.Suspense>
-            </div>
-          ) : activeViewerTab.kind === "open-artifact" && activeViewerTab.entityId ? (
-            <div
-              data-testid="chat-open-artifact-split"
-              className="flex min-h-0 flex-1 flex-col overflow-hidden"
-            >
-              <React.Suspense fallback={<PaneLoading />}>
-                <DetailPanel
-                  density={viewerDensity}
-                  expanded={openArtifactExpanded}
-                  {...viewerControls}
-                >
-                  <OpenArtifactStage
-                    artifactId={activeViewerTab.entityId}
+            {activeViewerTab.kind === "file" ? (
+              <div
+                data-testid="chat-file-viewer-split"
+                className="flex min-h-0 flex-1 flex-col overflow-hidden bg-background"
+              >
+                <React.Suspense fallback={<PaneLoading />}>
+                  <PrecisionRemoteFilePreview
+                    key={activeViewerTab.key}
+                    machineId={activeViewerTab.machineId || machineId}
+                    path={activeViewerTab.filePath || ""}
+                    cwd={activeViewerTab.cwd ?? activeThread?.cwd}
+                    galleryPaths={activeViewerTab.galleryPaths}
+                    onSelectGalleryPath={(nextPath) =>
+                      handleSelectGalleryPath(activeViewerTab, nextPath)
+                    }
+                    embeddedInTabs
+                    onReferenceInChat={handleReferenceFileInChat}
+                  />
+                </React.Suspense>
+              </div>
+            ) : activeViewerTab.kind === "open-artifact" && activeViewerTab.entityId ? (
+              <div
+                data-testid="chat-open-artifact-split"
+                className="flex min-h-0 flex-1 flex-col overflow-hidden"
+              >
+                <React.Suspense fallback={<PaneLoading />}>
+                  <DetailPanel
+                    density={viewerDensity}
+                    expanded={previewFull}
+                    {...viewerControls}
+                  >
+                    <OpenArtifactStage
+                      artifactId={activeViewerTab.entityId}
+                      isZh={isZh}
+                      besideChat={!previewCoversChat && !previewFull}
+                      onArtifactUpdated={(updated) => {
+                        queryClient.setQueryData<OpenArtifactInfo[]>(
+                          ["odk", "open-artifacts"],
+                          (prev) =>
+                            (prev ?? []).map((a) =>
+                              a.id === updated.id ? updated : a,
+                            ),
+                        );
+                      }}
+                      onArtifactDeleted={(id) => {
+                        queryClient.setQueryData<OpenArtifactInfo[]>(
+                          ["odk", "open-artifacts"],
+                          (prev) => (prev ?? []).filter((a) => a.id !== id),
+                        );
+                        handleCloseViewerTab(makeOpenArtifactTabKey(id));
+                      }}
+                      onSendToAgent={(text) => {
+                        void handleComposerSend(text);
+                      }}
+                    />
+                  </DetailPanel>
+                </React.Suspense>
+              </div>
+            ) : activeViewerTab.kind === "draft" && activeDraftStage ? (
+              <div
+                data-testid="chat-draft-artifact-split"
+                className="flex min-h-0 flex-1 flex-col overflow-hidden"
+              >
+                <React.Suspense fallback={<PaneLoading />}>
+                  <DraftArtifactStage
+                    draft={activeDraftStage}
                     isZh={isZh}
-                    onArtifactUpdated={(updated) => {
-                      queryClient.setQueryData<OpenArtifactInfo[]>(
-                        ["odk", "open-artifacts"],
-                        (prev) =>
-                          (prev ?? []).map((a) =>
-                            a.id === updated.id ? updated : a,
-                          ),
-                      );
-                    }}
-                    onArtifactDeleted={(id) => {
-                      queryClient.setQueryData<OpenArtifactInfo[]>(
-                        ["odk", "open-artifacts"],
-                        (prev) => (prev ?? []).filter((a) => a.id !== id),
-                      );
-                      handleCloseViewerTab(makeOpenArtifactTabKey(id));
+                    expanded={previewFull}
+                    compact={previewCoversChat}
+                    activeMachineId={machineId}
+                    initialView={activeViewerTab.initialView ?? "preview"}
+                    leadingSlot={viewerHasTabs ? undefined : artifactSwitcher(true)}
+                    {...viewerControls}
+                    onOpenInArtifacts={onOpenDraft}
+                    onDraftUpdated={onDraftUpdated}
+                    onDraftDeleted={(id) => {
+                      onDraftDeleted?.(id);
+                      handleCloseViewerTab(makeDraftTabKey(id));
                     }}
                     onSendToAgent={(text) => {
                       void handleComposerSend(text);
                     }}
                   />
-                </DetailPanel>
-              </React.Suspense>
-            </div>
-          ) : activeViewerTab.kind === "draft" && activeDraftStage ? (
-            <div
-              data-testid="chat-draft-artifact-split"
-              className="flex min-h-0 flex-1 flex-col overflow-hidden"
-            >
-              <React.Suspense fallback={<PaneLoading />}>
-                <DraftArtifactStage
-                  draft={activeDraftStage}
-                  isZh={isZh}
-                  expanded={openArtifactExpanded}
-                  compact={previewCoversChat}
-                  activeMachineId={machineId}
-                  initialView={activeViewerTab.initialView ?? "preview"}
-                  leadingSlot={viewerHasTabs ? undefined : artifactSwitcher(true)}
-                  {...viewerControls}
-                  onOpenInArtifacts={onOpenDraft}
-                  onDraftUpdated={onDraftUpdated}
-                  onDraftDeleted={(id) => {
-                    onDraftDeleted?.(id);
-                    handleCloseViewerTab(makeDraftTabKey(id));
-                  }}
-                  onSendToAgent={(text) => {
-                    void handleComposerSend(text);
-                  }}
-                />
-              </React.Suspense>
-            </div>
-          ) : activeViewerTab.kind === "database" && activeViewerTab.entityId ? (
-            <div
-              data-testid="chat-database-artifact-split"
-              className="flex min-h-0 flex-1 flex-col overflow-hidden bg-background"
-            >
-              <React.Suspense fallback={<PaneLoading />}>
-                <DetailPanel
-                  density={viewerDensity}
-                  expanded={openArtifactExpanded}
-                  {...viewerControls}
-                >
-                  <DatabaseView
-                    key={activeViewerTab.entityId}
-                    dbId={activeViewerTab.entityId}
-                    compact={previewCoversChat}
-                    onChanged={() => {
-                      void queryClient.invalidateQueries({
-                        queryKey: ["odk", "draft-databases"],
-                      });
-                    }}
-                  />
-                </DetailPanel>
-              </React.Suspense>
-            </div>
-          ) : (
-            <div className="flex flex-1 items-center justify-center p-6 text-xs text-foreground-muted">
-              {isZh ? "内容不可用或已删除" : "Content unavailable or deleted"}
-            </div>
-          )}
-        </div>
+                </React.Suspense>
+              </div>
+            ) : activeViewerTab.kind === "database" && activeViewerTab.entityId ? (
+              <div
+                data-testid="chat-database-artifact-split"
+                className="flex min-h-0 flex-1 flex-col overflow-hidden bg-background"
+              >
+                <React.Suspense fallback={<PaneLoading />}>
+                  <DetailPanel
+                    density={viewerDensity}
+                    expanded={previewFull}
+                    {...viewerControls}
+                  >
+                    <DatabaseView
+                      key={activeViewerTab.entityId}
+                      dbId={activeViewerTab.entityId}
+                      compact={previewCoversChat}
+                      onChanged={() => {
+                        void queryClient.invalidateQueries({
+                          queryKey: ["odk", "draft-databases"],
+                        });
+                      }}
+                    />
+                  </DetailPanel>
+                </React.Suspense>
+              </div>
+            ) : (
+              <div className="flex flex-1 items-center justify-center p-6 text-xs text-foreground-muted">
+                {isZh ? "内容不可用或已删除" : "Content unavailable or deleted"}
+              </div>
+            )}
+          </div>
+        </ChatPreview>
       ) : null}
 
       {lightboxState ? (

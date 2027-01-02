@@ -12,7 +12,7 @@ import {
   Table2,
   X,
 } from "lucide-react";
-import { IconButton, UnstyledAction } from "@/components/odk-ui";
+import { IconButton, PANE_BAR_HEIGHT, UnstyledAction } from "@/components/odk-ui";
 import { cn } from "@/lib/cn";
 import {
   classifyRemoteFileKind,
@@ -98,7 +98,8 @@ export interface UnifiedContentViewerBarProps {
   leadingSlot?: React.ReactNode;
   onSelectTab: (key: string) => void;
   onCloseTab: (key: string) => void;
-  onToggleExpanded: () => void;
+  /** Left out where the preview already has the whole screen. */
+  onToggleExpanded?: () => void;
   onCloseAll: () => void;
 }
 
@@ -118,7 +119,7 @@ export function UnifiedContentViewerBar({
       data-testid="unified-content-viewer-bar"
       role="tablist"
       aria-label={isZh ? "内容预览标签页" : "Content viewer tabs"}
-      className="flex h-10 shrink-0 items-center justify-between gap-1.5 border-b border-border bg-surface px-2"
+      className={cn(PANE_BAR_HEIGHT, "flex shrink-0 items-center justify-between gap-1.5 border-b border-border bg-surface px-2")}
     >
       <div className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto overflow-y-hidden [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
         {leadingSlot}
@@ -187,36 +188,38 @@ export function UnifiedContentViewerBar({
       </div>
 
       <div className="flex shrink-0 items-center gap-0.5 pl-1">
-        <IconButton
-          variant="ghost"
-          size="icon-sm"
-          data-testid="unified-viewer-expand-toggle"
-          aria-label={
-            expanded
-              ? isZh
-                ? "还原宽度"
-                : "Restore width"
-              : isZh
-                ? "加宽预览"
-                : "Widen preview"
-          }
-          title={
-            expanded
-              ? isZh
-                ? "还原宽度"
-                : "Restore width"
-              : isZh
-                ? "加宽预览"
-                : "Widen preview"
-          }
-          onClick={onToggleExpanded}
-        >
-          {expanded ? (
-            <Minimize2 size={16} strokeWidth={1.8} />
-          ) : (
-            <Maximize2 size={16} strokeWidth={1.8} />
-          )}
-        </IconButton>
+        {onToggleExpanded ? (
+          <IconButton
+            variant="ghost"
+            size="icon-sm"
+            data-testid="unified-viewer-expand-toggle"
+            aria-label={
+              expanded
+                ? isZh
+                  ? "退出全屏"
+                  : "Exit full screen"
+                : isZh
+                  ? "全屏"
+                  : "Full screen"
+            }
+            title={
+              expanded
+                ? isZh
+                  ? "退出全屏"
+                  : "Exit full screen"
+                : isZh
+                  ? "全屏"
+                  : "Full screen"
+            }
+            onClick={onToggleExpanded}
+          >
+            {expanded ? (
+              <Minimize2 size={16} strokeWidth={1.8} />
+            ) : (
+              <Maximize2 size={16} strokeWidth={1.8} />
+            )}
+          </IconButton>
+        ) : null}
         <IconButton
           variant="ghost"
           size="icon-sm"
